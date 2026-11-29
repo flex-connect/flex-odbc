@@ -1,0 +1,11 @@
+[package]
+name = "flex-odbc-abi-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Loads flex_odbc.dll through libloading and verifies its C ABI"
+
+[dev-dependencies]
+libloading.workspace = true

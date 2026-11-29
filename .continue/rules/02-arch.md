@@ -5,11 +5,11 @@ alwaysApply: true
 ---
 
 # Project Structure & Deliverables
-The goal of **flex-odbc** is to provide a high-performance C++ wrapper that delegates data retrieval to external processes.
+The goal of **flex-odbc** is to provide a high-performance host that delegates data retrieval to external processes.
 
-## 1. The C++ S Library (The Host)
-- **Output:** A shared library (`.dll` on Windows, `.so` on Linux).
-- **Entry Points:** Standard ODBC 3.8 API exports (e.g., `SQLConnect`, `SQLExecute`, `SQLFetch`).
+## 1. The Rust Shared Library (The Host)
+- **Output:** A shared library (`.dll` on Windows, `.so` on Linux). Windows x64 is the only supported target today.
+- **Entry Points:** Standard ODBC API exports (`SQLAllocHandle`, `SQLConnect`, `SQLDriverConnect`, `SQLDisconnect`, `SQLGetDiagRec`, ...). They live in `sdk/src/odbc/ffi.rs` and are wrapped in a panic firewall.
 - **Responsibility:**
   - Read `driver.properties` to find the implementation path.
   - Spawn the external "Sidecar" process (Java, C#, etc.).
@@ -19,9 +19,10 @@ The goal of **flex-odbc** is to provide a high-performance C++ wrapper that dele
 - Every driver instance must have a `.properties` file containing:
   - `implementation.cmd`: The shell command to start the sidecar.
   - `protocol.type`: Defaults to `protobuf`.
-  - `ipc.mode`: `pipe` or `socket`.
+  - `ipc.mode`: `pipe` (implemented) or `socket` (not implemented).
+- Resolution order: `FLEX_ODBC_CONFIG`, then `<DLL dir>\config\driver.properties`, then `<CWD>\config\driver.properties`.
 
 ## 3. The Implementation Samples
-- Located in `/samples/cpp_sample`, `/samples/java_sample`, and `/samples/csharp_sample`.
-- These are standalone executables that start a Protobuf server and wait for commands from the C++ Host.
-- 
+- Located in `/samples/java_sample` and `/samples/csharp_sample`.
+- These are standalone executables that speak the protocol on stdin/stdout and wait for commands from the host.
+- The canonical schema is `proto/driver.proto`; C#/Java sources are regenerated with `scripts/compile_proto.ps1`.

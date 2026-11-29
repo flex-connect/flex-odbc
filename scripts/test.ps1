@@ -1,0 +1,78 @@
+# Build, test, and verify the export table of the flex-odbc driver.
+$ErrorActionPreference = "Stop"
+
+function Find-Dumpbin {
+    $command = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
+    if ($command) {
+        return $command.Source
+    }
+
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (-not (Test-Path $vswhere)) {
+        return $null
+    }
+
+    $installation = & $vswhere -latest -products * -property installationPath
+    if (-not $installation) {
+        return $null
+    }
+
+    $tools = Join-Path $installation "VC\Tools\MSVC"
+    if (-not (Test-Path $tools)) {
+        return $null
+    }
+
+    $latest = Get-ChildItem $tools -Directory | Sort-Object Name -Descending | Select-Object -First 1
+    $candidate = Join-Path $latest.FullName "bin\Hostx64\x64\dumpbin.exe"
+    if (Test-Path $candidate) {
+        return $candidate
+    }
+    return $null
+}
+
+$RepoRoot = Split-Path -Parent $PSScriptRoot
+
+Push-Location $RepoRoot
+try {
+    Write-Host "Building the driver..." -ForegroundColor Cyan
+    cargo build --release -p flex-odbc
+
+    # `cargo test` builds the mock's test harness, not the runnable binary, so
+    # build it explicitly for the end-to-end test.
+    Write-Host "Building the mock sidecar..." -ForegroundColor Cyan
+    cargo build -p flex-odbc-mock-sidecar
+
+    Write-Host "Running tests..." -ForegroundColor Cyan
+    cargo test --workspace -- --test-threads=1
+
+    $Dll = Join-Path $RepoRoot "target\release\flex_odbc.dll"
+    if (-not (Test-Path $Dll)) {
+        $Dll = Get-ChildItem (Join-Path $RepoRoot "target\release\build\flex-odbc") `
+            -Recurse -Filter "flex_odbc.dll" -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty FullName
+    }
+    if (-not $Dll) {
+        throw "flex_odbc.dll was not produced by the build."
+    }
+
+    $Dumpbin = Find-Dumpbin
+    if (-not $Dumpbin) {
+        Write-Warning "dumpbin.exe not found; skipping the export-table check."
+    } else {
+        $expected = @(
+            'SQLAllocHandle', 'SQLFreeHandle',
+            'SQLAllocEnv', 'SQLFreeEnv',
+            'SQLAllocConnect', 'SQLFreeConnect',
+            'SQLConnect', 'SQLDriverConnect', 'SQLDisconnect',
+            'SQLGetDiagRec', 'SQLGetDiagField'
+        )
+        $exports = (& $Dumpbin /nologo /exports $Dll) -join "`n"
+        $missing = @($expected | Where-Object { $exports -notmatch "\b$_\b" })
+        if ($missing.Count -gt 0) {
+            throw "Missing exports: $($missing -join ', ')"
+        }
+        Write-Host "All $($expected.Count) ODBC exports are present in $Dll." -ForegroundColor Green
+    }
+} finally {
+    Pop-Location
+}

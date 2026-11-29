@@ -1,75 +1,138 @@
-using Grpc.Core;
-using flexodbc;
+using FlexOdbc.Sidecar.Proto;
+using Google.Protobuf;
 using System.Data.Odbc; // For local SQL server connection
 
-namespace Sidecar
+namespace FlexOdbc.Sidecar.CSharp
 {
-    class OdbcDriverImpl : OdbcDriver.OdbcDriverBase
+    class Program
     {
-        public override Task<ConnectResponse> Connect(ConnectRequest request, ServerCallContext context)
+        // Must match the host's MAX_FRAME_BYTES.
+        private const uint MaxFrameBytes = 64 * 1024 * 1024;
+
+        static void Main(string[] args)
+        {
+            // stdout carries the framed protobuf stream, so every diagnostic
+            // message must go to stderr.
+            Console.Error.WriteLine("C# Sidecar started. Waiting for commands...");
+
+            using (var stdin = Console.OpenStandardInput())
+            using (var stdout = Console.OpenStandardOutput())
+            {
+                while (true)
+                {
+                    byte[] lengthBytes = new byte[4];
+                    try
+                    {
+                        // Stream.Read may return fewer bytes than requested;
+                        // ReadExactly loops until the buffer is full.
+                        stdin.ReadExactly(lengthBytes, 0, 4);
+                    }
+                    catch (EndOfStreamException)
+                    {
+                        Console.Error.WriteLine("Parent process disconnected. Exiting.");
+                        break;
+                    }
+
+                    uint messageLength = BitConverter.ToUInt32(lengthBytes, 0);
+                    if (messageLength > MaxFrameBytes)
+                    {
+                        Console.Error.WriteLine($"Frame of {messageLength} bytes exceeds the limit. Exiting.");
+                        break;
+                    }
+
+                    byte[] messageBytes = new byte[messageLength];
+                    if (messageLength > 0)
+                    {
+                        try
+                        {
+                            stdin.ReadExactly(messageBytes, 0, (int)messageLength);
+                        }
+                        catch (EndOfStreamException)
+                        {
+                            Console.Error.WriteLine("Unexpected end of stream in the payload.");
+                            break;
+                        }
+                    }
+
+                    // There is no message envelope. The protocol is ordered and
+                    // DisconnectRequest{} encodes to zero bytes, so an empty
+                    // frame is a disconnect; anything else is a connect.
+                    if (messageLength == 0)
+                    {
+                        Console.Error.WriteLine("Received DisconnectRequest.");
+                        SendProtobufMessage(stdout, new DisconnectResponse { Success = true });
+                        break;
+                    }
+
+                    DriverConnectRequest connectRequest;
+                    try
+                    {
+                        connectRequest = DriverConnectRequest.Parser.ParseFrom(messageBytes);
+                    }
+                    catch (InvalidProtocolBufferException)
+                    {
+                        Console.Error.WriteLine("Received unknown Protobuf message type. Exiting.");
+                        break;
+                    }
+
+                    Console.Error.WriteLine($"Received DriverConnectRequest: {connectRequest.ConnectionString}");
+                    SendProtobufMessage(stdout, HandleDriverConnect(connectRequest));
+                }
+            }
+        }
+
+        static DriverConnectResponse HandleDriverConnect(DriverConnectRequest request)
         {
             try
             {
-                // Attempt to connect to a local SQL server using the provided connection string
-                using (OdbcConnection connection = new OdbcConnection(request.InConnectionString))
+                using (OdbcConnection connection = new OdbcConnection(request.ConnectionString))
                 {
                     connection.Open();
-                    // If connection is successful, return success
-                    return Task.FromResult(new ConnectResponse
+                    return new DriverConnectResponse
                     {
-                        OutConnectionString = request.InConnectionString,
-                        OutConnectionStringLength = request.InConnectionString.Length,
+                        Success = true,
                         SqlState = "00000", // Success
-                        NativeError = 0,
-                        MessageText = "Connection successful."
-                    });
+                        ErrorMessage = "Connection successful."
+                    };
                 }
             }
             catch (OdbcException ex)
             {
-                // Handle ODBC specific errors
-                return Task.FromResult(new ConnectResponse
+                // Get SQLState from the first OdbcError, or default to a general error
+                string sqlState = "HY000";
+                if (ex.Errors.Count > 0)
                 {
-                    OutConnectionString = "",
-                    OutConnectionStringLength = 0,
-                    SqlState = ex.SQLState,
-                    NativeError = ex.NativeError,
-                    MessageText = ex.Message
-                });
+                    sqlState = ex.Errors[0].SQLState;
+                }
+                return new DriverConnectResponse
+                {
+                    Success = false,
+                    SqlState = sqlState,
+                    ErrorMessage = ex.Message
+                };
             }
             catch (Exception ex)
             {
-                // Handle any other general exceptions
-                return Task.FromResult(new ConnectResponse
+                return new DriverConnectResponse
                 {
-                    OutConnectionString = "",
-                    OutConnectionStringLength = 0,
+                    Success = false,
                     SqlState = "HY000", // General Error
-                    NativeError = -1, // Indicate a non-ODBC specific error
-                    MessageText = ex.Message
-                });
+                    ErrorMessage = ex.Message
+                };
             }
         }
-    }
 
-    class Program
-    {
-        const int Port = 50051; // This port should be configured to be dynamic later
-
-        public static void Main(string[] args)
+        static void SendProtobufMessage(Stream outputStream, IMessage message)
         {
-            Server server = new Server
-            {
-                Services = { OdbcDriver.BindService(new OdbcDriverImpl()) },
-                Ports = { new ServerPort("localhost", Port, ServerCredentials.Insecure) }
-            };
-            server.Start();
+            byte[] serializedMessage = message.ToByteArray();
+            uint messageLength = (uint)serializedMessage.Length;
 
-            Console.WriteLine("Sidecar server listening on port " + Port);
-            Console.WriteLine("Press any key to stop the server...");
-            Console.ReadKey();
-
-            server.ShutdownAsync().Wait();
+            // Write the length prefix and the payload together: the host reads
+            // one frame at a time from a stream.
+            byte[] lengthBytes = BitConverter.GetBytes(messageLength);
+            outputStream.Write(lengthBytes, 0, 4);
+            outputStream.Write(serializedMessage, 0, serializedMessage.Length);
+            outputStream.Flush();
         }
     }
 }

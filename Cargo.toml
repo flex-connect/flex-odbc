@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["sdk", "crates/flex-odbc-proto", "tests/mock-sidecar", "tests/abi"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+prost = "0.13"
+prost-build = "0.13"
+thiserror = "2"
+windows-sys = "0.59"
+libloading = "0.8"
+tempfile = "3"
+
+[profile.release]
+# catch_unwind at the ODBC FFI boundary requires unwinding: a panic must become
+# SQL_ERROR, never an abort that takes down the host application.
+panic = "unwind"
+lto = "thin"
+codegen-units = 1

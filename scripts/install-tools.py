@@ -7,9 +7,12 @@ import sys
 import time
 import zipfile
 
+# Configure stdout for UTF-8 encoding to prevent UnicodeEncodeError
+sys.stdout.reconfigure(encoding='utf-8')
+sys.stderr.reconfigure(encoding='utf-8')
+
 # --- Configuration ---
-VS_CONFIG_PATH = os.path.join(os.getcwd(), ".vsconfig") 
-VCPKG_ROOT = r"C:\vcpkg"
+VS_CONFIG_PATH = os.path.join(os.getcwd(), ".vsconfig")
 MAVEN_INSTALL_DIR = r"C:\Program Files\Maven"
 MAVEN_VERSION = "3.9.14" # Updated to a stable version
 MAVEN_URL = f"https://dlcdn.apache.org/maven/maven-3/{MAVEN_VERSION}/binaries/apache-maven-{MAVEN_VERSION}-bin.zip"
@@ -102,25 +105,6 @@ def install_maven_manual():
     run_command(f'setx /M PATH "%PATH%;{maven_bin}"', "Adding Maven to System PATH")
     print("✅ Maven manual installation complete.")
 
-def setup_vcpkg():
-    """Clones vcpkg to C:\vcpkg and runs bootstrap."""
-    if os.path.exists(os.path.join(VCPKG_ROOT, "vcpkg.exe")):
-        print("✅ vcpkg is already bootstrapped.")
-        return
-
-    if not os.path.exists(VCPKG_ROOT):
-        run_command(f"git clone https://github.com/microsoft/vcpkg.git {VCPKG_ROOT}", "Cloning vcpkg")
-    
-    # Bootstrap
-    os.chdir(VCPKG_ROOT)
-    run_command(f".\\bootstrap-vcpkg.bat", "Bootstrapping vcpkg")
-    
-    # Optional: Integrate with Visual Studio
-    run_command(f".\\vcpkg.exe integrate install", "Integrating vcpkg with Visual Studio")
-    print("✅ vcpkg setup complete.")
-
-    run_command(f'setx VCPKG_ROOT "{vcpkg_path}"', "Setting VCPKG_ROOT (User)")
-
 def generate_strong_password(length=16):
     """Generates a password that satisfies SQL Server's complexity requirements."""
     alphabet = string.ascii_letters + string.digits + "!#%^*()-_=+"
@@ -190,9 +174,9 @@ def install_dev_stack():
         "Visual Studio 2022": "Microsoft.VisualStudio.2022.Community",
         "Visual Studio Code": "Microsoft.VisualStudioCode",
         "Git": "Git.Git",
+        "Rust (rustup)": "Rustlang.Rustup",
         "Microsoft OpenJDK 21": "Microsoft.OpenJDK.21",
         "C# .NET 8 SDK": "Microsoft.DotNet.SDK.8",
-        "CMake": "Kitware.CMake"
     }
 
     for name, tool_id in tools.items():
@@ -201,10 +185,7 @@ def install_dev_stack():
     # 2. Manual Maven Install
     install_maven_manual()
 
-    # 3. vcpkg Setup
-    setup_vcpkg()
-    
-    # 4. Visual Studio Workload Sync
+    # 3. Visual Studio Workload Sync
     if os.path.exists(VS_CONFIG_PATH):
         print("\n--- 🏗️  Syncing Visual Studio Workloads ---")
         vs_installer = r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\setup.exe"
@@ -216,14 +197,14 @@ def install_dev_stack():
                 "Applying .vsconfig to Visual Studio"
             )
 
-    # 5. Deploy SQL Server Container
+    # 4. Deploy SQL Server Container
     deploy_sql_server()
 
     print("\n" + "="*40)
     print("✅ FULL STACK SETUP COMPLETE!")
     print("="*40)
-    print("1. RESTART your terminal (Crucial to refresh PATH/JAVA_HOME).")
-    print("2. Run 'vcpkg integrate install' if you use C++.")
+    print("1. RESTART your terminal (Crucial to refresh PATH/JAVA_HOME/CARGO).")
+    print("2. Build the driver with: cargo build --release -p flex-odbc")
     print("="*40)
 
 if __name__ == "__main__":

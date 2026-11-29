@@ -2,7 +2,8 @@
   "mergeBehavior": "merge",
   "name": "flex-odbc",
   "rules": [
-    "Always prefer C++20 standard library over Boost.",
-    "Reference /schema/driver.proto for all inter-process logic."
+    "Prefer idiomatic Rust (stable, edition 2024) with explicit FFI boundaries over C++.",
+    "Reference proto/driver.proto for all inter-process logic.",
+    "Keep every exported ODBC entrypoint panic-safe and return an SQLRETURN, never panic across the C ABI."
   ]
 }

@@ -1,0 +1,30 @@
+[package]
+name = "flex-odbc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ODBC driver host that delegates query work to a sidecar process"
+
+[lib]
+name = "flex_odbc"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+flex-odbc-proto = { path = "../crates/flex-odbc-proto" }
+prost.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }

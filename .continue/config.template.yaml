@@ -5,7 +5,7 @@ schema: v1
 
 # Global context for all models to understand the Interop requirement
 systemMessage: |
-  You are an expert Systems Architect specializing in C++20, JNI (Java), and P/Invoke (C#).
+  You are an expert Systems Architect specializing in Rust FFI, JNI (Java), and P/Invoke (C#).
   You are building a high-performance ODBC Driver Framework.
   Key priorities:
   - Memory safety across language boundaries (Native to Managed).
@@ -30,18 +30,18 @@ models:
     apiKey: ${OPENROUTER_API_KEY}
     roles: [chat, edit]
     systemMessage: |
-      You are a Critical Logic Auditor. Your job is to find race conditions, 
-      memory leaks, and spec violations in C++ ODBC driver code. 
-      Always double-check pointer arithmetic and JNI/PInvoke memory boundaries.
+      You are a Critical Logic Auditor. Your job is to find race conditions,
+      memory leaks, and spec violations in ODBC driver code.
+      Always double-check FFI pointer arithmetic, handle lifetimes, and JNI/PInvoke memory boundaries.
 
-  # 🛠️ THE WORKHORSE: Use for implementing C++, Java, and C# code.
+  # 🛠️ THE WORKHORSE: Use for implementing Rust, Java, and C# code.
   - name: Qwen 2.5 Coder (14B)
     provider: ollama
     model: qwen2.5-coder:14b
     roles: [chat, edit, apply]
-    systemMessage: "You are a professional C++, Java, and C# developer. Provide concise, high-performance code."
+    systemMessage: "You are a professional Rust, Java, and C# developer. Provide concise, high-performance code."
 
-  # ✍️ THE SPECIALIST: High-precision autocomplete for C++ systems code.
+  # ✍️ THE SPECIALIST: High-precision autocomplete for Rust systems code.
   - name: Codestral
     provider: mistral
     model: codestral-latest

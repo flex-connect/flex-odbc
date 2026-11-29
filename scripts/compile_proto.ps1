@@ -1,31 +1,31 @@
-$PROTO_FILE = "..\schema\driver.proto"
-$CPP_OUT_DIR = "..\sdk\src\proto_gen"
-$CSHARP_OUT_DIR = "..\samples\csharp_sample\src\proto_gen"
-$JAVA_OUT_DIR = "..\samples\java_sample\src\main\java"
+# Regenerate the checked-in C# and Java protobuf sources from proto/driver.proto.
+#
+# Rust code is generated at build time by crates/flex-odbc-proto/build.rs and is
+# not handled here.
+$ErrorActionPreference = "Stop"
 
-# Create output directories if they don't exist
-New-Item -ItemType Directory -Force -Path $CPP_OUT_DIR | Out-Null
-New-Item -ItemType Directory -Force -Path $CSHARP_OUT_DIR | Out-Null
-New-Item -ItemType Directory -Force -Path $JAVA_OUT_DIR | Out-Null
+$RepoRoot = Split-Path -Parent $PSScriptRoot
+$ProtoDirectory = Join-Path $RepoRoot "proto"
+$ProtoFile = "driver.proto"
+$CSharpOutput = Join-Path $RepoRoot "samples\csharp_sample\src\proto_gen"
+$JavaOutput = Join-Path $RepoRoot "samples\java_sample\src\main\java"
 
-# Check for protoc
-if (!(Get-Command "protoc" -ErrorAction SilentlyContinue)) {
-    Write-Host "protoc could not be found. Please install Protocol Buffers compiler." -ForegroundColor Red
+New-Item -ItemType Directory -Force -Path $CSharpOutput | Out-Null
+New-Item -ItemType Directory -Force -Path $JavaOutput | Out-Null
+
+if (-not (Get-Command protoc -ErrorAction SilentlyContinue)) {
+    Write-Host "protoc was not found. Install Protocol Buffers; the Rust build uses a vendored copy and does not need it." -ForegroundColor Red
     exit 1
 }
 
-Write-Host "Compiling protobuf files..." -ForegroundColor Cyan
+Write-Host "Compiling $ProtoFile for C# and Java..." -ForegroundColor Cyan
 
-# Compile for C++
-protoc -I=..\schema --cpp_out=$CPP_OUT_DIR $PROTO_FILE
-Write-Host "Generated C++ files in $CPP_OUT_DIR"
+Push-Location $ProtoDirectory
+try {
+    protoc -I . --csharp_out=$CSharpOutput $ProtoFile
+    protoc -I . --java_out=$JavaOutput $ProtoFile
+} finally {
+    Pop-Location
+}
 
-# Compile for C#
-protoc -I=..\schema --csharp_out=$CSHARP_OUT_DIR $PROTO_FILE
-Write-Host "Generated C# files in $CSHARP_OUT_DIR"
-
-# Compile for Java
-protoc -I=..\schema --java_out=$JAVA_OUT_DIR $PROTO_FILE
-Write-Host "Generated Java files in $JAVA_OUT_DIR"
-
-Write-Host "Protobuf compilation completed successfully." -ForegroundColor Green
+Write-Host "Regenerated C# and Java protobuf sources." -ForegroundColor Green

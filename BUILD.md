@@ -1,0 +1,75 @@
+# Building flex-odbc
+
+`flex_odbc.dll` is the ODBC driver host, written in Rust. It spawns a sidecar
+process per connection and talks to it over length-prefixed protobuf frames on
+stdin/stdout.
+
+## Prerequisites
+
+1. **Rust (stable)** — `winget install Rustlang.Rustup`, or <https://rustup.rs>.
+   The default host toolchain is `x86_64-pc-windows-msvc`.
+2. **Visual Studio 2022 Build Tools** with the "Desktop development with C++"
+   workload (supplies `link.exe`), or Visual Studio 2022 itself.
+
+CMake, vcpkg, and a machine-level `protoc` are no longer needed: protobuf code
+generation uses the vendored `protoc` from `protoc-bin-vendored`.
+
+64-bit Windows is the only supported target; 32-bit builds are rejected at
+compile time with a clear error.
+
+## Building
+
+```powershell
+cargo build --release -p flex-odbc
+# -> target\release\flex_odbc.dll
+```
+
+or use the helper, which also stages the default configuration beside the DLL:
+
+```powershell
+.\scripts\build_sdk.ps1
+```
+
+The driver looks for `config\driver.properties` next to `flex_odbc.dll` first,
+then `.\config\driver.properties`, and honours `FLEX_ODBC_CONFIG` as an override.
+
+## Testing
+
+```powershell
+.\scripts\test.ps1
+```
+
+That script builds the driver and the mock sidecar, runs
+`cargo test --workspace -- --test-threads=1`, and verifies with
+`dumpbin /exports` that all 11 ODBC entrypoints are exported.
+
+By hand:
+
+```powershell
+cargo build -p flex-odbc-mock-sidecar   # `cargo test` alone does not build this binary
+cargo test --workspace -- --test-threads=1
+```
+
+The end-to-end test writes a temporary `driver.properties` pointing at
+`flex-odbc-mock-sidecar.exe`, selects it with `FLEX_ODBC_CONFIG`, and drives
+connect/disconnect/diagnostics through the exported functions.
+
+## Protobuf contract
+
+`proto/driver.proto` is the single source of truth. Rust types are generated at
+build time by `crates/flex-odbc-proto/build.rs`. Regenerate the C# and Java
+sample sources with:
+
+```powershell
+.\scripts\compile_proto.ps1   # requires protoc on PATH
+```
+
+## Samples
+
+- `samples/csharp_sample` — a working C# sidecar (requires .NET 8).
+- `samples/java_sample` — generated protobuf classes; no server entrypoint yet.
+
+## Registering the driver
+
+There is no setup/installer DLL yet, so the driver cannot be registered through
+the Windows ODBC Data Source Administrator. Tests load `flex_odbc.dll` directly.
