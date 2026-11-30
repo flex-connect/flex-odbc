@@ -1,0 +1,16 @@
+[package]
+name = "flex-odbc-rust-sample"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Example flex-odbc sidecar written in Rust"
+
+[[bin]]
+name = "rust-sidecar"
+path = "src/main.rs"
+
+[dependencies]
+flex-odbc-proto = { path = "../../crates/flex-odbc-proto" }
+prost.workspace = true

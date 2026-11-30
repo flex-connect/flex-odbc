@@ -21,7 +21,7 @@ sdk/                       the driver crate -> flex_odbc.dll
 crates/flex-odbc-proto/    prost-generated protocol types
 tests/mock-sidecar/        protocol-speaking test double (binary)
 tests/abi/                 loads the built DLL and checks the C ABI
-samples/                   C# and Java sidecar samples
+samples/                   sidecar samples in Rust, C#, and Java
 scripts/                   build, test, protobuf regeneration, tool setup
 config/driver.properties   default sidecar configuration
 ```

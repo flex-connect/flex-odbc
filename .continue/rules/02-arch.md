@@ -23,6 +23,6 @@ The goal of **flex-odbc** is to provide a high-performance host that delegates d
 - Resolution order: `FLEX_ODBC_CONFIG`, then `<DLL dir>\config\driver.properties`, then `<CWD>\config\driver.properties`.
 
 ## 3. The Implementation Samples
-- Located in `/samples/java_sample` and `/samples/csharp_sample`.
+- Located in `/samples/rust_sample`, `/samples/java_sample`, and `/samples/csharp_sample`.
 - These are standalone executables that speak the protocol on stdin/stdout and wait for commands from the host.
 - The canonical schema is `proto/driver.proto`; C#/Java sources are regenerated with `scripts/compile_proto.ps1`.

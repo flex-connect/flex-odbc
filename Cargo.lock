@@ -105,6 +105,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "flex-odbc-rust-sample"
+version = "0.1.0"
+dependencies = [
+ "flex-odbc-proto",
+ "prost",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

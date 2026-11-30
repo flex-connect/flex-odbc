@@ -68,6 +68,7 @@ sample sources with:
 
 ## Samples
 
+- `samples/rust_sample` — a working Rust sidecar and the best starting point.
 - `samples/csharp_sample` — a working C# sidecar (requires .NET 8).
 - `samples/java_sample` — generated protobuf classes; no server entrypoint yet.
 

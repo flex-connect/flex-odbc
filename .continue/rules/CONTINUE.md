@@ -46,7 +46,7 @@ cargo test --workspace -- --test-threads=1
 - **sdk/**: The Rust driver crate (`flex-odbc`, producing `flex_odbc.dll`).
 - **crates/flex-odbc-proto/**: Shared prost-generated types.
 - **tests/**: `mock-sidecar` (protocol test double) and `abi` (libloading export tests).
-- **samples/**: Implementation samples in Java and C#.
+- **samples/**: Sidecar samples in Rust, C#, and Java.
 - **scripts/**: Build, test, and proto-regeneration scripts.
 - **config/**: Default `driver.properties`.
 
