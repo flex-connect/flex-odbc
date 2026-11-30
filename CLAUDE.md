@@ -143,5 +143,8 @@ process.
 
 - Idiomatic Rust (edition 2024); `cargo fmt` and
   `cargo clippy --workspace --all-targets -- -D warnings` must pass.
+- Do not leave history comments in code (for example "legacy v0",
+  "formerly", "used to", "not used by version 1"). Comments describe current
+  behavior; project history belongs in the ADR and git history.
 - Add tests for new behavior and update `BUILD.md`/`DEVELOPMENT.md` when
   behavior or commands change.
