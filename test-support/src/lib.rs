@@ -78,7 +78,7 @@ impl SidecarConfig {
     /// Use a full command line as `implementation.cmd`.
     ///
     /// This allows sidecars that are launched through a runtime, such as
-    /// `java -jar …` or `dotnet … --demo`.
+    /// `java -jar …` or `dotnet … CSharpSidecar.dll`.
     pub fn from_command(command: &str) -> Self {
         let temp = tempfile::tempdir().expect("tempdir");
         let config = temp.path().join("driver.properties");

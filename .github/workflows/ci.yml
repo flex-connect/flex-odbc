@@ -152,6 +152,8 @@ jobs:
       - name: Build driver and sidecars
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo build --release -p flex-odbc
           cargo build -p flex-odbc-mock-sidecar
           cargo build -p flex-odbc-rust-sample
@@ -161,6 +163,8 @@ jobs:
       - name: Cross-implementation conformance
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           $workspace = "${{ github.workspace }}"
           $env:FLEX_ODBC_CONFORMANCE_SIDECARS = @(
             "$workspace\target\debug\rust-sidecar.exe",
