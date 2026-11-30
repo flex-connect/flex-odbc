@@ -200,29 +200,60 @@ pub unsafe extern "system" fn SQLFreeHandle(
         match handle_type {
             SQL_HANDLE_DBC => {
                 if let Some(dbc) = handles::get_dbc(id) {
-                    if !handles::lock(&dbc.statements).is_empty() {
-                        dbc.diags.set(
-                            "HY010",
-                            0,
-                            "Function sequence error: the connection still has allocated statements",
-                        );
-                        return SQL_ERROR;
+                    match dbc.lifecycle.begin_close() {
+                        Ok(()) => release_connection(&dbc),
+                        Err(handles::CloseError::ChildrenAllocated) => {
+                            dbc.diags.set(
+                                "HY010",
+                                0,
+                                "Function sequence error: the connection still has allocated statements",
+                            );
+                            return SQL_ERROR;
+                        }
+                        Err(
+                            handles::CloseError::AlreadyClosing
+                            | handles::CloseError::AlreadyClosed,
+                        ) => {
+                            dbc.diags.set(
+                                "HY010",
+                                0,
+                                "Function sequence error: the connection is being freed",
+                            );
+                            return SQL_ERROR;
+                        }
                     }
-                    release_connection(&dbc);
                 }
             }
             SQL_HANDLE_ENV => {
                 if let Some(env) = handles::get_env(id) {
-                    if !handles::lock(&env.connections).is_empty() {
-                        env.diags.set(
-                            "HY010",
-                            0,
-                            "Function sequence error: the environment still has allocated connections",
-                        );
-                        return SQL_ERROR;
+                    match env.lifecycle.begin_close() {
+                        Ok(()) => {
+                            // No connection can be allocated after this point,
+                            // so the sidecar cannot be left behind a live
+                            // environment handle.
+                            let _ = env.request(request::Body::FreeEnv(FreeEnvRequest {}));
+                            env.shutdown();
+                        }
+                        Err(handles::CloseError::ChildrenAllocated) => {
+                            env.diags.set(
+                                "HY010",
+                                0,
+                                "Function sequence error: the environment still has allocated connections",
+                            );
+                            return SQL_ERROR;
+                        }
+                        Err(
+                            handles::CloseError::AlreadyClosing
+                            | handles::CloseError::AlreadyClosed,
+                        ) => {
+                            env.diags.set(
+                                "HY010",
+                                0,
+                                "Function sequence error: the environment is being freed",
+                            );
+                            return SQL_ERROR;
+                        }
                     }
-                    let _ = env.request(request::Body::FreeEnv(FreeEnvRequest {}));
-                    env.shutdown();
                 }
             }
             _ => {}
@@ -294,7 +325,7 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                     );
                     return SQL_ERROR;
                 }
-                if !handles::lock(&env.connections).is_empty() {
+                if !env.lifecycle.is_empty() {
                     env.diags.set(
                         "HY010",
                         0,

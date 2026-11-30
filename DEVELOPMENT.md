@@ -43,6 +43,10 @@ Rules that keep the boundary sound:
 - Handles are opaque integer tokens; no application-supplied pointer is ever
   dereferenced.
 - The registry lock is released before taking an object lock or doing I/O.
+- Parent handles (`Environment`, `Connection`) share a `Lifecycle` guard:
+  `begin_close` reserves teardown and rejects new children, so a live
+  environment never points at a stopped sidecar and a live connection never
+  gains a statement after `free_connect`.
 - Frames are length-prefixed, bounded, and explicitly little-endian.
 - stderr is never part of the protocol stream; stdout carries frames only.
 
@@ -69,6 +73,7 @@ The test tiers are:
 | Unit | `samples/rust_sample/src/main.rs` | 5 | Backend and envelope handling |
 | Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `tests/conformance/tests/mock_sidecar.rs` | 1 | Driver API → mock sidecar |
+| SDK conformance | `tests/conformance/tests/env_free_race.rs` | 1 | Connection allocation racing environment teardown |
 | Sample conformance | `samples/rust_sample/tests/conformance.rs` | 1 | Driver API → `rust-sidecar.exe` |
 | C# sample | `samples/csharp_sample/test/SidecarTests.cs` | 12 | Envelope dispatch, `OdbcBackend`, and `DemoBackend` |
 | Java sample | `samples/java_sample/src/test/java/dev/flexconnect/odbc` | 9 | Envelope dispatch and `DemoBackend` |
