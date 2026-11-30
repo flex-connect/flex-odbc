@@ -3,19 +3,19 @@
 // source: driver.proto
 // Protobuf Java Version: 4.34.1
 
-package com.flexodbc.sidecar.proto;
+package dev.flexconnect.odbc.proto;
 
 /**
  * <pre>
  * Represents a batch of rows for the Zero-Copy &amp; minimal context-switch intent
  * </pre>
  *
- * Protobuf type {@code flexodbc.RowSet}
+ * Protobuf type {@code dev.flexconnect.odbc.RowSet}
  */
 @com.google.protobuf.Generated
 public final class RowSet extends
     com.google.protobuf.GeneratedMessage implements
-    // @@protoc_insertion_point(message_implements:flexodbc.RowSet)
+    // @@protoc_insertion_point(message_implements:dev.flexconnect.odbc.RowSet)
     RowSetOrBuilder {
 private static final long serialVersionUID = 0L;
   static {
@@ -39,59 +39,59 @@ private static final long serialVersionUID = 0L;
 
   public static final com.google.protobuf.Descriptors.Descriptor
       getDescriptor() {
-    return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_RowSet_descriptor;
+    return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_RowSet_descriptor;
   }
 
   @java.lang.Override
   public com.google.protobuf.Descriptors.Descriptor getDescriptorForType() {
-    return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_RowSet_descriptor;
+    return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_RowSet_descriptor;
   }
 
   @java.lang.Override
   protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internalGetFieldAccessorTable() {
-    return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_RowSet_fieldAccessorTable
+    return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_RowSet_fieldAccessorTable
         .ensureFieldAccessorsInitialized(
-            com.flexodbc.sidecar.proto.RowSet.class, com.flexodbc.sidecar.proto.RowSet.Builder.class);
+            dev.flexconnect.odbc.proto.RowSet.class, dev.flexconnect.odbc.proto.RowSet.Builder.class);
   }
 
   public static final int ROWS_FIELD_NUMBER = 1;
   @SuppressWarnings("serial")
-  private java.util.List<com.flexodbc.sidecar.proto.Row> rows_;
+  private java.util.List<dev.flexconnect.odbc.proto.Row> rows_;
   /**
-   * <code>repeated .flexodbc.Row rows = 1;</code>
+   * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
    */
   @java.lang.Override
-  public java.util.List<com.flexodbc.sidecar.proto.Row> getRowsList() {
+  public java.util.List<dev.flexconnect.odbc.proto.Row> getRowsList() {
     return rows_;
   }
   /**
-   * <code>repeated .flexodbc.Row rows = 1;</code>
+   * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
    */
   @java.lang.Override
-  public java.util.List<? extends com.flexodbc.sidecar.proto.RowOrBuilder> 
+  public java.util.List<? extends dev.flexconnect.odbc.proto.RowOrBuilder> 
       getRowsOrBuilderList() {
     return rows_;
   }
   /**
-   * <code>repeated .flexodbc.Row rows = 1;</code>
+   * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
    */
   @java.lang.Override
   public int getRowsCount() {
     return rows_.size();
   }
   /**
-   * <code>repeated .flexodbc.Row rows = 1;</code>
+   * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
    */
   @java.lang.Override
-  public com.flexodbc.sidecar.proto.Row getRows(int index) {
+  public dev.flexconnect.odbc.proto.Row getRows(int index) {
     return rows_.get(index);
   }
   /**
-   * <code>repeated .flexodbc.Row rows = 1;</code>
+   * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
    */
   @java.lang.Override
-  public com.flexodbc.sidecar.proto.RowOrBuilder getRowsOrBuilder(
+  public dev.flexconnect.odbc.proto.RowOrBuilder getRowsOrBuilder(
       int index) {
     return rows_.get(index);
   }
@@ -257,10 +257,10 @@ private static final long serialVersionUID = 0L;
     if (obj == this) {
      return true;
     }
-    if (!(obj instanceof com.flexodbc.sidecar.proto.RowSet)) {
+    if (!(obj instanceof dev.flexconnect.odbc.proto.RowSet)) {
       return super.equals(obj);
     }
-    com.flexodbc.sidecar.proto.RowSet other = (com.flexodbc.sidecar.proto.RowSet) obj;
+    dev.flexconnect.odbc.proto.RowSet other = (dev.flexconnect.odbc.proto.RowSet) obj;
 
     if (!getRowsList()
         .equals(other.getRowsList())) return false;
@@ -297,44 +297,44 @@ private static final long serialVersionUID = 0L;
     return hash;
   }
 
-  public static com.flexodbc.sidecar.proto.RowSet parseFrom(
+  public static dev.flexconnect.odbc.proto.RowSet parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data);
   }
-  public static com.flexodbc.sidecar.proto.RowSet parseFrom(
+  public static dev.flexconnect.odbc.proto.RowSet parseFrom(
       java.nio.ByteBuffer data,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data, extensionRegistry);
   }
-  public static com.flexodbc.sidecar.proto.RowSet parseFrom(
+  public static dev.flexconnect.odbc.proto.RowSet parseFrom(
       com.google.protobuf.ByteString data)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data);
   }
-  public static com.flexodbc.sidecar.proto.RowSet parseFrom(
+  public static dev.flexconnect.odbc.proto.RowSet parseFrom(
       com.google.protobuf.ByteString data,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data, extensionRegistry);
   }
-  public static com.flexodbc.sidecar.proto.RowSet parseFrom(byte[] data)
+  public static dev.flexconnect.odbc.proto.RowSet parseFrom(byte[] data)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data);
   }
-  public static com.flexodbc.sidecar.proto.RowSet parseFrom(
+  public static dev.flexconnect.odbc.proto.RowSet parseFrom(
       byte[] data,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data, extensionRegistry);
   }
-  public static com.flexodbc.sidecar.proto.RowSet parseFrom(java.io.InputStream input)
+  public static dev.flexconnect.odbc.proto.RowSet parseFrom(java.io.InputStream input)
       throws java.io.IOException {
     return com.google.protobuf.GeneratedMessage
         .parseWithIOException(PARSER, input);
   }
-  public static com.flexodbc.sidecar.proto.RowSet parseFrom(
+  public static dev.flexconnect.odbc.proto.RowSet parseFrom(
       java.io.InputStream input,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws java.io.IOException {
@@ -342,26 +342,26 @@ private static final long serialVersionUID = 0L;
         .parseWithIOException(PARSER, input, extensionRegistry);
   }
 
-  public static com.flexodbc.sidecar.proto.RowSet parseDelimitedFrom(java.io.InputStream input)
+  public static dev.flexconnect.odbc.proto.RowSet parseDelimitedFrom(java.io.InputStream input)
       throws java.io.IOException {
     return com.google.protobuf.GeneratedMessage
         .parseDelimitedWithIOException(PARSER, input);
   }
 
-  public static com.flexodbc.sidecar.proto.RowSet parseDelimitedFrom(
+  public static dev.flexconnect.odbc.proto.RowSet parseDelimitedFrom(
       java.io.InputStream input,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws java.io.IOException {
     return com.google.protobuf.GeneratedMessage
         .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
   }
-  public static com.flexodbc.sidecar.proto.RowSet parseFrom(
+  public static dev.flexconnect.odbc.proto.RowSet parseFrom(
       com.google.protobuf.CodedInputStream input)
       throws java.io.IOException {
     return com.google.protobuf.GeneratedMessage
         .parseWithIOException(PARSER, input);
   }
-  public static com.flexodbc.sidecar.proto.RowSet parseFrom(
+  public static dev.flexconnect.odbc.proto.RowSet parseFrom(
       com.google.protobuf.CodedInputStream input,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws java.io.IOException {
@@ -374,7 +374,7 @@ private static final long serialVersionUID = 0L;
   public static Builder newBuilder() {
     return DEFAULT_INSTANCE.toBuilder();
   }
-  public static Builder newBuilder(com.flexodbc.sidecar.proto.RowSet prototype) {
+  public static Builder newBuilder(dev.flexconnect.odbc.proto.RowSet prototype) {
     return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
   }
   @java.lang.Override
@@ -394,26 +394,26 @@ private static final long serialVersionUID = 0L;
    * Represents a batch of rows for the Zero-Copy &amp; minimal context-switch intent
    * </pre>
    *
-   * Protobuf type {@code flexodbc.RowSet}
+   * Protobuf type {@code dev.flexconnect.odbc.RowSet}
    */
   public static final class Builder extends
       com.google.protobuf.GeneratedMessage.Builder<Builder> implements
-      // @@protoc_insertion_point(builder_implements:flexodbc.RowSet)
-      com.flexodbc.sidecar.proto.RowSetOrBuilder {
+      // @@protoc_insertion_point(builder_implements:dev.flexconnect.odbc.RowSet)
+      dev.flexconnect.odbc.proto.RowSetOrBuilder {
     public static final com.google.protobuf.Descriptors.Descriptor
         getDescriptor() {
-      return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_RowSet_descriptor;
+      return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_RowSet_descriptor;
     }
 
     @java.lang.Override
     protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
         internalGetFieldAccessorTable() {
-      return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_RowSet_fieldAccessorTable
+      return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_RowSet_fieldAccessorTable
           .ensureFieldAccessorsInitialized(
-              com.flexodbc.sidecar.proto.RowSet.class, com.flexodbc.sidecar.proto.RowSet.Builder.class);
+              dev.flexconnect.odbc.proto.RowSet.class, dev.flexconnect.odbc.proto.RowSet.Builder.class);
     }
 
-    // Construct using com.flexodbc.sidecar.proto.RowSet.newBuilder()
+    // Construct using dev.flexconnect.odbc.proto.RowSet.newBuilder()
     private Builder() {
 
     }
@@ -443,17 +443,17 @@ private static final long serialVersionUID = 0L;
     @java.lang.Override
     public com.google.protobuf.Descriptors.Descriptor
         getDescriptorForType() {
-      return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_RowSet_descriptor;
+      return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_RowSet_descriptor;
     }
 
     @java.lang.Override
-    public com.flexodbc.sidecar.proto.RowSet getDefaultInstanceForType() {
-      return com.flexodbc.sidecar.proto.RowSet.getDefaultInstance();
+    public dev.flexconnect.odbc.proto.RowSet getDefaultInstanceForType() {
+      return dev.flexconnect.odbc.proto.RowSet.getDefaultInstance();
     }
 
     @java.lang.Override
-    public com.flexodbc.sidecar.proto.RowSet build() {
-      com.flexodbc.sidecar.proto.RowSet result = buildPartial();
+    public dev.flexconnect.odbc.proto.RowSet build() {
+      dev.flexconnect.odbc.proto.RowSet result = buildPartial();
       if (!result.isInitialized()) {
         throw newUninitializedMessageException(result);
       }
@@ -461,15 +461,15 @@ private static final long serialVersionUID = 0L;
     }
 
     @java.lang.Override
-    public com.flexodbc.sidecar.proto.RowSet buildPartial() {
-      com.flexodbc.sidecar.proto.RowSet result = new com.flexodbc.sidecar.proto.RowSet(this);
+    public dev.flexconnect.odbc.proto.RowSet buildPartial() {
+      dev.flexconnect.odbc.proto.RowSet result = new dev.flexconnect.odbc.proto.RowSet(this);
       buildPartialRepeatedFields(result);
       if (bitField0_ != 0) { buildPartial0(result); }
       onBuilt();
       return result;
     }
 
-    private void buildPartialRepeatedFields(com.flexodbc.sidecar.proto.RowSet result) {
+    private void buildPartialRepeatedFields(dev.flexconnect.odbc.proto.RowSet result) {
       if (rowsBuilder_ == null) {
         if (((bitField0_ & 0x00000001) != 0)) {
           rows_ = java.util.Collections.unmodifiableList(rows_);
@@ -481,7 +481,7 @@ private static final long serialVersionUID = 0L;
       }
     }
 
-    private void buildPartial0(com.flexodbc.sidecar.proto.RowSet result) {
+    private void buildPartial0(dev.flexconnect.odbc.proto.RowSet result) {
       int from_bitField0_ = bitField0_;
       if (((from_bitField0_ & 0x00000002) != 0)) {
         result.hasMore_ = hasMore_;
@@ -496,16 +496,16 @@ private static final long serialVersionUID = 0L;
 
     @java.lang.Override
     public Builder mergeFrom(com.google.protobuf.Message other) {
-      if (other instanceof com.flexodbc.sidecar.proto.RowSet) {
-        return mergeFrom((com.flexodbc.sidecar.proto.RowSet)other);
+      if (other instanceof dev.flexconnect.odbc.proto.RowSet) {
+        return mergeFrom((dev.flexconnect.odbc.proto.RowSet)other);
       } else {
         super.mergeFrom(other);
         return this;
       }
     }
 
-    public Builder mergeFrom(com.flexodbc.sidecar.proto.RowSet other) {
-      if (other == com.flexodbc.sidecar.proto.RowSet.getDefaultInstance()) return this;
+    public Builder mergeFrom(dev.flexconnect.odbc.proto.RowSet other) {
+      if (other == dev.flexconnect.odbc.proto.RowSet.getDefaultInstance()) return this;
       if (rowsBuilder_ == null) {
         if (!other.rows_.isEmpty()) {
           if (rows_.isEmpty()) {
@@ -572,9 +572,9 @@ private static final long serialVersionUID = 0L;
               done = true;
               break;
             case 10: {
-              com.flexodbc.sidecar.proto.Row m =
+              dev.flexconnect.odbc.proto.Row m =
                   input.readMessage(
-                      com.flexodbc.sidecar.proto.Row.parser(),
+                      dev.flexconnect.odbc.proto.Row.parser(),
                       extensionRegistry);
               if (rowsBuilder_ == null) {
                 ensureRowsIsMutable();
@@ -616,22 +616,22 @@ private static final long serialVersionUID = 0L;
     }
     private int bitField0_;
 
-    private java.util.List<com.flexodbc.sidecar.proto.Row> rows_ =
+    private java.util.List<dev.flexconnect.odbc.proto.Row> rows_ =
       java.util.Collections.emptyList();
     private void ensureRowsIsMutable() {
       if (!((bitField0_ & 0x00000001) != 0)) {
-        rows_ = new java.util.ArrayList<com.flexodbc.sidecar.proto.Row>(rows_);
+        rows_ = new java.util.ArrayList<dev.flexconnect.odbc.proto.Row>(rows_);
         bitField0_ |= 0x00000001;
        }
     }
 
     private com.google.protobuf.RepeatedFieldBuilder<
-        com.flexodbc.sidecar.proto.Row, com.flexodbc.sidecar.proto.Row.Builder, com.flexodbc.sidecar.proto.RowOrBuilder> rowsBuilder_;
+        dev.flexconnect.odbc.proto.Row, dev.flexconnect.odbc.proto.Row.Builder, dev.flexconnect.odbc.proto.RowOrBuilder> rowsBuilder_;
 
     /**
-     * <code>repeated .flexodbc.Row rows = 1;</code>
+     * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
      */
-    public java.util.List<com.flexodbc.sidecar.proto.Row> getRowsList() {
+    public java.util.List<dev.flexconnect.odbc.proto.Row> getRowsList() {
       if (rowsBuilder_ == null) {
         return java.util.Collections.unmodifiableList(rows_);
       } else {
@@ -639,7 +639,7 @@ private static final long serialVersionUID = 0L;
       }
     }
     /**
-     * <code>repeated .flexodbc.Row rows = 1;</code>
+     * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
      */
     public int getRowsCount() {
       if (rowsBuilder_ == null) {
@@ -649,9 +649,9 @@ private static final long serialVersionUID = 0L;
       }
     }
     /**
-     * <code>repeated .flexodbc.Row rows = 1;</code>
+     * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
      */
-    public com.flexodbc.sidecar.proto.Row getRows(int index) {
+    public dev.flexconnect.odbc.proto.Row getRows(int index) {
       if (rowsBuilder_ == null) {
         return rows_.get(index);
       } else {
@@ -659,10 +659,10 @@ private static final long serialVersionUID = 0L;
       }
     }
     /**
-     * <code>repeated .flexodbc.Row rows = 1;</code>
+     * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
      */
     public Builder setRows(
-        int index, com.flexodbc.sidecar.proto.Row value) {
+        int index, dev.flexconnect.odbc.proto.Row value) {
       if (rowsBuilder_ == null) {
         if (value == null) {
           throw new NullPointerException();
@@ -676,10 +676,10 @@ private static final long serialVersionUID = 0L;
       return this;
     }
     /**
-     * <code>repeated .flexodbc.Row rows = 1;</code>
+     * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
      */
     public Builder setRows(
-        int index, com.flexodbc.sidecar.proto.Row.Builder builderForValue) {
+        int index, dev.flexconnect.odbc.proto.Row.Builder builderForValue) {
       if (rowsBuilder_ == null) {
         ensureRowsIsMutable();
         rows_.set(index, builderForValue.build());
@@ -690,9 +690,9 @@ private static final long serialVersionUID = 0L;
       return this;
     }
     /**
-     * <code>repeated .flexodbc.Row rows = 1;</code>
+     * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
      */
-    public Builder addRows(com.flexodbc.sidecar.proto.Row value) {
+    public Builder addRows(dev.flexconnect.odbc.proto.Row value) {
       if (rowsBuilder_ == null) {
         if (value == null) {
           throw new NullPointerException();
@@ -706,10 +706,10 @@ private static final long serialVersionUID = 0L;
       return this;
     }
     /**
-     * <code>repeated .flexodbc.Row rows = 1;</code>
+     * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
      */
     public Builder addRows(
-        int index, com.flexodbc.sidecar.proto.Row value) {
+        int index, dev.flexconnect.odbc.proto.Row value) {
       if (rowsBuilder_ == null) {
         if (value == null) {
           throw new NullPointerException();
@@ -723,10 +723,10 @@ private static final long serialVersionUID = 0L;
       return this;
     }
     /**
-     * <code>repeated .flexodbc.Row rows = 1;</code>
+     * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
      */
     public Builder addRows(
-        com.flexodbc.sidecar.proto.Row.Builder builderForValue) {
+        dev.flexconnect.odbc.proto.Row.Builder builderForValue) {
       if (rowsBuilder_ == null) {
         ensureRowsIsMutable();
         rows_.add(builderForValue.build());
@@ -737,10 +737,10 @@ private static final long serialVersionUID = 0L;
       return this;
     }
     /**
-     * <code>repeated .flexodbc.Row rows = 1;</code>
+     * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
      */
     public Builder addRows(
-        int index, com.flexodbc.sidecar.proto.Row.Builder builderForValue) {
+        int index, dev.flexconnect.odbc.proto.Row.Builder builderForValue) {
       if (rowsBuilder_ == null) {
         ensureRowsIsMutable();
         rows_.add(index, builderForValue.build());
@@ -751,10 +751,10 @@ private static final long serialVersionUID = 0L;
       return this;
     }
     /**
-     * <code>repeated .flexodbc.Row rows = 1;</code>
+     * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
      */
     public Builder addAllRows(
-        java.lang.Iterable<? extends com.flexodbc.sidecar.proto.Row> values) {
+        java.lang.Iterable<? extends dev.flexconnect.odbc.proto.Row> values) {
       if (rowsBuilder_ == null) {
         ensureRowsIsMutable();
         com.google.protobuf.AbstractMessageLite.Builder.addAll(
@@ -766,7 +766,7 @@ private static final long serialVersionUID = 0L;
       return this;
     }
     /**
-     * <code>repeated .flexodbc.Row rows = 1;</code>
+     * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
      */
     public Builder clearRows() {
       if (rowsBuilder_ == null) {
@@ -779,7 +779,7 @@ private static final long serialVersionUID = 0L;
       return this;
     }
     /**
-     * <code>repeated .flexodbc.Row rows = 1;</code>
+     * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
      */
     public Builder removeRows(int index) {
       if (rowsBuilder_ == null) {
@@ -792,16 +792,16 @@ private static final long serialVersionUID = 0L;
       return this;
     }
     /**
-     * <code>repeated .flexodbc.Row rows = 1;</code>
+     * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
      */
-    public com.flexodbc.sidecar.proto.Row.Builder getRowsBuilder(
+    public dev.flexconnect.odbc.proto.Row.Builder getRowsBuilder(
         int index) {
       return internalGetRowsFieldBuilder().getBuilder(index);
     }
     /**
-     * <code>repeated .flexodbc.Row rows = 1;</code>
+     * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
      */
-    public com.flexodbc.sidecar.proto.RowOrBuilder getRowsOrBuilder(
+    public dev.flexconnect.odbc.proto.RowOrBuilder getRowsOrBuilder(
         int index) {
       if (rowsBuilder_ == null) {
         return rows_.get(index);  } else {
@@ -809,9 +809,9 @@ private static final long serialVersionUID = 0L;
       }
     }
     /**
-     * <code>repeated .flexodbc.Row rows = 1;</code>
+     * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
      */
-    public java.util.List<? extends com.flexodbc.sidecar.proto.RowOrBuilder> 
+    public java.util.List<? extends dev.flexconnect.odbc.proto.RowOrBuilder> 
          getRowsOrBuilderList() {
       if (rowsBuilder_ != null) {
         return rowsBuilder_.getMessageOrBuilderList();
@@ -820,33 +820,33 @@ private static final long serialVersionUID = 0L;
       }
     }
     /**
-     * <code>repeated .flexodbc.Row rows = 1;</code>
+     * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
      */
-    public com.flexodbc.sidecar.proto.Row.Builder addRowsBuilder() {
+    public dev.flexconnect.odbc.proto.Row.Builder addRowsBuilder() {
       return internalGetRowsFieldBuilder().addBuilder(
-          com.flexodbc.sidecar.proto.Row.getDefaultInstance());
+          dev.flexconnect.odbc.proto.Row.getDefaultInstance());
     }
     /**
-     * <code>repeated .flexodbc.Row rows = 1;</code>
+     * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
      */
-    public com.flexodbc.sidecar.proto.Row.Builder addRowsBuilder(
+    public dev.flexconnect.odbc.proto.Row.Builder addRowsBuilder(
         int index) {
       return internalGetRowsFieldBuilder().addBuilder(
-          index, com.flexodbc.sidecar.proto.Row.getDefaultInstance());
+          index, dev.flexconnect.odbc.proto.Row.getDefaultInstance());
     }
     /**
-     * <code>repeated .flexodbc.Row rows = 1;</code>
+     * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
      */
-    public java.util.List<com.flexodbc.sidecar.proto.Row.Builder> 
+    public java.util.List<dev.flexconnect.odbc.proto.Row.Builder> 
          getRowsBuilderList() {
       return internalGetRowsFieldBuilder().getBuilderList();
     }
     private com.google.protobuf.RepeatedFieldBuilder<
-        com.flexodbc.sidecar.proto.Row, com.flexodbc.sidecar.proto.Row.Builder, com.flexodbc.sidecar.proto.RowOrBuilder> 
+        dev.flexconnect.odbc.proto.Row, dev.flexconnect.odbc.proto.Row.Builder, dev.flexconnect.odbc.proto.RowOrBuilder> 
         internalGetRowsFieldBuilder() {
       if (rowsBuilder_ == null) {
         rowsBuilder_ = new com.google.protobuf.RepeatedFieldBuilder<
-            com.flexodbc.sidecar.proto.Row, com.flexodbc.sidecar.proto.Row.Builder, com.flexodbc.sidecar.proto.RowOrBuilder>(
+            dev.flexconnect.odbc.proto.Row, dev.flexconnect.odbc.proto.Row.Builder, dev.flexconnect.odbc.proto.RowOrBuilder>(
                 rows_,
                 ((bitField0_ & 0x00000001) != 0),
                 getParentForChildren(),
@@ -1052,16 +1052,16 @@ private static final long serialVersionUID = 0L;
       return this;
     }
 
-    // @@protoc_insertion_point(builder_scope:flexodbc.RowSet)
+    // @@protoc_insertion_point(builder_scope:dev.flexconnect.odbc.RowSet)
   }
 
-  // @@protoc_insertion_point(class_scope:flexodbc.RowSet)
-  private static final com.flexodbc.sidecar.proto.RowSet DEFAULT_INSTANCE;
+  // @@protoc_insertion_point(class_scope:dev.flexconnect.odbc.RowSet)
+  private static final dev.flexconnect.odbc.proto.RowSet DEFAULT_INSTANCE;
   static {
-    DEFAULT_INSTANCE = new com.flexodbc.sidecar.proto.RowSet();
+    DEFAULT_INSTANCE = new dev.flexconnect.odbc.proto.RowSet();
   }
 
-  public static com.flexodbc.sidecar.proto.RowSet getDefaultInstance() {
+  public static dev.flexconnect.odbc.proto.RowSet getDefaultInstance() {
     return DEFAULT_INSTANCE;
   }
 
@@ -1097,7 +1097,7 @@ private static final long serialVersionUID = 0L;
   }
 
   @java.lang.Override
-  public com.flexodbc.sidecar.proto.RowSet getDefaultInstanceForType() {
+  public dev.flexconnect.odbc.proto.RowSet getDefaultInstanceForType() {
     return DEFAULT_INSTANCE;
   }
 

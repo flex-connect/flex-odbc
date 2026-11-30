@@ -3,19 +3,19 @@
 // source: driver.proto
 // Protobuf Java Version: 4.34.1
 
-package com.flexodbc.sidecar.proto;
+package dev.flexconnect.odbc.proto;
 
 /**
  * <pre>
  * Emulates a streaming Fetch RPC over standard IPC pipe
  * </pre>
  *
- * Protobuf type {@code flexodbc.FetchResponse}
+ * Protobuf type {@code dev.flexconnect.odbc.FetchResponse}
  */
 @com.google.protobuf.Generated
 public final class FetchResponse extends
     com.google.protobuf.GeneratedMessage implements
-    // @@protoc_insertion_point(message_implements:flexodbc.FetchResponse)
+    // @@protoc_insertion_point(message_implements:dev.flexconnect.odbc.FetchResponse)
     FetchResponseOrBuilder {
 private static final long serialVersionUID = 0L;
   static {
@@ -36,27 +36,27 @@ private static final long serialVersionUID = 0L;
 
   public static final com.google.protobuf.Descriptors.Descriptor
       getDescriptor() {
-    return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_FetchResponse_descriptor;
+    return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_FetchResponse_descriptor;
   }
 
   @java.lang.Override
   public com.google.protobuf.Descriptors.Descriptor getDescriptorForType() {
-    return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_FetchResponse_descriptor;
+    return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_FetchResponse_descriptor;
   }
 
   @java.lang.Override
   protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internalGetFieldAccessorTable() {
-    return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_FetchResponse_fieldAccessorTable
+    return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_FetchResponse_fieldAccessorTable
         .ensureFieldAccessorsInitialized(
-            com.flexodbc.sidecar.proto.FetchResponse.class, com.flexodbc.sidecar.proto.FetchResponse.Builder.class);
+            dev.flexconnect.odbc.proto.FetchResponse.class, dev.flexconnect.odbc.proto.FetchResponse.Builder.class);
   }
 
   private int bitField0_;
   public static final int BATCH_FIELD_NUMBER = 1;
-  private com.flexodbc.sidecar.proto.RowSet batch_;
+  private dev.flexconnect.odbc.proto.RowSet batch_;
   /**
-   * <code>.flexodbc.RowSet batch = 1;</code>
+   * <code>.dev.flexconnect.odbc.RowSet batch = 1;</code>
    * @return Whether the batch field is set.
    */
   @java.lang.Override
@@ -64,19 +64,19 @@ private static final long serialVersionUID = 0L;
     return ((bitField0_ & 0x00000001) != 0);
   }
   /**
-   * <code>.flexodbc.RowSet batch = 1;</code>
+   * <code>.dev.flexconnect.odbc.RowSet batch = 1;</code>
    * @return The batch.
    */
   @java.lang.Override
-  public com.flexodbc.sidecar.proto.RowSet getBatch() {
-    return batch_ == null ? com.flexodbc.sidecar.proto.RowSet.getDefaultInstance() : batch_;
+  public dev.flexconnect.odbc.proto.RowSet getBatch() {
+    return batch_ == null ? dev.flexconnect.odbc.proto.RowSet.getDefaultInstance() : batch_;
   }
   /**
-   * <code>.flexodbc.RowSet batch = 1;</code>
+   * <code>.dev.flexconnect.odbc.RowSet batch = 1;</code>
    */
   @java.lang.Override
-  public com.flexodbc.sidecar.proto.RowSetOrBuilder getBatchOrBuilder() {
-    return batch_ == null ? com.flexodbc.sidecar.proto.RowSet.getDefaultInstance() : batch_;
+  public dev.flexconnect.odbc.proto.RowSetOrBuilder getBatchOrBuilder() {
+    return batch_ == null ? dev.flexconnect.odbc.proto.RowSet.getDefaultInstance() : batch_;
   }
 
   private byte memoizedIsInitialized = -1;
@@ -119,10 +119,10 @@ private static final long serialVersionUID = 0L;
     if (obj == this) {
      return true;
     }
-    if (!(obj instanceof com.flexodbc.sidecar.proto.FetchResponse)) {
+    if (!(obj instanceof dev.flexconnect.odbc.proto.FetchResponse)) {
       return super.equals(obj);
     }
-    com.flexodbc.sidecar.proto.FetchResponse other = (com.flexodbc.sidecar.proto.FetchResponse) obj;
+    dev.flexconnect.odbc.proto.FetchResponse other = (dev.flexconnect.odbc.proto.FetchResponse) obj;
 
     if (hasBatch() != other.hasBatch()) return false;
     if (hasBatch()) {
@@ -149,44 +149,44 @@ private static final long serialVersionUID = 0L;
     return hash;
   }
 
-  public static com.flexodbc.sidecar.proto.FetchResponse parseFrom(
+  public static dev.flexconnect.odbc.proto.FetchResponse parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data);
   }
-  public static com.flexodbc.sidecar.proto.FetchResponse parseFrom(
+  public static dev.flexconnect.odbc.proto.FetchResponse parseFrom(
       java.nio.ByteBuffer data,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data, extensionRegistry);
   }
-  public static com.flexodbc.sidecar.proto.FetchResponse parseFrom(
+  public static dev.flexconnect.odbc.proto.FetchResponse parseFrom(
       com.google.protobuf.ByteString data)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data);
   }
-  public static com.flexodbc.sidecar.proto.FetchResponse parseFrom(
+  public static dev.flexconnect.odbc.proto.FetchResponse parseFrom(
       com.google.protobuf.ByteString data,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data, extensionRegistry);
   }
-  public static com.flexodbc.sidecar.proto.FetchResponse parseFrom(byte[] data)
+  public static dev.flexconnect.odbc.proto.FetchResponse parseFrom(byte[] data)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data);
   }
-  public static com.flexodbc.sidecar.proto.FetchResponse parseFrom(
+  public static dev.flexconnect.odbc.proto.FetchResponse parseFrom(
       byte[] data,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data, extensionRegistry);
   }
-  public static com.flexodbc.sidecar.proto.FetchResponse parseFrom(java.io.InputStream input)
+  public static dev.flexconnect.odbc.proto.FetchResponse parseFrom(java.io.InputStream input)
       throws java.io.IOException {
     return com.google.protobuf.GeneratedMessage
         .parseWithIOException(PARSER, input);
   }
-  public static com.flexodbc.sidecar.proto.FetchResponse parseFrom(
+  public static dev.flexconnect.odbc.proto.FetchResponse parseFrom(
       java.io.InputStream input,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws java.io.IOException {
@@ -194,26 +194,26 @@ private static final long serialVersionUID = 0L;
         .parseWithIOException(PARSER, input, extensionRegistry);
   }
 
-  public static com.flexodbc.sidecar.proto.FetchResponse parseDelimitedFrom(java.io.InputStream input)
+  public static dev.flexconnect.odbc.proto.FetchResponse parseDelimitedFrom(java.io.InputStream input)
       throws java.io.IOException {
     return com.google.protobuf.GeneratedMessage
         .parseDelimitedWithIOException(PARSER, input);
   }
 
-  public static com.flexodbc.sidecar.proto.FetchResponse parseDelimitedFrom(
+  public static dev.flexconnect.odbc.proto.FetchResponse parseDelimitedFrom(
       java.io.InputStream input,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws java.io.IOException {
     return com.google.protobuf.GeneratedMessage
         .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
   }
-  public static com.flexodbc.sidecar.proto.FetchResponse parseFrom(
+  public static dev.flexconnect.odbc.proto.FetchResponse parseFrom(
       com.google.protobuf.CodedInputStream input)
       throws java.io.IOException {
     return com.google.protobuf.GeneratedMessage
         .parseWithIOException(PARSER, input);
   }
-  public static com.flexodbc.sidecar.proto.FetchResponse parseFrom(
+  public static dev.flexconnect.odbc.proto.FetchResponse parseFrom(
       com.google.protobuf.CodedInputStream input,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws java.io.IOException {
@@ -226,7 +226,7 @@ private static final long serialVersionUID = 0L;
   public static Builder newBuilder() {
     return DEFAULT_INSTANCE.toBuilder();
   }
-  public static Builder newBuilder(com.flexodbc.sidecar.proto.FetchResponse prototype) {
+  public static Builder newBuilder(dev.flexconnect.odbc.proto.FetchResponse prototype) {
     return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
   }
   @java.lang.Override
@@ -246,26 +246,26 @@ private static final long serialVersionUID = 0L;
    * Emulates a streaming Fetch RPC over standard IPC pipe
    * </pre>
    *
-   * Protobuf type {@code flexodbc.FetchResponse}
+   * Protobuf type {@code dev.flexconnect.odbc.FetchResponse}
    */
   public static final class Builder extends
       com.google.protobuf.GeneratedMessage.Builder<Builder> implements
-      // @@protoc_insertion_point(builder_implements:flexodbc.FetchResponse)
-      com.flexodbc.sidecar.proto.FetchResponseOrBuilder {
+      // @@protoc_insertion_point(builder_implements:dev.flexconnect.odbc.FetchResponse)
+      dev.flexconnect.odbc.proto.FetchResponseOrBuilder {
     public static final com.google.protobuf.Descriptors.Descriptor
         getDescriptor() {
-      return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_FetchResponse_descriptor;
+      return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_FetchResponse_descriptor;
     }
 
     @java.lang.Override
     protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
         internalGetFieldAccessorTable() {
-      return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_FetchResponse_fieldAccessorTable
+      return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_FetchResponse_fieldAccessorTable
           .ensureFieldAccessorsInitialized(
-              com.flexodbc.sidecar.proto.FetchResponse.class, com.flexodbc.sidecar.proto.FetchResponse.Builder.class);
+              dev.flexconnect.odbc.proto.FetchResponse.class, dev.flexconnect.odbc.proto.FetchResponse.Builder.class);
     }
 
-    // Construct using com.flexodbc.sidecar.proto.FetchResponse.newBuilder()
+    // Construct using dev.flexconnect.odbc.proto.FetchResponse.newBuilder()
     private Builder() {
       maybeForceBuilderInitialization();
     }
@@ -296,17 +296,17 @@ private static final long serialVersionUID = 0L;
     @java.lang.Override
     public com.google.protobuf.Descriptors.Descriptor
         getDescriptorForType() {
-      return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_FetchResponse_descriptor;
+      return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_FetchResponse_descriptor;
     }
 
     @java.lang.Override
-    public com.flexodbc.sidecar.proto.FetchResponse getDefaultInstanceForType() {
-      return com.flexodbc.sidecar.proto.FetchResponse.getDefaultInstance();
+    public dev.flexconnect.odbc.proto.FetchResponse getDefaultInstanceForType() {
+      return dev.flexconnect.odbc.proto.FetchResponse.getDefaultInstance();
     }
 
     @java.lang.Override
-    public com.flexodbc.sidecar.proto.FetchResponse build() {
-      com.flexodbc.sidecar.proto.FetchResponse result = buildPartial();
+    public dev.flexconnect.odbc.proto.FetchResponse build() {
+      dev.flexconnect.odbc.proto.FetchResponse result = buildPartial();
       if (!result.isInitialized()) {
         throw newUninitializedMessageException(result);
       }
@@ -314,14 +314,14 @@ private static final long serialVersionUID = 0L;
     }
 
     @java.lang.Override
-    public com.flexodbc.sidecar.proto.FetchResponse buildPartial() {
-      com.flexodbc.sidecar.proto.FetchResponse result = new com.flexodbc.sidecar.proto.FetchResponse(this);
+    public dev.flexconnect.odbc.proto.FetchResponse buildPartial() {
+      dev.flexconnect.odbc.proto.FetchResponse result = new dev.flexconnect.odbc.proto.FetchResponse(this);
       if (bitField0_ != 0) { buildPartial0(result); }
       onBuilt();
       return result;
     }
 
-    private void buildPartial0(com.flexodbc.sidecar.proto.FetchResponse result) {
+    private void buildPartial0(dev.flexconnect.odbc.proto.FetchResponse result) {
       int from_bitField0_ = bitField0_;
       int to_bitField0_ = 0;
       if (((from_bitField0_ & 0x00000001) != 0)) {
@@ -335,16 +335,16 @@ private static final long serialVersionUID = 0L;
 
     @java.lang.Override
     public Builder mergeFrom(com.google.protobuf.Message other) {
-      if (other instanceof com.flexodbc.sidecar.proto.FetchResponse) {
-        return mergeFrom((com.flexodbc.sidecar.proto.FetchResponse)other);
+      if (other instanceof dev.flexconnect.odbc.proto.FetchResponse) {
+        return mergeFrom((dev.flexconnect.odbc.proto.FetchResponse)other);
       } else {
         super.mergeFrom(other);
         return this;
       }
     }
 
-    public Builder mergeFrom(com.flexodbc.sidecar.proto.FetchResponse other) {
-      if (other == com.flexodbc.sidecar.proto.FetchResponse.getDefaultInstance()) return this;
+    public Builder mergeFrom(dev.flexconnect.odbc.proto.FetchResponse other) {
+      if (other == dev.flexconnect.odbc.proto.FetchResponse.getDefaultInstance()) return this;
       if (other.hasBatch()) {
         mergeBatch(other.getBatch());
       }
@@ -398,31 +398,31 @@ private static final long serialVersionUID = 0L;
     }
     private int bitField0_;
 
-    private com.flexodbc.sidecar.proto.RowSet batch_;
+    private dev.flexconnect.odbc.proto.RowSet batch_;
     private com.google.protobuf.SingleFieldBuilder<
-        com.flexodbc.sidecar.proto.RowSet, com.flexodbc.sidecar.proto.RowSet.Builder, com.flexodbc.sidecar.proto.RowSetOrBuilder> batchBuilder_;
+        dev.flexconnect.odbc.proto.RowSet, dev.flexconnect.odbc.proto.RowSet.Builder, dev.flexconnect.odbc.proto.RowSetOrBuilder> batchBuilder_;
     /**
-     * <code>.flexodbc.RowSet batch = 1;</code>
+     * <code>.dev.flexconnect.odbc.RowSet batch = 1;</code>
      * @return Whether the batch field is set.
      */
     public boolean hasBatch() {
       return ((bitField0_ & 0x00000001) != 0);
     }
     /**
-     * <code>.flexodbc.RowSet batch = 1;</code>
+     * <code>.dev.flexconnect.odbc.RowSet batch = 1;</code>
      * @return The batch.
      */
-    public com.flexodbc.sidecar.proto.RowSet getBatch() {
+    public dev.flexconnect.odbc.proto.RowSet getBatch() {
       if (batchBuilder_ == null) {
-        return batch_ == null ? com.flexodbc.sidecar.proto.RowSet.getDefaultInstance() : batch_;
+        return batch_ == null ? dev.flexconnect.odbc.proto.RowSet.getDefaultInstance() : batch_;
       } else {
         return batchBuilder_.getMessage();
       }
     }
     /**
-     * <code>.flexodbc.RowSet batch = 1;</code>
+     * <code>.dev.flexconnect.odbc.RowSet batch = 1;</code>
      */
-    public Builder setBatch(com.flexodbc.sidecar.proto.RowSet value) {
+    public Builder setBatch(dev.flexconnect.odbc.proto.RowSet value) {
       if (batchBuilder_ == null) {
         if (value == null) {
           throw new NullPointerException();
@@ -436,10 +436,10 @@ private static final long serialVersionUID = 0L;
       return this;
     }
     /**
-     * <code>.flexodbc.RowSet batch = 1;</code>
+     * <code>.dev.flexconnect.odbc.RowSet batch = 1;</code>
      */
     public Builder setBatch(
-        com.flexodbc.sidecar.proto.RowSet.Builder builderForValue) {
+        dev.flexconnect.odbc.proto.RowSet.Builder builderForValue) {
       if (batchBuilder_ == null) {
         batch_ = builderForValue.build();
       } else {
@@ -450,13 +450,13 @@ private static final long serialVersionUID = 0L;
       return this;
     }
     /**
-     * <code>.flexodbc.RowSet batch = 1;</code>
+     * <code>.dev.flexconnect.odbc.RowSet batch = 1;</code>
      */
-    public Builder mergeBatch(com.flexodbc.sidecar.proto.RowSet value) {
+    public Builder mergeBatch(dev.flexconnect.odbc.proto.RowSet value) {
       if (batchBuilder_ == null) {
         if (((bitField0_ & 0x00000001) != 0) &&
           batch_ != null &&
-          batch_ != com.flexodbc.sidecar.proto.RowSet.getDefaultInstance()) {
+          batch_ != dev.flexconnect.odbc.proto.RowSet.getDefaultInstance()) {
           getBatchBuilder().mergeFrom(value);
         } else {
           batch_ = value;
@@ -471,7 +471,7 @@ private static final long serialVersionUID = 0L;
       return this;
     }
     /**
-     * <code>.flexodbc.RowSet batch = 1;</code>
+     * <code>.dev.flexconnect.odbc.RowSet batch = 1;</code>
      */
     public Builder clearBatch() {
       bitField0_ = (bitField0_ & ~0x00000001);
@@ -484,33 +484,33 @@ private static final long serialVersionUID = 0L;
       return this;
     }
     /**
-     * <code>.flexodbc.RowSet batch = 1;</code>
+     * <code>.dev.flexconnect.odbc.RowSet batch = 1;</code>
      */
-    public com.flexodbc.sidecar.proto.RowSet.Builder getBatchBuilder() {
+    public dev.flexconnect.odbc.proto.RowSet.Builder getBatchBuilder() {
       bitField0_ |= 0x00000001;
       onChanged();
       return internalGetBatchFieldBuilder().getBuilder();
     }
     /**
-     * <code>.flexodbc.RowSet batch = 1;</code>
+     * <code>.dev.flexconnect.odbc.RowSet batch = 1;</code>
      */
-    public com.flexodbc.sidecar.proto.RowSetOrBuilder getBatchOrBuilder() {
+    public dev.flexconnect.odbc.proto.RowSetOrBuilder getBatchOrBuilder() {
       if (batchBuilder_ != null) {
         return batchBuilder_.getMessageOrBuilder();
       } else {
         return batch_ == null ?
-            com.flexodbc.sidecar.proto.RowSet.getDefaultInstance() : batch_;
+            dev.flexconnect.odbc.proto.RowSet.getDefaultInstance() : batch_;
       }
     }
     /**
-     * <code>.flexodbc.RowSet batch = 1;</code>
+     * <code>.dev.flexconnect.odbc.RowSet batch = 1;</code>
      */
     private com.google.protobuf.SingleFieldBuilder<
-        com.flexodbc.sidecar.proto.RowSet, com.flexodbc.sidecar.proto.RowSet.Builder, com.flexodbc.sidecar.proto.RowSetOrBuilder> 
+        dev.flexconnect.odbc.proto.RowSet, dev.flexconnect.odbc.proto.RowSet.Builder, dev.flexconnect.odbc.proto.RowSetOrBuilder> 
         internalGetBatchFieldBuilder() {
       if (batchBuilder_ == null) {
         batchBuilder_ = new com.google.protobuf.SingleFieldBuilder<
-            com.flexodbc.sidecar.proto.RowSet, com.flexodbc.sidecar.proto.RowSet.Builder, com.flexodbc.sidecar.proto.RowSetOrBuilder>(
+            dev.flexconnect.odbc.proto.RowSet, dev.flexconnect.odbc.proto.RowSet.Builder, dev.flexconnect.odbc.proto.RowSetOrBuilder>(
                 getBatch(),
                 getParentForChildren(),
                 isClean());
@@ -519,16 +519,16 @@ private static final long serialVersionUID = 0L;
       return batchBuilder_;
     }
 
-    // @@protoc_insertion_point(builder_scope:flexodbc.FetchResponse)
+    // @@protoc_insertion_point(builder_scope:dev.flexconnect.odbc.FetchResponse)
   }
 
-  // @@protoc_insertion_point(class_scope:flexodbc.FetchResponse)
-  private static final com.flexodbc.sidecar.proto.FetchResponse DEFAULT_INSTANCE;
+  // @@protoc_insertion_point(class_scope:dev.flexconnect.odbc.FetchResponse)
+  private static final dev.flexconnect.odbc.proto.FetchResponse DEFAULT_INSTANCE;
   static {
-    DEFAULT_INSTANCE = new com.flexodbc.sidecar.proto.FetchResponse();
+    DEFAULT_INSTANCE = new dev.flexconnect.odbc.proto.FetchResponse();
   }
 
-  public static com.flexodbc.sidecar.proto.FetchResponse getDefaultInstance() {
+  public static dev.flexconnect.odbc.proto.FetchResponse getDefaultInstance() {
     return DEFAULT_INSTANCE;
   }
 
@@ -564,7 +564,7 @@ private static final long serialVersionUID = 0L;
   }
 
   @java.lang.Override
-  public com.flexodbc.sidecar.proto.FetchResponse getDefaultInstanceForType() {
+  public dev.flexconnect.odbc.proto.FetchResponse getDefaultInstanceForType() {
     return DEFAULT_INSTANCE;
   }
 

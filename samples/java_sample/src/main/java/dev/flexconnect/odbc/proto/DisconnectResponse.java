@@ -3,16 +3,16 @@
 // source: driver.proto
 // Protobuf Java Version: 4.34.1
 
-package com.flexodbc.sidecar.proto;
+package dev.flexconnect.odbc.proto;
 
 /**
- * Protobuf type {@code flexodbc.DisconnectRequest}
+ * Protobuf type {@code dev.flexconnect.odbc.DisconnectResponse}
  */
 @com.google.protobuf.Generated
-public final class DisconnectRequest extends
+public final class DisconnectResponse extends
     com.google.protobuf.GeneratedMessage implements
-    // @@protoc_insertion_point(message_implements:flexodbc.DisconnectRequest)
-    DisconnectRequestOrBuilder {
+    // @@protoc_insertion_point(message_implements:dev.flexconnect.odbc.DisconnectResponse)
+    DisconnectResponseOrBuilder {
 private static final long serialVersionUID = 0L;
   static {
     com.google.protobuf.RuntimeVersion.validateProtobufGencodeVersion(
@@ -21,31 +21,42 @@ private static final long serialVersionUID = 0L;
       /* minor= */ 34,
       /* patch= */ 1,
       /* suffix= */ "",
-      "DisconnectRequest");
+      "DisconnectResponse");
   }
-  // Use DisconnectRequest.newBuilder() to construct.
-  private DisconnectRequest(com.google.protobuf.GeneratedMessage.Builder<?> builder) {
+  // Use DisconnectResponse.newBuilder() to construct.
+  private DisconnectResponse(com.google.protobuf.GeneratedMessage.Builder<?> builder) {
     super(builder);
   }
-  private DisconnectRequest() {
+  private DisconnectResponse() {
   }
 
   public static final com.google.protobuf.Descriptors.Descriptor
       getDescriptor() {
-    return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_DisconnectRequest_descriptor;
+    return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_DisconnectResponse_descriptor;
   }
 
   @java.lang.Override
   public com.google.protobuf.Descriptors.Descriptor getDescriptorForType() {
-    return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_DisconnectRequest_descriptor;
+    return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_DisconnectResponse_descriptor;
   }
 
   @java.lang.Override
   protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internalGetFieldAccessorTable() {
-    return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_DisconnectRequest_fieldAccessorTable
+    return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_DisconnectResponse_fieldAccessorTable
         .ensureFieldAccessorsInitialized(
-            com.flexodbc.sidecar.proto.DisconnectRequest.class, com.flexodbc.sidecar.proto.DisconnectRequest.Builder.class);
+            dev.flexconnect.odbc.proto.DisconnectResponse.class, dev.flexconnect.odbc.proto.DisconnectResponse.Builder.class);
+  }
+
+  public static final int SUCCESS_FIELD_NUMBER = 1;
+  private boolean success_ = false;
+  /**
+   * <code>bool success = 1;</code>
+   * @return The success.
+   */
+  @java.lang.Override
+  public boolean getSuccess() {
+    return success_;
   }
 
   private byte memoizedIsInitialized = -1;
@@ -62,6 +73,9 @@ private static final long serialVersionUID = 0L;
   @java.lang.Override
   public void writeTo(com.google.protobuf.CodedOutputStream output)
                       throws java.io.IOException {
+    if (success_ != false) {
+      output.writeBool(1, success_);
+    }
     getUnknownFields().writeTo(output);
   }
 
@@ -71,6 +85,10 @@ private static final long serialVersionUID = 0L;
     if (size != -1) return size;
 
     size = 0;
+    if (success_ != false) {
+      size += com.google.protobuf.CodedOutputStream
+        .computeBoolSize(1, success_);
+    }
     size += getUnknownFields().getSerializedSize();
     memoizedSize = size;
     return size;
@@ -81,11 +99,13 @@ private static final long serialVersionUID = 0L;
     if (obj == this) {
      return true;
     }
-    if (!(obj instanceof com.flexodbc.sidecar.proto.DisconnectRequest)) {
+    if (!(obj instanceof dev.flexconnect.odbc.proto.DisconnectResponse)) {
       return super.equals(obj);
     }
-    com.flexodbc.sidecar.proto.DisconnectRequest other = (com.flexodbc.sidecar.proto.DisconnectRequest) obj;
+    dev.flexconnect.odbc.proto.DisconnectResponse other = (dev.flexconnect.odbc.proto.DisconnectResponse) obj;
 
+    if (getSuccess()
+        != other.getSuccess()) return false;
     if (!getUnknownFields().equals(other.getUnknownFields())) return false;
     return true;
   }
@@ -97,49 +117,52 @@ private static final long serialVersionUID = 0L;
     }
     int hash = 41;
     hash = (19 * hash) + getDescriptor().hashCode();
+    hash = (37 * hash) + SUCCESS_FIELD_NUMBER;
+    hash = (53 * hash) + com.google.protobuf.Internal.hashBoolean(
+        getSuccess());
     hash = (29 * hash) + getUnknownFields().hashCode();
     memoizedHashCode = hash;
     return hash;
   }
 
-  public static com.flexodbc.sidecar.proto.DisconnectRequest parseFrom(
+  public static dev.flexconnect.odbc.proto.DisconnectResponse parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data);
   }
-  public static com.flexodbc.sidecar.proto.DisconnectRequest parseFrom(
+  public static dev.flexconnect.odbc.proto.DisconnectResponse parseFrom(
       java.nio.ByteBuffer data,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data, extensionRegistry);
   }
-  public static com.flexodbc.sidecar.proto.DisconnectRequest parseFrom(
+  public static dev.flexconnect.odbc.proto.DisconnectResponse parseFrom(
       com.google.protobuf.ByteString data)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data);
   }
-  public static com.flexodbc.sidecar.proto.DisconnectRequest parseFrom(
+  public static dev.flexconnect.odbc.proto.DisconnectResponse parseFrom(
       com.google.protobuf.ByteString data,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data, extensionRegistry);
   }
-  public static com.flexodbc.sidecar.proto.DisconnectRequest parseFrom(byte[] data)
+  public static dev.flexconnect.odbc.proto.DisconnectResponse parseFrom(byte[] data)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data);
   }
-  public static com.flexodbc.sidecar.proto.DisconnectRequest parseFrom(
+  public static dev.flexconnect.odbc.proto.DisconnectResponse parseFrom(
       byte[] data,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data, extensionRegistry);
   }
-  public static com.flexodbc.sidecar.proto.DisconnectRequest parseFrom(java.io.InputStream input)
+  public static dev.flexconnect.odbc.proto.DisconnectResponse parseFrom(java.io.InputStream input)
       throws java.io.IOException {
     return com.google.protobuf.GeneratedMessage
         .parseWithIOException(PARSER, input);
   }
-  public static com.flexodbc.sidecar.proto.DisconnectRequest parseFrom(
+  public static dev.flexconnect.odbc.proto.DisconnectResponse parseFrom(
       java.io.InputStream input,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws java.io.IOException {
@@ -147,26 +170,26 @@ private static final long serialVersionUID = 0L;
         .parseWithIOException(PARSER, input, extensionRegistry);
   }
 
-  public static com.flexodbc.sidecar.proto.DisconnectRequest parseDelimitedFrom(java.io.InputStream input)
+  public static dev.flexconnect.odbc.proto.DisconnectResponse parseDelimitedFrom(java.io.InputStream input)
       throws java.io.IOException {
     return com.google.protobuf.GeneratedMessage
         .parseDelimitedWithIOException(PARSER, input);
   }
 
-  public static com.flexodbc.sidecar.proto.DisconnectRequest parseDelimitedFrom(
+  public static dev.flexconnect.odbc.proto.DisconnectResponse parseDelimitedFrom(
       java.io.InputStream input,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws java.io.IOException {
     return com.google.protobuf.GeneratedMessage
         .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
   }
-  public static com.flexodbc.sidecar.proto.DisconnectRequest parseFrom(
+  public static dev.flexconnect.odbc.proto.DisconnectResponse parseFrom(
       com.google.protobuf.CodedInputStream input)
       throws java.io.IOException {
     return com.google.protobuf.GeneratedMessage
         .parseWithIOException(PARSER, input);
   }
-  public static com.flexodbc.sidecar.proto.DisconnectRequest parseFrom(
+  public static dev.flexconnect.odbc.proto.DisconnectResponse parseFrom(
       com.google.protobuf.CodedInputStream input,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws java.io.IOException {
@@ -179,7 +202,7 @@ private static final long serialVersionUID = 0L;
   public static Builder newBuilder() {
     return DEFAULT_INSTANCE.toBuilder();
   }
-  public static Builder newBuilder(com.flexodbc.sidecar.proto.DisconnectRequest prototype) {
+  public static Builder newBuilder(dev.flexconnect.odbc.proto.DisconnectResponse prototype) {
     return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
   }
   @java.lang.Override
@@ -195,26 +218,26 @@ private static final long serialVersionUID = 0L;
     return builder;
   }
   /**
-   * Protobuf type {@code flexodbc.DisconnectRequest}
+   * Protobuf type {@code dev.flexconnect.odbc.DisconnectResponse}
    */
   public static final class Builder extends
       com.google.protobuf.GeneratedMessage.Builder<Builder> implements
-      // @@protoc_insertion_point(builder_implements:flexodbc.DisconnectRequest)
-      com.flexodbc.sidecar.proto.DisconnectRequestOrBuilder {
+      // @@protoc_insertion_point(builder_implements:dev.flexconnect.odbc.DisconnectResponse)
+      dev.flexconnect.odbc.proto.DisconnectResponseOrBuilder {
     public static final com.google.protobuf.Descriptors.Descriptor
         getDescriptor() {
-      return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_DisconnectRequest_descriptor;
+      return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_DisconnectResponse_descriptor;
     }
 
     @java.lang.Override
     protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
         internalGetFieldAccessorTable() {
-      return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_DisconnectRequest_fieldAccessorTable
+      return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_DisconnectResponse_fieldAccessorTable
           .ensureFieldAccessorsInitialized(
-              com.flexodbc.sidecar.proto.DisconnectRequest.class, com.flexodbc.sidecar.proto.DisconnectRequest.Builder.class);
+              dev.flexconnect.odbc.proto.DisconnectResponse.class, dev.flexconnect.odbc.proto.DisconnectResponse.Builder.class);
     }
 
-    // Construct using com.flexodbc.sidecar.proto.DisconnectRequest.newBuilder()
+    // Construct using dev.flexconnect.odbc.proto.DisconnectResponse.newBuilder()
     private Builder() {
 
     }
@@ -227,23 +250,25 @@ private static final long serialVersionUID = 0L;
     @java.lang.Override
     public Builder clear() {
       super.clear();
+      bitField0_ = 0;
+      success_ = false;
       return this;
     }
 
     @java.lang.Override
     public com.google.protobuf.Descriptors.Descriptor
         getDescriptorForType() {
-      return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_DisconnectRequest_descriptor;
+      return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_DisconnectResponse_descriptor;
     }
 
     @java.lang.Override
-    public com.flexodbc.sidecar.proto.DisconnectRequest getDefaultInstanceForType() {
-      return com.flexodbc.sidecar.proto.DisconnectRequest.getDefaultInstance();
+    public dev.flexconnect.odbc.proto.DisconnectResponse getDefaultInstanceForType() {
+      return dev.flexconnect.odbc.proto.DisconnectResponse.getDefaultInstance();
     }
 
     @java.lang.Override
-    public com.flexodbc.sidecar.proto.DisconnectRequest build() {
-      com.flexodbc.sidecar.proto.DisconnectRequest result = buildPartial();
+    public dev.flexconnect.odbc.proto.DisconnectResponse build() {
+      dev.flexconnect.odbc.proto.DisconnectResponse result = buildPartial();
       if (!result.isInitialized()) {
         throw newUninitializedMessageException(result);
       }
@@ -251,24 +276,35 @@ private static final long serialVersionUID = 0L;
     }
 
     @java.lang.Override
-    public com.flexodbc.sidecar.proto.DisconnectRequest buildPartial() {
-      com.flexodbc.sidecar.proto.DisconnectRequest result = new com.flexodbc.sidecar.proto.DisconnectRequest(this);
+    public dev.flexconnect.odbc.proto.DisconnectResponse buildPartial() {
+      dev.flexconnect.odbc.proto.DisconnectResponse result = new dev.flexconnect.odbc.proto.DisconnectResponse(this);
+      if (bitField0_ != 0) { buildPartial0(result); }
       onBuilt();
       return result;
     }
 
+    private void buildPartial0(dev.flexconnect.odbc.proto.DisconnectResponse result) {
+      int from_bitField0_ = bitField0_;
+      if (((from_bitField0_ & 0x00000001) != 0)) {
+        result.success_ = success_;
+      }
+    }
+
     @java.lang.Override
     public Builder mergeFrom(com.google.protobuf.Message other) {
-      if (other instanceof com.flexodbc.sidecar.proto.DisconnectRequest) {
-        return mergeFrom((com.flexodbc.sidecar.proto.DisconnectRequest)other);
+      if (other instanceof dev.flexconnect.odbc.proto.DisconnectResponse) {
+        return mergeFrom((dev.flexconnect.odbc.proto.DisconnectResponse)other);
       } else {
         super.mergeFrom(other);
         return this;
       }
     }
 
-    public Builder mergeFrom(com.flexodbc.sidecar.proto.DisconnectRequest other) {
-      if (other == com.flexodbc.sidecar.proto.DisconnectRequest.getDefaultInstance()) return this;
+    public Builder mergeFrom(dev.flexconnect.odbc.proto.DisconnectResponse other) {
+      if (other == dev.flexconnect.odbc.proto.DisconnectResponse.getDefaultInstance()) return this;
+      if (other.getSuccess() != false) {
+        setSuccess(other.getSuccess());
+      }
       this.mergeUnknownFields(other.getUnknownFields());
       onChanged();
       return this;
@@ -295,6 +331,11 @@ private static final long serialVersionUID = 0L;
             case 0:
               done = true;
               break;
+            case 8: {
+              success_ = input.readBool();
+              bitField0_ |= 0x00000001;
+              break;
+            } // case 8
             default: {
               if (!super.parseUnknownField(input, extensionRegistry, tag)) {
                 done = true; // was an endgroup tag
@@ -310,24 +351,57 @@ private static final long serialVersionUID = 0L;
       } // finally
       return this;
     }
+    private int bitField0_;
 
-    // @@protoc_insertion_point(builder_scope:flexodbc.DisconnectRequest)
+    private boolean success_ ;
+    /**
+     * <code>bool success = 1;</code>
+     * @return The success.
+     */
+    @java.lang.Override
+    public boolean getSuccess() {
+      return success_;
+    }
+    /**
+     * <code>bool success = 1;</code>
+     * @param value The success to set.
+     * @return This builder for chaining.
+     */
+    public Builder setSuccess(boolean value) {
+
+      success_ = value;
+      bitField0_ |= 0x00000001;
+      onChanged();
+      return this;
+    }
+    /**
+     * <code>bool success = 1;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearSuccess() {
+      bitField0_ = (bitField0_ & ~0x00000001);
+      success_ = false;
+      onChanged();
+      return this;
+    }
+
+    // @@protoc_insertion_point(builder_scope:dev.flexconnect.odbc.DisconnectResponse)
   }
 
-  // @@protoc_insertion_point(class_scope:flexodbc.DisconnectRequest)
-  private static final com.flexodbc.sidecar.proto.DisconnectRequest DEFAULT_INSTANCE;
+  // @@protoc_insertion_point(class_scope:dev.flexconnect.odbc.DisconnectResponse)
+  private static final dev.flexconnect.odbc.proto.DisconnectResponse DEFAULT_INSTANCE;
   static {
-    DEFAULT_INSTANCE = new com.flexodbc.sidecar.proto.DisconnectRequest();
+    DEFAULT_INSTANCE = new dev.flexconnect.odbc.proto.DisconnectResponse();
   }
 
-  public static com.flexodbc.sidecar.proto.DisconnectRequest getDefaultInstance() {
+  public static dev.flexconnect.odbc.proto.DisconnectResponse getDefaultInstance() {
     return DEFAULT_INSTANCE;
   }
 
-  private static final com.google.protobuf.Parser<DisconnectRequest>
-      PARSER = new com.google.protobuf.AbstractParser<DisconnectRequest>() {
+  private static final com.google.protobuf.Parser<DisconnectResponse>
+      PARSER = new com.google.protobuf.AbstractParser<DisconnectResponse>() {
     @java.lang.Override
-    public DisconnectRequest parsePartialFrom(
+    public DisconnectResponse parsePartialFrom(
         com.google.protobuf.CodedInputStream input,
         com.google.protobuf.ExtensionRegistryLite extensionRegistry)
         throws com.google.protobuf.InvalidProtocolBufferException {
@@ -346,17 +420,17 @@ private static final long serialVersionUID = 0L;
     }
   };
 
-  public static com.google.protobuf.Parser<DisconnectRequest> parser() {
+  public static com.google.protobuf.Parser<DisconnectResponse> parser() {
     return PARSER;
   }
 
   @java.lang.Override
-  public com.google.protobuf.Parser<DisconnectRequest> getParserForType() {
+  public com.google.protobuf.Parser<DisconnectResponse> getParserForType() {
     return PARSER;
   }
 
   @java.lang.Override
-  public com.flexodbc.sidecar.proto.DisconnectRequest getDefaultInstanceForType() {
+  public dev.flexconnect.odbc.proto.DisconnectResponse getDefaultInstanceForType() {
     return DEFAULT_INSTANCE;
   }
 

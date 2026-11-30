@@ -3,15 +3,15 @@
 // source: driver.proto
 // Protobuf Java Version: 4.34.1
 
-package com.flexodbc.sidecar.proto;
+package dev.flexconnect.odbc.proto;
 
 /**
- * Protobuf type {@code flexodbc.DriverConnectResponse}
+ * Protobuf type {@code dev.flexconnect.odbc.DriverConnectResponse}
  */
 @com.google.protobuf.Generated
 public final class DriverConnectResponse extends
     com.google.protobuf.GeneratedMessage implements
-    // @@protoc_insertion_point(message_implements:flexodbc.DriverConnectResponse)
+    // @@protoc_insertion_point(message_implements:dev.flexconnect.odbc.DriverConnectResponse)
     DriverConnectResponseOrBuilder {
 private static final long serialVersionUID = 0L;
   static {
@@ -34,20 +34,20 @@ private static final long serialVersionUID = 0L;
 
   public static final com.google.protobuf.Descriptors.Descriptor
       getDescriptor() {
-    return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_DriverConnectResponse_descriptor;
+    return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_DriverConnectResponse_descriptor;
   }
 
   @java.lang.Override
   public com.google.protobuf.Descriptors.Descriptor getDescriptorForType() {
-    return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_DriverConnectResponse_descriptor;
+    return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_DriverConnectResponse_descriptor;
   }
 
   @java.lang.Override
   protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internalGetFieldAccessorTable() {
-    return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_DriverConnectResponse_fieldAccessorTable
+    return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_DriverConnectResponse_fieldAccessorTable
         .ensureFieldAccessorsInitialized(
-            com.flexodbc.sidecar.proto.DriverConnectResponse.class, com.flexodbc.sidecar.proto.DriverConnectResponse.Builder.class);
+            dev.flexconnect.odbc.proto.DriverConnectResponse.class, dev.flexconnect.odbc.proto.DriverConnectResponse.Builder.class);
   }
 
   public static final int SUCCESS_FIELD_NUMBER = 1;
@@ -191,10 +191,10 @@ private static final long serialVersionUID = 0L;
     if (obj == this) {
      return true;
     }
-    if (!(obj instanceof com.flexodbc.sidecar.proto.DriverConnectResponse)) {
+    if (!(obj instanceof dev.flexconnect.odbc.proto.DriverConnectResponse)) {
       return super.equals(obj);
     }
-    com.flexodbc.sidecar.proto.DriverConnectResponse other = (com.flexodbc.sidecar.proto.DriverConnectResponse) obj;
+    dev.flexconnect.odbc.proto.DriverConnectResponse other = (dev.flexconnect.odbc.proto.DriverConnectResponse) obj;
 
     if (getSuccess()
         != other.getSuccess()) return false;
@@ -225,44 +225,44 @@ private static final long serialVersionUID = 0L;
     return hash;
   }
 
-  public static com.flexodbc.sidecar.proto.DriverConnectResponse parseFrom(
+  public static dev.flexconnect.odbc.proto.DriverConnectResponse parseFrom(
       java.nio.ByteBuffer data)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data);
   }
-  public static com.flexodbc.sidecar.proto.DriverConnectResponse parseFrom(
+  public static dev.flexconnect.odbc.proto.DriverConnectResponse parseFrom(
       java.nio.ByteBuffer data,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data, extensionRegistry);
   }
-  public static com.flexodbc.sidecar.proto.DriverConnectResponse parseFrom(
+  public static dev.flexconnect.odbc.proto.DriverConnectResponse parseFrom(
       com.google.protobuf.ByteString data)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data);
   }
-  public static com.flexodbc.sidecar.proto.DriverConnectResponse parseFrom(
+  public static dev.flexconnect.odbc.proto.DriverConnectResponse parseFrom(
       com.google.protobuf.ByteString data,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data, extensionRegistry);
   }
-  public static com.flexodbc.sidecar.proto.DriverConnectResponse parseFrom(byte[] data)
+  public static dev.flexconnect.odbc.proto.DriverConnectResponse parseFrom(byte[] data)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data);
   }
-  public static com.flexodbc.sidecar.proto.DriverConnectResponse parseFrom(
+  public static dev.flexconnect.odbc.proto.DriverConnectResponse parseFrom(
       byte[] data,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws com.google.protobuf.InvalidProtocolBufferException {
     return PARSER.parseFrom(data, extensionRegistry);
   }
-  public static com.flexodbc.sidecar.proto.DriverConnectResponse parseFrom(java.io.InputStream input)
+  public static dev.flexconnect.odbc.proto.DriverConnectResponse parseFrom(java.io.InputStream input)
       throws java.io.IOException {
     return com.google.protobuf.GeneratedMessage
         .parseWithIOException(PARSER, input);
   }
-  public static com.flexodbc.sidecar.proto.DriverConnectResponse parseFrom(
+  public static dev.flexconnect.odbc.proto.DriverConnectResponse parseFrom(
       java.io.InputStream input,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws java.io.IOException {
@@ -270,26 +270,26 @@ private static final long serialVersionUID = 0L;
         .parseWithIOException(PARSER, input, extensionRegistry);
   }
 
-  public static com.flexodbc.sidecar.proto.DriverConnectResponse parseDelimitedFrom(java.io.InputStream input)
+  public static dev.flexconnect.odbc.proto.DriverConnectResponse parseDelimitedFrom(java.io.InputStream input)
       throws java.io.IOException {
     return com.google.protobuf.GeneratedMessage
         .parseDelimitedWithIOException(PARSER, input);
   }
 
-  public static com.flexodbc.sidecar.proto.DriverConnectResponse parseDelimitedFrom(
+  public static dev.flexconnect.odbc.proto.DriverConnectResponse parseDelimitedFrom(
       java.io.InputStream input,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws java.io.IOException {
     return com.google.protobuf.GeneratedMessage
         .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
   }
-  public static com.flexodbc.sidecar.proto.DriverConnectResponse parseFrom(
+  public static dev.flexconnect.odbc.proto.DriverConnectResponse parseFrom(
       com.google.protobuf.CodedInputStream input)
       throws java.io.IOException {
     return com.google.protobuf.GeneratedMessage
         .parseWithIOException(PARSER, input);
   }
-  public static com.flexodbc.sidecar.proto.DriverConnectResponse parseFrom(
+  public static dev.flexconnect.odbc.proto.DriverConnectResponse parseFrom(
       com.google.protobuf.CodedInputStream input,
       com.google.protobuf.ExtensionRegistryLite extensionRegistry)
       throws java.io.IOException {
@@ -302,7 +302,7 @@ private static final long serialVersionUID = 0L;
   public static Builder newBuilder() {
     return DEFAULT_INSTANCE.toBuilder();
   }
-  public static Builder newBuilder(com.flexodbc.sidecar.proto.DriverConnectResponse prototype) {
+  public static Builder newBuilder(dev.flexconnect.odbc.proto.DriverConnectResponse prototype) {
     return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
   }
   @java.lang.Override
@@ -318,26 +318,26 @@ private static final long serialVersionUID = 0L;
     return builder;
   }
   /**
-   * Protobuf type {@code flexodbc.DriverConnectResponse}
+   * Protobuf type {@code dev.flexconnect.odbc.DriverConnectResponse}
    */
   public static final class Builder extends
       com.google.protobuf.GeneratedMessage.Builder<Builder> implements
-      // @@protoc_insertion_point(builder_implements:flexodbc.DriverConnectResponse)
-      com.flexodbc.sidecar.proto.DriverConnectResponseOrBuilder {
+      // @@protoc_insertion_point(builder_implements:dev.flexconnect.odbc.DriverConnectResponse)
+      dev.flexconnect.odbc.proto.DriverConnectResponseOrBuilder {
     public static final com.google.protobuf.Descriptors.Descriptor
         getDescriptor() {
-      return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_DriverConnectResponse_descriptor;
+      return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_DriverConnectResponse_descriptor;
     }
 
     @java.lang.Override
     protected com.google.protobuf.GeneratedMessage.FieldAccessorTable
         internalGetFieldAccessorTable() {
-      return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_DriverConnectResponse_fieldAccessorTable
+      return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_DriverConnectResponse_fieldAccessorTable
           .ensureFieldAccessorsInitialized(
-              com.flexodbc.sidecar.proto.DriverConnectResponse.class, com.flexodbc.sidecar.proto.DriverConnectResponse.Builder.class);
+              dev.flexconnect.odbc.proto.DriverConnectResponse.class, dev.flexconnect.odbc.proto.DriverConnectResponse.Builder.class);
     }
 
-    // Construct using com.flexodbc.sidecar.proto.DriverConnectResponse.newBuilder()
+    // Construct using dev.flexconnect.odbc.proto.DriverConnectResponse.newBuilder()
     private Builder() {
 
     }
@@ -360,17 +360,17 @@ private static final long serialVersionUID = 0L;
     @java.lang.Override
     public com.google.protobuf.Descriptors.Descriptor
         getDescriptorForType() {
-      return com.flexodbc.sidecar.proto.Driver.internal_static_flexodbc_DriverConnectResponse_descriptor;
+      return dev.flexconnect.odbc.proto.Driver.internal_static_dev_flexconnect_odbc_DriverConnectResponse_descriptor;
     }
 
     @java.lang.Override
-    public com.flexodbc.sidecar.proto.DriverConnectResponse getDefaultInstanceForType() {
-      return com.flexodbc.sidecar.proto.DriverConnectResponse.getDefaultInstance();
+    public dev.flexconnect.odbc.proto.DriverConnectResponse getDefaultInstanceForType() {
+      return dev.flexconnect.odbc.proto.DriverConnectResponse.getDefaultInstance();
     }
 
     @java.lang.Override
-    public com.flexodbc.sidecar.proto.DriverConnectResponse build() {
-      com.flexodbc.sidecar.proto.DriverConnectResponse result = buildPartial();
+    public dev.flexconnect.odbc.proto.DriverConnectResponse build() {
+      dev.flexconnect.odbc.proto.DriverConnectResponse result = buildPartial();
       if (!result.isInitialized()) {
         throw newUninitializedMessageException(result);
       }
@@ -378,14 +378,14 @@ private static final long serialVersionUID = 0L;
     }
 
     @java.lang.Override
-    public com.flexodbc.sidecar.proto.DriverConnectResponse buildPartial() {
-      com.flexodbc.sidecar.proto.DriverConnectResponse result = new com.flexodbc.sidecar.proto.DriverConnectResponse(this);
+    public dev.flexconnect.odbc.proto.DriverConnectResponse buildPartial() {
+      dev.flexconnect.odbc.proto.DriverConnectResponse result = new dev.flexconnect.odbc.proto.DriverConnectResponse(this);
       if (bitField0_ != 0) { buildPartial0(result); }
       onBuilt();
       return result;
     }
 
-    private void buildPartial0(com.flexodbc.sidecar.proto.DriverConnectResponse result) {
+    private void buildPartial0(dev.flexconnect.odbc.proto.DriverConnectResponse result) {
       int from_bitField0_ = bitField0_;
       if (((from_bitField0_ & 0x00000001) != 0)) {
         result.success_ = success_;
@@ -400,16 +400,16 @@ private static final long serialVersionUID = 0L;
 
     @java.lang.Override
     public Builder mergeFrom(com.google.protobuf.Message other) {
-      if (other instanceof com.flexodbc.sidecar.proto.DriverConnectResponse) {
-        return mergeFrom((com.flexodbc.sidecar.proto.DriverConnectResponse)other);
+      if (other instanceof dev.flexconnect.odbc.proto.DriverConnectResponse) {
+        return mergeFrom((dev.flexconnect.odbc.proto.DriverConnectResponse)other);
       } else {
         super.mergeFrom(other);
         return this;
       }
     }
 
-    public Builder mergeFrom(com.flexodbc.sidecar.proto.DriverConnectResponse other) {
-      if (other == com.flexodbc.sidecar.proto.DriverConnectResponse.getDefaultInstance()) return this;
+    public Builder mergeFrom(dev.flexconnect.odbc.proto.DriverConnectResponse other) {
+      if (other == dev.flexconnect.odbc.proto.DriverConnectResponse.getDefaultInstance()) return this;
       if (other.getSuccess() != false) {
         setSuccess(other.getSuccess());
       }
@@ -657,16 +657,16 @@ private static final long serialVersionUID = 0L;
       return this;
     }
 
-    // @@protoc_insertion_point(builder_scope:flexodbc.DriverConnectResponse)
+    // @@protoc_insertion_point(builder_scope:dev.flexconnect.odbc.DriverConnectResponse)
   }
 
-  // @@protoc_insertion_point(class_scope:flexodbc.DriverConnectResponse)
-  private static final com.flexodbc.sidecar.proto.DriverConnectResponse DEFAULT_INSTANCE;
+  // @@protoc_insertion_point(class_scope:dev.flexconnect.odbc.DriverConnectResponse)
+  private static final dev.flexconnect.odbc.proto.DriverConnectResponse DEFAULT_INSTANCE;
   static {
-    DEFAULT_INSTANCE = new com.flexodbc.sidecar.proto.DriverConnectResponse();
+    DEFAULT_INSTANCE = new dev.flexconnect.odbc.proto.DriverConnectResponse();
   }
 
-  public static com.flexodbc.sidecar.proto.DriverConnectResponse getDefaultInstance() {
+  public static dev.flexconnect.odbc.proto.DriverConnectResponse getDefaultInstance() {
     return DEFAULT_INSTANCE;
   }
 
@@ -702,7 +702,7 @@ private static final long serialVersionUID = 0L;
   }
 
   @java.lang.Override
-  public com.flexodbc.sidecar.proto.DriverConnectResponse getDefaultInstanceForType() {
+  public dev.flexconnect.odbc.proto.DriverConnectResponse getDefaultInstanceForType() {
     return DEFAULT_INSTANCE;
   }
 

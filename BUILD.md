@@ -11,8 +11,8 @@ stdin/stdout.
 2. **Visual Studio 2022 Build Tools** with the "Desktop development with C++"
    workload (supplies `link.exe`), or Visual Studio 2022 itself.
 
-CMake, vcpkg, and a machine-level `protoc` are no longer needed: protobuf code
-generation uses the vendored `protoc` from `protoc-bin-vendored`.
+The driver build needs neither CMake, vcpkg, nor a machine-level `protoc`:
+protobuf code generation uses the vendored `protoc` from `protoc-bin-vendored`.
 
 64-bit Windows is the only supported target; 32-bit builds are rejected at
 compile time with a clear error.

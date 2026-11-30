@@ -238,8 +238,8 @@ pub unsafe extern "system" fn SQLDriverConnect(
             return return_code;
         }
 
-        // The sidecar does not currently return a normalised string, so echo the
-        // request (the C++ behaviour).
+        // The sidecar does not return a normalised connection string, so echo the
+        // request.
         // SAFETY: the caller owns the output buffer; null is tolerated.
         unsafe {
             write_output_string(

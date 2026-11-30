@@ -1,8 +1,8 @@
 //! `driver.properties` discovery and parsing.
 //!
-//! The format is the small subset the C++ reader supported: `key=value`, `#`
-//! comments, surrounding whitespace trimmed, last duplicate wins. There are no
-//! escapes, `:` separators, or continuations.
+//! The format is a small `key=value` subset: `#` comments, surrounding
+//! whitespace trimmed, last duplicate wins. There are no escapes, `:`
+//! separators, or continuations.
 //!
 //! Discovery order (first existing file wins):
 //! 1. `FLEX_ODBC_CONFIG` (test/deployment override)

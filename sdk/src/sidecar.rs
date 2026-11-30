@@ -1,9 +1,8 @@
 //! Sidecar process lifecycle and request/response.
 //!
-//! Replaces `CreatePipe`/`CreateProcessA`/`TerminateProcess` with
-//! `std::process::Command`. The child's stderr is kept separate from stdout:
-//! the C++ merged them into the protocol pipe, so any sidecar logging corrupted
-//! the frame stream.
+//! The sidecar is spawned with `std::process::Command`. Its stderr is kept
+//! separate from stdout because stdout carries the framed protobuf stream:
+//! anything a sidecar prints there would be read as a frame.
 
 use std::process::{Child, Command, Stdio};
 

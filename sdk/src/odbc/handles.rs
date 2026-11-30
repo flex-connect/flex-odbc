@@ -1,10 +1,8 @@
 //! Handle registry.
 //!
 //! Handles are opaque, non-zero integer tokens cast to `SQLHANDLE`; they are
-//! never dereferenced. The C++ implementation handed out raw object pointers,
-//! which meant that freeing a parent before a child left a dangling pointer and
-//! that a bogus handle crashed the host. Here an unknown or stale token simply
-//! misses the registry and yields `SQL_INVALID_HANDLE`.
+//! never dereferenced. An unknown or stale token misses the registry and yields
+//! `SQL_INVALID_HANDLE`.
 //!
 //! Token IDs increase monotonically and are never reused, so a stale handle can
 //! never alias a freshly allocated object.
@@ -164,8 +162,7 @@ pub fn alloc_stmt(dbc_id: usize) -> Option<usize> {
 /// `SQLFreeHandle` semantics.
 ///
 /// Freeing a parent that still owns children returns `SQL_ERROR` with `HY010`
-/// rather than deleting the parent out from under live children (the C++ did
-/// the latter, leaving dangling pointers). Free children first.
+/// rather than deleting the parent out from under them. Free children first.
 pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
     let Some(id) = from_handle(handle) else {
         return SQL_INVALID_HANDLE;

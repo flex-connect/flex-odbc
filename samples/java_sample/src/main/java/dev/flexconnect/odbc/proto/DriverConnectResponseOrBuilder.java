@@ -3,11 +3,11 @@
 // source: driver.proto
 // Protobuf Java Version: 4.34.1
 
-package com.flexodbc.sidecar.proto;
+package dev.flexconnect.odbc.proto;
 
 @com.google.protobuf.Generated
 public interface DriverConnectResponseOrBuilder extends
-    // @@protoc_insertion_point(interface_extends:flexodbc.DriverConnectResponse)
+    // @@protoc_insertion_point(interface_extends:dev.flexconnect.odbc.DriverConnectResponse)
     com.google.protobuf.MessageOrBuilder {
 
   /**

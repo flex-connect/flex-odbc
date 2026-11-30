@@ -282,14 +282,14 @@ fn connect_disconnect_round_trip() {
         expect_success(SQLFreeHandle(SQL_HANDLE_ENV, env), "SQLFreeHandle(ENV)");
 
         // --- ODBC 2.x wrappers ------------------------------------------
-        let mut legacy_env: SQLHENV = std::ptr::null_mut();
-        let mut legacy_dbc: SQLHDBC = std::ptr::null_mut();
-        expect_success(SQLAllocEnv(&mut legacy_env), "SQLAllocEnv");
+        let mut compat_env: SQLHENV = std::ptr::null_mut();
+        let mut compat_dbc: SQLHDBC = std::ptr::null_mut();
+        expect_success(SQLAllocEnv(&mut compat_env), "SQLAllocEnv");
         expect_success(
-            SQLAllocConnect(legacy_env, &mut legacy_dbc),
+            SQLAllocConnect(compat_env, &mut compat_dbc),
             "SQLAllocConnect",
         );
-        expect_success(SQLFreeConnect(legacy_dbc), "SQLFreeConnect");
-        expect_success(SQLFreeEnv(legacy_env), "SQLFreeEnv");
+        expect_success(SQLFreeConnect(compat_dbc), "SQLFreeConnect");
+        expect_success(SQLFreeEnv(compat_env), "SQLFreeEnv");
     }
 }

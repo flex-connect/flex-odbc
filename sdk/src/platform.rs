@@ -19,8 +19,7 @@ pub struct CommandSpec {
 
 impl CommandSpec {
     /// Parse `raw`, resolving a relative program against the current directory
-    /// first (the historical behaviour) and then `base_dir` (the sidecar's
-    /// deployment location).
+    /// first and then `base_dir` (the sidecar's deployment location).
     pub fn parse(raw: &str, base_dir: Option<&Path>) -> Result<Self, PlatformError> {
         if raw.trim().is_empty() {
             return Err(PlatformError::CommandLine(
@@ -145,9 +144,8 @@ fn split_command_line(raw: &str) -> Result<Vec<String>, PlatformError> {
 
 /// Directory containing this shared library.
 ///
-/// `GetModuleFileNameW(NULL, ...)` would return the *host executable*, which is
-/// exactly the CWD-relative mistake this replaces. Instead we ask for the module
-/// containing an address inside this crate.
+/// `GetModuleFileNameW(NULL, ...)` returns the *host executable*, not this
+/// library, so ask for the module containing an address inside this crate.
 #[cfg(windows)]
 pub fn current_module_dir() -> Option<PathBuf> {
     use std::ffi::OsString;

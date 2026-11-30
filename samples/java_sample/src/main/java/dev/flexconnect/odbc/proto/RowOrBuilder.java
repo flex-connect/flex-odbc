@@ -3,16 +3,16 @@
 // source: driver.proto
 // Protobuf Java Version: 4.34.1
 
-package com.flexodbc.sidecar.proto;
+package dev.flexconnect.odbc.proto;
 
 @com.google.protobuf.Generated
 public interface RowOrBuilder extends
-    // @@protoc_insertion_point(interface_extends:flexodbc.Row)
+    // @@protoc_insertion_point(interface_extends:dev.flexconnect.odbc.Row)
     com.google.protobuf.MessageOrBuilder {
 
   /**
    * <pre>
-   * Raw bytes for zero-copy parsing in C++ Host
+   * Raw bytes for zero-copy parsing in the host
    * </pre>
    *
    * <code>repeated bytes columns = 1;</code>
@@ -21,7 +21,7 @@ public interface RowOrBuilder extends
   java.util.List<com.google.protobuf.ByteString> getColumnsList();
   /**
    * <pre>
-   * Raw bytes for zero-copy parsing in C++ Host
+   * Raw bytes for zero-copy parsing in the host
    * </pre>
    *
    * <code>repeated bytes columns = 1;</code>
@@ -30,7 +30,7 @@ public interface RowOrBuilder extends
   int getColumnsCount();
   /**
    * <pre>
-   * Raw bytes for zero-copy parsing in C++ Host
+   * Raw bytes for zero-copy parsing in the host
    * </pre>
    *
    * <code>repeated bytes columns = 1;</code>

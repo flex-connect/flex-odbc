@@ -15,8 +15,8 @@
 
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!(
-    "flex-odbc currently supports 64-bit targets only: 32-bit `extern \"system\"` \
-     symbols are decorated and would need aliases in flex_odbc.def"
+    "flex-odbc supports 64-bit targets only: 32-bit `extern \"system\"` symbols \
+     are decorated and would need explicit export aliases"
 );
 
 pub mod config;

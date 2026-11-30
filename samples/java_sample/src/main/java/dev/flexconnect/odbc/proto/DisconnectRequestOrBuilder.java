@@ -3,10 +3,10 @@
 // source: driver.proto
 // Protobuf Java Version: 4.34.1
 
-package com.flexodbc.sidecar.proto;
+package dev.flexconnect.odbc.proto;
 
 @com.google.protobuf.Generated
 public interface DisconnectRequestOrBuilder extends
-    // @@protoc_insertion_point(interface_extends:flexodbc.DisconnectRequest)
+    // @@protoc_insertion_point(interface_extends:dev.flexconnect.odbc.DisconnectRequest)
     com.google.protobuf.MessageOrBuilder {
 }

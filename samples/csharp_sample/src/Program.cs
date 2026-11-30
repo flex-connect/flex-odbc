@@ -1,4 +1,4 @@
-using FlexOdbc.Sidecar.Proto;
+using FlexConnect.Odbc.Proto;
 using Google.Protobuf;
 using System.Data.Odbc; // For local SQL server connection
 

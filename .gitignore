@@ -22,7 +22,7 @@
 # 🦀 Rust / Cargo
 # ==========================================
 # Build output (Cargo.lock is committed: the workspace contains binaries)
-/target/
+**/target/
 
 # ==========================================
 # 🛠️ C++ / CMake / Multi-Platform
@@ -98,8 +98,10 @@
 **/*.war
 **/*.ear
 **/*.nar
-**/target/          # Maven's main output folder
-**/.settings/      # Eclipse/IDE Java settings
+# Maven's main output folder
+**/target/
+# Eclipse/IDE Java settings
+**/.settings/
 **/.classpath
 **/.project
 

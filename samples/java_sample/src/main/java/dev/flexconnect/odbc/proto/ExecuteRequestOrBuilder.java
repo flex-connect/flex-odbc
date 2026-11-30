@@ -3,11 +3,11 @@
 // source: driver.proto
 // Protobuf Java Version: 4.34.1
 
-package com.flexodbc.sidecar.proto;
+package dev.flexconnect.odbc.proto;
 
 @com.google.protobuf.Generated
 public interface ExecuteRequestOrBuilder extends
-    // @@protoc_insertion_point(interface_extends:flexodbc.ExecuteRequest)
+    // @@protoc_insertion_point(interface_extends:dev.flexconnect.odbc.ExecuteRequest)
     com.google.protobuf.MessageOrBuilder {
 
   /**
@@ -24,7 +24,7 @@ public interface ExecuteRequestOrBuilder extends
 
   /**
    * <pre>
-   * Batch size requested by C++ host
+   * Batch size requested by the host
    * </pre>
    *
    * <code>int32 max_rows = 2;</code>

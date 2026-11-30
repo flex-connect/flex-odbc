@@ -4,4 +4,4 @@
 //! single source of truth shared by the Rust host, the Rust mock sidecar, and the
 //! C#/Java samples.
 
-include!(concat!(env!("OUT_DIR"), "/flexodbc.rs"));
+include!(concat!(env!("OUT_DIR"), "/dev.flexconnect.odbc.rs"));

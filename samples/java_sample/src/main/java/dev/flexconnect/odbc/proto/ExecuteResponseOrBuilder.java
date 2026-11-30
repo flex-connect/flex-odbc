@@ -3,11 +3,11 @@
 // source: driver.proto
 // Protobuf Java Version: 4.34.1
 
-package com.flexodbc.sidecar.proto;
+package dev.flexconnect.odbc.proto;
 
 @com.google.protobuf.Generated
 public interface ExecuteResponseOrBuilder extends
-    // @@protoc_insertion_point(interface_extends:flexodbc.ExecuteResponse)
+    // @@protoc_insertion_point(interface_extends:dev.flexconnect.odbc.ExecuteResponse)
     com.google.protobuf.MessageOrBuilder {
 
   /**
@@ -17,17 +17,17 @@ public interface ExecuteResponseOrBuilder extends
   boolean getSuccess();
 
   /**
-   * <code>.flexodbc.RowSet initial_batch = 2;</code>
+   * <code>.dev.flexconnect.odbc.RowSet initial_batch = 2;</code>
    * @return Whether the initialBatch field is set.
    */
   boolean hasInitialBatch();
   /**
-   * <code>.flexodbc.RowSet initial_batch = 2;</code>
+   * <code>.dev.flexconnect.odbc.RowSet initial_batch = 2;</code>
    * @return The initialBatch.
    */
-  com.flexodbc.sidecar.proto.RowSet getInitialBatch();
+  dev.flexconnect.odbc.proto.RowSet getInitialBatch();
   /**
-   * <code>.flexodbc.RowSet initial_batch = 2;</code>
+   * <code>.dev.flexconnect.odbc.RowSet initial_batch = 2;</code>
    */
-  com.flexodbc.sidecar.proto.RowSetOrBuilder getInitialBatchOrBuilder();
+  dev.flexconnect.odbc.proto.RowSetOrBuilder getInitialBatchOrBuilder();
 }

@@ -1,12 +1,11 @@
 //! Length-prefixed framing.
 //!
 //! Wire format: a 4-byte little-endian payload length followed by the protobuf
-//! payload. The C++ wrote a native `uint32_t`, which was little-endian on
-//! Windows; making it explicit keeps the format stable for a future Unix port
-//! and matches the C# sidecar's `BitConverter` / Java's `ByteBuffer`.
+//! payload. The explicit endianness keeps the format stable across platforms and
+//! matches the C# sidecar's `BitConverter` and Java's `ByteBuffer`.
 //!
-//! Unlike the C++, reads are bounded: a hostile or broken sidecar cannot make
-//! the host allocate an arbitrary amount of memory.
+//! Reads are bounded: a hostile or broken sidecar cannot make the host allocate
+//! an arbitrary amount of memory.
 
 use std::io::{Read, Write};
 

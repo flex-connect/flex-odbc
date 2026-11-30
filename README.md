@@ -1,6 +1,6 @@
 # 🚀 Flex-ODBC: High-Performance Polyglot Driver Framework
 
-**Flex-ODBC** is a modern, high-performance framework for building native ODBC drivers. By decoupling the legacy Windows/Linux ODBC API from your database logic, it lets you implement a fully functional driver in **C#, Java, or any language** without touching a single line of raw Win32/ODBC boilerplate.
+**Flex-ODBC** is a modern, high-performance framework for building native ODBC drivers. By decoupling the platform ODBC API from your database logic, it lets you implement a fully functional driver in **C#, Java, or any language** without touching a single line of raw Win32/ODBC boilerplate.
 
 The host layer is written in Rust: safe handle management, bounded frame parsing, and panic containment at the C ABI boundary.
 

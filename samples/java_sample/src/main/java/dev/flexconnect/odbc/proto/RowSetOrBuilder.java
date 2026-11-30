@@ -3,35 +3,35 @@
 // source: driver.proto
 // Protobuf Java Version: 4.34.1
 
-package com.flexodbc.sidecar.proto;
+package dev.flexconnect.odbc.proto;
 
 @com.google.protobuf.Generated
 public interface RowSetOrBuilder extends
-    // @@protoc_insertion_point(interface_extends:flexodbc.RowSet)
+    // @@protoc_insertion_point(interface_extends:dev.flexconnect.odbc.RowSet)
     com.google.protobuf.MessageOrBuilder {
 
   /**
-   * <code>repeated .flexodbc.Row rows = 1;</code>
+   * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
    */
-  java.util.List<com.flexodbc.sidecar.proto.Row> 
+  java.util.List<dev.flexconnect.odbc.proto.Row> 
       getRowsList();
   /**
-   * <code>repeated .flexodbc.Row rows = 1;</code>
+   * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
    */
-  com.flexodbc.sidecar.proto.Row getRows(int index);
+  dev.flexconnect.odbc.proto.Row getRows(int index);
   /**
-   * <code>repeated .flexodbc.Row rows = 1;</code>
+   * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
    */
   int getRowsCount();
   /**
-   * <code>repeated .flexodbc.Row rows = 1;</code>
+   * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
    */
-  java.util.List<? extends com.flexodbc.sidecar.proto.RowOrBuilder> 
+  java.util.List<? extends dev.flexconnect.odbc.proto.RowOrBuilder> 
       getRowsOrBuilderList();
   /**
-   * <code>repeated .flexodbc.Row rows = 1;</code>
+   * <code>repeated .dev.flexconnect.odbc.Row rows = 1;</code>
    */
-  com.flexodbc.sidecar.proto.RowOrBuilder getRowsOrBuilder(
+  dev.flexconnect.odbc.proto.RowOrBuilder getRowsOrBuilder(
       int index);
 
   /**
