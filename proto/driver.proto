@@ -26,16 +26,12 @@ message ConnectRequest {
     uint64 connection_id = 2;
 }
 
-// Legacy v0 messages: the host no longer uses these. They remain so the
-// deferred C#/Java samples keep compiling until they move to the version-1
-// envelope below.
 message ConnectResponse {
     bool success = 1;
     string sql_state = 2;
     string error_message = 3;
 }
 
-// Legacy v0 request/response, not used by the version-1 envelope.
 message DriverConnectRequest {
     string connection_string = 1;
 }
@@ -69,7 +65,6 @@ message DisconnectRequest {
     // Set by the versioned envelope (protocol version 1).
     uint64 connection_id = 1;
 }
-// Legacy v0 response, not used by the version-1 envelope.
 message DisconnectResponse {
     bool success = 1;
 }
