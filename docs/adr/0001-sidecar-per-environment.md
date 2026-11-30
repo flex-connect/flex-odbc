@@ -181,12 +181,17 @@ sample binary. Together they cover:
   right SQLSTATEs;
 - version mismatch fails safely.
 
-The SDK tests live under `tests/` and the sample's own tests live beside its
-source under `samples/`; `test-support` holds the shared harness. The C# and
-Java samples are deferred to follow-up phases; CI currently builds and tests the
-Rust workspace, which includes the Rust sample.
+The SDK tests live under `tests/` and each sample's tests live beside its source
+under `samples/`; `test-support` holds the shared harness. The C# and Java
+samples implement the same interface and have their own xunit/JUnit tests, and
+CI builds and tests all three samples. SDK ↔ C#/Java end-to-end conformance is
+covered by the environment-configured conformance tests at the library and DLL
+levels (the C# sample defaults to its demo backend and uses `--odbc` for a real
+data source, and the Java sample runs from its executable jar).
 
 ## Implementation phases
+
+Phases 1–3 are implemented; phase 4 remains a follow-up.
 
 1. **Host + protocol + mock + Rust sample** — versioned envelope, host
    lifecycle, request serialization, diagnostics, unit/e2e/ABI test updates.

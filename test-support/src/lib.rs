@@ -43,6 +43,25 @@ pub fn mock_sidecar_path() -> PathBuf {
     sidecar_path("flex-odbc-mock-sidecar")
 }
 
+/// Environment variable holding newline-separated sidecar command lines for
+/// cross-implementation conformance tests.
+pub const SIDECAR_COMMANDS_ENV: &str = "FLEX_ODBC_CONFORMANCE_SIDECARS";
+
+/// Read the external sidecar commands configured for this test run.
+pub fn configured_sidecar_commands() -> Vec<String> {
+    std::env::var(SIDECAR_COMMANDS_ENV)
+        .ok()
+        .map(|value| {
+            value
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// A temporary `driver.properties` plus the mock's report/pid files.
 pub struct SidecarConfig {
     _temp: tempfile::TempDir,
@@ -53,14 +72,19 @@ pub struct SidecarConfig {
 
 impl SidecarConfig {
     pub fn new(executable: &Path) -> Self {
+        Self::from_command(&format!("\"{}\"", executable.display()))
+    }
+
+    /// Use a full command line as `implementation.cmd`.
+    ///
+    /// This allows sidecars that are launched through a runtime, such as
+    /// `java -jar …` or `dotnet … --demo`.
+    pub fn from_command(command: &str) -> Self {
         let temp = tempfile::tempdir().expect("tempdir");
         let config = temp.path().join("driver.properties");
         std::fs::write(
             &config,
-            format!(
-                "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-                executable.display()
-            ),
+            format!("implementation.cmd={command}\nprotocol.type=protobuf\nipc.mode=pipe\n"),
         )
         .expect("write driver.properties");
 

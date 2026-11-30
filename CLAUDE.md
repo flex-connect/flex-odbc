@@ -44,12 +44,19 @@ Test tiers:
   (environment allocation needs `FLEX_ODBC_CONFIG` pointing at the mock sidecar)
 - SDK conformance — `tests/conformance`, drives the API against
   `tests/mock-sidecar`
+- cross-implementation conformance — `tests/conformance/tests/external_sidecars.rs`
+  and the ABI connect test, driven by `FLEX_ODBC_CONFORMANCE_SIDECARS`
 - sample conformance — `samples/rust_sample/tests`, drives the API against the
   sample binary
+- C# sample — `samples/csharp_sample/test`, xunit tests for the envelope
+  dispatcher and both backends
+- Java sample — `samples/java_sample/src/test`, JUnit tests for the envelope
+  dispatcher and `DemoBackend`
 
-Rust is pinned by `rust-toolchain.toml` (1.100.1, with rustfmt and clippy). The
-C# sample requires .NET 10; the Java sample requires JDK 21 + Maven (generated
-protobuf classes only, no server entrypoint yet).
+Rust is pinned by `rust-toolchain.toml` (1.100.1, with rustfmt and clippy). All
+three samples implement protocol v1; the C# sample requires .NET 10 (its
+default is an in-memory backend; `--odbc` selects `OdbcBackend`), and the Java
+sample requires JDK 21 + Maven and packages an executable `java-sidecar.jar`.
 
 ## Architecture and invariants
 
@@ -133,8 +140,9 @@ process.
 - `tests/mock-sidecar/`, `tests/abi/`, `tests/conformance/` — SDK test double,
   ABI tests, and SDK conformance tests
 - `samples/` — sidecar samples; each sample owns its source and tests
-  (`samples/rust_sample/tests` has the SDK ↔ sample conformance test; C# and
-  Java sample tests are follow-ups under their own folders)
+  (`samples/rust_sample/tests` has the SDK ↔ sample conformance test;
+  `samples/csharp_sample/test` and `samples/java_sample/src/test` hold the C#
+  and Java sample tests)
 - `samples/rust_sample/`, `samples/csharp_sample/`, `samples/java_sample/`
 - `scripts/` — build, test, protobuf regeneration, dev toolchain installer
 - `config/driver.properties` — default configuration template

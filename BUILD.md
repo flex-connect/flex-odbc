@@ -78,9 +78,32 @@ sample sources with:
 ## Samples
 
 - `samples/rust_sample` — a working Rust sidecar and the best starting point.
-- `samples/csharp_sample` — a C# sidecar (still on the legacy protocol; the v1
-  update is pending; requires .NET 10).
-- `samples/java_sample` — generated protobuf classes; no server entrypoint yet.
+- `samples/csharp_sample` — a working C# sidecar (requires .NET 10).
+- `samples/java_sample` — a working Java sidecar with an in-memory demo backend
+  (requires JDK 21 and Maven).
+
+`mvn package` produces an executable `samples\java_sample\target\java-sidecar.jar`.
+Example `implementation.cmd` values:
+
+```properties
+# Rust
+implementation.cmd=..\target\debug\rust-sidecar.exe
+# C# (in-memory demo backend; --odbc selects OdbcBackend, which needs a real DSN)
+implementation.cmd=dotnet ..\samples\csharp_sample\src\bin\Debug\net10.0\CSharpSidecar.dll
+# Java
+implementation.cmd=java -jar ..\samples\java_sample\target\java-sidecar.jar
+```
+
+The C# sample defaults to the in-memory demo backend; `--odbc` selects
+`OdbcBackend`, which opens the connection string through `System.Data.Odbc` and
+needs a real DSN.
+
+### Sample tests
+
+```powershell
+dotnet test samples\csharp_sample\test\Sidecar.Tests.csproj --nologo
+mvn -B -f samples\java_sample\pom.xml test
+```
 
 ## Registering the driver
 

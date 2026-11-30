@@ -1,0 +1,78 @@
+package dev.flexconnect.odbc;
+
+import dev.flexconnect.odbc.proto.AllocEnvRequest;
+import dev.flexconnect.odbc.proto.FreeEnvRequest;
+import dev.flexconnect.odbc.proto.HelloRequest;
+import dev.flexconnect.odbc.proto.Request;
+import dev.flexconnect.odbc.proto.Response;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class SidecarServerTest {
+    @Test
+    void helloUsesProtocolVersionOne() {
+        DemoBackend backend = new DemoBackend();
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(5)
+            .setHello(HelloRequest.getDefaultInstance())
+            .build();
+
+        SidecarServer.Result result = SidecarServer.handle(request, backend);
+
+        assertFalse(result.close());
+        assertEquals(Response.BodyCase.HELLO, result.response().getBodyCase());
+        assertEquals(1, result.response().getHello().getVersion());
+        assertEquals(5L, result.response().getRequestId());
+    }
+
+    @Test
+    void rejectsWrongProtocolVersionAndCloses() {
+        DemoBackend backend = new DemoBackend();
+        Request request = Request.newBuilder()
+            .setProtocolVersion(2)
+            .setRequestId(6)
+            .setHello(HelloRequest.getDefaultInstance())
+            .build();
+
+        SidecarServer.Result result = SidecarServer.handle(request, backend);
+
+        assertTrue(result.close());
+        assertEquals(Response.BodyCase.OPERATION, result.response().getBodyCase());
+        assertFalse(result.response().getOperation().getSuccess());
+        assertEquals("08001", result.response().getOperation().getSqlState());
+    }
+
+    @Test
+    void freeEnvClosesTheSidecar() {
+        DemoBackend backend = new DemoBackend();
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(7)
+            .setFreeEnv(FreeEnvRequest.getDefaultInstance())
+            .build();
+
+        SidecarServer.Result result = SidecarServer.handle(request, backend);
+
+        assertTrue(result.close());
+        assertTrue(result.response().getOperation().getSuccess());
+    }
+
+    @Test
+    void dispatchesAllocEnv() {
+        DemoBackend backend = new DemoBackend();
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(8)
+            .setAllocEnv(AllocEnvRequest.getDefaultInstance())
+            .build();
+
+        SidecarServer.Result result = SidecarServer.handle(request, backend);
+
+        assertFalse(result.close());
+        assertTrue(result.response().getOperation().getSuccess());
+    }
+}

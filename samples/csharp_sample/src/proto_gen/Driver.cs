@@ -27,27 +27,53 @@ namespace FlexConnect.Odbc.Proto {
             "Cgxkcml2ZXIucHJvdG8SFGRldi5mbGV4Y29ubmVjdC5vZGJjIm0KBlJvd1Nl",
             "dBInCgRyb3dzGAEgAygLMhkuZGV2LmZsZXhjb25uZWN0Lm9kYmMuUm93EhAK",
             "CGhhc19tb3JlGAIgASgIEhEKCXNxbF9zdGF0ZRgDIAEoCRIVCg1lcnJvcl9t",
-            "ZXNzYWdlGAQgASgJIhYKA1JvdxIPCgdjb2x1bW5zGAEgAygMIisKDkNvbm5l",
-            "Y3RSZXF1ZXN0EhkKEWNvbm5lY3Rpb25fc3RyaW5nGAEgASgJIkwKD0Nvbm5l",
-            "Y3RSZXNwb25zZRIPCgdzdWNjZXNzGAEgASgIEhEKCXNxbF9zdGF0ZRgCIAEo",
-            "CRIVCg1lcnJvcl9tZXNzYWdlGAMgASgJIjEKFERyaXZlckNvbm5lY3RSZXF1",
-            "ZXN0EhkKEWNvbm5lY3Rpb25fc3RyaW5nGAEgASgJIlIKFURyaXZlckNvbm5l",
-            "Y3RSZXNwb25zZRIPCgdzdWNjZXNzGAEgASgIEhEKCXNxbF9zdGF0ZRgCIAEo",
-            "CRIVCg1lcnJvcl9tZXNzYWdlGAMgASgJIjEKDkV4ZWN1dGVSZXF1ZXN0Eg0K",
-            "BXF1ZXJ5GAEgASgJEhAKCG1heF9yb3dzGAIgASgFIlcKD0V4ZWN1dGVSZXNw",
-            "b25zZRIPCgdzdWNjZXNzGAEgASgIEjMKDWluaXRpYWxfYmF0Y2gYAiABKAsy",
-            "HC5kZXYuZmxleGNvbm5lY3Qub2RiYy5Sb3dTZXQiIAoMRmV0Y2hSZXF1ZXN0",
-            "EhAKCG1heF9yb3dzGAEgASgFIjwKDUZldGNoUmVzcG9uc2USKwoFYmF0Y2gY",
-            "ASABKAsyHC5kZXYuZmxleGNvbm5lY3Qub2RiYy5Sb3dTZXQiEwoRRGlzY29u",
-            "bmVjdFJlcXVlc3QiJQoSRGlzY29ubmVjdFJlc3BvbnNlEg8KB3N1Y2Nlc3MY",
-            "ASABKAhCNwoaZGV2LmZsZXhjb25uZWN0Lm9kYmMucHJvdG9QAaoCFkZsZXhD",
-            "b25uZWN0Lk9kYmMuUHJvdG9iBnByb3RvMw=="));
+            "ZXNzYWdlGAQgASgJIhYKA1JvdxIPCgdjb2x1bW5zGAEgAygMIkIKDkNvbm5l",
+            "Y3RSZXF1ZXN0EhkKEWNvbm5lY3Rpb25fc3RyaW5nGAEgASgJEhUKDWNvbm5l",
+            "Y3Rpb25faWQYAiABKAQiTAoPQ29ubmVjdFJlc3BvbnNlEg8KB3N1Y2Nlc3MY",
+            "ASABKAgSEQoJc3FsX3N0YXRlGAIgASgJEhUKDWVycm9yX21lc3NhZ2UYAyAB",
+            "KAkiMQoURHJpdmVyQ29ubmVjdFJlcXVlc3QSGQoRY29ubmVjdGlvbl9zdHJp",
+            "bmcYASABKAkiUgoVRHJpdmVyQ29ubmVjdFJlc3BvbnNlEg8KB3N1Y2Nlc3MY",
+            "ASABKAgSEQoJc3FsX3N0YXRlGAIgASgJEhUKDWVycm9yX21lc3NhZ2UYAyAB",
+            "KAkiMQoORXhlY3V0ZVJlcXVlc3QSDQoFcXVlcnkYASABKAkSEAoIbWF4X3Jv",
+            "d3MYAiABKAUiVwoPRXhlY3V0ZVJlc3BvbnNlEg8KB3N1Y2Nlc3MYASABKAgS",
+            "MwoNaW5pdGlhbF9iYXRjaBgCIAEoCzIcLmRldi5mbGV4Y29ubmVjdC5vZGJj",
+            "LlJvd1NldCIgCgxGZXRjaFJlcXVlc3QSEAoIbWF4X3Jvd3MYASABKAUiPAoN",
+            "RmV0Y2hSZXNwb25zZRIrCgViYXRjaBgBIAEoCzIcLmRldi5mbGV4Y29ubmVj",
+            "dC5vZGJjLlJvd1NldCIqChFEaXNjb25uZWN0UmVxdWVzdBIVCg1jb25uZWN0",
+            "aW9uX2lkGAEgASgEIiUKEkRpc2Nvbm5lY3RSZXNwb25zZRIPCgdzdWNjZXNz",
+            "GAEgASgIIqkECgdSZXF1ZXN0EhgKEHByb3RvY29sX3ZlcnNpb24YASABKA0S",
+            "EgoKcmVxdWVzdF9pZBgCIAEoBBIzCgVoZWxsbxgKIAEoCzIiLmRldi5mbGV4",
+            "Y29ubmVjdC5vZGJjLkhlbGxvUmVxdWVzdEgAEjoKCWFsbG9jX2VudhgLIAEo",
+            "CzIlLmRldi5mbGV4Y29ubmVjdC5vZGJjLkFsbG9jRW52UmVxdWVzdEgAEjgK",
+            "CGZyZWVfZW52GAwgASgLMiQuZGV2LmZsZXhjb25uZWN0Lm9kYmMuRnJlZUVu",
+            "dlJlcXVlc3RIABI/CgxzZXRfZW52X2F0dHIYDSABKAsyJy5kZXYuZmxleGNv",
+            "bm5lY3Qub2RiYy5TZXRFbnZBdHRyUmVxdWVzdEgAEkIKDWFsbG9jX2Nvbm5l",
+            "Y3QYDiABKAsyKS5kZXYuZmxleGNvbm5lY3Qub2RiYy5BbGxvY0Nvbm5lY3RS",
+            "ZXF1ZXN0SAASNwoHY29ubmVjdBgPIAEoCzIkLmRldi5mbGV4Y29ubmVjdC5v",
+            "ZGJjLkNvbm5lY3RSZXF1ZXN0SAASPQoKZGlzY29ubmVjdBgQIAEoCzInLmRl",
+            "di5mbGV4Y29ubmVjdC5vZGJjLkRpc2Nvbm5lY3RSZXF1ZXN0SAASQAoMZnJl",
+            "ZV9jb25uZWN0GBEgASgLMiguZGV2LmZsZXhjb25uZWN0Lm9kYmMuRnJlZUNv",
+            "bm5lY3RSZXF1ZXN0SABCBgoEYm9keSK0AQoIUmVzcG9uc2USGAoQcHJvdG9j",
+            "b2xfdmVyc2lvbhgBIAEoDRISCgpyZXF1ZXN0X2lkGAIgASgEEjQKBWhlbGxv",
+            "GAogASgLMiMuZGV2LmZsZXhjb25uZWN0Lm9kYmMuSGVsbG9SZXNwb25zZUgA",
+            "EjwKCW9wZXJhdGlvbhgLIAEoCzInLmRldi5mbGV4Y29ubmVjdC5vZGJjLk9w",
+            "ZXJhdGlvblJlc3BvbnNlSABCBgoEYm9keSI4CgxIZWxsb1JlcXVlc3QSEwoL",
+            "bWluX3ZlcnNpb24YASABKA0SEwoLbWF4X3ZlcnNpb24YAiABKA0iOAoNSGVs",
+            "bG9SZXNwb25zZRIPCgd2ZXJzaW9uGAEgASgNEhYKDmltcGxlbWVudGF0aW9u",
+            "GAIgASgJIhEKD0FsbG9jRW52UmVxdWVzdCIQCg5GcmVlRW52UmVxdWVzdCI1",
+            "ChFTZXRFbnZBdHRyUmVxdWVzdBIRCglhdHRyaWJ1dGUYASABKAUSDQoFdmFs",
+            "dWUYAiABKAMiFQoTQWxsb2NDb25uZWN0UmVxdWVzdCIrChJGcmVlQ29ubmVj",
+            "dFJlcXVlc3QSFQoNY29ubmVjdGlvbl9pZBgBIAEoBCJlChFPcGVyYXRpb25S",
+            "ZXNwb25zZRIPCgdzdWNjZXNzGAEgASgIEhEKCXNxbF9zdGF0ZRgCIAEoCRIV",
+            "Cg1lcnJvcl9tZXNzYWdlGAMgASgJEhUKDWNvbm5lY3Rpb25faWQYBCABKARC",
+            "NwoaZGV2LmZsZXhjb25uZWN0Lm9kYmMucHJvdG9QAaoCFkZsZXhDb25uZWN0",
+            "Lk9kYmMuUHJvdG9iBnByb3RvMw=="));
       descriptor = pbr::FileDescriptor.FromGeneratedCode(descriptorData,
           new pbr::FileDescriptor[] { },
           new pbr::GeneratedClrTypeInfo(null, null, new pbr::GeneratedClrTypeInfo[] {
             new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.RowSet), global::FlexConnect.Odbc.Proto.RowSet.Parser, new[]{ "Rows", "HasMore", "SqlState", "ErrorMessage" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.Row), global::FlexConnect.Odbc.Proto.Row.Parser, new[]{ "Columns" }, null, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.ConnectRequest), global::FlexConnect.Odbc.Proto.ConnectRequest.Parser, new[]{ "ConnectionString" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.ConnectRequest), global::FlexConnect.Odbc.Proto.ConnectRequest.Parser, new[]{ "ConnectionString", "ConnectionId" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.ConnectResponse), global::FlexConnect.Odbc.Proto.ConnectResponse.Parser, new[]{ "Success", "SqlState", "ErrorMessage" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.DriverConnectRequest), global::FlexConnect.Odbc.Proto.DriverConnectRequest.Parser, new[]{ "ConnectionString" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.DriverConnectResponse), global::FlexConnect.Odbc.Proto.DriverConnectResponse.Parser, new[]{ "Success", "SqlState", "ErrorMessage" }, null, null, null, null),
@@ -55,8 +81,18 @@ namespace FlexConnect.Odbc.Proto {
             new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.ExecuteResponse), global::FlexConnect.Odbc.Proto.ExecuteResponse.Parser, new[]{ "Success", "InitialBatch" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.FetchRequest), global::FlexConnect.Odbc.Proto.FetchRequest.Parser, new[]{ "MaxRows" }, null, null, null, null),
             new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.FetchResponse), global::FlexConnect.Odbc.Proto.FetchResponse.Parser, new[]{ "Batch" }, null, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.DisconnectRequest), global::FlexConnect.Odbc.Proto.DisconnectRequest.Parser, null, null, null, null, null),
-            new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.DisconnectResponse), global::FlexConnect.Odbc.Proto.DisconnectResponse.Parser, new[]{ "Success" }, null, null, null, null)
+            new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.DisconnectRequest), global::FlexConnect.Odbc.Proto.DisconnectRequest.Parser, new[]{ "ConnectionId" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.DisconnectResponse), global::FlexConnect.Odbc.Proto.DisconnectResponse.Parser, new[]{ "Success" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.Request), global::FlexConnect.Odbc.Proto.Request.Parser, new[]{ "ProtocolVersion", "RequestId", "Hello", "AllocEnv", "FreeEnv", "SetEnvAttr", "AllocConnect", "Connect", "Disconnect", "FreeConnect" }, new[]{ "Body" }, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.Response), global::FlexConnect.Odbc.Proto.Response.Parser, new[]{ "ProtocolVersion", "RequestId", "Hello", "Operation" }, new[]{ "Body" }, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.HelloRequest), global::FlexConnect.Odbc.Proto.HelloRequest.Parser, new[]{ "MinVersion", "MaxVersion" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.HelloResponse), global::FlexConnect.Odbc.Proto.HelloResponse.Parser, new[]{ "Version", "Implementation" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.AllocEnvRequest), global::FlexConnect.Odbc.Proto.AllocEnvRequest.Parser, null, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.FreeEnvRequest), global::FlexConnect.Odbc.Proto.FreeEnvRequest.Parser, null, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.SetEnvAttrRequest), global::FlexConnect.Odbc.Proto.SetEnvAttrRequest.Parser, new[]{ "Attribute", "Value" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.AllocConnectRequest), global::FlexConnect.Odbc.Proto.AllocConnectRequest.Parser, null, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.FreeConnectRequest), global::FlexConnect.Odbc.Proto.FreeConnectRequest.Parser, new[]{ "ConnectionId" }, null, null, null, null),
+            new pbr::GeneratedClrTypeInfo(typeof(global::FlexConnect.Odbc.Proto.OperationResponse), global::FlexConnect.Odbc.Proto.OperationResponse.Parser, new[]{ "Success", "SqlState", "ErrorMessage", "ConnectionId" }, null, null, null, null)
           }));
     }
     #endregion
@@ -593,6 +629,7 @@ namespace FlexConnect.Odbc.Proto {
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ConnectRequest(ConnectRequest other) : this() {
       connectionString_ = other.connectionString_;
+      connectionId_ = other.connectionId_;
       _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
     }
 
@@ -614,6 +651,21 @@ namespace FlexConnect.Odbc.Proto {
       }
     }
 
+    /// <summary>Field number for the "connection_id" field.</summary>
+    public const int ConnectionIdFieldNumber = 2;
+    private ulong connectionId_;
+    /// <summary>
+    /// Set by the versioned envelope (protocol version 1).
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ulong ConnectionId {
+      get { return connectionId_; }
+      set {
+        connectionId_ = value;
+      }
+    }
+
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public override bool Equals(object other) {
@@ -630,6 +682,7 @@ namespace FlexConnect.Odbc.Proto {
         return true;
       }
       if (ConnectionString != other.ConnectionString) return false;
+      if (ConnectionId != other.ConnectionId) return false;
       return Equals(_unknownFields, other._unknownFields);
     }
 
@@ -638,6 +691,7 @@ namespace FlexConnect.Odbc.Proto {
     public override int GetHashCode() {
       int hash = 1;
       if (ConnectionString.Length != 0) hash ^= ConnectionString.GetHashCode();
+      if (ConnectionId != 0UL) hash ^= ConnectionId.GetHashCode();
       if (_unknownFields != null) {
         hash ^= _unknownFields.GetHashCode();
       }
@@ -660,6 +714,10 @@ namespace FlexConnect.Odbc.Proto {
         output.WriteRawTag(10);
         output.WriteString(ConnectionString);
       }
+      if (ConnectionId != 0UL) {
+        output.WriteRawTag(16);
+        output.WriteUInt64(ConnectionId);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(output);
       }
@@ -674,6 +732,10 @@ namespace FlexConnect.Odbc.Proto {
         output.WriteRawTag(10);
         output.WriteString(ConnectionString);
       }
+      if (ConnectionId != 0UL) {
+        output.WriteRawTag(16);
+        output.WriteUInt64(ConnectionId);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(ref output);
       }
@@ -686,6 +748,9 @@ namespace FlexConnect.Odbc.Proto {
       int size = 0;
       if (ConnectionString.Length != 0) {
         size += 1 + pb::CodedOutputStream.ComputeStringSize(ConnectionString);
+      }
+      if (ConnectionId != 0UL) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt64Size(ConnectionId);
       }
       if (_unknownFields != null) {
         size += _unknownFields.CalculateSize();
@@ -701,6 +766,9 @@ namespace FlexConnect.Odbc.Proto {
       }
       if (other.ConnectionString.Length != 0) {
         ConnectionString = other.ConnectionString;
+      }
+      if (other.ConnectionId != 0UL) {
+        ConnectionId = other.ConnectionId;
       }
       _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
     }
@@ -725,6 +793,10 @@ namespace FlexConnect.Odbc.Proto {
             ConnectionString = input.ReadString();
             break;
           }
+          case 16: {
+            ConnectionId = input.ReadUInt64();
+            break;
+          }
         }
       }
     #endif
@@ -746,6 +818,10 @@ namespace FlexConnect.Odbc.Proto {
             break;
           case 10: {
             ConnectionString = input.ReadString();
+            break;
+          }
+          case 16: {
+            ConnectionId = input.ReadUInt64();
             break;
           }
         }
@@ -2422,6 +2498,7 @@ namespace FlexConnect.Odbc.Proto {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public DisconnectRequest(DisconnectRequest other) : this() {
+      connectionId_ = other.connectionId_;
       _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
     }
 
@@ -2429,6 +2506,21 @@ namespace FlexConnect.Odbc.Proto {
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public DisconnectRequest Clone() {
       return new DisconnectRequest(this);
+    }
+
+    /// <summary>Field number for the "connection_id" field.</summary>
+    public const int ConnectionIdFieldNumber = 1;
+    private ulong connectionId_;
+    /// <summary>
+    /// Set by the versioned envelope (protocol version 1).
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ulong ConnectionId {
+      get { return connectionId_; }
+      set {
+        connectionId_ = value;
+      }
     }
 
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
@@ -2446,6 +2538,7 @@ namespace FlexConnect.Odbc.Proto {
       if (ReferenceEquals(other, this)) {
         return true;
       }
+      if (ConnectionId != other.ConnectionId) return false;
       return Equals(_unknownFields, other._unknownFields);
     }
 
@@ -2453,6 +2546,7 @@ namespace FlexConnect.Odbc.Proto {
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public override int GetHashCode() {
       int hash = 1;
+      if (ConnectionId != 0UL) hash ^= ConnectionId.GetHashCode();
       if (_unknownFields != null) {
         hash ^= _unknownFields.GetHashCode();
       }
@@ -2471,6 +2565,10 @@ namespace FlexConnect.Odbc.Proto {
     #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
       output.WriteRawMessage(this);
     #else
+      if (ConnectionId != 0UL) {
+        output.WriteRawTag(8);
+        output.WriteUInt64(ConnectionId);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(output);
       }
@@ -2481,6 +2579,10 @@ namespace FlexConnect.Odbc.Proto {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (ConnectionId != 0UL) {
+        output.WriteRawTag(8);
+        output.WriteUInt64(ConnectionId);
+      }
       if (_unknownFields != null) {
         _unknownFields.WriteTo(ref output);
       }
@@ -2491,6 +2593,9 @@ namespace FlexConnect.Odbc.Proto {
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public int CalculateSize() {
       int size = 0;
+      if (ConnectionId != 0UL) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt64Size(ConnectionId);
+      }
       if (_unknownFields != null) {
         size += _unknownFields.CalculateSize();
       }
@@ -2502,6 +2607,9 @@ namespace FlexConnect.Odbc.Proto {
     public void MergeFrom(DisconnectRequest other) {
       if (other == null) {
         return;
+      }
+      if (other.ConnectionId != 0UL) {
+        ConnectionId = other.ConnectionId;
       }
       _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
     }
@@ -2522,6 +2630,10 @@ namespace FlexConnect.Odbc.Proto {
           default:
             _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
             break;
+          case 8: {
+            ConnectionId = input.ReadUInt64();
+            break;
+          }
         }
       }
     #endif
@@ -2541,6 +2653,10 @@ namespace FlexConnect.Odbc.Proto {
           default:
             _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
             break;
+          case 8: {
+            ConnectionId = input.ReadUInt64();
+            break;
+          }
         }
       }
     }
@@ -2737,6 +2853,2764 @@ namespace FlexConnect.Odbc.Proto {
             break;
           case 8: {
             Success = input.ReadBool();
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  public sealed partial class Request : pb::IMessage<Request>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<Request> _parser = new pb::MessageParser<Request>(() => new Request());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<Request> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::FlexConnect.Odbc.Proto.DriverReflection.Descriptor.MessageTypes[12]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public Request() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public Request(Request other) : this() {
+      protocolVersion_ = other.protocolVersion_;
+      requestId_ = other.requestId_;
+      switch (other.BodyCase) {
+        case BodyOneofCase.Hello:
+          Hello = other.Hello.Clone();
+          break;
+        case BodyOneofCase.AllocEnv:
+          AllocEnv = other.AllocEnv.Clone();
+          break;
+        case BodyOneofCase.FreeEnv:
+          FreeEnv = other.FreeEnv.Clone();
+          break;
+        case BodyOneofCase.SetEnvAttr:
+          SetEnvAttr = other.SetEnvAttr.Clone();
+          break;
+        case BodyOneofCase.AllocConnect:
+          AllocConnect = other.AllocConnect.Clone();
+          break;
+        case BodyOneofCase.Connect:
+          Connect = other.Connect.Clone();
+          break;
+        case BodyOneofCase.Disconnect:
+          Disconnect = other.Disconnect.Clone();
+          break;
+        case BodyOneofCase.FreeConnect:
+          FreeConnect = other.FreeConnect.Clone();
+          break;
+      }
+
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public Request Clone() {
+      return new Request(this);
+    }
+
+    /// <summary>Field number for the "protocol_version" field.</summary>
+    public const int ProtocolVersionFieldNumber = 1;
+    private uint protocolVersion_;
+    /// <summary>
+    /// must be 1
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint ProtocolVersion {
+      get { return protocolVersion_; }
+      set {
+        protocolVersion_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "request_id" field.</summary>
+    public const int RequestIdFieldNumber = 2;
+    private ulong requestId_;
+    /// <summary>
+    /// echoed in the response
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ulong RequestId {
+      get { return requestId_; }
+      set {
+        requestId_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "hello" field.</summary>
+    public const int HelloFieldNumber = 10;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::FlexConnect.Odbc.Proto.HelloRequest Hello {
+      get { return bodyCase_ == BodyOneofCase.Hello ? (global::FlexConnect.Odbc.Proto.HelloRequest) body_ : null; }
+      set {
+        body_ = value;
+        bodyCase_ = value == null ? BodyOneofCase.None : BodyOneofCase.Hello;
+      }
+    }
+
+    /// <summary>Field number for the "alloc_env" field.</summary>
+    public const int AllocEnvFieldNumber = 11;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::FlexConnect.Odbc.Proto.AllocEnvRequest AllocEnv {
+      get { return bodyCase_ == BodyOneofCase.AllocEnv ? (global::FlexConnect.Odbc.Proto.AllocEnvRequest) body_ : null; }
+      set {
+        body_ = value;
+        bodyCase_ = value == null ? BodyOneofCase.None : BodyOneofCase.AllocEnv;
+      }
+    }
+
+    /// <summary>Field number for the "free_env" field.</summary>
+    public const int FreeEnvFieldNumber = 12;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::FlexConnect.Odbc.Proto.FreeEnvRequest FreeEnv {
+      get { return bodyCase_ == BodyOneofCase.FreeEnv ? (global::FlexConnect.Odbc.Proto.FreeEnvRequest) body_ : null; }
+      set {
+        body_ = value;
+        bodyCase_ = value == null ? BodyOneofCase.None : BodyOneofCase.FreeEnv;
+      }
+    }
+
+    /// <summary>Field number for the "set_env_attr" field.</summary>
+    public const int SetEnvAttrFieldNumber = 13;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::FlexConnect.Odbc.Proto.SetEnvAttrRequest SetEnvAttr {
+      get { return bodyCase_ == BodyOneofCase.SetEnvAttr ? (global::FlexConnect.Odbc.Proto.SetEnvAttrRequest) body_ : null; }
+      set {
+        body_ = value;
+        bodyCase_ = value == null ? BodyOneofCase.None : BodyOneofCase.SetEnvAttr;
+      }
+    }
+
+    /// <summary>Field number for the "alloc_connect" field.</summary>
+    public const int AllocConnectFieldNumber = 14;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::FlexConnect.Odbc.Proto.AllocConnectRequest AllocConnect {
+      get { return bodyCase_ == BodyOneofCase.AllocConnect ? (global::FlexConnect.Odbc.Proto.AllocConnectRequest) body_ : null; }
+      set {
+        body_ = value;
+        bodyCase_ = value == null ? BodyOneofCase.None : BodyOneofCase.AllocConnect;
+      }
+    }
+
+    /// <summary>Field number for the "connect" field.</summary>
+    public const int ConnectFieldNumber = 15;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::FlexConnect.Odbc.Proto.ConnectRequest Connect {
+      get { return bodyCase_ == BodyOneofCase.Connect ? (global::FlexConnect.Odbc.Proto.ConnectRequest) body_ : null; }
+      set {
+        body_ = value;
+        bodyCase_ = value == null ? BodyOneofCase.None : BodyOneofCase.Connect;
+      }
+    }
+
+    /// <summary>Field number for the "disconnect" field.</summary>
+    public const int DisconnectFieldNumber = 16;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::FlexConnect.Odbc.Proto.DisconnectRequest Disconnect {
+      get { return bodyCase_ == BodyOneofCase.Disconnect ? (global::FlexConnect.Odbc.Proto.DisconnectRequest) body_ : null; }
+      set {
+        body_ = value;
+        bodyCase_ = value == null ? BodyOneofCase.None : BodyOneofCase.Disconnect;
+      }
+    }
+
+    /// <summary>Field number for the "free_connect" field.</summary>
+    public const int FreeConnectFieldNumber = 17;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::FlexConnect.Odbc.Proto.FreeConnectRequest FreeConnect {
+      get { return bodyCase_ == BodyOneofCase.FreeConnect ? (global::FlexConnect.Odbc.Proto.FreeConnectRequest) body_ : null; }
+      set {
+        body_ = value;
+        bodyCase_ = value == null ? BodyOneofCase.None : BodyOneofCase.FreeConnect;
+      }
+    }
+
+    private object body_;
+    /// <summary>Enum of possible cases for the "body" oneof.</summary>
+    public enum BodyOneofCase {
+      None = 0,
+      Hello = 10,
+      AllocEnv = 11,
+      FreeEnv = 12,
+      SetEnvAttr = 13,
+      AllocConnect = 14,
+      Connect = 15,
+      Disconnect = 16,
+      FreeConnect = 17,
+    }
+    private BodyOneofCase bodyCase_ = BodyOneofCase.None;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public BodyOneofCase BodyCase {
+      get { return bodyCase_; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void ClearBody() {
+      bodyCase_ = BodyOneofCase.None;
+      body_ = null;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as Request);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(Request other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (ProtocolVersion != other.ProtocolVersion) return false;
+      if (RequestId != other.RequestId) return false;
+      if (!object.Equals(Hello, other.Hello)) return false;
+      if (!object.Equals(AllocEnv, other.AllocEnv)) return false;
+      if (!object.Equals(FreeEnv, other.FreeEnv)) return false;
+      if (!object.Equals(SetEnvAttr, other.SetEnvAttr)) return false;
+      if (!object.Equals(AllocConnect, other.AllocConnect)) return false;
+      if (!object.Equals(Connect, other.Connect)) return false;
+      if (!object.Equals(Disconnect, other.Disconnect)) return false;
+      if (!object.Equals(FreeConnect, other.FreeConnect)) return false;
+      if (BodyCase != other.BodyCase) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (ProtocolVersion != 0) hash ^= ProtocolVersion.GetHashCode();
+      if (RequestId != 0UL) hash ^= RequestId.GetHashCode();
+      if (bodyCase_ == BodyOneofCase.Hello) hash ^= Hello.GetHashCode();
+      if (bodyCase_ == BodyOneofCase.AllocEnv) hash ^= AllocEnv.GetHashCode();
+      if (bodyCase_ == BodyOneofCase.FreeEnv) hash ^= FreeEnv.GetHashCode();
+      if (bodyCase_ == BodyOneofCase.SetEnvAttr) hash ^= SetEnvAttr.GetHashCode();
+      if (bodyCase_ == BodyOneofCase.AllocConnect) hash ^= AllocConnect.GetHashCode();
+      if (bodyCase_ == BodyOneofCase.Connect) hash ^= Connect.GetHashCode();
+      if (bodyCase_ == BodyOneofCase.Disconnect) hash ^= Disconnect.GetHashCode();
+      if (bodyCase_ == BodyOneofCase.FreeConnect) hash ^= FreeConnect.GetHashCode();
+      hash ^= (int) bodyCase_;
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (ProtocolVersion != 0) {
+        output.WriteRawTag(8);
+        output.WriteUInt32(ProtocolVersion);
+      }
+      if (RequestId != 0UL) {
+        output.WriteRawTag(16);
+        output.WriteUInt64(RequestId);
+      }
+      if (bodyCase_ == BodyOneofCase.Hello) {
+        output.WriteRawTag(82);
+        output.WriteMessage(Hello);
+      }
+      if (bodyCase_ == BodyOneofCase.AllocEnv) {
+        output.WriteRawTag(90);
+        output.WriteMessage(AllocEnv);
+      }
+      if (bodyCase_ == BodyOneofCase.FreeEnv) {
+        output.WriteRawTag(98);
+        output.WriteMessage(FreeEnv);
+      }
+      if (bodyCase_ == BodyOneofCase.SetEnvAttr) {
+        output.WriteRawTag(106);
+        output.WriteMessage(SetEnvAttr);
+      }
+      if (bodyCase_ == BodyOneofCase.AllocConnect) {
+        output.WriteRawTag(114);
+        output.WriteMessage(AllocConnect);
+      }
+      if (bodyCase_ == BodyOneofCase.Connect) {
+        output.WriteRawTag(122);
+        output.WriteMessage(Connect);
+      }
+      if (bodyCase_ == BodyOneofCase.Disconnect) {
+        output.WriteRawTag(130, 1);
+        output.WriteMessage(Disconnect);
+      }
+      if (bodyCase_ == BodyOneofCase.FreeConnect) {
+        output.WriteRawTag(138, 1);
+        output.WriteMessage(FreeConnect);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (ProtocolVersion != 0) {
+        output.WriteRawTag(8);
+        output.WriteUInt32(ProtocolVersion);
+      }
+      if (RequestId != 0UL) {
+        output.WriteRawTag(16);
+        output.WriteUInt64(RequestId);
+      }
+      if (bodyCase_ == BodyOneofCase.Hello) {
+        output.WriteRawTag(82);
+        output.WriteMessage(Hello);
+      }
+      if (bodyCase_ == BodyOneofCase.AllocEnv) {
+        output.WriteRawTag(90);
+        output.WriteMessage(AllocEnv);
+      }
+      if (bodyCase_ == BodyOneofCase.FreeEnv) {
+        output.WriteRawTag(98);
+        output.WriteMessage(FreeEnv);
+      }
+      if (bodyCase_ == BodyOneofCase.SetEnvAttr) {
+        output.WriteRawTag(106);
+        output.WriteMessage(SetEnvAttr);
+      }
+      if (bodyCase_ == BodyOneofCase.AllocConnect) {
+        output.WriteRawTag(114);
+        output.WriteMessage(AllocConnect);
+      }
+      if (bodyCase_ == BodyOneofCase.Connect) {
+        output.WriteRawTag(122);
+        output.WriteMessage(Connect);
+      }
+      if (bodyCase_ == BodyOneofCase.Disconnect) {
+        output.WriteRawTag(130, 1);
+        output.WriteMessage(Disconnect);
+      }
+      if (bodyCase_ == BodyOneofCase.FreeConnect) {
+        output.WriteRawTag(138, 1);
+        output.WriteMessage(FreeConnect);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (ProtocolVersion != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(ProtocolVersion);
+      }
+      if (RequestId != 0UL) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt64Size(RequestId);
+      }
+      if (bodyCase_ == BodyOneofCase.Hello) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(Hello);
+      }
+      if (bodyCase_ == BodyOneofCase.AllocEnv) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(AllocEnv);
+      }
+      if (bodyCase_ == BodyOneofCase.FreeEnv) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(FreeEnv);
+      }
+      if (bodyCase_ == BodyOneofCase.SetEnvAttr) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(SetEnvAttr);
+      }
+      if (bodyCase_ == BodyOneofCase.AllocConnect) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(AllocConnect);
+      }
+      if (bodyCase_ == BodyOneofCase.Connect) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(Connect);
+      }
+      if (bodyCase_ == BodyOneofCase.Disconnect) {
+        size += 2 + pb::CodedOutputStream.ComputeMessageSize(Disconnect);
+      }
+      if (bodyCase_ == BodyOneofCase.FreeConnect) {
+        size += 2 + pb::CodedOutputStream.ComputeMessageSize(FreeConnect);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(Request other) {
+      if (other == null) {
+        return;
+      }
+      if (other.ProtocolVersion != 0) {
+        ProtocolVersion = other.ProtocolVersion;
+      }
+      if (other.RequestId != 0UL) {
+        RequestId = other.RequestId;
+      }
+      switch (other.BodyCase) {
+        case BodyOneofCase.Hello:
+          if (Hello == null) {
+            Hello = new global::FlexConnect.Odbc.Proto.HelloRequest();
+          }
+          Hello.MergeFrom(other.Hello);
+          break;
+        case BodyOneofCase.AllocEnv:
+          if (AllocEnv == null) {
+            AllocEnv = new global::FlexConnect.Odbc.Proto.AllocEnvRequest();
+          }
+          AllocEnv.MergeFrom(other.AllocEnv);
+          break;
+        case BodyOneofCase.FreeEnv:
+          if (FreeEnv == null) {
+            FreeEnv = new global::FlexConnect.Odbc.Proto.FreeEnvRequest();
+          }
+          FreeEnv.MergeFrom(other.FreeEnv);
+          break;
+        case BodyOneofCase.SetEnvAttr:
+          if (SetEnvAttr == null) {
+            SetEnvAttr = new global::FlexConnect.Odbc.Proto.SetEnvAttrRequest();
+          }
+          SetEnvAttr.MergeFrom(other.SetEnvAttr);
+          break;
+        case BodyOneofCase.AllocConnect:
+          if (AllocConnect == null) {
+            AllocConnect = new global::FlexConnect.Odbc.Proto.AllocConnectRequest();
+          }
+          AllocConnect.MergeFrom(other.AllocConnect);
+          break;
+        case BodyOneofCase.Connect:
+          if (Connect == null) {
+            Connect = new global::FlexConnect.Odbc.Proto.ConnectRequest();
+          }
+          Connect.MergeFrom(other.Connect);
+          break;
+        case BodyOneofCase.Disconnect:
+          if (Disconnect == null) {
+            Disconnect = new global::FlexConnect.Odbc.Proto.DisconnectRequest();
+          }
+          Disconnect.MergeFrom(other.Disconnect);
+          break;
+        case BodyOneofCase.FreeConnect:
+          if (FreeConnect == null) {
+            FreeConnect = new global::FlexConnect.Odbc.Proto.FreeConnectRequest();
+          }
+          FreeConnect.MergeFrom(other.FreeConnect);
+          break;
+      }
+
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 8: {
+            ProtocolVersion = input.ReadUInt32();
+            break;
+          }
+          case 16: {
+            RequestId = input.ReadUInt64();
+            break;
+          }
+          case 82: {
+            global::FlexConnect.Odbc.Proto.HelloRequest subBuilder = new global::FlexConnect.Odbc.Proto.HelloRequest();
+            if (bodyCase_ == BodyOneofCase.Hello) {
+              subBuilder.MergeFrom(Hello);
+            }
+            input.ReadMessage(subBuilder);
+            Hello = subBuilder;
+            break;
+          }
+          case 90: {
+            global::FlexConnect.Odbc.Proto.AllocEnvRequest subBuilder = new global::FlexConnect.Odbc.Proto.AllocEnvRequest();
+            if (bodyCase_ == BodyOneofCase.AllocEnv) {
+              subBuilder.MergeFrom(AllocEnv);
+            }
+            input.ReadMessage(subBuilder);
+            AllocEnv = subBuilder;
+            break;
+          }
+          case 98: {
+            global::FlexConnect.Odbc.Proto.FreeEnvRequest subBuilder = new global::FlexConnect.Odbc.Proto.FreeEnvRequest();
+            if (bodyCase_ == BodyOneofCase.FreeEnv) {
+              subBuilder.MergeFrom(FreeEnv);
+            }
+            input.ReadMessage(subBuilder);
+            FreeEnv = subBuilder;
+            break;
+          }
+          case 106: {
+            global::FlexConnect.Odbc.Proto.SetEnvAttrRequest subBuilder = new global::FlexConnect.Odbc.Proto.SetEnvAttrRequest();
+            if (bodyCase_ == BodyOneofCase.SetEnvAttr) {
+              subBuilder.MergeFrom(SetEnvAttr);
+            }
+            input.ReadMessage(subBuilder);
+            SetEnvAttr = subBuilder;
+            break;
+          }
+          case 114: {
+            global::FlexConnect.Odbc.Proto.AllocConnectRequest subBuilder = new global::FlexConnect.Odbc.Proto.AllocConnectRequest();
+            if (bodyCase_ == BodyOneofCase.AllocConnect) {
+              subBuilder.MergeFrom(AllocConnect);
+            }
+            input.ReadMessage(subBuilder);
+            AllocConnect = subBuilder;
+            break;
+          }
+          case 122: {
+            global::FlexConnect.Odbc.Proto.ConnectRequest subBuilder = new global::FlexConnect.Odbc.Proto.ConnectRequest();
+            if (bodyCase_ == BodyOneofCase.Connect) {
+              subBuilder.MergeFrom(Connect);
+            }
+            input.ReadMessage(subBuilder);
+            Connect = subBuilder;
+            break;
+          }
+          case 130: {
+            global::FlexConnect.Odbc.Proto.DisconnectRequest subBuilder = new global::FlexConnect.Odbc.Proto.DisconnectRequest();
+            if (bodyCase_ == BodyOneofCase.Disconnect) {
+              subBuilder.MergeFrom(Disconnect);
+            }
+            input.ReadMessage(subBuilder);
+            Disconnect = subBuilder;
+            break;
+          }
+          case 138: {
+            global::FlexConnect.Odbc.Proto.FreeConnectRequest subBuilder = new global::FlexConnect.Odbc.Proto.FreeConnectRequest();
+            if (bodyCase_ == BodyOneofCase.FreeConnect) {
+              subBuilder.MergeFrom(FreeConnect);
+            }
+            input.ReadMessage(subBuilder);
+            FreeConnect = subBuilder;
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 8: {
+            ProtocolVersion = input.ReadUInt32();
+            break;
+          }
+          case 16: {
+            RequestId = input.ReadUInt64();
+            break;
+          }
+          case 82: {
+            global::FlexConnect.Odbc.Proto.HelloRequest subBuilder = new global::FlexConnect.Odbc.Proto.HelloRequest();
+            if (bodyCase_ == BodyOneofCase.Hello) {
+              subBuilder.MergeFrom(Hello);
+            }
+            input.ReadMessage(subBuilder);
+            Hello = subBuilder;
+            break;
+          }
+          case 90: {
+            global::FlexConnect.Odbc.Proto.AllocEnvRequest subBuilder = new global::FlexConnect.Odbc.Proto.AllocEnvRequest();
+            if (bodyCase_ == BodyOneofCase.AllocEnv) {
+              subBuilder.MergeFrom(AllocEnv);
+            }
+            input.ReadMessage(subBuilder);
+            AllocEnv = subBuilder;
+            break;
+          }
+          case 98: {
+            global::FlexConnect.Odbc.Proto.FreeEnvRequest subBuilder = new global::FlexConnect.Odbc.Proto.FreeEnvRequest();
+            if (bodyCase_ == BodyOneofCase.FreeEnv) {
+              subBuilder.MergeFrom(FreeEnv);
+            }
+            input.ReadMessage(subBuilder);
+            FreeEnv = subBuilder;
+            break;
+          }
+          case 106: {
+            global::FlexConnect.Odbc.Proto.SetEnvAttrRequest subBuilder = new global::FlexConnect.Odbc.Proto.SetEnvAttrRequest();
+            if (bodyCase_ == BodyOneofCase.SetEnvAttr) {
+              subBuilder.MergeFrom(SetEnvAttr);
+            }
+            input.ReadMessage(subBuilder);
+            SetEnvAttr = subBuilder;
+            break;
+          }
+          case 114: {
+            global::FlexConnect.Odbc.Proto.AllocConnectRequest subBuilder = new global::FlexConnect.Odbc.Proto.AllocConnectRequest();
+            if (bodyCase_ == BodyOneofCase.AllocConnect) {
+              subBuilder.MergeFrom(AllocConnect);
+            }
+            input.ReadMessage(subBuilder);
+            AllocConnect = subBuilder;
+            break;
+          }
+          case 122: {
+            global::FlexConnect.Odbc.Proto.ConnectRequest subBuilder = new global::FlexConnect.Odbc.Proto.ConnectRequest();
+            if (bodyCase_ == BodyOneofCase.Connect) {
+              subBuilder.MergeFrom(Connect);
+            }
+            input.ReadMessage(subBuilder);
+            Connect = subBuilder;
+            break;
+          }
+          case 130: {
+            global::FlexConnect.Odbc.Proto.DisconnectRequest subBuilder = new global::FlexConnect.Odbc.Proto.DisconnectRequest();
+            if (bodyCase_ == BodyOneofCase.Disconnect) {
+              subBuilder.MergeFrom(Disconnect);
+            }
+            input.ReadMessage(subBuilder);
+            Disconnect = subBuilder;
+            break;
+          }
+          case 138: {
+            global::FlexConnect.Odbc.Proto.FreeConnectRequest subBuilder = new global::FlexConnect.Odbc.Proto.FreeConnectRequest();
+            if (bodyCase_ == BodyOneofCase.FreeConnect) {
+              subBuilder.MergeFrom(FreeConnect);
+            }
+            input.ReadMessage(subBuilder);
+            FreeConnect = subBuilder;
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  public sealed partial class Response : pb::IMessage<Response>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<Response> _parser = new pb::MessageParser<Response>(() => new Response());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<Response> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::FlexConnect.Odbc.Proto.DriverReflection.Descriptor.MessageTypes[13]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public Response() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public Response(Response other) : this() {
+      protocolVersion_ = other.protocolVersion_;
+      requestId_ = other.requestId_;
+      switch (other.BodyCase) {
+        case BodyOneofCase.Hello:
+          Hello = other.Hello.Clone();
+          break;
+        case BodyOneofCase.Operation:
+          Operation = other.Operation.Clone();
+          break;
+      }
+
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public Response Clone() {
+      return new Response(this);
+    }
+
+    /// <summary>Field number for the "protocol_version" field.</summary>
+    public const int ProtocolVersionFieldNumber = 1;
+    private uint protocolVersion_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint ProtocolVersion {
+      get { return protocolVersion_; }
+      set {
+        protocolVersion_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "request_id" field.</summary>
+    public const int RequestIdFieldNumber = 2;
+    private ulong requestId_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ulong RequestId {
+      get { return requestId_; }
+      set {
+        requestId_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "hello" field.</summary>
+    public const int HelloFieldNumber = 10;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::FlexConnect.Odbc.Proto.HelloResponse Hello {
+      get { return bodyCase_ == BodyOneofCase.Hello ? (global::FlexConnect.Odbc.Proto.HelloResponse) body_ : null; }
+      set {
+        body_ = value;
+        bodyCase_ = value == null ? BodyOneofCase.None : BodyOneofCase.Hello;
+      }
+    }
+
+    /// <summary>Field number for the "operation" field.</summary>
+    public const int OperationFieldNumber = 11;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public global::FlexConnect.Odbc.Proto.OperationResponse Operation {
+      get { return bodyCase_ == BodyOneofCase.Operation ? (global::FlexConnect.Odbc.Proto.OperationResponse) body_ : null; }
+      set {
+        body_ = value;
+        bodyCase_ = value == null ? BodyOneofCase.None : BodyOneofCase.Operation;
+      }
+    }
+
+    private object body_;
+    /// <summary>Enum of possible cases for the "body" oneof.</summary>
+    public enum BodyOneofCase {
+      None = 0,
+      Hello = 10,
+      Operation = 11,
+    }
+    private BodyOneofCase bodyCase_ = BodyOneofCase.None;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public BodyOneofCase BodyCase {
+      get { return bodyCase_; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void ClearBody() {
+      bodyCase_ = BodyOneofCase.None;
+      body_ = null;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as Response);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(Response other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (ProtocolVersion != other.ProtocolVersion) return false;
+      if (RequestId != other.RequestId) return false;
+      if (!object.Equals(Hello, other.Hello)) return false;
+      if (!object.Equals(Operation, other.Operation)) return false;
+      if (BodyCase != other.BodyCase) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (ProtocolVersion != 0) hash ^= ProtocolVersion.GetHashCode();
+      if (RequestId != 0UL) hash ^= RequestId.GetHashCode();
+      if (bodyCase_ == BodyOneofCase.Hello) hash ^= Hello.GetHashCode();
+      if (bodyCase_ == BodyOneofCase.Operation) hash ^= Operation.GetHashCode();
+      hash ^= (int) bodyCase_;
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (ProtocolVersion != 0) {
+        output.WriteRawTag(8);
+        output.WriteUInt32(ProtocolVersion);
+      }
+      if (RequestId != 0UL) {
+        output.WriteRawTag(16);
+        output.WriteUInt64(RequestId);
+      }
+      if (bodyCase_ == BodyOneofCase.Hello) {
+        output.WriteRawTag(82);
+        output.WriteMessage(Hello);
+      }
+      if (bodyCase_ == BodyOneofCase.Operation) {
+        output.WriteRawTag(90);
+        output.WriteMessage(Operation);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (ProtocolVersion != 0) {
+        output.WriteRawTag(8);
+        output.WriteUInt32(ProtocolVersion);
+      }
+      if (RequestId != 0UL) {
+        output.WriteRawTag(16);
+        output.WriteUInt64(RequestId);
+      }
+      if (bodyCase_ == BodyOneofCase.Hello) {
+        output.WriteRawTag(82);
+        output.WriteMessage(Hello);
+      }
+      if (bodyCase_ == BodyOneofCase.Operation) {
+        output.WriteRawTag(90);
+        output.WriteMessage(Operation);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (ProtocolVersion != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(ProtocolVersion);
+      }
+      if (RequestId != 0UL) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt64Size(RequestId);
+      }
+      if (bodyCase_ == BodyOneofCase.Hello) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(Hello);
+      }
+      if (bodyCase_ == BodyOneofCase.Operation) {
+        size += 1 + pb::CodedOutputStream.ComputeMessageSize(Operation);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(Response other) {
+      if (other == null) {
+        return;
+      }
+      if (other.ProtocolVersion != 0) {
+        ProtocolVersion = other.ProtocolVersion;
+      }
+      if (other.RequestId != 0UL) {
+        RequestId = other.RequestId;
+      }
+      switch (other.BodyCase) {
+        case BodyOneofCase.Hello:
+          if (Hello == null) {
+            Hello = new global::FlexConnect.Odbc.Proto.HelloResponse();
+          }
+          Hello.MergeFrom(other.Hello);
+          break;
+        case BodyOneofCase.Operation:
+          if (Operation == null) {
+            Operation = new global::FlexConnect.Odbc.Proto.OperationResponse();
+          }
+          Operation.MergeFrom(other.Operation);
+          break;
+      }
+
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 8: {
+            ProtocolVersion = input.ReadUInt32();
+            break;
+          }
+          case 16: {
+            RequestId = input.ReadUInt64();
+            break;
+          }
+          case 82: {
+            global::FlexConnect.Odbc.Proto.HelloResponse subBuilder = new global::FlexConnect.Odbc.Proto.HelloResponse();
+            if (bodyCase_ == BodyOneofCase.Hello) {
+              subBuilder.MergeFrom(Hello);
+            }
+            input.ReadMessage(subBuilder);
+            Hello = subBuilder;
+            break;
+          }
+          case 90: {
+            global::FlexConnect.Odbc.Proto.OperationResponse subBuilder = new global::FlexConnect.Odbc.Proto.OperationResponse();
+            if (bodyCase_ == BodyOneofCase.Operation) {
+              subBuilder.MergeFrom(Operation);
+            }
+            input.ReadMessage(subBuilder);
+            Operation = subBuilder;
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 8: {
+            ProtocolVersion = input.ReadUInt32();
+            break;
+          }
+          case 16: {
+            RequestId = input.ReadUInt64();
+            break;
+          }
+          case 82: {
+            global::FlexConnect.Odbc.Proto.HelloResponse subBuilder = new global::FlexConnect.Odbc.Proto.HelloResponse();
+            if (bodyCase_ == BodyOneofCase.Hello) {
+              subBuilder.MergeFrom(Hello);
+            }
+            input.ReadMessage(subBuilder);
+            Hello = subBuilder;
+            break;
+          }
+          case 90: {
+            global::FlexConnect.Odbc.Proto.OperationResponse subBuilder = new global::FlexConnect.Odbc.Proto.OperationResponse();
+            if (bodyCase_ == BodyOneofCase.Operation) {
+              subBuilder.MergeFrom(Operation);
+            }
+            input.ReadMessage(subBuilder);
+            Operation = subBuilder;
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  public sealed partial class HelloRequest : pb::IMessage<HelloRequest>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<HelloRequest> _parser = new pb::MessageParser<HelloRequest>(() => new HelloRequest());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<HelloRequest> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::FlexConnect.Odbc.Proto.DriverReflection.Descriptor.MessageTypes[14]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public HelloRequest() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public HelloRequest(HelloRequest other) : this() {
+      minVersion_ = other.minVersion_;
+      maxVersion_ = other.maxVersion_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public HelloRequest Clone() {
+      return new HelloRequest(this);
+    }
+
+    /// <summary>Field number for the "min_version" field.</summary>
+    public const int MinVersionFieldNumber = 1;
+    private uint minVersion_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint MinVersion {
+      get { return minVersion_; }
+      set {
+        minVersion_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "max_version" field.</summary>
+    public const int MaxVersionFieldNumber = 2;
+    private uint maxVersion_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint MaxVersion {
+      get { return maxVersion_; }
+      set {
+        maxVersion_ = value;
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as HelloRequest);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(HelloRequest other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (MinVersion != other.MinVersion) return false;
+      if (MaxVersion != other.MaxVersion) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (MinVersion != 0) hash ^= MinVersion.GetHashCode();
+      if (MaxVersion != 0) hash ^= MaxVersion.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (MinVersion != 0) {
+        output.WriteRawTag(8);
+        output.WriteUInt32(MinVersion);
+      }
+      if (MaxVersion != 0) {
+        output.WriteRawTag(16);
+        output.WriteUInt32(MaxVersion);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (MinVersion != 0) {
+        output.WriteRawTag(8);
+        output.WriteUInt32(MinVersion);
+      }
+      if (MaxVersion != 0) {
+        output.WriteRawTag(16);
+        output.WriteUInt32(MaxVersion);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (MinVersion != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(MinVersion);
+      }
+      if (MaxVersion != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(MaxVersion);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(HelloRequest other) {
+      if (other == null) {
+        return;
+      }
+      if (other.MinVersion != 0) {
+        MinVersion = other.MinVersion;
+      }
+      if (other.MaxVersion != 0) {
+        MaxVersion = other.MaxVersion;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 8: {
+            MinVersion = input.ReadUInt32();
+            break;
+          }
+          case 16: {
+            MaxVersion = input.ReadUInt32();
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 8: {
+            MinVersion = input.ReadUInt32();
+            break;
+          }
+          case 16: {
+            MaxVersion = input.ReadUInt32();
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  public sealed partial class HelloResponse : pb::IMessage<HelloResponse>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<HelloResponse> _parser = new pb::MessageParser<HelloResponse>(() => new HelloResponse());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<HelloResponse> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::FlexConnect.Odbc.Proto.DriverReflection.Descriptor.MessageTypes[15]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public HelloResponse() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public HelloResponse(HelloResponse other) : this() {
+      version_ = other.version_;
+      implementation_ = other.implementation_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public HelloResponse Clone() {
+      return new HelloResponse(this);
+    }
+
+    /// <summary>Field number for the "version" field.</summary>
+    public const int VersionFieldNumber = 1;
+    private uint version_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public uint Version {
+      get { return version_; }
+      set {
+        version_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "implementation" field.</summary>
+    public const int ImplementationFieldNumber = 2;
+    private string implementation_ = "";
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string Implementation {
+      get { return implementation_; }
+      set {
+        implementation_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as HelloResponse);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(HelloResponse other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (Version != other.Version) return false;
+      if (Implementation != other.Implementation) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (Version != 0) hash ^= Version.GetHashCode();
+      if (Implementation.Length != 0) hash ^= Implementation.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (Version != 0) {
+        output.WriteRawTag(8);
+        output.WriteUInt32(Version);
+      }
+      if (Implementation.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteString(Implementation);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (Version != 0) {
+        output.WriteRawTag(8);
+        output.WriteUInt32(Version);
+      }
+      if (Implementation.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteString(Implementation);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (Version != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt32Size(Version);
+      }
+      if (Implementation.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(Implementation);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(HelloResponse other) {
+      if (other == null) {
+        return;
+      }
+      if (other.Version != 0) {
+        Version = other.Version;
+      }
+      if (other.Implementation.Length != 0) {
+        Implementation = other.Implementation;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 8: {
+            Version = input.ReadUInt32();
+            break;
+          }
+          case 18: {
+            Implementation = input.ReadString();
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 8: {
+            Version = input.ReadUInt32();
+            break;
+          }
+          case 18: {
+            Implementation = input.ReadString();
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  public sealed partial class AllocEnvRequest : pb::IMessage<AllocEnvRequest>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<AllocEnvRequest> _parser = new pb::MessageParser<AllocEnvRequest>(() => new AllocEnvRequest());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<AllocEnvRequest> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::FlexConnect.Odbc.Proto.DriverReflection.Descriptor.MessageTypes[16]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public AllocEnvRequest() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public AllocEnvRequest(AllocEnvRequest other) : this() {
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public AllocEnvRequest Clone() {
+      return new AllocEnvRequest(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as AllocEnvRequest);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(AllocEnvRequest other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(AllocEnvRequest other) {
+      if (other == null) {
+        return;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  public sealed partial class FreeEnvRequest : pb::IMessage<FreeEnvRequest>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<FreeEnvRequest> _parser = new pb::MessageParser<FreeEnvRequest>(() => new FreeEnvRequest());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<FreeEnvRequest> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::FlexConnect.Odbc.Proto.DriverReflection.Descriptor.MessageTypes[17]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public FreeEnvRequest() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public FreeEnvRequest(FreeEnvRequest other) : this() {
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public FreeEnvRequest Clone() {
+      return new FreeEnvRequest(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as FreeEnvRequest);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(FreeEnvRequest other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(FreeEnvRequest other) {
+      if (other == null) {
+        return;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  public sealed partial class SetEnvAttrRequest : pb::IMessage<SetEnvAttrRequest>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<SetEnvAttrRequest> _parser = new pb::MessageParser<SetEnvAttrRequest>(() => new SetEnvAttrRequest());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<SetEnvAttrRequest> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::FlexConnect.Odbc.Proto.DriverReflection.Descriptor.MessageTypes[18]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public SetEnvAttrRequest() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public SetEnvAttrRequest(SetEnvAttrRequest other) : this() {
+      attribute_ = other.attribute_;
+      value_ = other.value_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public SetEnvAttrRequest Clone() {
+      return new SetEnvAttrRequest(this);
+    }
+
+    /// <summary>Field number for the "attribute" field.</summary>
+    public const int AttributeFieldNumber = 1;
+    private int attribute_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int Attribute {
+      get { return attribute_; }
+      set {
+        attribute_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "value" field.</summary>
+    public const int ValueFieldNumber = 2;
+    private long value_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public long Value {
+      get { return value_; }
+      set {
+        value_ = value;
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as SetEnvAttrRequest);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(SetEnvAttrRequest other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (Attribute != other.Attribute) return false;
+      if (Value != other.Value) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (Attribute != 0) hash ^= Attribute.GetHashCode();
+      if (Value != 0L) hash ^= Value.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (Attribute != 0) {
+        output.WriteRawTag(8);
+        output.WriteInt32(Attribute);
+      }
+      if (Value != 0L) {
+        output.WriteRawTag(16);
+        output.WriteInt64(Value);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (Attribute != 0) {
+        output.WriteRawTag(8);
+        output.WriteInt32(Attribute);
+      }
+      if (Value != 0L) {
+        output.WriteRawTag(16);
+        output.WriteInt64(Value);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (Attribute != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeInt32Size(Attribute);
+      }
+      if (Value != 0L) {
+        size += 1 + pb::CodedOutputStream.ComputeInt64Size(Value);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(SetEnvAttrRequest other) {
+      if (other == null) {
+        return;
+      }
+      if (other.Attribute != 0) {
+        Attribute = other.Attribute;
+      }
+      if (other.Value != 0L) {
+        Value = other.Value;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 8: {
+            Attribute = input.ReadInt32();
+            break;
+          }
+          case 16: {
+            Value = input.ReadInt64();
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 8: {
+            Attribute = input.ReadInt32();
+            break;
+          }
+          case 16: {
+            Value = input.ReadInt64();
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  public sealed partial class AllocConnectRequest : pb::IMessage<AllocConnectRequest>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<AllocConnectRequest> _parser = new pb::MessageParser<AllocConnectRequest>(() => new AllocConnectRequest());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<AllocConnectRequest> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::FlexConnect.Odbc.Proto.DriverReflection.Descriptor.MessageTypes[19]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public AllocConnectRequest() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public AllocConnectRequest(AllocConnectRequest other) : this() {
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public AllocConnectRequest Clone() {
+      return new AllocConnectRequest(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as AllocConnectRequest);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(AllocConnectRequest other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(AllocConnectRequest other) {
+      if (other == null) {
+        return;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  public sealed partial class FreeConnectRequest : pb::IMessage<FreeConnectRequest>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<FreeConnectRequest> _parser = new pb::MessageParser<FreeConnectRequest>(() => new FreeConnectRequest());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<FreeConnectRequest> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::FlexConnect.Odbc.Proto.DriverReflection.Descriptor.MessageTypes[20]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public FreeConnectRequest() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public FreeConnectRequest(FreeConnectRequest other) : this() {
+      connectionId_ = other.connectionId_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public FreeConnectRequest Clone() {
+      return new FreeConnectRequest(this);
+    }
+
+    /// <summary>Field number for the "connection_id" field.</summary>
+    public const int ConnectionIdFieldNumber = 1;
+    private ulong connectionId_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ulong ConnectionId {
+      get { return connectionId_; }
+      set {
+        connectionId_ = value;
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as FreeConnectRequest);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(FreeConnectRequest other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (ConnectionId != other.ConnectionId) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (ConnectionId != 0UL) hash ^= ConnectionId.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (ConnectionId != 0UL) {
+        output.WriteRawTag(8);
+        output.WriteUInt64(ConnectionId);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (ConnectionId != 0UL) {
+        output.WriteRawTag(8);
+        output.WriteUInt64(ConnectionId);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (ConnectionId != 0UL) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt64Size(ConnectionId);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(FreeConnectRequest other) {
+      if (other == null) {
+        return;
+      }
+      if (other.ConnectionId != 0UL) {
+        ConnectionId = other.ConnectionId;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 8: {
+            ConnectionId = input.ReadUInt64();
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 8: {
+            ConnectionId = input.ReadUInt64();
+            break;
+          }
+        }
+      }
+    }
+    #endif
+
+  }
+
+  [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
+  public sealed partial class OperationResponse : pb::IMessage<OperationResponse>
+  #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      , pb::IBufferMessage
+  #endif
+  {
+    private static readonly pb::MessageParser<OperationResponse> _parser = new pb::MessageParser<OperationResponse>(() => new OperationResponse());
+    private pb::UnknownFieldSet _unknownFields;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pb::MessageParser<OperationResponse> Parser { get { return _parser; } }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public static pbr::MessageDescriptor Descriptor {
+      get { return global::FlexConnect.Odbc.Proto.DriverReflection.Descriptor.MessageTypes[21]; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    pbr::MessageDescriptor pb::IMessage.Descriptor {
+      get { return Descriptor; }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public OperationResponse() {
+      OnConstruction();
+    }
+
+    partial void OnConstruction();
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public OperationResponse(OperationResponse other) : this() {
+      success_ = other.success_;
+      sqlState_ = other.sqlState_;
+      errorMessage_ = other.errorMessage_;
+      connectionId_ = other.connectionId_;
+      _unknownFields = pb::UnknownFieldSet.Clone(other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public OperationResponse Clone() {
+      return new OperationResponse(this);
+    }
+
+    /// <summary>Field number for the "success" field.</summary>
+    public const int SuccessFieldNumber = 1;
+    private bool success_;
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Success {
+      get { return success_; }
+      set {
+        success_ = value;
+      }
+    }
+
+    /// <summary>Field number for the "sql_state" field.</summary>
+    public const int SqlStateFieldNumber = 2;
+    private string sqlState_ = "";
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string SqlState {
+      get { return sqlState_; }
+      set {
+        sqlState_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "error_message" field.</summary>
+    public const int ErrorMessageFieldNumber = 3;
+    private string errorMessage_ = "";
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public string ErrorMessage {
+      get { return errorMessage_; }
+      set {
+        errorMessage_ = pb::ProtoPreconditions.CheckNotNull(value, "value");
+      }
+    }
+
+    /// <summary>Field number for the "connection_id" field.</summary>
+    public const int ConnectionIdFieldNumber = 4;
+    private ulong connectionId_;
+    /// <summary>
+    /// set by alloc_connect
+    /// </summary>
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public ulong ConnectionId {
+      get { return connectionId_; }
+      set {
+        connectionId_ = value;
+      }
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override bool Equals(object other) {
+      return Equals(other as OperationResponse);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public bool Equals(OperationResponse other) {
+      if (ReferenceEquals(other, null)) {
+        return false;
+      }
+      if (ReferenceEquals(other, this)) {
+        return true;
+      }
+      if (Success != other.Success) return false;
+      if (SqlState != other.SqlState) return false;
+      if (ErrorMessage != other.ErrorMessage) return false;
+      if (ConnectionId != other.ConnectionId) return false;
+      return Equals(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override int GetHashCode() {
+      int hash = 1;
+      if (Success != false) hash ^= Success.GetHashCode();
+      if (SqlState.Length != 0) hash ^= SqlState.GetHashCode();
+      if (ErrorMessage.Length != 0) hash ^= ErrorMessage.GetHashCode();
+      if (ConnectionId != 0UL) hash ^= ConnectionId.GetHashCode();
+      if (_unknownFields != null) {
+        hash ^= _unknownFields.GetHashCode();
+      }
+      return hash;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public override string ToString() {
+      return pb::JsonFormatter.ToDiagnosticString(this);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void WriteTo(pb::CodedOutputStream output) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      output.WriteRawMessage(this);
+    #else
+      if (Success != false) {
+        output.WriteRawTag(8);
+        output.WriteBool(Success);
+      }
+      if (SqlState.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteString(SqlState);
+      }
+      if (ErrorMessage.Length != 0) {
+        output.WriteRawTag(26);
+        output.WriteString(ErrorMessage);
+      }
+      if (ConnectionId != 0UL) {
+        output.WriteRawTag(32);
+        output.WriteUInt64(ConnectionId);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(output);
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalWriteTo(ref pb::WriteContext output) {
+      if (Success != false) {
+        output.WriteRawTag(8);
+        output.WriteBool(Success);
+      }
+      if (SqlState.Length != 0) {
+        output.WriteRawTag(18);
+        output.WriteString(SqlState);
+      }
+      if (ErrorMessage.Length != 0) {
+        output.WriteRawTag(26);
+        output.WriteString(ErrorMessage);
+      }
+      if (ConnectionId != 0UL) {
+        output.WriteRawTag(32);
+        output.WriteUInt64(ConnectionId);
+      }
+      if (_unknownFields != null) {
+        _unknownFields.WriteTo(ref output);
+      }
+    }
+    #endif
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public int CalculateSize() {
+      int size = 0;
+      if (Success != false) {
+        size += 1 + 1;
+      }
+      if (SqlState.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(SqlState);
+      }
+      if (ErrorMessage.Length != 0) {
+        size += 1 + pb::CodedOutputStream.ComputeStringSize(ErrorMessage);
+      }
+      if (ConnectionId != 0UL) {
+        size += 1 + pb::CodedOutputStream.ComputeUInt64Size(ConnectionId);
+      }
+      if (_unknownFields != null) {
+        size += _unknownFields.CalculateSize();
+      }
+      return size;
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(OperationResponse other) {
+      if (other == null) {
+        return;
+      }
+      if (other.Success != false) {
+        Success = other.Success;
+      }
+      if (other.SqlState.Length != 0) {
+        SqlState = other.SqlState;
+      }
+      if (other.ErrorMessage.Length != 0) {
+        ErrorMessage = other.ErrorMessage;
+      }
+      if (other.ConnectionId != 0UL) {
+        ConnectionId = other.ConnectionId;
+      }
+      _unknownFields = pb::UnknownFieldSet.MergeFrom(_unknownFields, other._unknownFields);
+    }
+
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    public void MergeFrom(pb::CodedInputStream input) {
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+      input.ReadRawMessage(this);
+    #else
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, input);
+            break;
+          case 8: {
+            Success = input.ReadBool();
+            break;
+          }
+          case 18: {
+            SqlState = input.ReadString();
+            break;
+          }
+          case 26: {
+            ErrorMessage = input.ReadString();
+            break;
+          }
+          case 32: {
+            ConnectionId = input.ReadUInt64();
+            break;
+          }
+        }
+      }
+    #endif
+    }
+
+    #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
+    [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
+    [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
+    void pb::IBufferMessage.InternalMergeFrom(ref pb::ParseContext input) {
+      uint tag;
+      while ((tag = input.ReadTag()) != 0) {
+      if ((tag & 7) == 4) {
+        // Abort on any end group tag.
+        return;
+      }
+      switch(tag) {
+          default:
+            _unknownFields = pb::UnknownFieldSet.MergeFieldFrom(_unknownFields, ref input);
+            break;
+          case 8: {
+            Success = input.ReadBool();
+            break;
+          }
+          case 18: {
+            SqlState = input.ReadString();
+            break;
+          }
+          case 26: {
+            ErrorMessage = input.ReadString();
+            break;
+          }
+          case 32: {
+            ConnectionId = input.ReadUInt64();
             break;
           }
         }

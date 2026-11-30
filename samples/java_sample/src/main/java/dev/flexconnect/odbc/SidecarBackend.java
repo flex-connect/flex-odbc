@@ -1,0 +1,20 @@
+package dev.flexconnect.odbc;
+
+import dev.flexconnect.odbc.proto.OperationResponse;
+
+/** The implementer surface for the versioned sidecar protocol. */
+public interface SidecarBackend {
+    OperationResponse allocEnv();
+
+    OperationResponse freeEnv();
+
+    OperationResponse setEnvAttr(int attribute, long value);
+
+    OperationResponse allocConnect();
+
+    OperationResponse connect(long connectionId, String connectionString);
+
+    OperationResponse disconnect(long connectionId);
+
+    OperationResponse freeConnect(long connectionId);
+}
