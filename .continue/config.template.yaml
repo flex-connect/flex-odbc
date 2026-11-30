@@ -1,5 +1,5 @@
 # Copy this to ~/.continue/config.yaml or your project root
-name: flax-odbc
+name: flex-odbc
 version: 1.0.0
 schema: v1
 

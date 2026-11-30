@@ -2,15 +2,10 @@
   "version": "1.0",
   "components": [
     "Microsoft.VisualStudio.Workload.NativeDesktop",
-    "Microsoft.VisualStudio.Component.VC.CMake.Project",
-    "Microsoft.VisualStudio.Component.VC.ASan",
-    "Microsoft.VisualStudio.Component.VC.Llvm.Clang",
     "Microsoft.VisualStudio.Component.Windows11SDK.Latest",
-    "Microsoft.VisualStudio.Workload.ManagedDesktop",
-    "Microsoft.Net.Component.4.8.SDK"
+    "Microsoft.VisualStudio.Workload.ManagedDesktop"
   ],
   "extensions": [
-    "ms-vscode.cpptools",
     "ms-dotnettools.csharp"
   ]
 }

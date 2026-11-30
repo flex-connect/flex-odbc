@@ -8,121 +8,63 @@
 .env
 *.user
 *.suo
-*.sln.docstates
-
-# --- SHARED CONFIGS (The "Do Not Ignore" List) ---
-!.continue/rules/*.md
-!.continue/config.template.yaml
-!.vscode/extensions.json
-!.vsconfig
-!setup_project.ps1
-!scripts/*.*
 
 # ==========================================
 # 🦀 Rust / Cargo
 # ==========================================
-# Build output (Cargo.lock is committed: the workspace contains binaries)
+# Cargo.lock is committed: the workspace contains binaries.
 **/target/
 
 # ==========================================
-# 🛠️ C++ / CMake / Multi-Platform
-# ==========================================
-# Explicit build directories
-/sdk/build/
-/test/build/
-/samples/*/build/
-
-# Generic build/output directories (recursive)
-**/[Bb]uild/
-**/out/
-**/bin/
-**/lib/
-**/x64/
-**/x86/
-**/ARM64/
-
-# Generated Protobuf files (language-agnostic)
-**/proto_gen/
-
-# Windows/MSVC Compiler artifacts
-**/.vs/
-**/*.pdb
-**/*.ilk
-**/*.exp
-**/*.lib
-**/*.dll
-**/*.exe
-**/Debug/
-**/Release/
-**/*.vcxproj.user # Visual Studio user preferences
-**/*.vcxproj.filters # Visual Studio filter files (often generated)
-**/*.vcxproj.user.filters # More Visual Studio noise
-
-# Linux/macOS Compiler & Debugger artifacts
-**/*.o
-**/*.a
-**/*.so
-**/*.dylib
-**/*.out
-**/*.app
-**/.vscode/ipch/
-**/.gdb_history
-**/.lldb_history
-
-# CMake internals
-**/CMakeCache.txt
-**/CMakeFiles/
-**/CMakeSettings.json
-**/CMakeUserPresets.json
-**/_deps/
-**/install_manifest.txt
-**/compile_commands.json
-
-# ==========================================
-# ⚡ C# / .NET (Recursive)
+# ⚡ C# / .NET
 # ==========================================
 **/bin/
 **/obj/
-**/*.swp
-**/*.lut
-**/*.log
-**/*.pfx
 **/*.publishsettings
-**/*.user.json # .NET user secrets often left behind
+**/*.user.json
 
 # ==========================================
-# ☕ Java / Maven (Recursive)
+# ☕ Java / Maven
 # ==========================================
 **/*.class
 **/*.jar
 **/*.war
 **/*.ear
 **/*.nar
-# Maven's main output folder
-**/target/
-# Eclipse/IDE Java settings
 **/.settings/
 **/.classpath
 **/.project
 
 # ==========================================
-# 🐍 Python (For your setup scripts)
+# 🧱 Native binaries and debug symbols
+# ==========================================
+**/*.dll
+**/*.lib
+**/*.pdb
+**/*.exe
+**/*.so
+**/*.dylib
+**/*.a
+**/*.o
+
+# ==========================================
+# 🐍 Python (setup scripts)
 # ==========================================
 **/__pycache__/
 **/*.py[cod]
-**/*$py.class
 **/.venv/
 **/venv/
 **/env/
 
 # ==========================================
-# 🌍 OS & IDE Specific
+# 🌍 OS & IDE
 # ==========================================
 **/.DS_Store
 **/Thumbs.db
 **/.history/
-**/.ionide/
+**/.vs/
 **/.vscode/*.log
-# VS Code internal workspace storage
 **/.vscode-test/
 **/.vscode/storage/
+**/*.swp
+*.sln.docstates

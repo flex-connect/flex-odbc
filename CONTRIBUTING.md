@@ -25,12 +25,12 @@ We welcome contributions from the community! Please follow these guidelines when
 2. Ensure that your changes are well-documented and tested.
 
 ## Code Style
-- Follow the [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html).
-- Use `clang-format` to format your code.
+- Follow idiomatic Rust and the [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/).
+- Run `cargo fmt` and `cargo clippy --workspace --all-targets -- -D warnings` before submitting.
 
 ## Testing
-- Ensure that all tests pass before submitting a pull request.
-- Add new tests for any new features or bug fixes.
+- Run `cargo test --workspace` (build the mock sidecar first: `cargo build -p flex-odbc-mock-sidecar`).
+- Add tests for any new features or bug fixes.
 
 ## License
-By contributing to this project, you agree that your contributions will be licensed under the MIT License.
+By contributing to this project, you agree that your contributions will be licensed under the Apache License 2.0.
