@@ -9,4 +9,14 @@ package dev.flexconnect.odbc.proto;
 public interface DisconnectRequestOrBuilder extends
     // @@protoc_insertion_point(interface_extends:dev.flexconnect.odbc.DisconnectRequest)
     com.google.protobuf.MessageOrBuilder {
+
+  /**
+   * <pre>
+   * Set by the versioned envelope (protocol version 1).
+   * </pre>
+   *
+   * <code>uint64 connection_id = 1;</code>
+   * @return The connectionId.
+   */
+  long getConnectionId();
 }

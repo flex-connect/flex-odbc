@@ -1,0 +1,173 @@
+using FlexConnect.Odbc.Proto;
+using FlexOdbc.Sidecar.CSharp;
+using Xunit;
+
+namespace FlexOdbc.Sidecar.CSharp.Tests
+{
+    public class SidecarServerTests
+    {
+        [Fact]
+        public void HelloUsesProtocolVersionOne()
+        {
+            using var backend = new OdbcBackend();
+            var request = new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 5,
+                Hello = new HelloRequest(),
+            };
+
+            Response response = SidecarServer.Handle(request, backend, out bool close);
+
+            Assert.False(close);
+            Assert.Equal(Response.BodyOneofCase.Hello, response.BodyCase);
+            Assert.Equal(1u, response.Hello.Version);
+            Assert.Equal(5ul, response.RequestId);
+        }
+
+        [Fact]
+        public void RejectsWrongProtocolVersionAndCloses()
+        {
+            using var backend = new OdbcBackend();
+            var request = new Request
+            {
+                ProtocolVersion = 2,
+                RequestId = 6,
+                Hello = new HelloRequest(),
+            };
+
+            Response response = SidecarServer.Handle(request, backend, out bool close);
+
+            Assert.True(close);
+            Assert.Equal(Response.BodyOneofCase.Operation, response.BodyCase);
+            Assert.False(response.Operation.Success);
+            Assert.Equal("08001", response.Operation.SqlState);
+        }
+
+        [Fact]
+        public void FreeEnvClosesTheSidecar()
+        {
+            using var backend = new OdbcBackend();
+            var request = new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 7,
+                FreeEnv = new FreeEnvRequest(),
+            };
+
+            Response response = SidecarServer.Handle(request, backend, out bool close);
+
+            Assert.True(close);
+            Assert.True(response.Operation.Success);
+        }
+
+        [Fact]
+        public void DispatchesAllocEnv()
+        {
+            using var backend = new OdbcBackend();
+            var request = new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 8,
+                AllocEnv = new AllocEnvRequest(),
+            };
+
+            Response response = SidecarServer.Handle(request, backend, out bool close);
+
+            Assert.False(close);
+            Assert.True(response.Operation.Success);
+        }
+    }
+
+    public class OdbcBackendTests
+    {        [Fact]
+        public void AllocConnectReturnsUniqueIds()
+        {
+            using var backend = new OdbcBackend();
+
+            OperationResponse first = backend.AllocConnect();
+            OperationResponse second = backend.AllocConnect();
+
+            Assert.True(first.Success && second.Success);
+            Assert.NotEqual(first.ConnectionId, second.ConnectionId);
+        }
+
+        [Fact]
+        public void EmptyConnectionStringIsRejected()
+        {
+            using var backend = new OdbcBackend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+
+            OperationResponse response = backend.Connect(connectionId, "  ");
+
+            Assert.False(response.Success);
+            Assert.Equal("08001", response.SqlState);
+        }
+
+        [Fact]
+        public void UnknownConnectionsAreRejected()
+        {
+            using var backend = new OdbcBackend();
+
+            Assert.Equal("HY000", backend.Connect(99, "DSN=mock").SqlState);
+            Assert.Equal("08003", backend.Disconnect(99).SqlState);
+        }
+
+        [Fact]
+        public void ValidatesEnvironmentAttributes()
+        {
+            using var backend = new OdbcBackend();
+
+            Assert.True(backend.SetEnvAttr(200, 3).Success);
+            Assert.Equal("HY024", backend.SetEnvAttr(200, 99).SqlState);
+            Assert.Equal("HY092", backend.SetEnvAttr(1234, 3).SqlState);
+        }
+
+        [Fact]
+        public void AllocatesAndFreesConnections()
+        {
+            using var backend = new OdbcBackend();
+            OperationResponse allocated = backend.AllocConnect();
+
+            Assert.True(allocated.Success);
+            Assert.Equal("08003", backend.Disconnect(allocated.ConnectionId).SqlState);
+            Assert.True(backend.FreeConnect(allocated.ConnectionId).Success);
+        }
+    }
+
+    public class DemoBackendTests
+    {
+        [Fact]
+        public void AllocatesConnectsAndDisconnects()
+        {
+            var backend = new DemoBackend();
+            OperationResponse allocated = backend.AllocConnect();
+            ulong connectionId = allocated.ConnectionId;
+
+            Assert.True(allocated.Success);
+            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+            Assert.True(backend.Disconnect(connectionId).Success);
+            Assert.True(backend.FreeConnect(connectionId).Success);
+        }
+
+        [Fact]
+        public void RejectsFailingConnectionString()
+        {
+            var backend = new DemoBackend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+
+            Assert.Equal("08001", backend.Connect(connectionId, "  ").SqlState);
+            Assert.Equal("28000", backend.Connect(connectionId, "DSN=FAIL").SqlState);
+        }
+
+        [Fact]
+        public void ValidatesEnvironmentAttributes()
+        {
+            var backend = new DemoBackend();
+
+            Assert.True(backend.SetEnvAttr(200, 3).Success);
+            Assert.Equal("HY024", backend.SetEnvAttr(200, 99).SqlState);
+            Assert.Equal("HY092", backend.SetEnvAttr(1234, 3).SqlState);
+        }
+    }
+}

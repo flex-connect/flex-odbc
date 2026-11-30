@@ -1,0 +1,59 @@
+package dev.flexconnect.odbc;
+
+import dev.flexconnect.odbc.proto.OperationResponse;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class DemoBackendTest {
+    @Test
+    void allocatesConnectsAndDisconnects() {
+        DemoBackend backend = new DemoBackend();
+        OperationResponse allocated = backend.allocConnect();
+        long connectionId = allocated.getConnectionId();
+
+        assertTrue(allocated.getSuccess());
+        assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
+        assertTrue(backend.disconnect(connectionId).getSuccess());
+        assertTrue(backend.freeConnect(connectionId).getSuccess());
+    }
+
+    @Test
+    void allocConnectReturnsUniqueIds() {
+        DemoBackend backend = new DemoBackend();
+
+        OperationResponse first = backend.allocConnect();
+        OperationResponse second = backend.allocConnect();
+
+        assertTrue(first.getSuccess() && second.getSuccess());
+        assertNotEquals(first.getConnectionId(), second.getConnectionId());
+    }
+
+    @Test
+    void rejectsEmptyAndFailingConnectionStrings() {
+        DemoBackend backend = new DemoBackend();
+        long connectionId = backend.allocConnect().getConnectionId();
+
+        assertEquals("08001", backend.connect(connectionId, "  ").getSqlState());
+        assertEquals("28000", backend.connect(connectionId, "DSN=FAIL").getSqlState());
+    }
+
+    @Test
+    void rejectsUnknownConnections() {
+        DemoBackend backend = new DemoBackend();
+
+        assertEquals("HY000", backend.connect(99, "DSN=mock").getSqlState());
+        assertEquals("08003", backend.disconnect(99).getSqlState());
+    }
+
+    @Test
+    void validatesEnvironmentAttributes() {
+        DemoBackend backend = new DemoBackend();
+
+        assertTrue(backend.setEnvAttr(200, 3).getSuccess());
+        assertEquals("HY024", backend.setEnvAttr(200, 99).getSqlState());
+        assertEquals("HY092", backend.setEnvAttr(1234, 3).getSqlState());
+    }
+}

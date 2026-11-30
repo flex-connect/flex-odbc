@@ -86,6 +86,56 @@ public final class Driver extends com.google.protobuf.GeneratedFile {
   static final 
     com.google.protobuf.GeneratedMessage.FieldAccessorTable
       internal_static_dev_flexconnect_odbc_DisconnectResponse_fieldAccessorTable;
+  static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_dev_flexconnect_odbc_Request_descriptor;
+  static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_dev_flexconnect_odbc_Request_fieldAccessorTable;
+  static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_dev_flexconnect_odbc_Response_descriptor;
+  static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_dev_flexconnect_odbc_Response_fieldAccessorTable;
+  static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_dev_flexconnect_odbc_HelloRequest_descriptor;
+  static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_dev_flexconnect_odbc_HelloRequest_fieldAccessorTable;
+  static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_dev_flexconnect_odbc_HelloResponse_descriptor;
+  static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_dev_flexconnect_odbc_HelloResponse_fieldAccessorTable;
+  static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_dev_flexconnect_odbc_AllocEnvRequest_descriptor;
+  static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_dev_flexconnect_odbc_AllocEnvRequest_fieldAccessorTable;
+  static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_dev_flexconnect_odbc_FreeEnvRequest_descriptor;
+  static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_dev_flexconnect_odbc_FreeEnvRequest_fieldAccessorTable;
+  static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_dev_flexconnect_odbc_SetEnvAttrRequest_descriptor;
+  static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_dev_flexconnect_odbc_SetEnvAttrRequest_fieldAccessorTable;
+  static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_dev_flexconnect_odbc_AllocConnectRequest_descriptor;
+  static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_dev_flexconnect_odbc_AllocConnectRequest_fieldAccessorTable;
+  static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_dev_flexconnect_odbc_FreeConnectRequest_descriptor;
+  static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_dev_flexconnect_odbc_FreeConnectRequest_fieldAccessorTable;
+  static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_dev_flexconnect_odbc_OperationResponse_descriptor;
+  static final 
+    com.google.protobuf.GeneratedMessage.FieldAccessorTable
+      internal_static_dev_flexconnect_odbc_OperationResponse_fieldAccessorTable;
 
   public static com.google.protobuf.Descriptors.FileDescriptor
       getDescriptor() {
@@ -99,22 +149,51 @@ public final class Driver extends com.google.protobuf.GeneratedFile {
       "RowSet\022\'\n\004rows\030\001 \003(\0132\031.dev.flexconnect.o" +
       "dbc.Row\022\020\n\010has_more\030\002 \001(\010\022\021\n\tsql_state\030\003" +
       " \001(\t\022\025\n\rerror_message\030\004 \001(\t\"\026\n\003Row\022\017\n\007co" +
-      "lumns\030\001 \003(\014\"+\n\016ConnectRequest\022\031\n\021connect" +
-      "ion_string\030\001 \001(\t\"L\n\017ConnectResponse\022\017\n\007s" +
-      "uccess\030\001 \001(\010\022\021\n\tsql_state\030\002 \001(\t\022\025\n\rerror" +
-      "_message\030\003 \001(\t\"1\n\024DriverConnectRequest\022\031" +
-      "\n\021connection_string\030\001 \001(\t\"R\n\025DriverConne" +
-      "ctResponse\022\017\n\007success\030\001 \001(\010\022\021\n\tsql_state" +
-      "\030\002 \001(\t\022\025\n\rerror_message\030\003 \001(\t\"1\n\016Execute" +
-      "Request\022\r\n\005query\030\001 \001(\t\022\020\n\010max_rows\030\002 \001(\005" +
-      "\"W\n\017ExecuteResponse\022\017\n\007success\030\001 \001(\010\0223\n\r" +
-      "initial_batch\030\002 \001(\0132\034.dev.flexconnect.od" +
-      "bc.RowSet\" \n\014FetchRequest\022\020\n\010max_rows\030\001 " +
-      "\001(\005\"<\n\rFetchResponse\022+\n\005batch\030\001 \001(\0132\034.de" +
-      "v.flexconnect.odbc.RowSet\"\023\n\021DisconnectR" +
-      "equest\"%\n\022DisconnectResponse\022\017\n\007success\030" +
-      "\001 \001(\010B7\n\032dev.flexconnect.odbc.protoP\001\252\002\026" +
-      "FlexConnect.Odbc.Protob\006proto3"
+      "lumns\030\001 \003(\014\"B\n\016ConnectRequest\022\031\n\021connect" +
+      "ion_string\030\001 \001(\t\022\025\n\rconnection_id\030\002 \001(\004\"" +
+      "L\n\017ConnectResponse\022\017\n\007success\030\001 \001(\010\022\021\n\ts" +
+      "ql_state\030\002 \001(\t\022\025\n\rerror_message\030\003 \001(\t\"1\n" +
+      "\024DriverConnectRequest\022\031\n\021connection_stri" +
+      "ng\030\001 \001(\t\"R\n\025DriverConnectResponse\022\017\n\007suc" +
+      "cess\030\001 \001(\010\022\021\n\tsql_state\030\002 \001(\t\022\025\n\rerror_m" +
+      "essage\030\003 \001(\t\"1\n\016ExecuteRequest\022\r\n\005query\030" +
+      "\001 \001(\t\022\020\n\010max_rows\030\002 \001(\005\"W\n\017ExecuteRespon" +
+      "se\022\017\n\007success\030\001 \001(\010\0223\n\rinitial_batch\030\002 \001" +
+      "(\0132\034.dev.flexconnect.odbc.RowSet\" \n\014Fetc" +
+      "hRequest\022\020\n\010max_rows\030\001 \001(\005\"<\n\rFetchRespo" +
+      "nse\022+\n\005batch\030\001 \001(\0132\034.dev.flexconnect.odb" +
+      "c.RowSet\"*\n\021DisconnectRequest\022\025\n\rconnect" +
+      "ion_id\030\001 \001(\004\"%\n\022DisconnectResponse\022\017\n\007su" +
+      "ccess\030\001 \001(\010\"\251\004\n\007Request\022\030\n\020protocol_vers" +
+      "ion\030\001 \001(\r\022\022\n\nrequest_id\030\002 \001(\004\0223\n\005hello\030\n" +
+      " \001(\0132\".dev.flexconnect.odbc.HelloRequest" +
+      "H\000\022:\n\talloc_env\030\013 \001(\0132%.dev.flexconnect." +
+      "odbc.AllocEnvRequestH\000\0228\n\010free_env\030\014 \001(\013" +
+      "2$.dev.flexconnect.odbc.FreeEnvRequestH\000" +
+      "\022?\n\014set_env_attr\030\r \001(\0132\'.dev.flexconnect" +
+      ".odbc.SetEnvAttrRequestH\000\022B\n\ralloc_conne" +
+      "ct\030\016 \001(\0132).dev.flexconnect.odbc.AllocCon" +
+      "nectRequestH\000\0227\n\007connect\030\017 \001(\0132$.dev.fle" +
+      "xconnect.odbc.ConnectRequestH\000\022=\n\ndiscon" +
+      "nect\030\020 \001(\0132\'.dev.flexconnect.odbc.Discon" +
+      "nectRequestH\000\022@\n\014free_connect\030\021 \001(\0132(.de" +
+      "v.flexconnect.odbc.FreeConnectRequestH\000B" +
+      "\006\n\004body\"\264\001\n\010Response\022\030\n\020protocol_version" +
+      "\030\001 \001(\r\022\022\n\nrequest_id\030\002 \001(\004\0224\n\005hello\030\n \001(" +
+      "\0132#.dev.flexconnect.odbc.HelloResponseH\000" +
+      "\022<\n\toperation\030\013 \001(\0132\'.dev.flexconnect.od" +
+      "bc.OperationResponseH\000B\006\n\004body\"8\n\014HelloR" +
+      "equest\022\023\n\013min_version\030\001 \001(\r\022\023\n\013max_versi" +
+      "on\030\002 \001(\r\"8\n\rHelloResponse\022\017\n\007version\030\001 \001" +
+      "(\r\022\026\n\016implementation\030\002 \001(\t\"\021\n\017AllocEnvRe" +
+      "quest\"\020\n\016FreeEnvRequest\"5\n\021SetEnvAttrReq" +
+      "uest\022\021\n\tattribute\030\001 \001(\005\022\r\n\005value\030\002 \001(\003\"\025" +
+      "\n\023AllocConnectRequest\"+\n\022FreeConnectRequ" +
+      "est\022\025\n\rconnection_id\030\001 \001(\004\"e\n\021OperationR" +
+      "esponse\022\017\n\007success\030\001 \001(\010\022\021\n\tsql_state\030\002 " +
+      "\001(\t\022\025\n\rerror_message\030\003 \001(\t\022\025\n\rconnection" +
+      "_id\030\004 \001(\004B7\n\032dev.flexconnect.odbc.protoP" +
+      "\001\252\002\026FlexConnect.Odbc.Protob\006proto3"
     };
     descriptor = com.google.protobuf.Descriptors.FileDescriptor
       .internalBuildGeneratedFileFrom(descriptorData,
@@ -137,7 +216,7 @@ public final class Driver extends com.google.protobuf.GeneratedFile {
     internal_static_dev_flexconnect_odbc_ConnectRequest_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_dev_flexconnect_odbc_ConnectRequest_descriptor,
-        new java.lang.String[] { "ConnectionString", });
+        new java.lang.String[] { "ConnectionString", "ConnectionId", });
     internal_static_dev_flexconnect_odbc_ConnectResponse_descriptor =
       getDescriptor().getMessageType(3);
     internal_static_dev_flexconnect_odbc_ConnectResponse_fieldAccessorTable = new
@@ -185,13 +264,73 @@ public final class Driver extends com.google.protobuf.GeneratedFile {
     internal_static_dev_flexconnect_odbc_DisconnectRequest_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_dev_flexconnect_odbc_DisconnectRequest_descriptor,
-        new java.lang.String[] { });
+        new java.lang.String[] { "ConnectionId", });
     internal_static_dev_flexconnect_odbc_DisconnectResponse_descriptor =
       getDescriptor().getMessageType(11);
     internal_static_dev_flexconnect_odbc_DisconnectResponse_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessage.FieldAccessorTable(
         internal_static_dev_flexconnect_odbc_DisconnectResponse_descriptor,
         new java.lang.String[] { "Success", });
+    internal_static_dev_flexconnect_odbc_Request_descriptor =
+      getDescriptor().getMessageType(12);
+    internal_static_dev_flexconnect_odbc_Request_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_dev_flexconnect_odbc_Request_descriptor,
+        new java.lang.String[] { "ProtocolVersion", "RequestId", "Hello", "AllocEnv", "FreeEnv", "SetEnvAttr", "AllocConnect", "Connect", "Disconnect", "FreeConnect", "Body", });
+    internal_static_dev_flexconnect_odbc_Response_descriptor =
+      getDescriptor().getMessageType(13);
+    internal_static_dev_flexconnect_odbc_Response_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_dev_flexconnect_odbc_Response_descriptor,
+        new java.lang.String[] { "ProtocolVersion", "RequestId", "Hello", "Operation", "Body", });
+    internal_static_dev_flexconnect_odbc_HelloRequest_descriptor =
+      getDescriptor().getMessageType(14);
+    internal_static_dev_flexconnect_odbc_HelloRequest_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_dev_flexconnect_odbc_HelloRequest_descriptor,
+        new java.lang.String[] { "MinVersion", "MaxVersion", });
+    internal_static_dev_flexconnect_odbc_HelloResponse_descriptor =
+      getDescriptor().getMessageType(15);
+    internal_static_dev_flexconnect_odbc_HelloResponse_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_dev_flexconnect_odbc_HelloResponse_descriptor,
+        new java.lang.String[] { "Version", "Implementation", });
+    internal_static_dev_flexconnect_odbc_AllocEnvRequest_descriptor =
+      getDescriptor().getMessageType(16);
+    internal_static_dev_flexconnect_odbc_AllocEnvRequest_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_dev_flexconnect_odbc_AllocEnvRequest_descriptor,
+        new java.lang.String[] { });
+    internal_static_dev_flexconnect_odbc_FreeEnvRequest_descriptor =
+      getDescriptor().getMessageType(17);
+    internal_static_dev_flexconnect_odbc_FreeEnvRequest_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_dev_flexconnect_odbc_FreeEnvRequest_descriptor,
+        new java.lang.String[] { });
+    internal_static_dev_flexconnect_odbc_SetEnvAttrRequest_descriptor =
+      getDescriptor().getMessageType(18);
+    internal_static_dev_flexconnect_odbc_SetEnvAttrRequest_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_dev_flexconnect_odbc_SetEnvAttrRequest_descriptor,
+        new java.lang.String[] { "Attribute", "Value", });
+    internal_static_dev_flexconnect_odbc_AllocConnectRequest_descriptor =
+      getDescriptor().getMessageType(19);
+    internal_static_dev_flexconnect_odbc_AllocConnectRequest_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_dev_flexconnect_odbc_AllocConnectRequest_descriptor,
+        new java.lang.String[] { });
+    internal_static_dev_flexconnect_odbc_FreeConnectRequest_descriptor =
+      getDescriptor().getMessageType(20);
+    internal_static_dev_flexconnect_odbc_FreeConnectRequest_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_dev_flexconnect_odbc_FreeConnectRequest_descriptor,
+        new java.lang.String[] { "ConnectionId", });
+    internal_static_dev_flexconnect_odbc_OperationResponse_descriptor =
+      getDescriptor().getMessageType(21);
+    internal_static_dev_flexconnect_odbc_OperationResponse_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessage.FieldAccessorTable(
+        internal_static_dev_flexconnect_odbc_OperationResponse_descriptor,
+        new java.lang.String[] { "Success", "SqlState", "ErrorMessage", "ConnectionId", });
     descriptor.resolveAllFeaturesImmutable();
   }
 

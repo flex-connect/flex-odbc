@@ -88,6 +88,21 @@ private static final long serialVersionUID = 0L;
     }
   }
 
+  public static final int CONNECTION_ID_FIELD_NUMBER = 2;
+  private long connectionId_ = 0L;
+  /**
+   * <pre>
+   * Set by the versioned envelope (protocol version 1).
+   * </pre>
+   *
+   * <code>uint64 connection_id = 2;</code>
+   * @return The connectionId.
+   */
+  @java.lang.Override
+  public long getConnectionId() {
+    return connectionId_;
+  }
+
   private byte memoizedIsInitialized = -1;
   @java.lang.Override
   public final boolean isInitialized() {
@@ -105,6 +120,9 @@ private static final long serialVersionUID = 0L;
     if (!com.google.protobuf.GeneratedMessage.isStringEmpty(connectionString_)) {
       com.google.protobuf.GeneratedMessage.writeString(output, 1, connectionString_);
     }
+    if (connectionId_ != 0L) {
+      output.writeUInt64(2, connectionId_);
+    }
     getUnknownFields().writeTo(output);
   }
 
@@ -116,6 +134,10 @@ private static final long serialVersionUID = 0L;
     size = 0;
     if (!com.google.protobuf.GeneratedMessage.isStringEmpty(connectionString_)) {
       size += com.google.protobuf.GeneratedMessage.computeStringSize(1, connectionString_);
+    }
+    if (connectionId_ != 0L) {
+      size += com.google.protobuf.CodedOutputStream
+        .computeUInt64Size(2, connectionId_);
     }
     size += getUnknownFields().getSerializedSize();
     memoizedSize = size;
@@ -134,6 +156,8 @@ private static final long serialVersionUID = 0L;
 
     if (!getConnectionString()
         .equals(other.getConnectionString())) return false;
+    if (getConnectionId()
+        != other.getConnectionId()) return false;
     if (!getUnknownFields().equals(other.getUnknownFields())) return false;
     return true;
   }
@@ -147,6 +171,9 @@ private static final long serialVersionUID = 0L;
     hash = (19 * hash) + getDescriptor().hashCode();
     hash = (37 * hash) + CONNECTION_STRING_FIELD_NUMBER;
     hash = (53 * hash) + getConnectionString().hashCode();
+    hash = (37 * hash) + CONNECTION_ID_FIELD_NUMBER;
+    hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+        getConnectionId());
     hash = (29 * hash) + getUnknownFields().hashCode();
     memoizedHashCode = hash;
     return hash;
@@ -279,6 +306,7 @@ private static final long serialVersionUID = 0L;
       super.clear();
       bitField0_ = 0;
       connectionString_ = "";
+      connectionId_ = 0L;
       return this;
     }
 
@@ -315,6 +343,9 @@ private static final long serialVersionUID = 0L;
       if (((from_bitField0_ & 0x00000001) != 0)) {
         result.connectionString_ = connectionString_;
       }
+      if (((from_bitField0_ & 0x00000002) != 0)) {
+        result.connectionId_ = connectionId_;
+      }
     }
 
     @java.lang.Override
@@ -333,6 +364,9 @@ private static final long serialVersionUID = 0L;
         connectionString_ = other.connectionString_;
         bitField0_ |= 0x00000001;
         onChanged();
+      }
+      if (other.getConnectionId() != 0L) {
+        setConnectionId(other.getConnectionId());
       }
       this.mergeUnknownFields(other.getUnknownFields());
       onChanged();
@@ -365,6 +399,11 @@ private static final long serialVersionUID = 0L;
               bitField0_ |= 0x00000001;
               break;
             } // case 10
+            case 16: {
+              connectionId_ = input.readUInt64();
+              bitField0_ |= 0x00000002;
+              break;
+            } // case 16
             default: {
               if (!super.parseUnknownField(input, extensionRegistry, tag)) {
                 done = true; // was an endgroup tag
@@ -450,6 +489,50 @@ private static final long serialVersionUID = 0L;
       checkByteStringIsUtf8(value);
       connectionString_ = value;
       bitField0_ |= 0x00000001;
+      onChanged();
+      return this;
+    }
+
+    private long connectionId_ ;
+    /**
+     * <pre>
+     * Set by the versioned envelope (protocol version 1).
+     * </pre>
+     *
+     * <code>uint64 connection_id = 2;</code>
+     * @return The connectionId.
+     */
+    @java.lang.Override
+    public long getConnectionId() {
+      return connectionId_;
+    }
+    /**
+     * <pre>
+     * Set by the versioned envelope (protocol version 1).
+     * </pre>
+     *
+     * <code>uint64 connection_id = 2;</code>
+     * @param value The connectionId to set.
+     * @return This builder for chaining.
+     */
+    public Builder setConnectionId(long value) {
+
+      connectionId_ = value;
+      bitField0_ |= 0x00000002;
+      onChanged();
+      return this;
+    }
+    /**
+     * <pre>
+     * Set by the versioned envelope (protocol version 1).
+     * </pre>
+     *
+     * <code>uint64 connection_id = 2;</code>
+     * @return This builder for chaining.
+     */
+    public Builder clearConnectionId() {
+      bitField0_ = (bitField0_ & ~0x00000002);
+      connectionId_ = 0L;
       onChanged();
       return this;
     }

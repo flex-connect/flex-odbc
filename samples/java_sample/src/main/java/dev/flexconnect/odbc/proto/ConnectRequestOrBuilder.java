@@ -21,4 +21,14 @@ public interface ConnectRequestOrBuilder extends
    */
   com.google.protobuf.ByteString
       getConnectionStringBytes();
+
+  /**
+   * <pre>
+   * Set by the versioned envelope (protocol version 1).
+   * </pre>
+   *
+   * <code>uint64 connection_id = 2;</code>
+   * @return The connectionId.
+   */
+  long getConnectionId();
 }
