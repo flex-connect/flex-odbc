@@ -44,8 +44,9 @@ Test tiers:
   (environment allocation needs `FLEX_ODBC_CONFIG` pointing at the mock sidecar)
 - SDK conformance — `tests/conformance`, drives the API against
   `tests/mock-sidecar`
-- cross-implementation conformance — `tests/conformance/tests/external_sidecars.rs`
-  and the ABI connect test, driven by `FLEX_ODBC_CONFORMANCE_SIDECARS`
+- cross-implementation conformance — the `flex-odbc-test-harness` CLI in
+  `test-harness/`, run with `--library` or `--dll <path>` against commands in
+  `FLEX_ODBC_CONFORMANCE_SIDECARS`
 - sample conformance — `samples/rust_sample/tests`, drives the API against the
   sample binary
 - C# sample — `samples/csharp_sample/test`, xunit tests for the envelope
@@ -136,9 +137,9 @@ process.
 - `sdk/` — Rust driver crate (`flex_odbc.dll`)
 - `crates/flex-odbc-proto/` — prost-generated protocol types
 - `proto/driver.proto` — canonical contract
-- `test-support/` — shared host ↔ sidecar test harness
+- `test-harness/` — reusable SDK + sidecar conformance harness (library + CLI)
 - `tests/mock-sidecar/`, `tests/abi/`, `tests/conformance/` — SDK test double,
-  ABI tests, and SDK conformance tests
+  ABI tests, and SDK conformance tests (mock only)
 - `samples/` — sidecar samples; each sample owns its source and tests
   (`samples/rust_sample/tests` has the SDK ↔ sample conformance test;
   `samples/csharp_sample/test` and `samples/java_sample/src/test` hold the C#

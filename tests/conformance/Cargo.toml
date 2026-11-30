@@ -8,4 +8,4 @@ publish = false
 description = "SDK conformance tests against the mock sidecar"
 
 [dev-dependencies]
-flex-odbc-test-support = { path = "../../test-support" }
+flex-odbc-test-harness = { path = "../../test-harness" }

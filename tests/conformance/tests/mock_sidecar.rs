@@ -1,6 +1,6 @@
 //! SDK conformance tests against the mock sidecar.
 
-use flex_odbc_test_support::*;
+use flex_odbc_test_harness::*;
 
 #[test]
 fn conformance_mock_sidecar() {
@@ -8,6 +8,7 @@ fn conformance_mock_sidecar() {
 
     // The full lifecycle, including the mock's report and pid files.
     run_ok_path(
+        &LibraryDriver,
         &config,
         Expectations {
             report: true,

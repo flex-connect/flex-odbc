@@ -1,6 +1,6 @@
 //! Conformance test combining the SDK host with this sample sidecar.
 
-use flex_odbc_test_support::*;
+use flex_odbc_test_harness::*;
 
 #[test]
 fn conformance_rust_sample() {
@@ -10,6 +10,7 @@ fn conformance_rust_sample() {
     // The demo sample has no report/pid files, so only the lifecycle is
     // asserted.
     run_ok_path(
+        &LibraryDriver,
         &config,
         Expectations {
             report: false,

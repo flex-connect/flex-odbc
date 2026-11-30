@@ -7,7 +7,7 @@ members = [
     "tests/mock-sidecar",
     "tests/abi",
     "tests/conformance",
-    "test-support",
+    "test-harness",
 ]
 
 [workspace.package]

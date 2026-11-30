@@ -17,8 +17,9 @@ same commit that completes a phase.
   `set_env_attr`, `alloc_connect`, `connect`, `disconnect`, `free_connect`.
   `ExecuteRequest`, `FetchRequest`, and `RowSet` are defined outside the
   envelope and unused.
-- Three sidecar samples implement v1 (Rust, C#, Java). Cross-implementation
-  conformance runs when `FLEX_ODBC_CONFORMANCE_SIDECARS` is set.
+- Three sidecar samples implement v1 (Rust, C#, Java). `test-harness` provides
+  a reusable library and the `flex-odbc-test-harness` CLI to run the connection
+  lifecycle against any sidecar (linked library or built DLL).
 
 ## Decisions
 

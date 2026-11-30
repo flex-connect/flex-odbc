@@ -182,12 +182,13 @@ sample binary. Together they cover:
 - version mismatch fails safely.
 
 The SDK tests live under `tests/` and each sample's tests live beside its source
-under `samples/`; `test-support` holds the shared harness. The C# and Java
-samples implement the same interface and have their own xunit/JUnit tests, and
-CI builds and tests all three samples. SDK ↔ C#/Java end-to-end conformance is
-covered by the environment-configured conformance tests at the library and DLL
-levels (the C# sample defaults to its demo backend and uses `--odbc` for a real
-data source, and the Java sample runs from its executable jar).
+under `samples/`; `test-harness` provides the shared harness and the reusable
+`flex-odbc-test-harness` CLI. The C# and Java samples implement the same
+interface and have their own xunit/JUnit tests, and CI builds and tests all
+three samples. Cross-implementation conformance runs through the harness at
+both the linked-library and DLL levels (the C# sample defaults to its demo
+backend and uses `--odbc` for a real data source, and the Java sample runs from
+its executable jar).
 
 ## Implementation phases
 
