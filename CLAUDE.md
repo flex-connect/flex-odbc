@@ -7,7 +7,7 @@ the full layout and test strategy; `BUILD.md` has prerequisites and build steps.
 
 flex-odbc is an open-source ODBC driver framework (an alternative to SimbaEngine
 and Progress DataDirect). A Rust host library, `flex_odbc.dll`, exports the ODBC
-C ABI and delegates database work to a per-connection **sidecar** process — in
+C ABI and delegates database work to a per-environment **sidecar** process — in
 Rust, C#, Java, or any language — over length-prefixed protobuf on
 stdin/stdout. The goals are language-agnostic driver development, memory-safe
 FFI, opaque handles, and bounded IPC.
@@ -26,20 +26,26 @@ Run from the repository root (PowerShell):
 - `cargo fmt --all -- --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `.\scripts\test.ps1` — builds the release DLL and mock sidecar, runs the
-  suite, and verifies the export table
+  suite (which builds the Rust sample for its conformance test), and verifies
+  the export table
 - `cargo build --release -p flex-odbc` → `target\release\flex_odbc.dll`
 - `.\scripts\build_sdk.ps1` — builds the DLL and sample sidecar and stages
   `config\driver.properties` beside the DLL
 
-Always run workspace tests with `--test-threads=1`: the end-to-end test mutates
-process-global environment variables (`FLEX_ODBC_CONFIG`, `MOCK_SIDECAR_*`).
+Always run workspace tests with `--test-threads=1`: the conformance and config
+tests mutate process-global environment variables (`FLEX_ODBC_CONFIG`,
+`MOCK_SIDECAR_*`).
 
 Test tiers:
 
-- unit — `#[cfg(test)]` modules in `sdk/src/**`
+- unit — `#[cfg(test)]` modules in `sdk/src/**`, plus `samples/rust_sample`'s
+  backend tests
 - ABI — `tests/abi`, loads the built DLL with `libloading` and calls exports
-- end-to-end — `sdk/tests/connect_e2e.rs`, drives the API against
+  (environment allocation needs `FLEX_ODBC_CONFIG` pointing at the mock sidecar)
+- SDK conformance — `tests/conformance`, drives the API against
   `tests/mock-sidecar`
+- sample conformance — `samples/rust_sample/tests`, drives the API against the
+  sample binary
 
 Rust is pinned by `rust-toolchain.toml` (1.100.1, with rustfmt and clippy). The
 C# sample requires .NET 10; the Java sample requires JDK 21 + Maven (generated
@@ -57,6 +63,8 @@ process.
 - Handles are opaque monotonic tokens cast to `SQLHANDLE`; they are never
   dereferenced. Stale or bogus handles return `SQL_INVALID_HANDLE`; freeing a
   parent with live children returns `SQL_ERROR`/`HY010`.
+- The environment owns the sidecar process; a connection holds the
+  sidecar-assigned `connection_id` and a connected flag.
 - Never hold the registry lock while taking an object lock or doing I/O.
 - The DLL must not import the ODBC Driver Manager (`odbc32`) — it is a driver.
 - Keep `unsafe` at the FFI boundary with a `SAFETY` comment. Prefer borrowing,
@@ -64,13 +72,17 @@ process.
 
 ## Wire protocol
 
-- Frame: 4-byte **little-endian** length followed by the protobuf payload;
-  64 MiB maximum, checked before allocation.
-- No envelope or correlation ID: dispatch is positional, and the sidecar must
-  answer in order. See the table in `sdk/src/ipc/mod.rs`.
-- `DisconnectRequest {}` encodes to zero bytes, so an empty frame means
-  disconnect. The host rejects empty connection strings, so a connect request
-  always produces a non-empty frame.
+- The wire format is protocol version 1: a 4-byte **little-endian** length,
+  then a `Request`/`Response` envelope (`protocol_version`, `request_id`, and a
+  `oneof` body). 64 MiB maximum, checked before allocation.
+- One sidecar process per ODBC environment. It is spawned during
+  `SQLAllocHandle(ENV)`, the host runs a `hello` handshake and `alloc_env`, and
+  `SQLFreeHandle(ENV)` runs `free_env` and reaps it. Connections under the
+  environment share the process, so requests serialize through one transport.
+- Dispatch is ordered: one request is outstanding per environment and the
+  sidecar answers in order. `request_id` is echoed and validated.
+- There is no empty-frame disconnect: every operation is carried in the
+  envelope, and a zero-length frame is a protocol error.
 - Protobuf `string` fields are UTF-8. ANSI ODBC entrypoints receive characters
   in the active code page; use `platform::decode_ansi`/`encode_ansi` (`CP_ACP`)
   instead of assuming UTF-8.
@@ -81,8 +93,10 @@ process.
 
 ## ODBC behavior
 
-- Connection: empty connection string → `08001`; reconnect while open →
-  `08002`; disconnect when closed → `08003`; empty `SQLConnect` DSN → `IM002`.
+- Connection: `SQLAllocEnv` spawns the sidecar and can fail if the
+  configuration or handshake fails (details on stderr, since there is no handle
+  yet); empty connection string → `08001`; reconnect while open → `08002`;
+  disconnect when closed → `08003`; empty `SQLConnect` DSN → `IM002`.
 - `SQLSetEnvAttr`: only `SQL_ATTR_ODBC_VERSION` (ODBC 2/3), set before
   connections are allocated; unknown attribute → `HY092`, bad value → `HY024`,
   too late → `HY010`.
@@ -102,9 +116,10 @@ process.
 - `implementation.cmd` is a full command line; relative programs resolve against
   the config file's directory first, then the CWD. `protocol.type` must be
   `protobuf` (case-insensitive); `ipc.mode` must be `pipe`.
-- Sidecars are spawned with stderr separate from the protocol pipe and are
-  killed and reaped on `SQLDisconnect`, handle free, `Drop`, and spawn errors.
-  Do not leave zombies.
+- Sidecars are spawned at environment allocation with stderr separate from the
+  protocol pipe. `SQLDisconnect` leaves the process running; `SQLFreeHandle(DBC)`
+  sends `free_connect`; `SQLFreeHandle(ENV)` sends `free_env` and reaps the
+  child. Do not leave zombies.
 - Known follow-ups (issues): read timeouts/cancellation (#1), `ODBCINST.INI`
   configuration (#3), Linux/unixODBC (#4), execute/fetch, a Windows setup DLL,
   and wide (`SQL...W`) entrypoints.
@@ -114,7 +129,12 @@ process.
 - `sdk/` — Rust driver crate (`flex_odbc.dll`)
 - `crates/flex-odbc-proto/` — prost-generated protocol types
 - `proto/driver.proto` — canonical contract
-- `tests/mock-sidecar/`, `tests/abi/` — test double and ABI tests
+- `test-support/` — shared host ↔ sidecar test harness
+- `tests/mock-sidecar/`, `tests/abi/`, `tests/conformance/` — SDK test double,
+  ABI tests, and SDK conformance tests
+- `samples/` — sidecar samples; each sample owns its source and tests
+  (`samples/rust_sample/tests` has the SDK ↔ sample conformance test; C# and
+  Java sample tests are follow-ups under their own folders)
 - `samples/rust_sample/`, `samples/csharp_sample/`, `samples/java_sample/`
 - `scripts/` — build, test, protobuf regeneration, dev toolchain installer
 - `config/driver.properties` — default configuration template

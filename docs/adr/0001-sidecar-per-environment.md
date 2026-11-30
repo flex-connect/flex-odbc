@@ -61,11 +61,11 @@ message Request {
   uint64 request_id = 2;        // echoed in the response
   oneof body {
     HelloRequest hello = 10;
-    EnvOpenRequest env_open = 11;
-    EnvCloseRequest env_close = 12;
+    AllocEnvRequest alloc_env = 11;
+    FreeEnvRequest free_env = 12;
     SetEnvAttrRequest set_env_attr = 13;
     AllocConnectRequest alloc_connect = 14;
-    OpenConnectionRequest connect = 15;
+    ConnectRequest connect = 15;
     DisconnectRequest disconnect = 16;
     FreeConnectRequest free_connect = 17;
   }
@@ -90,16 +90,16 @@ message HelloResponse {
   string implementation = 2;
 }
 
-message EnvOpenRequest {}
-message EnvCloseRequest {}
+message AllocEnvRequest {}
+message FreeEnvRequest {}
 message SetEnvAttrRequest {
   int32 attribute = 1;
   int64 value = 2;
 }
 message AllocConnectRequest {}
-message OpenConnectionRequest {
-  uint64 connection_id = 1;
-  string connection_string = 2;
+message ConnectRequest {
+  string connection_string = 1;
+  uint64 connection_id = 2;
 }
 message FreeConnectRequest {
   uint64 connection_id = 1;
@@ -142,10 +142,12 @@ reads (`SQLGetDiagRec`/`SQLGetDiagField`) remain host-local: the sidecar supplie
 the data, the host caches it. SQLSTATE defaults to `HY000` when the sidecar
 returns an empty state; transport/protocol failures map to `08001`.
 
-Failure during `SQLAllocHandle(ENV)` / `SQLAllocHandle(DBC)` has no handle for
-`SQLGetDiagRec` (the output handle is null on error). Those failures return
-`SQL_ERROR` and write details to stderr. Operation failures after allocation
-carry full diagnostics.
+A failed `SQLAllocHandle(ENV)` has no handle for `SQLGetDiagRec` (the output
+handle is null on error), so it returns `SQL_ERROR` and writes details to
+stderr. A failed `SQLAllocHandle(DBC)` (`alloc_connect`) records its diagnostic
+on the input environment handle, which the application can read with
+`SQLGetDiagRec(SQL_HANDLE_ENV, ...)`. Operation failures after allocation carry
+full diagnostics.
 
 ### 5. Configuration
 
@@ -159,23 +161,30 @@ the envelope.
 
 The sidecar implementer surface becomes an explicit interface in each sample:
 
-- `open_environment` / `close_environment`
-- `set_environment_attribute`
-- `allocate_connection` / `free_connection`
+- `alloc_env` / `free_env`
+- `set_env_attr`
+- `alloc_connect` / `free_connect`
 - `connect` / `disconnect`
 - later: `execute` / `fetch`
 
-The mock sidecar implements the versioned protocol (with `ok`, `fail`, `close`,
-`garbage`, and a `bad-version` mode), and the end-to-end test covers:
+The mock sidecar implements the versioned protocol (`ok`, `fail`, `close`,
+`garbage`, `bad-version`, plus `die-after-env` and `die-after-connect` for
+mid-session transport failures). `tests/conformance` runs the lifecycle against
+the mock, and `samples/rust_sample/tests` runs the same scenario against the
+sample binary. Together they cover:
 
-- environment allocation spawns exactly one child;
+- environment allocation spawns one child; the mock's pid file is checked not
+  to change when a second connection is allocated;
 - two connections under the same environment share the child;
 - disconnect keeps the child alive; free-connection + env free reaps it;
-- sidecar-reported and transport failures map to the right SQLSTATEs;
+- sidecar-reported, handshake, and mid-session transport failures map to the
+  right SQLSTATEs;
 - version mismatch fails safely.
 
-Samples get protocol-conformance tests driven by a scripted frame sequence, and
-CI builds/tests the C# and Java samples in addition to the Rust workspace.
+The SDK tests live under `tests/` and the sample's own tests live beside its
+source under `samples/`; `test-support` holds the shared harness. The C# and
+Java samples are deferred to follow-up phases; CI currently builds and tests the
+Rust workspace, which includes the Rust sample.
 
 ## Implementation phases
 

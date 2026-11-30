@@ -1,8 +1,8 @@
 //! Proves the real C ABI: loads `flex_odbc.dll` the way an ODBC Driver Manager
 //! would and calls the exported symbols through their function pointers.
 //!
-//! Build the driver first: `cargo build -p flex-odbc` (or run
-//! `scripts/test.ps1`). Override the location with `FLEX_ODBC_DLL`.
+//! Build the driver and the mock sidecar first (`scripts/test.ps1` does both).
+//! Override the DLL location with `FLEX_ODBC_DLL`.
 
 #![allow(non_snake_case)]
 
@@ -82,6 +82,23 @@ fn dll_path() -> PathBuf {
     panic!("flex_odbc.dll not found; run `cargo build -p flex-odbc` or set FLEX_ODBC_DLL");
 }
 
+fn mock_sidecar_path() -> PathBuf {
+    let name = format!("flex-odbc-mock-sidecar{}", std::env::consts::EXE_SUFFIX);
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| manifest.join("../../target"));
+
+    for profile in ["debug", "release"] {
+        let candidate = target_dir.join(profile).join(&name);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+
+    target_dir.join("debug").join(name)
+}
+
 fn library() -> Library {
     let path = dll_path();
     // SAFETY: loading a DLL is inherently unsafe; the test asserts the expected
@@ -106,45 +123,29 @@ fn exports_all_twelve_entrypoints() {
 }
 
 #[test]
-fn allocates_and_frees_handles_through_the_dll() {
-    let library = library();
+fn allocates_sets_env_attr_and_frees_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-mock-sidecar`",
+        mock.display()
+    );
 
-    // SAFETY: symbols resolved with the signatures the driver exports.
-    let alloc: Symbol<'_, AllocHandleFn> =
-        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
-    // SAFETY: as above.
-    let free: Symbol<'_, FreeHandleFn> =
-        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
 
-    let mut env: SqlHandle = std::ptr::null_mut();
-    let mut dbc: SqlHandle = std::ptr::null_mut();
-    let mut stmt: SqlHandle = std::ptr::null_mut();
+    // SAFETY: the export-table test does not touch the environment, so this is
+    // the only test in this binary that sets it.
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
 
-    // SAFETY: the driver owns whatever it allocates and we free it below.
-    unsafe {
-        assert_eq!(
-            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
-            SQL_SUCCESS
-        );
-        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
-        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
-
-        assert!(!env.is_null() && !dbc.is_null() && !stmt.is_null());
-        assert_ne!(env, dbc);
-
-        // Wrong type is rejected rather than crashing.
-        assert_eq!(free(SQL_HANDLE_ENV, stmt), SQL_INVALID_HANDLE);
-
-        // Children must be freed before their parents.
-        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_ERROR);
-        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
-        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
-        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
-    }
-}
-
-#[test]
-fn calls_set_env_attr_and_get_diag_rec_through_the_dll() {
     let library = library();
 
     // SAFETY: symbols resolved with the signatures the driver exports.
@@ -158,13 +159,17 @@ fn calls_set_env_attr_and_get_diag_rec_through_the_dll() {
         unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
 
     let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
 
     // SAFETY: the driver owns whatever it allocates and we free it below.
     unsafe {
+        // Environment allocation spawns the sidecar and runs the handshake.
         assert_eq!(
             alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
             SQL_SUCCESS
         );
+        assert!(!env.is_null());
 
         // ValuePtr is the integer itself for SQL_ATTR_ODBC_VERSION.
         assert_eq!(
@@ -195,6 +200,23 @@ fn calls_set_env_attr_and_get_diag_rec_through_the_dll() {
         );
         assert_eq!(&state[..5], b"HY024");
 
+        // Connection allocation goes through the sidecar.
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        assert!(!dbc.is_null() && !stmt.is_null());
+        assert_ne!(env, dbc);
+
+        // Wrong type is rejected rather than crashing.
+        assert_eq!(free(SQL_HANDLE_ENV, stmt), SQL_INVALID_HANDLE);
+
+        // Children must be freed before their parents.
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_ERROR);
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
+
+    // SAFETY: cleanup matches the set above.
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
 }

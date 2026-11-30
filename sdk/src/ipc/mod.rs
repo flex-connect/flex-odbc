@@ -5,24 +5,35 @@
 //!
 //! ## Message dispatch
 //!
-//! The wire protocol has no message envelope and no correlation ID. The host
-//! knows which response type each request produces and the sidecar must answer
-//! in order:
+//! Version 1 of the wire protocol wraps every operation in a
+//! [`flex_odbc_proto::Request`] / [`flex_odbc_proto::Response`] envelope with a
+//! protocol version, a request id, and a `oneof` body. See
+//! `docs/adr/0001-sidecar-per-environment.md`.
 //!
-//! | Host call | Request | Response |
+//! | Host call | Request body | Response body |
 //! |---|---|---|
-//! | `SQLDriverConnect` | `DriverConnectRequest` | `DriverConnectResponse` |
-//! | `SQLDisconnect` | `DisconnectRequest` (zero bytes) | `DisconnectResponse` |
-//! | future execute/fetch | `ExecuteRequest` / `FetchRequest` | `ExecuteResponse` / `FetchResponse` |
+//! | spawn | `HelloRequest` | `HelloResponse` |
+//! | `SQLAllocEnv` | `AllocEnvRequest` | `OperationResponse` |
+//! | `SQLSetEnvAttr` | `SetEnvAttrRequest` | `OperationResponse` |
+//! | `SQLAllocConnect` | `AllocConnectRequest` | `OperationResponse` (with `connection_id`) |
+//! | `SQLConnect` / `SQLDriverConnect` | `ConnectRequest` | `OperationResponse` |
+//! | `SQLDisconnect` | `DisconnectRequest` | `OperationResponse` |
+//! | `SQLFreeConnect` | `FreeConnectRequest` | `OperationResponse` |
+//! | `SQLFreeEnv` | `FreeEnvRequest` | `OperationResponse` |
+//!
+//! Dispatch is positional and ordered: one request is outstanding per
+//! environment at a time, and the sidecar answers in order.
 //!
 //! Trial-parsing is not a valid dispatch strategy: in proto3 an all-default
-//! message such as `DisconnectRequest {}` parses successfully as almost
-//! anything.
+//! message parses successfully as almost anything.
 
 pub mod frame;
 pub mod pipe;
 
 use crate::error::IpcError;
+
+/// Version carried in every `Request`/`Response` envelope.
+pub const PROTOCOL_VERSION: u32 = 1;
 
 pub trait Transport {
     fn send_frame(&mut self, payload: &[u8]) -> Result<(), IpcError>;

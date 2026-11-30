@@ -14,3 +14,6 @@ path = "src/main.rs"
 [dependencies]
 flex-odbc-proto = { path = "../../crates/flex-odbc-proto" }
 prost.workspace = true
+
+[dev-dependencies]
+flex-odbc-test-support = { path = "../../test-support" }

@@ -8,9 +8,12 @@
 //! never alias a freshly allocated object.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use flex_odbc_proto::{request, response};
+
+use crate::error::IpcError;
 use crate::odbc::diag::DiagSink;
 use crate::odbc::{
     SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_INVALID_HANDLE, SQL_SUCCESS,
@@ -30,7 +33,10 @@ pub struct Environment {
     pub odbc_version: Mutex<SQLINTEGER>,
     /// Connections allocated under this environment.
     pub connections: Mutex<HashSet<usize>>,
+    /// The sidecar process for this environment, spawned at allocation.
+    pub sidecar: Mutex<Option<Sidecar>>,
     pub diags: DiagSink,
+    next_request_id: AtomicU64,
 }
 
 impl Environment {
@@ -38,27 +44,54 @@ impl Environment {
         Self {
             odbc_version: Mutex::new(crate::odbc::SQL_OV_ODBC3),
             connections: Mutex::new(HashSet::new()),
+            sidecar: Mutex::new(None),
             diags: DiagSink::new(),
+            next_request_id: AtomicU64::new(0),
+        }
+    }
+
+    /// Continue request numbering after the handshake used ids 0 and 1.
+    pub fn set_next_request_id(&self, value: u64) {
+        self.next_request_id.store(value, Ordering::Relaxed);
+    }
+
+    /// Send one request to this environment's sidecar.
+    ///
+    /// The sidecar is shared by every connection under the environment, so the
+    /// guard is held for the whole round-trip and calls serialize.
+    pub fn request(&self, body: request::Body) -> Result<response::Body, IpcError> {
+        let mut guard = lock(&self.sidecar);
+        let sidecar = guard.as_mut().ok_or(IpcError::Closed)?;
+        // Allocate the id under the lock so wire order matches id order.
+        let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
+        sidecar.request(request_id, body)
+    }
+
+    /// Terminate the sidecar, if present. Idempotent.
+    pub fn shutdown(&self) {
+        if let Some(mut sidecar) = lock(&self.sidecar).take() {
+            sidecar.shutdown();
         }
     }
 }
 
 pub struct Connection {
     pub env: usize,
+    /// Identifier assigned by the sidecar for this connection object.
+    pub connection_id: u64,
     /// Statements allocated under this connection.
     pub statements: Mutex<HashSet<usize>>,
-    /// The sidecar for the current session, if connected. Dropping it kills and
-    /// reaps the child process.
-    pub sidecar: Mutex<Option<Sidecar>>,
+    pub connected: AtomicBool,
     pub diags: DiagSink,
 }
 
 impl Connection {
-    fn new(env: usize) -> Self {
+    fn new(env: usize, connection_id: u64) -> Self {
         Self {
             env,
+            connection_id,
             statements: Mutex::new(HashSet::new()),
-            sidecar: Mutex::new(None),
+            connected: AtomicBool::new(false),
             diags: DiagSink::new(),
         }
     }
@@ -145,9 +178,12 @@ pub fn alloc_env() -> usize {
     register(HandleObject::Env(Arc::new(Environment::new())))
 }
 
-pub fn alloc_dbc(env_id: usize) -> Option<usize> {
+pub fn alloc_dbc(env_id: usize, connection_id: u64) -> Option<usize> {
     let env = get_env(env_id)?;
-    let id = register(HandleObject::Dbc(Arc::new(Connection::new(env_id))));
+    let id = register(HandleObject::Dbc(Arc::new(Connection::new(
+        env_id,
+        connection_id,
+    ))));
     lock(&env.connections).insert(id);
     Some(id)
 }
@@ -196,7 +232,6 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
             if let Some(env) = get_env(dbc.env) {
                 lock(&env.connections).remove(&id);
             }
-            // Dropping the last Arc runs Sidecar::drop, killing the child.
             registry().remove(&id);
             drop(dbc);
             SQL_SUCCESS
@@ -226,7 +261,7 @@ mod tests {
     #[test]
     fn alloc_and_free_in_reverse_order() {
         let env = alloc_env();
-        let dbc = alloc_dbc(env).expect("dbc");
+        let dbc = alloc_dbc(env, 1).expect("dbc");
         let stmt = alloc_stmt(dbc).expect("stmt");
 
         assert_eq!(free(SQL_HANDLE_STMT, to_handle(stmt)), SQL_SUCCESS);
@@ -263,7 +298,7 @@ mod tests {
     #[test]
     fn freeing_env_with_live_connection_fails() {
         let env = alloc_env();
-        let dbc = alloc_dbc(env).expect("dbc");
+        let dbc = alloc_dbc(env, 1).expect("dbc");
 
         assert_eq!(free(SQL_HANDLE_ENV, to_handle(env)), SQL_ERROR);
         let records = get_env(env).expect("env").diags.records();
@@ -277,7 +312,7 @@ mod tests {
     #[test]
     fn freeing_dbc_with_live_statement_fails() {
         let env = alloc_env();
-        let dbc = alloc_dbc(env).expect("dbc");
+        let dbc = alloc_dbc(env, 1).expect("dbc");
         let stmt = alloc_stmt(dbc).expect("stmt");
 
         assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc)), SQL_ERROR);
@@ -302,7 +337,7 @@ mod tests {
             for _ in 0..4 {
                 scope.spawn(move || {
                     for _ in 0..100 {
-                        if let Some(dbc) = alloc_dbc(env) {
+                        if let Some(dbc) = alloc_dbc(env, 1) {
                             assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc)), SQL_SUCCESS);
                         }
                     }

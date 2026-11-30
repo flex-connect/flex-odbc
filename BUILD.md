@@ -1,8 +1,8 @@
 # Building flex-odbc
 
-`flex_odbc.dll` is the ODBC driver host, written in Rust. It spawns a sidecar
-process per connection and talks to it over length-prefixed protobuf frames on
-stdin/stdout.
+`flex_odbc.dll` is the ODBC driver host, written in Rust. It spawns one sidecar
+process per ODBC environment and talks to it over length-prefixed protobuf
+frames on stdin/stdout.
 
 ## Prerequisites
 
@@ -47,18 +47,22 @@ first and the current directory only as a last resort.
 
 That script builds the driver and the mock sidecar, runs
 `cargo test --workspace -- --test-threads=1`, and verifies with
-`dumpbin /exports` that all 12 ODBC entrypoints are exported.
+`dumpbin /exports` that all 12 ODBC entrypoints are exported. The workspace
+tests build the Rust sample before running its conformance test.
 
 By hand:
 
 ```powershell
-cargo build -p flex-odbc-mock-sidecar   # `cargo test` alone does not build this binary
+cargo build -p flex-odbc-mock-sidecar   # `cargo test` alone does not build this
+                                        # runnable binary
 cargo test --workspace -- --test-threads=1
 ```
 
-The end-to-end test writes a temporary `driver.properties` pointing at
-`flex-odbc-mock-sidecar.exe`, selects it with `FLEX_ODBC_CONFIG`, and drives
-connect/disconnect/diagnostics through the exported functions. See
+The SDK conformance tests (`tests/conformance`) write a temporary
+`driver.properties` pointing at the mock, select it with `FLEX_ODBC_CONFIG`, and
+drive connect/disconnect/diagnostics through the exported functions. The Rust
+sample's own conformance test (`samples/rust_sample/tests`) does the same
+against `rust-sidecar.exe`. See
 [DEVELOPMENT.md](./DEVELOPMENT.md#test-strategy) for what each test tier covers.
 
 ## Protobuf contract
@@ -74,7 +78,8 @@ sample sources with:
 ## Samples
 
 - `samples/rust_sample` — a working Rust sidecar and the best starting point.
-- `samples/csharp_sample` — a working C# sidecar (requires .NET 10).
+- `samples/csharp_sample` — a C# sidecar (still on the legacy protocol; the v1
+  update is pending; requires .NET 10).
 - `samples/java_sample` — generated protobuf classes; no server entrypoint yet.
 
 ## Registering the driver

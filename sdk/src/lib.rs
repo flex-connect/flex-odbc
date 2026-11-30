@@ -1,7 +1,7 @@
 //! flex-odbc: the ODBC driver host.
 //!
 //! `flex_odbc.dll` is a thin ODBC driver that hands the real work to a
-//! per-connection "sidecar" process over length-prefixed protobuf frames on the
+//! per-environment "sidecar" process over length-prefixed protobuf frames on the
 //! child's stdin/stdout pipes.
 //!
 //! Layers:

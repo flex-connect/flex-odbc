@@ -41,7 +41,7 @@ try {
     }
 
     # `cargo test` builds the mock's test harness, not the runnable binary, so
-    # build it explicitly for the end-to-end test.
+    # build it explicitly for the SDK conformance tests.
     Write-Host "Building the mock sidecar..." -ForegroundColor Cyan
     cargo build -p flex-odbc-mock-sidecar
     if ($LASTEXITCODE -ne 0) {

@@ -85,6 +85,14 @@ name = "flex-odbc-abi-tests"
 version = "0.1.0"
 dependencies = [
  "libloading",
+ "tempfile",
+]
+
+[[package]]
+name = "flex-odbc-conformance-tests"
+version = "0.1.0"
+dependencies = [
+ "flex-odbc-test-support",
 ]
 
 [[package]]
@@ -109,7 +117,17 @@ name = "flex-odbc-rust-sample"
 version = "0.1.0"
 dependencies = [
  "flex-odbc-proto",
+ "flex-odbc-test-support",
  "prost",
+]
+
+[[package]]
+name = "flex-odbc-test-support"
+version = "0.1.0"
+dependencies = [
+ "flex-odbc",
+ "tempfile",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

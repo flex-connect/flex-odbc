@@ -1,24 +1,67 @@
-//! A minimal sidecar used by the host's end-to-end tests.
+//! A minimal sidecar used by the host's end-to-end and ABI tests.
 //!
-//! It speaks exactly the protocol the real sidecars speak: 4-byte
-//! little-endian length prefix plus protobuf, over stdin/stdout, with all
-//! logging on stderr.
+//! It speaks the versioned protocol: 4-byte little-endian length prefix plus a
+//! [`flex_odbc_proto::Request`] / [`flex_odbc_proto::Response`] envelope, over
+//! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|close|garbage` (default `ok`)
-//! - `MOCK_SIDECAR_SQLSTATE`, `MOCK_SIDECAR_MESSAGE` (failure record)
-//! - `MOCK_SIDECAR_REPORT=<file>` — append every received connection string
+//! - `MOCK_SIDECAR_MODE=ok|fail|close|garbage|bad-version|die-after-env|die-after-connect` (default `ok`)
+//! - `MOCK_SIDECAR_SQLSTATE`, `MOCK_SIDECAR_MESSAGE` (connection failure record)
+//! - `MOCK_SIDECAR_REPORT=<file>` — append every connection string received
 //! - `MOCK_SIDECAR_PIDFILE=<file>` — write this process id at startup
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 
-use flex_odbc_proto::{DisconnectResponse, DriverConnectRequest, DriverConnectResponse};
+use flex_odbc_proto::{HelloResponse, OperationResponse, Request, Response, request, response};
 use prost::Message;
 
 const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+const PROTOCOL_VERSION: u32 = 1;
+const SQL_ATTR_ODBC_VERSION: i32 = 200;
 
 fn env_var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+struct Session {
+    next_connection_id: u64,
+    connections: HashMap<u64, bool>,
+}
+
+impl Session {
+    fn new() -> Self {
+        Self {
+            next_connection_id: 1,
+            connections: HashMap::new(),
+        }
+    }
+}
+
+fn response(request_id: u64, body: response::Body) -> Response {
+    Response {
+        protocol_version: PROTOCOL_VERSION,
+        request_id,
+        body: Some(body),
+    }
+}
+
+fn operation(
+    request_id: u64,
+    success: bool,
+    sql_state: &str,
+    error_message: &str,
+    connection_id: u64,
+) -> Response {
+    response(
+        request_id,
+        response::Body::Operation(OperationResponse {
+            success,
+            sql_state: sql_state.to_owned(),
+            error_message: error_message.to_owned(),
+            connection_id,
+        }),
+    )
 }
 
 fn main() {
@@ -37,6 +80,9 @@ fn main() {
     let stdout = std::io::stdout();
     let mut writer = stdout.lock();
 
+    let mut session = Session::new();
+    let mut first_request = true;
+
     loop {
         let payload = match read_frame(&mut reader) {
             Ok(Some(payload)) => payload,
@@ -47,54 +93,155 @@ fn main() {
             }
         };
 
-        if mode == "garbage" {
+        if mode == "garbage" && first_request {
             // A well-formed frame carrying bytes that are not valid protobuf,
             // so the host fails while decoding rather than while framing.
             let _ = write_frame(&mut writer, &[0xFF]);
             break;
         }
+        first_request = false;
 
-        // The protocol is ordered and has no type tag. `DisconnectRequest {}`
-        // encodes to zero bytes, so an empty frame is the disconnect.
-        if payload.is_empty() {
-            let response = DisconnectResponse { success: true };
-            let _ = write_frame(&mut writer, &response.encode_to_vec());
-            break;
-        }
-
-        let request = match DriverConnectRequest::decode(payload.as_slice()) {
+        let request = match Request::decode(payload.as_slice()) {
             Ok(request) => request,
             Err(error) => {
-                eprintln!("mock-sidecar: could not decode the connect request: {error}");
+                eprintln!("mock-sidecar: could not decode the request: {error}");
                 break;
             }
         };
+        let request_id = request.request_id;
 
-        if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-            let _ = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(report)
-                .and_then(|mut file| writeln!(file, "{}", request.connection_string));
+        if request.protocol_version != PROTOCOL_VERSION {
+            let reply = operation(
+                request_id,
+                false,
+                "08001",
+                "unsupported protocol version",
+                0,
+            );
+            let _ = write_frame(&mut writer, &reply.encode_to_vec());
+            break;
         }
 
-        let should_fail = mode == "fail" || request.connection_string.contains("FAIL");
-        let response = if should_fail {
-            DriverConnectResponse {
-                success: false,
-                sql_state: env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned()),
-                error_message: env_var("MOCK_SIDECAR_MESSAGE")
-                    .unwrap_or_else(|| "mock connection failure".to_owned()),
+        let Some(body) = request.body else {
+            let _ = write_frame(
+                &mut writer,
+                &operation(request_id, false, "08001", "request had no body", 0).encode_to_vec(),
+            );
+            break;
+        };
+
+        let mut free_env = false;
+        let mut die_after = false;
+        let reply = match body {
+            request::Body::Hello(_) => {
+                let version = if mode == "bad-version" {
+                    PROTOCOL_VERSION + 1
+                } else {
+                    PROTOCOL_VERSION
+                };
+                response(
+                    request_id,
+                    response::Body::Hello(HelloResponse {
+                        version,
+                        implementation: "mock-sidecar".to_owned(),
+                    }),
+                )
             }
-        } else {
-            DriverConnectResponse {
-                success: true,
-                sql_state: "00000".to_owned(),
-                error_message: String::new(),
+            request::Body::AllocEnv(_) => {
+                if mode == "die-after-env" {
+                    die_after = true;
+                }
+                operation(request_id, true, "", "", 0)
+            }
+            request::Body::FreeEnv(_) => {
+                free_env = true;
+                operation(request_id, true, "", "", 0)
+            }
+            request::Body::SetEnvAttr(attribute) => {
+                if attribute.attribute != SQL_ATTR_ODBC_VERSION {
+                    operation(
+                        request_id,
+                        false,
+                        "HY092",
+                        "unsupported environment attribute",
+                        0,
+                    )
+                } else if attribute.value != 2 && attribute.value != 3 {
+                    operation(
+                        request_id,
+                        false,
+                        "HY024",
+                        "invalid SQL_ATTR_ODBC_VERSION value",
+                        0,
+                    )
+                } else {
+                    operation(request_id, true, "", "", 0)
+                }
+            }
+            request::Body::AllocConnect(_) => {
+                let connection_id = session.next_connection_id;
+                session.next_connection_id += 1;
+                session.connections.insert(connection_id, false);
+                operation(request_id, true, "", "", connection_id)
+            }
+            request::Body::Connect(connect) => {
+                if mode == "die-after-connect" {
+                    die_after = true;
+                }
+                if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(report)
+                        .and_then(|mut file| writeln!(file, "{}", connect.connection_string));
+                }
+
+                let should_fail = mode == "fail" || connect.connection_string.contains("FAIL");
+                if should_fail {
+                    let state =
+                        env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+                    let message = env_var("MOCK_SIDECAR_MESSAGE")
+                        .unwrap_or_else(|| "mock connection failure".to_owned());
+                    operation(request_id, false, &state, &message, connect.connection_id)
+                } else if let Some(connected) = session.connections.get_mut(&connect.connection_id)
+                {
+                    *connected = true;
+                    operation(request_id, true, "", "", connect.connection_id)
+                } else {
+                    operation(
+                        request_id,
+                        false,
+                        "HY000",
+                        "unknown connection id",
+                        connect.connection_id,
+                    )
+                }
+            }
+            request::Body::Disconnect(disconnect) => {
+                match session.connections.get_mut(&disconnect.connection_id) {
+                    Some(connected) => {
+                        *connected = false;
+                        operation(request_id, true, "", "", disconnect.connection_id)
+                    }
+                    None => operation(
+                        request_id,
+                        false,
+                        "08003",
+                        "connection not open",
+                        disconnect.connection_id,
+                    ),
+                }
+            }
+            request::Body::FreeConnect(free) => {
+                session.connections.remove(&free.connection_id);
+                operation(request_id, true, "", "", free.connection_id)
             }
         };
 
-        if write_frame(&mut writer, &response.encode_to_vec()).is_err() {
+        if write_frame(&mut writer, &reply.encode_to_vec()).is_err() {
+            break;
+        }
+        if free_env || die_after {
             break;
         }
     }
@@ -109,6 +256,12 @@ fn read_frame<R: Read>(reader: &mut R) -> std::io::Result<Option<Vec<u8>>> {
     }
 
     let length = u32::from_le_bytes(length_bytes) as usize;
+    if length == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "empty frame",
+        ));
+    }
     if length > MAX_FRAME_BYTES {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,

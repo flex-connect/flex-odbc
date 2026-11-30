@@ -36,14 +36,15 @@ pub fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> Result<(), Frame
 
 /// Read a single frame, returning its payload.
 ///
-/// A zero-length payload is legal: `DisconnectRequest {}` encodes to no bytes.
+/// A zero-length payload is a protocol error: every message is a versioned
+/// Request/Response envelope, so an empty frame is never valid.
 pub fn read_frame<R: Read>(reader: &mut R) -> Result<Vec<u8>, FrameError> {
     let mut length_bytes = [0u8; 4];
     read_exact(reader, &mut length_bytes)?;
 
     let length = u32::from_le_bytes(length_bytes) as usize;
     if length == 0 {
-        return Ok(Vec::new());
+        return Err(FrameError::Empty);
     }
     if length > MAX_FRAME_BYTES {
         // Reject before allocating.
@@ -99,11 +100,11 @@ mod tests {
     }
 
     #[test]
-    fn zero_length_frame_is_valid() {
+    fn zero_length_frame_is_rejected() {
         let mut buffer = Vec::new();
         write_frame(&mut buffer, &[]).expect("write");
-        let decoded = read_frame(&mut Cursor::new(buffer)).expect("read");
-        assert!(decoded.is_empty());
+        let result = read_frame(&mut Cursor::new(buffer));
+        assert!(matches!(result, Err(FrameError::Empty)));
     }
 
     #[test]

@@ -6,9 +6,11 @@
 
 use std::process::{Child, Command, Stdio};
 
+use flex_odbc_proto::{Request, Response, request, response};
 use prost::Message;
 
 use crate::error::{IpcError, SidecarError};
+use crate::ipc::PROTOCOL_VERSION;
 use crate::ipc::Transport;
 use crate::ipc::pipe::PipeTransport;
 use crate::platform::CommandSpec;
@@ -48,11 +50,38 @@ impl Sidecar {
         })
     }
 
+    /// Send one versioned request and decode the enveloped response.
+    pub fn request(
+        &mut self,
+        request_id: u64,
+        body: request::Body,
+    ) -> Result<response::Body, IpcError> {
+        let request = Request {
+            protocol_version: PROTOCOL_VERSION,
+            request_id,
+            body: Some(body),
+        };
+        let response: Response = self.exchange(&request)?;
+
+        if response.protocol_version != PROTOCOL_VERSION {
+            return Err(IpcError::Protocol(format!(
+                "sidecar replied with protocol version {} (expected {PROTOCOL_VERSION})",
+                response.protocol_version
+            )));
+        }
+        if response.request_id != request_id {
+            return Err(IpcError::Protocol(format!(
+                "sidecar echoed request id {} (expected {request_id})",
+                response.request_id
+            )));
+        }
+        response
+            .body
+            .ok_or_else(|| IpcError::Protocol("response carried no body".to_owned()))
+    }
+
     /// Send one request and decode the next response.
-    ///
-    /// `Resp` must be the type the sidecar is expected to answer with; see the
-    /// dispatch table in [`crate::ipc`].
-    pub fn request<Req, Resp>(&mut self, request: &Req) -> Result<Resp, IpcError>
+    fn exchange<Req, Resp>(&mut self, request: &Req) -> Result<Resp, IpcError>
     where
         Req: Message,
         Resp: Message + Default,
