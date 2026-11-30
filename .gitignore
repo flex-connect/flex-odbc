@@ -1,10 +1,6 @@
 # ==========================================
-# 🤖 AI Assistant & Local Environment
+# 🔒 Local Environment
 # ==========================================
-.continue/config.yaml
-.continue/sessions/
-.continue/index/
-.continue/dev_data/
 .env
 *.user
 *.suo

@@ -1,32 +1,52 @@
+import argparse
 import os
+import re
 import secrets
 import shutil
 import string
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.request
 import zipfile
 
+try:
+    import winreg
+except ImportError:  # pragma: no cover - this script is Windows-only
+    winreg = None
+
 # Configure stdout for UTF-8 encoding to prevent UnicodeEncodeError
-sys.stdout.reconfigure(encoding='utf-8')
-sys.stderr.reconfigure(encoding='utf-8')
+sys.stdout.reconfigure(encoding="utf-8")
+sys.stderr.reconfigure(encoding="utf-8")
 
 # --- Configuration ---
-VS_CONFIG_PATH = os.path.join(os.getcwd(), ".vsconfig")
-MAVEN_INSTALL_DIR = r"C:\Program Files\Maven"
-MAVEN_VERSION = "3.9.14" # Updated to a stable version
-MAVEN_URL = f"https://dlcdn.apache.org/maven/maven-3/{MAVEN_VERSION}/binaries/apache-maven-{MAVEN_VERSION}-bin.zip"
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VS_CONFIG_PATH = os.path.join(REPO_ROOT, ".vsconfig")
+RUST_TOOLCHAIN_PATH = os.path.join(REPO_ROOT, "rust-toolchain.toml")
 
-def run_command(cmd, info_msg=None):
+MAVEN_DOWNLOAD_PAGE = "https://dlcdn.apache.org/maven/maven-3/"
+MAVEN_VERSION_FALLBACK = "3.9.16"
+MAVEN_INSTALL_DIR = os.path.join(
+    os.environ.get("LOCALAPPDATA", tempfile.gettempdir()), "Programs", "Maven"
+)
+LEGACY_MAVEN_INSTALL_DIR = r"C:\Program Files\Maven"
+
+DOCKER_IMAGE = "mcr.microsoft.com/mssql/server:2022-latest"
+
+
+def run_command(cmd, info_msg=None, cwd=None):
     if info_msg:
         print(f"🚀 {info_msg}...")
     try:
-        # shell=True is required for winget execution and path expansion
-        result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
-        return result
-    except Exception as e:
-        print(f"❌ Execution Error: {e}")
-        return None
+        # shell=True is required for winget execution and path expansion.
+        return subprocess.run(
+            cmd, shell=True, capture_output=True, text=True, cwd=cwd, check=False
+        )
+    except Exception as error:
+        print(f"❌ Execution Error: {error}")
+        return subprocess.CompletedProcess(cmd, -1, "", str(error))
+
 
 def is_winget_success(result):
     """
@@ -35,28 +55,29 @@ def is_winget_success(result):
     """
     if not result:
         return False
-    
-    NO_UPGRADE_CODE = -1978335169 
+
+    NO_UPGRADE_CODE = -1978335169
     if result.returncode == 0 or result.returncode == NO_UPGRADE_CODE:
         return True
-        
+
     output = (result.stdout + result.stderr).lower()
     success_keywords = [
         "no available upgrade found",
         "no newer package versions",
-        "already installed"
+        "already installed",
     ]
     return any(key in output for key in success_keywords)
+
 
 def install_or_update_app(name, tool_id):
     # 1. Check if tool is installed
     check_cmd = run_command(f"winget list --id {tool_id} --exact", f"Checking {name}")
-    
+
     if check_cmd.returncode != 0:
         # 2. Not found -> Install
         install_res = run_command(
-            f"winget install --id {tool_id} --source winget --exact --silent --accept-package-agreements --accept-source-agreements", 
-            f"Installing {name}"
+            f"winget install --id {tool_id} --source winget --exact --silent --accept-package-agreements --accept-source-agreements",
+            f"Installing {name}",
         )
         if install_res.returncode == 0:
             print(f"✅ {name} installed successfully.")
@@ -65,155 +86,394 @@ def install_or_update_app(name, tool_id):
     else:
         # 3. Found -> Try Upgrade
         upgrade_res = run_command(
-            f"winget upgrade --id {tool_id} --source winget --exact --silent --accept-package-agreements", 
-            f"Checking for updates to {name}"
+            f"winget upgrade --id {tool_id} --source winget --exact --silent --accept-package-agreements",
+            f"Checking for updates to {name}",
         )
-        
+
         if is_winget_success(upgrade_res):
             print(f"✅ {name} is up to date.")
         else:
             print(f"⚠️  {name} upgrade check encountered a notice.")
 
-def install_maven_manual():
-    """Downloads Maven via curl, extracts, and sets PATH."""
-    if os.path.exists(os.path.join(MAVEN_INSTALL_DIR, "bin", "mvn.cmd")):
-        print("✅ Maven is already installed manually.")
+
+def latest_maven_version():
+    """Return the newest Maven 3.9.x advertised by the download page."""
+    try:
+        with urllib.request.urlopen(MAVEN_DOWNLOAD_PAGE, timeout=15) as response:
+            page = response.read().decode("utf-8", "replace")
+        versions = re.findall(r'href="(3\.9\.\d+)/"', page)
+        if versions:
+            return max(versions, key=lambda value: int(value.rsplit(".", 1)[1]))
+    except Exception as error:
+        print(
+            f"⚠️  Could not query {MAVEN_DOWNLOAD_PAGE} ({error}); "
+            f"using {MAVEN_VERSION_FALLBACK}."
+        )
+    return MAVEN_VERSION_FALLBACK
+
+
+def find_maven():
+    """Return the mvn.cmd path when Maven is already available, else None."""
+    found = shutil.which("mvn")
+    if found:
+        return found
+    for directory in (MAVEN_INSTALL_DIR, LEGACY_MAVEN_INSTALL_DIR):
+        candidate = os.path.join(directory, "bin", "mvn.cmd")
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def set_user_environment(name, value, kind=None):
+    """Set a persistent user environment variable without the setx 1024-char limit."""
+    if winreg is None:
+        raise RuntimeError("winreg is only available on Windows")
+    if kind is None:
+        kind = winreg.REG_EXPAND_SZ
+    with winreg.OpenKey(
+        winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE
+    ) as key:
+        winreg.SetValueEx(key, name, 0, kind, value)
+    os.environ[name] = value
+
+
+def add_to_user_path(directory):
+    """Append to the user PATH once, preserving its registry value type."""
+    if winreg is None:
+        raise RuntimeError("winreg is only available on Windows")
+    target = os.path.normcase(os.path.normpath(directory))
+    with winreg.OpenKey(
+        winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ
+    ) as key:
+        try:
+            current, kind = winreg.QueryValueEx(key, "Path")
+        except FileNotFoundError:
+            current, kind = "", winreg.REG_EXPAND_SZ
+
+    entries = [entry for entry in current.split(os.pathsep) if entry]
+    if any(os.path.normcase(os.path.normpath(entry)) == target for entry in entries):
         return
 
-    print(f"📦 Downloading Maven {MAVEN_VERSION}...")
-    zip_path = os.path.join(os.environ["TEMP"], "maven.zip")
-    
-    # 1. Use curl to download
-    run_command(f'curl -L "{MAVEN_URL}" -o "{zip_path}"', "Downloading Maven binary")
-    
-    # 2. Extract
-    if not os.path.exists(MAVEN_INSTALL_DIR):
-        os.makedirs(MAVEN_INSTALL_DIR)
-    
-    with zipfile.ZipFile(zip_path, 'r') as zip_ref:
-        # Extract to temp first to handle the internal folder name
-        temp_extract = os.path.join(os.environ["TEMP"], "maven_tmp")
-        zip_ref.extractall(temp_extract)
-        inner_folder = os.path.join(temp_extract, f"apache-maven-{MAVEN_VERSION}")
-        
-        # Move contents to C:\Program Files\Maven
+    entries.append(directory)
+    if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
+        kind = winreg.REG_EXPAND_SZ
+    set_user_environment("Path", os.pathsep.join(entries), kind)
+
+
+def install_maven_manual():
+    """Download Maven, extract it under LOCALAPPDATA, and add it to the user PATH."""
+    existing = find_maven()
+    if existing:
+        add_to_user_path(os.path.dirname(existing))
+        print(f"✅ Maven is already available at {existing}.")
+        return
+
+    version = latest_maven_version()
+    url = f"{MAVEN_DOWNLOAD_PAGE}{version}/binaries/apache-maven-{version}-bin.zip"
+    print(f"📦 Downloading Maven {version}...")
+
+    temp_dir = tempfile.mkdtemp(prefix="flex-odbc-maven-")
+    zip_path = os.path.join(temp_dir, "maven.zip")
+    try:
+        result = run_command(
+            f'curl -L --fail --silent --show-error "{url}" -o "{zip_path}"',
+            "Downloading Maven binary",
+        )
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"curl exited with {result.returncode}: {result.stderr.strip()}"
+            )
+
+        with zipfile.ZipFile(zip_path) as archive:
+            archive.extractall(temp_dir)
+
+        inner_folder = os.path.join(temp_dir, f"apache-maven-{version}")
+        if not os.path.isdir(inner_folder):
+            raise RuntimeError(f"the archive did not contain {inner_folder}")
+
+        os.makedirs(MAVEN_INSTALL_DIR, exist_ok=True)
         for item in os.listdir(inner_folder):
-            shutil.move(os.path.join(inner_folder, item), MAVEN_INSTALL_DIR)
-            
-    # 3. Add to System PATH (Permanently)
+            shutil.move(
+                os.path.join(inner_folder, item),
+                os.path.join(MAVEN_INSTALL_DIR, item),
+            )
+    except (OSError, RuntimeError, zipfile.BadZipFile) as error:
+        print(f"❌ Maven installation failed: {error}")
+        print(f"   Download URL: {url}")
+        return
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
     maven_bin = os.path.join(MAVEN_INSTALL_DIR, "bin")
-    run_command(f'setx /M PATH "%PATH%;{maven_bin}"', "Adding Maven to System PATH")
-    print("✅ Maven manual installation complete.")
+    set_user_environment("MAVEN_HOME", MAVEN_INSTALL_DIR)
+    add_to_user_path(maven_bin)
+    os.environ["PATH"] = os.pathsep.join(
+        filter(None, [os.environ.get("PATH", ""), maven_bin])
+    )
+    print(f"✅ Maven {version} installed at {MAVEN_INSTALL_DIR}.")
+
+
+def rustup_executable():
+    found = shutil.which("rustup")
+    if found:
+        return found
+    candidate = os.path.join(
+        os.environ.get("USERPROFILE", ""), ".cargo", "bin", "rustup.exe"
+    )
+    return candidate if os.path.exists(candidate) else "rustup"
+
+
+def install_rust_toolchain():
+    """Install the toolchain and components pinned in rust-toolchain.toml."""
+    channel = "stable"
+    components = ["rustfmt", "clippy"]
+    if os.path.exists(RUST_TOOLCHAIN_PATH):
+        with open(RUST_TOOLCHAIN_PATH, encoding="utf-8") as file:
+            text = file.read()
+        channel_match = re.search(r'^\s*channel\s*=\s*"([^"]+)"', text, re.MULTILINE)
+        if channel_match:
+            channel = channel_match.group(1)
+        components_match = re.search(
+            r"^\s*components\s*=\s*\[([^\]]*)\]", text, re.MULTILINE
+        )
+        if components_match:
+            components = re.findall(r'"([^"]+)"', components_match.group(1))
+
+    command = f'"{rustup_executable()}" toolchain install {channel}'
+    for component in components:
+        command += f" --component {component}"
+
+    result = run_command(command, f"Installing Rust {channel}")
+    if result.returncode == 0:
+        print(f"✅ Rust {channel} is installed.")
+    else:
+        print(
+            f"⚠️  Could not install Rust {channel} now; "
+            "cargo will install it on first use."
+        )
+
+
+def find_visual_studio():
+    """Locate any Visual Studio installation (Community/Professional/Enterprise/Build Tools)."""
+    program_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    vswhere = os.path.join(
+        program_files_x86, "Microsoft Visual Studio", "Installer", "vswhere.exe"
+    )
+    if not os.path.exists(vswhere):
+        return None
+
+    result = run_command(
+        f'"{vswhere}" -latest -products * -property installationPath'
+    )
+    installation = (result.stdout or "").strip()
+    return installation.splitlines()[0] if installation else None
+
+
+def sync_visual_studio_workloads():
+    if not os.path.exists(VS_CONFIG_PATH):
+        print("⚠️  .vsconfig not found; skipping Visual Studio workload sync.")
+        return
+
+    program_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    installer = os.path.join(
+        program_files_x86, "Microsoft Visual Studio", "Installer", "setup.exe"
+    )
+    installation = find_visual_studio()
+    if not installation or not os.path.exists(installer):
+        print("⚠️  Visual Studio installation not found; skipping workload sync.")
+        return
+
+    result = run_command(
+        f'"{installer}" modify --installPath "{installation}" '
+        f'--config "{VS_CONFIG_PATH}" --passive --norestart',
+        "Applying .vsconfig to Visual Studio",
+    )
+    # 3010/1641 mean success but a reboot/restart is required.
+    if result.returncode in (0, 1641, 3010):
+        print("✅ Visual Studio workloads synced.")
+    else:
+        print(f"⚠️  Visual Studio workload sync returned {result.returncode}.")
+
 
 def generate_strong_password(length=16):
     """Generates a password that satisfies SQL Server's complexity requirements."""
     alphabet = string.ascii_letters + string.digits + "!#%^*()-_=+"
     while True:
-        password = ''.join(secrets.choice(alphabet) for i in range(length))
+        password = "".join(secrets.choice(alphabet) for _ in range(length))
         # Ensure it has at least one of each required type
-        if (any(c.islower() for c in password)
-                and any(c.isupper() for c in password)
-                and any(c.isdigit() for c in password)
-                and any(c in "!#%^*()-_=+" for c in password)):
+        if (
+            any(c.islower() for c in password)
+            and any(c.isupper() for c in password)
+            and any(c.isdigit() for c in password)
+            and any(c in "!#%^*()-_=+" for c in password)
+        ):
             return password
 
-def deploy_sql_server(container_name="sql_server_dev"):
-    # 1. Generate the password
-    sql_password = generate_strong_password()
-    print(f"🔐 Generated Strong Password: {sql_password}")
 
-    # 2. Set to User Environment Variable (Permanent)
-    # Using 'setx' without /M sets it for the User
-    os.system(f'setx MSSQL_SA_PASSWORD "{sql_password}"')
-    
-    # 3. Set to current process environment (Immediate use)
-    os.environ["MSSQL_SA_PASSWORD"] = sql_password
+def sql_server_password():
+    """Use MSSQL_SA_PASSWORD when supplied; never print or setx a generated secret."""
+    password = os.environ.get("MSSQL_SA_PASSWORD")
+    if password:
+        return password
 
-    # 4. Clean up existing container if it exists
-    subprocess.run(f"docker rm -f {container_name}", shell=True, capture_output=True)
+    password = generate_strong_password()
+    secret_dir = os.path.join(
+        os.environ.get("LOCALAPPDATA", tempfile.gettempdir()), "flex-odbc"
+    )
+    secret_path = os.path.join(secret_dir, "sqlserver-password.txt")
+    os.makedirs(secret_dir, exist_ok=True)
+    with open(secret_path, "w", encoding="utf-8") as file:
+        file.write(password)
+    print(f"🔐 Generated SA password written to {secret_path} (not printed).")
+    return password
 
-    print(f"MSSQL_SA_PASSWORD is set in the environment. Deploying SQL Server container with this password... {sql_password}")
 
-    # 5. Run the container
-    # We pull the password directly from the environment we just set
+def find_docker():
+    found = shutil.which("docker")
+    if found:
+        return found
+    candidate = os.path.join(
+        os.environ.get("ProgramFiles", r"C:\Program Files"),
+        "Docker",
+        "Docker",
+        "resources",
+        "bin",
+        "docker.exe",
+    )
+    return candidate if os.path.exists(candidate) else None
+
+
+def ensure_docker():
+    docker = find_docker()
+    if docker:
+        return docker
+
+    install_or_update_app("Docker Desktop", "Docker.DockerDesktop")
+    docker = find_docker()
+    if not docker:
+        print(
+            "❌ Docker was not found after installation. Start Docker Desktop "
+            "(and sign out/reboot if prompted), then re-run with --with-sqlserver."
+        )
+    return docker
+
+
+def deploy_sql_server(docker, container_name="sql_server_dev"):
+    password = sql_server_password()
+
+    subprocess.run([docker, "rm", "-f", container_name], capture_output=True)
+
+    # Pass the password through the environment so it is not visible in argv.
+    env = os.environ.copy()
+    env["MSSQL_SA_PASSWORD"] = password
     cmd = [
-        "docker", "run",
-        "-e", "ACCEPT_EULA=Y",
-        "-e", f"MSSQL_SA_PASSWORD={os.environ['MSSQL_SA_PASSWORD']}",
-        "-p", "1433:1433",
-        "--name", container_name,
-        "--restart", "unless-stopped",
-        "-d", "mcr.microsoft.com/mssql/server:2022-latest"
+        docker,
+        "run",
+        "-e",
+        "ACCEPT_EULA=Y",
+        "-e",
+        "MSSQL_SA_PASSWORD",
+        "-p",
+        "1433:1433",
+        "--name",
+        container_name,
+        "--restart",
+        "unless-stopped",
+        "-d",
+        DOCKER_IMAGE,
     ]
 
     print("🚀 Starting SQL Server container...")
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, env=env)
 
-    if result.returncode == 0:
-        print("⏳ Waiting 15 seconds for SQL Engine to initialize...")
-        time.sleep(15)
-        
-        # 6. Verify if it actually stayed running
-        check = subprocess.run(f"docker inspect -f '{{{{.State.Status}}}}' {container_name}", 
-                               shell=True, capture_output=True, text=True)
-        status = check.stdout.strip()
-        
-        if status == "running":
-            print(f"✅ SUCCESS! SQL Server is running.")
-            print(f"📌 Your password is saved in the Windows Environment Variable: MSSQL_SA_PASSWORD")
-        else:
-            print(f"❌ CRASHED: Status is '{status}'. Checking logs...")
-            logs = subprocess.run(f"docker logs {container_name}", shell=True, capture_output=True, text=True)
-            print(f"--- LOG TAIL ---\n{logs.stdout[-500:]}")
+    if result.returncode != 0:
+        print(f"❌ Docker run failed: {result.stderr.strip()}")
+        return
+
+    print("⏳ Waiting 15 seconds for SQL Engine to initialize...")
+    time.sleep(15)
+
+    check = subprocess.run(
+        [docker, "inspect", "-f", "{{.State.Status}}", container_name],
+        capture_output=True,
+        text=True,
+    )
+    status = check.stdout.strip()
+
+    if status == "running":
+        print("✅ SQL Server is running on localhost:1433.")
     else:
-        print(f"❌ Docker Run Failed: {result.stderr}")        
+        print(f"❌ Container is not running (status: {status!r}). Checking logs...")
+        logs = subprocess.run(
+            [docker, "logs", container_name], capture_output=True, text=True
+        )
+        print(f"--- LOG TAIL ---\n{logs.stdout[-500:]}")
 
-def install_dev_stack():
-    # 1. Standard Winget tools (removed Maven from here since we do it manually now)
+
+def install_dev_stack(with_sqlserver=False):
+    # 1. Standard Winget tools
     tools = {
         "Visual Studio 2022": "Microsoft.VisualStudio.2022.Community",
         "Visual Studio Code": "Microsoft.VisualStudioCode",
         "Git": "Git.Git",
         "Rust (rustup)": "Rustlang.Rustup",
+        "Protocol Buffers (protoc)": "Google.Protobuf",
         "Microsoft OpenJDK 21": "Microsoft.OpenJDK.21",
-        "C# .NET 8 SDK": "Microsoft.DotNet.SDK.8",
+        "C# .NET 10 SDK": "Microsoft.DotNet.SDK.10",
     }
 
     for name, tool_id in tools.items():
         install_or_update_app(name, tool_id)
 
-    # 2. Manual Maven Install
+    # 2. Toolchain pieces managed outside winget
+    install_rust_toolchain()
     install_maven_manual()
+    sync_visual_studio_workloads()
 
-    # 3. Visual Studio Workload Sync
-    if os.path.exists(VS_CONFIG_PATH):
-        print("\n--- 🏗️  Syncing Visual Studio Workloads ---")
-        vs_installer = r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\setup.exe"
-        if os.path.exists(vs_installer):
-            # Using raw string (r"") to prevent \P escape errors
-            vs_path = r"C:\Program Files\Microsoft Visual Studio\2022\Community"
-            run_command(
-                f'"{vs_installer}" modify --installPath "{vs_path}" --config "{VS_CONFIG_PATH}" --passive --norestart',
-                "Applying .vsconfig to Visual Studio"
-            )
+    # 3. Optional database container for the C# sample
+    if with_sqlserver:
+        docker = ensure_docker()
+        if docker:
+            deploy_sql_server(docker)
 
-    # 4. Deploy SQL Server Container
-    deploy_sql_server()
-
-    print("\n" + "="*40)
+    print("\n" + "=" * 40)
     print("✅ FULL STACK SETUP COMPLETE!")
-    print("="*40)
-    print("1. RESTART your terminal (Crucial to refresh PATH/JAVA_HOME/CARGO).")
-    print("2. Build the driver with: cargo build --release -p flex-odbc")
-    print("="*40)
+    print("=" * 40)
+    print("1. RESTART your terminal (to refresh PATH/JAVA_HOME/CARGO).")
+    print(r"2. Build and test: .\scripts\test.ps1")
+    print(r"3. Optional SQL Server: py .\scripts\install-tools.py --with-sqlserver")
+    print("=" * 40)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Install the flex-odbc Windows development stack."
+    )
+    parser.add_argument(
+        "--with-sqlserver",
+        action="store_true",
+        help="Also start a SQL Server 2022 container (requires Docker Desktop).",
+    )
+    args = parser.parse_args()
+
+    if os.name != "nt":
+        print("❌ This script is designed for Windows.")
+        return 1
+    if winreg is None:
+        print("❌ Could not import winreg; this script requires Windows.")
+        return 1
+
+    import ctypes
+
+    if not ctypes.windll.shell32.IsUserAnAdmin():
+        print(
+            "⚠️  Warning: run as ADMINISTRATOR if winget needs to install "
+            "machine-wide packages."
+        )
+
+    install_dev_stack(args.with_sqlserver)
+    return 0
+
 
 if __name__ == "__main__":
-    if os.name != 'nt':
-        print("❌ This script is designed for Windows.")
-        sys.exit(1)
-        
-    import ctypes
-    if not ctypes.windll.shell32.IsUserAnAdmin():
-        print("⚠️  Warning: This script should be run as ADMINISTRATOR for best results.")
-    
-    install_dev_stack()
+    sys.exit(main())

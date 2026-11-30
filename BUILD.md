@@ -6,14 +6,15 @@ stdin/stdout.
 
 ## Prerequisites
 
-1. **Rust (stable)** — `winget install Rustlang.Rustup`, or <https://rustup.rs>.
-   The default host toolchain is `x86_64-pc-windows-msvc`.
+1. **Rust** — `winget install Rustlang.Rustup`, or <https://rustup.rs>. The exact
+   version and components are pinned in `rust-toolchain.toml` (1.100.1, with
+   rustfmt and clippy); rustup installs them on first use.
 2. **Visual Studio 2022 Build Tools** (or Visual Studio 2022 itself) with the MSVC
    toolset. In the installer this is the "Desktop development with C++" workload;
    it supplies the `link.exe` that Rust's `x86_64-pc-windows-msvc` target uses.
 
-The driver build needs neither CMake, vcpkg, nor a machine-level `protoc`:
-protobuf code generation uses the vendored `protoc` from `protoc-bin-vendored`.
+The driver build needs no machine-level `protoc`: protobuf code generation uses
+the vendored `protoc` from `protoc-bin-vendored`.
 
 64-bit Windows is the only supported target; 32-bit builds are rejected at
 compile time with a clear error.
@@ -73,7 +74,7 @@ sample sources with:
 ## Samples
 
 - `samples/rust_sample` — a working Rust sidecar and the best starting point.
-- `samples/csharp_sample` — a working C# sidecar (requires .NET 8).
+- `samples/csharp_sample` — a working C# sidecar (requires .NET 10).
 - `samples/java_sample` — generated protobuf classes; no server entrypoint yet.
 
 ## Registering the driver

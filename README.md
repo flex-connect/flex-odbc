@@ -38,10 +38,11 @@ We recommend referencing this repository as a submodule or external dependency r
 
 ### 1. Prerequisite: Environment Setup
 
-Install Rust (stable) and the MSVC build tools (Visual Studio 2022 Build Tools). The setup script can install the rest of the toolchain for the samples:
+Install Rust (the version pinned in `rust-toolchain.toml`) and the MSVC build tools (Visual Studio 2022 Build Tools). The setup script can install the rest of the toolchain for the samples:
 
 ```powershell
-py .\scripts\install-tools.py
+py .\scripts\install-tools.py                    # driver and sample toolchain
+py .\scripts\install-tools.py --with-sqlserver   # also start SQL Server 2022 in Docker
 ```
 
 ### 2. Build the driver
