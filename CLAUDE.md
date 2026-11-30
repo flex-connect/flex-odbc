@@ -73,6 +73,10 @@ process.
   parent with live children returns `SQL_ERROR`/`HY010`.
 - The environment owns the sidecar process; a connection holds the
   sidecar-assigned `connection_id` and a connected flag.
+- Parent handles (`Environment`, `Connection`) share a `Lifecycle` guard:
+  `begin_close` reserves teardown and rejects new children, so a live
+  environment never points at a stopped sidecar and a live connection never
+  gains a statement after `free_connect`.
 - Never hold the registry lock while taking an object lock or doing I/O.
 - The DLL must not import the ODBC Driver Manager (`odbc32`) — it is a driver.
 - Keep `unsafe` at the FFI boundary with a `SAFETY` comment. Prefer borrowing,
