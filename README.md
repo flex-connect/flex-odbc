@@ -38,7 +38,7 @@ We recommend referencing this repository as a submodule or external dependency r
 
 ### 1. Prerequisite: Environment Setup
 
-Install Rust (stable) and the Visual Studio 2022 C++ build tools. The setup script can install the rest of the toolchain for the samples:
+Install Rust (stable) and the MSVC build tools (Visual Studio 2022 Build Tools). The setup script can install the rest of the toolchain for the samples:
 
 ```powershell
 py .\scripts\install-tools.py
@@ -51,4 +51,8 @@ py .\scripts\install-tools.py
 # -> target\release\flex_odbc.dll
 ```
 
-See [BUILD.md](./BUILD.md) for the full build, test, and protobuf-regeneration instructions.
+## 📚 Documentation
+
+- [BUILD.md](./BUILD.md) — prerequisites, building, testing, and protobuf regeneration.
+- [DEVELOPMENT.md](./DEVELOPMENT.md) — repository layout, layers, and test strategy.
+- [CONTRIBUTING.md](./CONTRIBUTING.md) — branch/PR process and code style.

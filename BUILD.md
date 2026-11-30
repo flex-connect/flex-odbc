@@ -8,8 +8,9 @@ stdin/stdout.
 
 1. **Rust (stable)** — `winget install Rustlang.Rustup`, or <https://rustup.rs>.
    The default host toolchain is `x86_64-pc-windows-msvc`.
-2. **Visual Studio 2022 Build Tools** with the "Desktop development with C++"
-   workload (supplies `link.exe`), or Visual Studio 2022 itself.
+2. **Visual Studio 2022 Build Tools** (or Visual Studio 2022 itself) with the MSVC
+   toolset. In the installer this is the "Desktop development with C++" workload;
+   it supplies the `link.exe` that Rust's `x86_64-pc-windows-msvc` target uses.
 
 The driver build needs neither CMake, vcpkg, nor a machine-level `protoc`:
 protobuf code generation uses the vendored `protoc` from `protoc-bin-vendored`.
@@ -52,7 +53,8 @@ cargo test --workspace -- --test-threads=1
 
 The end-to-end test writes a temporary `driver.properties` pointing at
 `flex-odbc-mock-sidecar.exe`, selects it with `FLEX_ODBC_CONFIG`, and drives
-connect/disconnect/diagnostics through the exported functions.
+connect/disconnect/diagnostics through the exported functions. See
+[DEVELOPMENT.md](./DEVELOPMENT.md#test-strategy) for what each test tier covers.
 
 ## Protobuf contract
 

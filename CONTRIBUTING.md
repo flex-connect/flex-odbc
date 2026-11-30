@@ -24,13 +24,10 @@ We welcome contributions from the community! Please follow these guidelines when
 1. Create a pull request from your branch to the main repository.
 2. Ensure that your changes are well-documented and tested.
 
-## Code Style
-- Follow idiomatic Rust and the [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/).
-- Run `cargo fmt` and `cargo clippy --workspace --all-targets -- -D warnings` before submitting.
-
-## Testing
-- Run `cargo test --workspace` (build the mock sidecar first: `cargo build -p flex-odbc-mock-sidecar`).
-- Add tests for any new features or bug fixes.
+## Before You Submit
+- Format and lint: `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings`.
+- Test: `cargo build -p flex-odbc-mock-sidecar` then `cargo test --workspace -- --test-threads=1`.
+- Add tests for new behaviour; [DEVELOPMENT.md](./DEVELOPMENT.md#test-strategy) explains which tier a test belongs to.
 
 ## License
 By contributing to this project, you agree that your contributions will be licensed under the Apache License 2.0.

@@ -51,9 +51,10 @@ cargo test --workspace -- --test-threads=1
 - **config/**: Default `driver.properties`.
 
 ### Key Files
-- `Cargo.toml` (workspace), `sdk/Cargo.toml`, `sdk/flex_odbc.def`
+- `Cargo.toml` (workspace), `sdk/Cargo.toml`
 - `README.md`: Project overview.
 - `BUILD.md`: Build and test instructions.
+- `DEVELOPMENT.md`: Repository layout, layers, and test strategy.
 - `LICENSE`: Apache 2.0.
 
 ## Development Workflow
