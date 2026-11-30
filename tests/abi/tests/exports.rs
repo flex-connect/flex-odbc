@@ -16,21 +16,34 @@ type SqlHandle = *mut c_void;
 
 type AllocHandleFn = unsafe extern "system" fn(i16, SqlHandle, *mut SqlHandle) -> SqlReturn;
 type FreeHandleFn = unsafe extern "system" fn(i16, SqlHandle) -> SqlReturn;
+type SetEnvAttrFn = unsafe extern "system" fn(SqlHandle, i32, *mut c_void, i32) -> SqlReturn;
+type GetDiagRecFn = unsafe extern "system" fn(
+    i16,
+    SqlHandle,
+    i16,
+    *mut u8,
+    *mut i32,
+    *mut u8,
+    i16,
+    *mut i16,
+) -> SqlReturn;
 
 const SQL_HANDLE_ENV: i16 = 1;
 const SQL_HANDLE_DBC: i16 = 2;
 const SQL_HANDLE_STMT: i16 = 3;
+const SQL_ATTR_ODBC_VERSION: i32 = 200;
 const SQL_SUCCESS: i16 = 0;
 const SQL_ERROR: i16 = -1;
 const SQL_INVALID_HANDLE: i16 = -2;
 
-const EXPORTED: [&str; 11] = [
+const EXPORTED: [&str; 12] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
     "SQLFreeEnv",
     "SQLAllocConnect",
     "SQLFreeConnect",
+    "SQLSetEnvAttr",
     "SQLConnect",
     "SQLDriverConnect",
     "SQLDisconnect",
@@ -78,7 +91,7 @@ fn library() -> Library {
 }
 
 #[test]
-fn exports_all_eleven_entrypoints() {
+fn exports_all_twelve_entrypoints() {
     let library = library();
 
     for name in EXPORTED {
@@ -126,6 +139,62 @@ fn allocates_and_frees_handles_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_ERROR);
         assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+#[test]
+fn calls_set_env_attr_and_get_diag_rec_through_the_dll() {
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+
+        // ValuePtr is the integer itself for SQL_ATTR_ODBC_VERSION.
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 99usize as *mut c_void, 0),
+            SQL_ERROR
+        );
+
+        let mut state = [0u8; 6];
+        let mut native_error: i32 = 0;
+        let mut message = [0u8; 64];
+        let mut length: i16 = 0;
+        assert_eq!(
+            get_diag_rec(
+                SQL_HANDLE_ENV,
+                env,
+                1,
+                state.as_mut_ptr(),
+                &mut native_error,
+                message.as_mut_ptr(),
+                message.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&state[..5], b"HY024");
+
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 }

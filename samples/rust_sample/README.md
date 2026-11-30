@@ -18,17 +18,23 @@ cargo build -p flex-odbc-rust-sample
 
 ## Use it with the driver
 
-`config/driver.properties` in the repository root already points at it:
+`config/driver.properties` in the repository root already points at it (the
+command is relative to that file, so it resolves from anywhere):
 
 ```properties
-implementation.cmd=.\target\debug\rust-sidecar.exe
+implementation.cmd=..\target\debug\rust-sidecar.exe
 protocol.type=protobuf
 ipc.mode=pipe
 ```
 
-Run the driver from the repository root so that relative path resolves. The
-sidecar accepts any non-empty connection string and rejects strings containing
-`FAIL` so the error path can be exercised.
+Select it with `FLEX_ODBC_CONFIG`:
+
+```powershell
+$env:FLEX_ODBC_CONFIG = "$PWD\config\driver.properties"
+```
+
+The sidecar accepts any non-empty connection string and rejects strings
+containing `FAIL` so the error path can be exercised.
 
 ## Extend it
 

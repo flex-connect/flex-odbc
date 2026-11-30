@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use flex_odbc::odbc::ffi::*;
 use flex_odbc::odbc::*;
+use flex_odbc::platform::{decode_ansi, encode_ansi};
 
 const SQL_NTS_LEN: SQLSMALLINT = -3;
 
@@ -107,6 +108,15 @@ unsafe fn diagnostics(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String {
     )
 }
 
+fn expect_sqlstate(handle_type: SQLSMALLINT, handle: SQLHANDLE, expected: &str, what: &str) {
+    // SAFETY: the helper is called with a live handle.
+    let text = unsafe { diagnostics(handle_type, handle) };
+    assert!(
+        text.starts_with(&format!("{expected}:")),
+        "{what}: expected SQLSTATE {expected}, got {text}"
+    );
+}
+
 #[test]
 fn connect_disconnect_round_trip() {
     let mock = mock_sidecar_path();
@@ -166,7 +176,7 @@ fn connect_disconnect_round_trip() {
             out.as_mut_ptr(),
             out.len() as SQLSMALLINT,
             &mut out_len,
-            SQL_DRIVER_COMPLETE,
+            SQL_DRIVER_NOPROMPT,
         );
         assert_eq!(
             connect_return,
@@ -186,6 +196,44 @@ fn connect_disconnect_round_trip() {
             "sidecar did not receive the full connection string: {reported:?}"
         );
 
+        // --- Connecting an already-open connection is 08002 ------------
+        assert_eq!(
+            SQLDriverConnect(
+                dbc,
+                std::ptr::null_mut(),
+                connection_string.as_ptr() as *mut SQLCHAR,
+                SQL_NTS_LEN,
+                out.as_mut_ptr(),
+                out.len() as SQLSMALLINT,
+                &mut out_len,
+                SQL_DRIVER_NOPROMPT,
+            ),
+            SQL_ERROR,
+            "expected 08002 for a connection that is already open"
+        );
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "08002", "reconnect");
+
+        // --- Disconnect and clean kill ---------------------------------
+        expect_success(SQLDisconnect(dbc), "SQLDisconnect");
+
+        let pid: u32 = std::fs::read_to_string(&pidfile)
+            .expect("sidecar pid file")
+            .trim()
+            .parse()
+            .expect("pid");
+        assert!(
+            process_exited(pid),
+            "sidecar process {pid} is still running after SQLDisconnect"
+        );
+
+        // --- A second disconnect reports 08003 -------------------------
+        assert_eq!(
+            SQLDisconnect(dbc),
+            SQL_ERROR,
+            "expected 08003 when no connection is open"
+        );
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "08003", "second disconnect");
+
         // --- Failure path and diagnostics ------------------------------
         // SAFETY: single-threaded test; the value is inherited by the next spawn.
         std::env::set_var("MOCK_SIDECAR_MODE", "fail");
@@ -198,7 +246,7 @@ fn connect_disconnect_round_trip() {
             out.as_mut_ptr(),
             out.len() as SQLSMALLINT,
             &mut out_len,
-            SQL_DRIVER_COMPLETE,
+            SQL_DRIVER_NOPROMPT,
         );
         assert_eq!(failure, SQL_ERROR, "expected the mock failure to surface");
 
@@ -242,10 +290,62 @@ fn connect_disconnect_round_trip() {
             "expected SQL_NO_DATA for an absent diagnostic record"
         );
 
-        // --- SQLConnect builds a DSN and uses the same path --------------
+        // Record zero is invalid, not exhausted.
+        assert_eq!(
+            SQLGetDiagRec(
+                SQL_HANDLE_DBC,
+                dbc,
+                0,
+                state.as_mut_ptr(),
+                &mut native_error,
+                message.as_mut_ptr(),
+                message.len() as SQLSMALLINT,
+                &mut message_len,
+            ),
+            SQL_ERROR,
+            "expected SQL_ERROR for record number zero"
+        );
+
         // SAFETY: single-threaded test.
         std::env::remove_var("MOCK_SIDECAR_MODE");
 
+        // --- A sidecar that exits before answering ---------------------
+        std::env::set_var("MOCK_SIDECAR_MODE", "close");
+        assert_eq!(
+            SQLDriverConnect(
+                dbc,
+                std::ptr::null_mut(),
+                connection_string.as_ptr() as *mut SQLCHAR,
+                SQL_NTS_LEN,
+                out.as_mut_ptr(),
+                out.len() as SQLSMALLINT,
+                &mut out_len,
+                SQL_DRIVER_NOPROMPT,
+            ),
+            SQL_ERROR
+        );
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "08001", "sidecar closed the pipe");
+        std::env::remove_var("MOCK_SIDECAR_MODE");
+
+        // --- A sidecar that answers with invalid protobuf --------------
+        std::env::set_var("MOCK_SIDECAR_MODE", "garbage");
+        assert_eq!(
+            SQLDriverConnect(
+                dbc,
+                std::ptr::null_mut(),
+                connection_string.as_ptr() as *mut SQLCHAR,
+                SQL_NTS_LEN,
+                out.as_mut_ptr(),
+                out.len() as SQLSMALLINT,
+                &mut out_len,
+                SQL_DRIVER_NOPROMPT,
+            ),
+            SQL_ERROR
+        );
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "08001", "sidecar sent garbage");
+        std::env::remove_var("MOCK_SIDECAR_MODE");
+
+        // --- SQLConnect builds a DSN and uses the same path ------------
         let mut server = b"mock\0".to_vec();
         let mut user = b"user\0".to_vec();
         let mut auth = b"secret\0".to_vec();
@@ -261,22 +361,100 @@ fn connect_disconnect_round_trip() {
             ),
             "SQLConnect",
         );
+        expect_success(SQLDisconnect(dbc), "SQLDisconnect after SQLConnect");
 
-        // --- Disconnect and clean kill ----------------------------------
-        expect_success(SQLDisconnect(dbc), "SQLDisconnect");
-
-        let pid: u32 = std::fs::read_to_string(&pidfile)
-            .expect("sidecar pid file")
-            .trim()
-            .parse()
-            .expect("pid");
-        assert!(
-            process_exited(pid),
-            "sidecar process {pid} is still running after SQLDisconnect"
+        // --- SQLConnect with an empty DSN is rejected ------------------
+        let mut empty = b"\0".to_vec();
+        assert_eq!(
+            SQLConnect(
+                dbc,
+                empty.as_mut_ptr(),
+                SQL_NTS_LEN,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_ERROR
         );
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM002", "SQLConnect with an empty DSN");
 
-        // Disconnecting twice is harmless.
-        expect_success(SQLDisconnect(dbc), "SQLDisconnect (second)");
+        // --- An empty connection string is rejected before sending -----
+        // (An empty frame would otherwise be read as a disconnect.)
+        let mut empty_connection = b"\0".to_vec();
+        assert_eq!(
+            SQLDriverConnect(
+                dbc,
+                std::ptr::null_mut(),
+                empty_connection.as_mut_ptr(),
+                SQL_NTS_LEN,
+                out.as_mut_ptr(),
+                out.len() as SQLSMALLINT,
+                &mut out_len,
+                SQL_DRIVER_NOPROMPT,
+            ),
+            SQL_ERROR
+        );
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "08001", "empty connection string");
+
+        // --- A too-small output buffer reports 01004 -------------------
+        let mut small = [0u8; 8];
+        let mut small_len: SQLSMALLINT = 0;
+        assert_eq!(
+            SQLDriverConnect(
+                dbc,
+                std::ptr::null_mut(),
+                connection_string.as_ptr() as *mut SQLCHAR,
+                SQL_NTS_LEN,
+                small.as_mut_ptr(),
+                small.len() as SQLSMALLINT,
+                &mut small_len,
+                SQL_DRIVER_NOPROMPT,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(small_len as usize, expected.len());
+        assert_eq!(&small[..7], &expected.as_bytes()[..7]);
+        assert_eq!(small[7], 0);
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "01004", "truncated output string");
+        expect_success(SQLDisconnect(dbc), "SQLDisconnect after truncation");
+
+        // --- Non-ASCII values survive the ANSI/UTF-8 boundary ----------
+        // The expected value is derived from the input bytes through the same
+        // code page, so the test also works on hosts whose ACP is not 1252.
+        let unicode = "DSN=café;";
+        let mut unicode_bytes = encode_ansi(unicode);
+        let expected_unicode = decode_ansi(&unicode_bytes);
+        let unicode_len = unicode_bytes.len() as SQLSMALLINT;
+        let mut unicode_out = [0u8; 128];
+        let mut unicode_out_len: SQLSMALLINT = 0;
+        assert_eq!(
+            SQLDriverConnect(
+                dbc,
+                std::ptr::null_mut(),
+                unicode_bytes.as_mut_ptr(),
+                unicode_len,
+                unicode_out.as_mut_ptr(),
+                unicode_out.len() as SQLSMALLINT,
+                &mut unicode_out_len,
+                SQL_DRIVER_NOPROMPT,
+            ),
+            SQL_SUCCESS,
+            "non-ASCII connect failed: {}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        assert_eq!(unicode_out_len as usize, unicode_bytes.len());
+        assert_eq!(
+            &unicode_out[..unicode_out_len as usize],
+            &unicode_bytes[..],
+            "the echoed connection string is not byte-identical"
+        );
+        let reported = std::fs::read_to_string(&report).expect("sidecar report");
+        assert!(
+            reported.lines().any(|line| line == expected_unicode),
+            "sidecar did not receive the UTF-8 connection string: expected {expected_unicode:?}, got {reported:?}"
+        );
+        expect_success(SQLDisconnect(dbc), "SQLDisconnect after non-ASCII");
 
         expect_success(SQLFreeHandle(SQL_HANDLE_DBC, dbc), "SQLFreeHandle(DBC)");
         expect_success(SQLFreeHandle(SQL_HANDLE_ENV, env), "SQLFreeHandle(ENV)");

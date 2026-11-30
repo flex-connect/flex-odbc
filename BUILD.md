@@ -25,14 +25,18 @@ cargo build --release -p flex-odbc
 # -> target\release\flex_odbc.dll
 ```
 
-or use the helper, which also stages the default configuration beside the DLL:
+or use the helper, which also builds the Rust sample sidecar and stages a
+configuration pointing at it beside the DLL:
 
 ```powershell
 .\scripts\build_sdk.ps1
 ```
 
-The driver looks for `config\driver.properties` next to `flex_odbc.dll` first,
-then `.\config\driver.properties`, and honours `FLEX_ODBC_CONFIG` as an override.
+The driver loads `FLEX_ODBC_CONFIG` when it is set (a configured but missing
+file is an error), then `<dll>\config\driver.properties`, then
+`<dll>\driver.properties`. The process current directory is never searched.
+Relative sidecar commands resolve against the configuration file's directory
+first and the current directory only as a last resort.
 
 ## Testing
 
@@ -42,7 +46,7 @@ then `.\config\driver.properties`, and honours `FLEX_ODBC_CONFIG` as an override
 
 That script builds the driver and the mock sidecar, runs
 `cargo test --workspace -- --test-threads=1`, and verifies with
-`dumpbin /exports` that all 11 ODBC entrypoints are exported.
+`dumpbin /exports` that all 12 ODBC entrypoints are exported.
 
 By hand:
 

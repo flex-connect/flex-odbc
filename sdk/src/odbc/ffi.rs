@@ -25,7 +25,7 @@ use crate::error::DriverError;
 use crate::odbc::diag::{DiagSink, SQL_STATE_LEN};
 use crate::odbc::handles::{self, Connection, HandleObject};
 use crate::odbc::*;
-use crate::platform::CommandSpec;
+use crate::platform::{CommandSpec, decode_ansi, encode_ansi};
 use crate::sidecar::Sidecar;
 
 /// Upper bound for any single string taken from the application.
@@ -45,6 +45,40 @@ fn guard(body: impl FnOnce() -> SQLRETURN) -> SQLRETURN {
     }
 }
 
+/// Panic firewall that also records a diagnostic on the handle the caller used.
+///
+/// Without this, a panic would return `SQL_ERROR` while a following
+/// `SQLGetDiagRec` reported `SQL_NO_DATA`.
+fn guard_with_handle(
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+    body: impl FnOnce() -> SQLRETURN,
+) -> SQLRETURN {
+    match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(return_code) => return_code,
+        Err(_) => {
+            if let Some(id) = handles::from_handle(handle) {
+                if let Some(object) = handles::get(id) {
+                    let diags = match (handle_type, &object) {
+                        (SQL_HANDLE_ENV, HandleObject::Env(env)) => Some(&env.diags),
+                        (SQL_HANDLE_DBC, HandleObject::Dbc(dbc)) => Some(&dbc.diags),
+                        (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)) => Some(&stmt.diags),
+                        _ => None,
+                    };
+                    if let Some(diags) = diags {
+                        diags.set(
+                            "HY000",
+                            0,
+                            "Internal error: a panic was caught at the ODBC boundary",
+                        );
+                    }
+                }
+            }
+            SQL_ERROR
+        }
+    }
+}
+
 // -------------------------------------------------------------------------
 // Handle lifecycle
 // -------------------------------------------------------------------------
@@ -55,7 +89,14 @@ pub unsafe extern "system" fn SQLAllocHandle(
     input_handle: SQLHANDLE,
     output_handle: *mut SQLHANDLE,
 ) -> SQLRETURN {
-    guard(|| {
+    // When allocation fails, the diagnostic belongs on the parent handle.
+    let parent_type = match handle_type {
+        SQL_HANDLE_DBC => SQL_HANDLE_ENV,
+        SQL_HANDLE_STMT => SQL_HANDLE_DBC,
+        _ => 0,
+    };
+
+    guard_with_handle(parent_type, input_handle, || {
         if output_handle.is_null() {
             return SQL_INVALID_HANDLE;
         }
@@ -105,7 +146,7 @@ pub unsafe extern "system" fn SQLFreeHandle(
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,
 ) -> SQLRETURN {
-    guard(|| handles::free(handle_type, handle))
+    guard_with_handle(handle_type, handle, || handles::free(handle_type, handle))
 }
 
 // -------------------------------------------------------------------------
@@ -135,6 +176,64 @@ pub unsafe extern "system" fn SQLFreeConnect(connection_handle: SQLHDBC) -> SQLR
     guard(|| unsafe { SQLFreeHandle(SQL_HANDLE_DBC, connection_handle) })
 }
 
+/// Set an environment attribute.
+///
+/// Only `SQL_ATTR_ODBC_VERSION` is implemented; it must be set before any
+/// connection handle is allocated under the environment. Both `SQL_OV_ODBC2`
+/// and `SQL_OV_ODBC3` are accepted so the ODBC 2.x allocation wrappers remain
+/// usable.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLSetEnvAttr(
+    environment_handle: SQLHENV,
+    attribute: SQLINTEGER,
+    value: SQLPOINTER,
+    _string_length: SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_ENV, environment_handle, || {
+        let Some(env_id) = handles::from_handle(environment_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(env) = handles::get_env(env_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        env.diags.clear();
+
+        match attribute {
+            SQL_ATTR_ODBC_VERSION => {
+                // For this attribute ValuePtr is the integer itself, not a
+                // pointer to it.
+                let version = value as isize as SQLINTEGER;
+                if version != SQL_OV_ODBC2 && version != SQL_OV_ODBC3 {
+                    env.diags.set(
+                        "HY024",
+                        0,
+                        format!("Invalid value {version} for SQL_ATTR_ODBC_VERSION"),
+                    );
+                    return SQL_ERROR;
+                }
+                if !handles::lock(&env.connections).is_empty() {
+                    env.diags.set(
+                        "HY010",
+                        0,
+                        "Function sequence error: SQL_ATTR_ODBC_VERSION must be set before allocating connection handles",
+                    );
+                    return SQL_ERROR;
+                }
+                *handles::lock(&env.odbc_version) = version;
+                SQL_SUCCESS
+            }
+            _ => {
+                env.diags.set(
+                    "HY092",
+                    0,
+                    format!("Unsupported environment attribute {attribute}"),
+                );
+                SQL_ERROR
+            }
+        }
+    })
+}
+
 // -------------------------------------------------------------------------
 // Connection management
 // -------------------------------------------------------------------------
@@ -149,7 +248,7 @@ pub unsafe extern "system" fn SQLConnect(
     authentication: *mut SQLCHAR,
     name_length_3: SQLSMALLINT,
 ) -> SQLRETURN {
-    guard(|| {
+    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         let Some(dbc_id) = handles::from_handle(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -183,6 +282,11 @@ pub unsafe extern "system" fn SQLConnect(
             return SQL_ERROR;
         };
 
+        if server.trim().is_empty() {
+            dbc.diags.set("IM002", 0, "The data source name is empty");
+            return SQL_ERROR;
+        }
+
         // SQLConnect has no output buffer; build the equivalent connection
         // string and use the same path as SQLDriverConnect.
         let mut connection_string = String::new();
@@ -190,7 +294,7 @@ pub unsafe extern "system" fn SQLConnect(
             if !value.is_empty() {
                 connection_string.push_str(key);
                 connection_string.push('=');
-                connection_string.push_str(&value);
+                connection_string.push_str(&quote_value(&value));
                 connection_string.push(';');
             }
         }
@@ -210,7 +314,7 @@ pub unsafe extern "system" fn SQLDriverConnect(
     string_length_2_ptr: *mut SQLSMALLINT,
     _driver_completion: SQLUSMALLINT,
 ) -> SQLRETURN {
-    guard(|| {
+    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         let Some(dbc_id) = handles::from_handle(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -241,20 +345,24 @@ pub unsafe extern "system" fn SQLDriverConnect(
         // The sidecar does not return a normalised connection string, so echo the
         // request.
         // SAFETY: the caller owns the output buffer; null is tolerated.
-        unsafe {
+        let write_return = unsafe {
             write_output_string(
                 out_connection_string,
                 string_length_2,
                 &connection_string,
                 string_length_2_ptr,
             )
+        };
+        if write_return == SQL_SUCCESS_WITH_INFO {
+            dbc.diags.push("01004", 0, "String data, right truncated");
         }
+        write_return
     })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRETURN {
-    guard(|| {
+    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         let Some(dbc_id) = handles::from_handle(connection_handle) else {
             return SQL_INVALID_HANDLE;
         };
@@ -263,32 +371,54 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
         };
         dbc.diags.clear();
 
-        let mut slot = handles::lock(&dbc.sidecar);
-        if let Some(sidecar) = slot.as_mut() {
-            match sidecar.request::<_, DisconnectResponse>(&DisconnectRequest {}) {
-                Ok(response) if !response.success => {
-                    dbc.diags
-                        .set("HY000", 0, "The sidecar reported a failed disconnect");
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    dbc.diags.set(
-                        "08001",
-                        0,
-                        format!("Sidecar communication failed during disconnect: {error}"),
-                    );
-                }
-            }
-            sidecar.shutdown();
-        }
-        *slot = None;
+        // Take the sidecar out of the slot and release the lock before the
+        // blocking round-trip, so another thread touching the connection is
+        // never held up by a slow sidecar.
+        let Some(mut sidecar) = handles::lock(&dbc.sidecar).take() else {
+            dbc.diags.set("08003", 0, "Connection not open");
+            return SQL_ERROR;
+        };
+        let result = sidecar.request::<_, DisconnectResponse>(&DisconnectRequest {});
+        sidecar.shutdown();
 
-        SQL_SUCCESS
+        match result {
+            Ok(response) if response.success => SQL_SUCCESS,
+            Ok(_) => {
+                dbc.diags
+                    .set("HY000", 0, "The sidecar reported a failed disconnect");
+                SQL_ERROR
+            }
+            Err(error) => {
+                dbc.diags.set(
+                    "08001",
+                    0,
+                    format!("Sidecar communication failed during disconnect: {error}"),
+                );
+                SQL_ERROR
+            }
+        }
     })
 }
 
 /// Spawn the sidecar, hand it the connection string, and keep it on success.
 fn connect(dbc: &Connection, connection_string: &str) -> SQLRETURN {
+    if handles::lock(&dbc.sidecar).is_some() {
+        dbc.diags.set(
+            "08002",
+            0,
+            "Connection name in use: the connection is already open",
+        );
+        return SQL_ERROR;
+    }
+
+    // An empty request would encode to a zero-length frame, which every sidecar
+    // reads as DisconnectRequest. This driver does not implement prompting, so
+    // an empty connection string is simply invalid.
+    if connection_string.trim().is_empty() {
+        dbc.diags.set("08001", 0, "The connection string is empty");
+        return SQL_ERROR;
+    }
+
     let loaded = match DriverConfig::load() {
         Ok(loaded) => loaded,
         Err(error) => {
@@ -308,6 +438,18 @@ fn connect(dbc: &Connection, connection_string: &str) -> SQLRETURN {
             format!(
                 "Unsupported ipc.mode '{}': only 'pipe' is implemented",
                 loaded.config.ipc_mode
+            ),
+        );
+        return SQL_ERROR;
+    }
+
+    if !loaded.config.protocol_type.eq_ignore_ascii_case("protobuf") {
+        dbc.diags.set(
+            "IM001",
+            0,
+            format!(
+                "Unsupported protocol.type '{}': only 'protobuf' is implemented",
+                loaded.config.protocol_type
             ),
         );
         return SQL_ERROR;
@@ -380,11 +522,11 @@ pub unsafe extern "system" fn SQLGetDiagRec(
     buffer_length: SQLSMALLINT,
     text_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard(|| {
+    guard_with_handle(handle_type, handle, || {
         let Some(return_code) = with_diags(handle_type, handle, |diags| {
             let records = diags.records();
             if rec_number < 1 {
-                return SQL_NO_DATA;
+                return SQL_ERROR;
             }
             let Some(record) = records.get((rec_number - 1) as usize) else {
                 return SQL_NO_DATA;
@@ -408,12 +550,8 @@ pub unsafe extern "system" fn SQLGetDiagRec(
             }
             // SAFETY: the caller owns the message buffer.
             unsafe {
-                write_bytes(
-                    message_text,
-                    buffer_length,
-                    record.message.as_bytes(),
-                    text_length,
-                )
+                let message = encode_ansi(&record.message);
+                write_bytes(message_text, buffer_length, &message, text_length)
             }
         }) else {
             return SQL_INVALID_HANDLE;
@@ -432,7 +570,7 @@ pub unsafe extern "system" fn SQLGetDiagField(
     buffer_length: SQLSMALLINT,
     string_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
-    guard(|| {
+    guard_with_handle(handle_type, handle, || {
         let Some(return_code) = with_diags(handle_type, handle, |diags| {
             let records = diags.records();
 
@@ -468,24 +606,34 @@ pub unsafe extern "system" fn SQLGetDiagField(
                         };
                         match diag_identifier {
                             SQL_DIAG_SQLSTATE => {
-                                if string_length.is_null() {
+                                if buffer_length < 0 {
                                     return SQL_ERROR;
                                 }
-                                *string_length = SQL_STATE_LEN as SQLSMALLINT;
-                                if diag_info.is_null()
-                                    || buffer_length < SQL_STATE_LEN as SQLSMALLINT
-                                {
+                                if !string_length.is_null() {
+                                    *string_length = SQL_STATE_LEN as SQLSMALLINT;
+                                }
+                                let capacity = buffer_length as usize;
+                                if capacity == 0 {
+                                    return SQL_SUCCESS;
+                                }
+                                if diag_info.is_null() {
                                     return SQL_ERROR;
                                 }
-                                std::ptr::copy_nonoverlapping(
-                                    record.sql_state.as_ptr(),
-                                    diag_info.cast::<SQLCHAR>(),
-                                    SQL_STATE_LEN,
-                                );
-                                if buffer_length > SQL_STATE_LEN as SQLSMALLINT {
-                                    *diag_info.cast::<SQLCHAR>().add(SQL_STATE_LEN) = 0;
+                                // One byte is reserved for the NUL terminator.
+                                let copied = SQL_STATE_LEN.min(capacity - 1);
+                                if copied > 0 {
+                                    std::ptr::copy_nonoverlapping(
+                                        record.sql_state.as_ptr(),
+                                        diag_info.cast::<SQLCHAR>(),
+                                        copied,
+                                    );
                                 }
-                                SQL_SUCCESS
+                                *diag_info.cast::<SQLCHAR>().add(copied) = 0;
+                                if copied < SQL_STATE_LEN {
+                                    SQL_SUCCESS_WITH_INFO
+                                } else {
+                                    SQL_SUCCESS
+                                }
                             }
                             SQL_DIAG_NATIVE => {
                                 let Some(native) = diag_info.cast::<SQLINTEGER>().as_mut() else {
@@ -494,12 +642,15 @@ pub unsafe extern "system" fn SQLGetDiagField(
                                 *native = record.native_error;
                                 SQL_SUCCESS
                             }
-                            SQL_DIAG_MESSAGE_TEXT => write_bytes(
-                                diag_info.cast::<SQLCHAR>(),
-                                buffer_length,
-                                record.message.as_bytes(),
-                                string_length,
-                            ),
+                            SQL_DIAG_MESSAGE_TEXT => {
+                                let message = encode_ansi(&record.message);
+                                write_bytes(
+                                    diag_info.cast::<SQLCHAR>(),
+                                    buffer_length,
+                                    &message,
+                                    string_length,
+                                )
+                            }
                             _ => SQL_ERROR,
                         }
                     }
@@ -567,7 +718,18 @@ unsafe fn read_bytes(pointer: *const SQLCHAR, length: SQLSMALLINT) -> Result<Vec
 unsafe fn read_string(pointer: *const SQLCHAR, length: SQLSMALLINT) -> Result<String, DriverError> {
     // SAFETY: forwarded from the caller.
     let bytes = unsafe { read_bytes(pointer, length)? };
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    // ANSI entrypoints receive characters in the active code page, while the
+    // sidecar protocol is UTF-8.
+    Ok(decode_ansi(&bytes))
+}
+
+/// Quote a connection-string value when ODBC's grammar requires it.
+fn quote_value(value: &str) -> String {
+    let needs_braces = value.contains([';', '{', '}', '=']) || value.trim() != value;
+    if !needs_braces {
+        return value.to_owned();
+    }
+    format!("{{{}}}", value.replace('}', "}}"))
 }
 
 /// Copy a byte string into an ODBC output buffer, NUL-terminating it.
@@ -577,13 +739,17 @@ unsafe fn write_bytes(
     source: &[u8],
     length_pointer: *mut SQLSMALLINT,
 ) -> SQLRETURN {
+    if buffer_length < 0 {
+        return SQL_ERROR;
+    }
+
     let full_length = source.len().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT;
     if !length_pointer.is_null() {
         // SAFETY: checked non-null above.
         unsafe { *length_pointer = full_length };
     }
 
-    if destination.is_null() || buffer_length <= 0 {
+    if destination.is_null() || buffer_length == 0 {
         return SQL_SUCCESS;
     }
 
@@ -608,15 +774,9 @@ unsafe fn write_output_string(
     source: &str,
     length_pointer: *mut SQLSMALLINT,
 ) -> SQLRETURN {
+    let encoded = encode_ansi(source);
     // SAFETY: forwarded from the caller.
-    unsafe {
-        write_bytes(
-            destination,
-            buffer_length,
-            source.as_bytes(),
-            length_pointer,
-        )
-    }
+    unsafe { write_bytes(destination, buffer_length, &encoded, length_pointer) }
 }
 
 #[cfg(test)]
@@ -687,5 +847,246 @@ mod tests {
     fn guard_converts_panics_to_sql_error() {
         assert_eq!(guard(|| panic!("boom")), SQL_ERROR);
         assert_eq!(guard(|| SQL_SUCCESS), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn panic_leaves_a_diagnostic_on_the_handle() {
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env);
+
+        assert_eq!(
+            guard_with_handle(SQL_HANDLE_ENV, handle, || panic!("boom")),
+            SQL_ERROR
+        );
+        let records = handles::get_env(env).expect("env").diags.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state_str(), "HY000");
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn connection_values_are_braced_when_needed() {
+        assert_eq!(quote_value("plain"), "plain");
+        assert_eq!(quote_value("a;b"), "{a;b}");
+        assert_eq!(quote_value("a}b"), "{a}}b}");
+        assert_eq!(quote_value(" padded "), "{ padded }");
+    }
+
+    #[test]
+    fn set_env_attr_accepts_odbc_version_and_rejects_unknown() {
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env);
+
+        // SAFETY: freshly allocated handle and valid value pointer.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(
+                    handle,
+                    SQL_ATTR_ODBC_VERSION,
+                    SQL_OV_ODBC3 as isize as SQLPOINTER,
+                    0
+                ),
+                SQL_SUCCESS
+            );
+        }
+        let env_object = handles::get_env(env).expect("env");
+        assert_eq!(*handles::lock(&env_object.odbc_version), SQL_OV_ODBC3);
+
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(handle, SQL_ATTR_ODBC_VERSION, 99isize as SQLPOINTER, 0),
+                SQL_ERROR
+            );
+        }
+        assert_eq!(env_object.diags.records()[0].state_str(), "HY024");
+
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(handle, 12_345, std::ptr::null_mut(), 0),
+                SQL_ERROR
+            );
+        }
+        assert_eq!(env_object.diags.records()[0].state_str(), "HY092");
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn set_env_attr_after_connection_is_a_sequence_error() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env).expect("dbc");
+
+        // SAFETY: valid handles and value pointer.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(
+                    handles::to_handle(env),
+                    SQL_ATTR_ODBC_VERSION,
+                    SQL_OV_ODBC3 as isize as SQLPOINTER,
+                    0
+                ),
+                SQL_ERROR
+            );
+        }
+        let env_object = handles::get_env(env).expect("env");
+        assert_eq!(env_object.diags.records()[0].state_str(), "HY010");
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn diag_rec_rejects_record_zero() {
+        let env = handles::alloc_env();
+        // SAFETY: the handle is valid; null output pointers are allowed here
+        // because the call fails before they are used.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagRec(
+                    SQL_HANDLE_ENV,
+                    handles::to_handle(env),
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_ERROR
+            );
+        }
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn diag_field_reads_number_state_and_message() {
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env);
+        let env_object = handles::get_env(env).expect("env");
+        env_object.diags.set("28000", 7, "login failed");
+
+        let mut number: SQLINTEGER = 0;
+        // SAFETY: buffers are sized for each call and the handle is valid.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    0,
+                    SQL_DIAG_NUMBER,
+                    (&mut number as *mut SQLINTEGER).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+        }
+        assert_eq!(number, 1);
+
+        let mut state = [0xFFu8; 6];
+        let mut length: SQLSMALLINT = 0;
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    1,
+                    SQL_DIAG_SQLSTATE,
+                    state.as_mut_ptr().cast(),
+                    state.len() as SQLSMALLINT,
+                    &mut length,
+                ),
+                SQL_SUCCESS
+            );
+        }
+        assert_eq!(&state[..5], b"28000");
+        assert_eq!(state[5], 0);
+        assert_eq!(length, 5);
+
+        // Five bytes leave no room for the terminator, so the last SQLSTATE
+        // character is truncated and the call reports it.
+        let mut small = [0xFFu8; 5];
+        let mut length: SQLSMALLINT = 0;
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    1,
+                    SQL_DIAG_SQLSTATE,
+                    small.as_mut_ptr().cast(),
+                    small.len() as SQLSMALLINT,
+                    &mut length,
+                ),
+                SQL_SUCCESS_WITH_INFO
+            );
+        }
+        assert_eq!(&small[..4], b"2800");
+        assert_eq!(small[4], 0);
+        assert_eq!(length, 5);
+
+        // A negative buffer length is invalid.
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    1,
+                    SQL_DIAG_SQLSTATE,
+                    state.as_mut_ptr().cast(),
+                    -1,
+                    &mut length,
+                ),
+                SQL_ERROR
+            );
+        }
+
+        let mut message = [0u8; 8];
+        let mut length: SQLSMALLINT = 0;
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    1,
+                    SQL_DIAG_MESSAGE_TEXT,
+                    message.as_mut_ptr().cast(),
+                    message.len() as SQLSMALLINT,
+                    &mut length,
+                ),
+                SQL_SUCCESS_WITH_INFO
+            );
+        }
+        assert_eq!(length, "login failed".len() as SQLSMALLINT);
+        assert_eq!(&message[..7], b"login f");
+        assert_eq!(message[7], 0);
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn negative_output_buffer_length_is_an_error() {
+        let mut buffer = [0u8; 8];
+        let mut length: SQLSMALLINT = 0;
+        assert_eq!(
+            unsafe { write_output_string(buffer.as_mut_ptr(), -1, "abc", &mut length) },
+            SQL_ERROR
+        );
     }
 }

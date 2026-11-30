@@ -29,8 +29,18 @@ impl Sidecar {
             .stderr(Stdio::inherit());
 
         let mut child = command.spawn().map_err(SidecarError::Spawn)?;
-        let stdin = child.stdin.take().ok_or(SidecarError::MissingStdio)?;
-        let stdout = child.stdout.take().ok_or(SidecarError::MissingStdio)?;
+        // Both stdio streams are requested as pipes, so a missing one is
+        // unexpected; reap the child rather than leaking an orphan.
+        let Some(stdin) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SidecarError::MissingStdio);
+        };
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SidecarError::MissingStdio);
+        };
 
         Ok(Self {
             child: Some(child),

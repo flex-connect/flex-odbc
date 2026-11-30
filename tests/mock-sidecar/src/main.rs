@@ -48,9 +48,9 @@ fn main() {
         };
 
         if mode == "garbage" {
-            // Three bytes that cannot be a frame header.
-            let _ = writer.write_all(&[0xFF, 0x00, 0x01]);
-            let _ = writer.flush();
+            // A well-formed frame carrying bytes that are not valid protobuf,
+            // so the host fails while decoding rather than while framing.
+            let _ = write_frame(&mut writer, &[0xFF]);
             break;
         }
 

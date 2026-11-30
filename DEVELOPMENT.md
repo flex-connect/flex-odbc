@@ -61,18 +61,19 @@ Three tiers, by where they live:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 39 | One module, including private items |
-| Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 49 | One module, including private items |
+| Integration / ABI | `tests/abi/tests/exports.rs` | 3 | The built `flex_odbc.dll`, resolved via `libloading` |
 | End-to-end | `sdk/tests/connect_e2e.rs` | 1 | Driver API → mock sidecar process → pipes |
 
-Unit tests by file: `config.rs` (7), `ipc/frame.rs` (8), `odbc/diag.rs` (3),
-`odbc/ffi.rs` (8), `odbc/handles.rs` (8), `platform.rs` (5).
+Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/diag.rs` (3),
+`odbc/ffi.rs` (15), `odbc/handles.rs` (8), `platform.rs` (7).
 
 The end-to-end test (`connect_disconnect_round_trip`) allocates handles, calls
 `SQLDriverConnect` with `SQL_NTS`, checks the echoed connection string and the
-sidecar's received bytes, exercises the failure path through `SQLGetDiagRec`,
-connects through `SQLConnect`, then disconnects and asserts the child process has
-exited.
+sidecar's received bytes, and covers reconnect (08002), disconnect (and 08003 on
+a second call), sidecar failure/close/garbage responses, `SQLConnect` (including
+an empty DSN), empty connection strings, output truncation (01004), and
+non-ASCII values crossing the ANSI/UTF-8 boundary.
 
 ### Running
 
@@ -94,7 +95,9 @@ sidecars inherit (`FLEX_ODBC_CONFIG`, `MOCK_SIDECAR_*`), so run it with
 
 `tests/mock-sidecar` is a test fixture, not a test. Its behaviour is selected
 with `MOCK_SIDECAR_MODE` (`ok`, `fail`, `close`, `garbage`), plus
-`MOCK_SIDECAR_REPORT` and `MOCK_SIDECAR_PIDFILE` for assertions.
+`MOCK_SIDECAR_REPORT` and `MOCK_SIDECAR_PIDFILE` for assertions. `garbage`
+answers with a well-formed frame carrying invalid protobuf, so the host's decode
+path is exercised.
 
 ### Not covered yet
 
@@ -115,3 +118,5 @@ cargo clippy --workspace --all-targets -- -D warnings
   type per call and the sidecar must answer in order. See the dispatch table in
   `sdk/src/ipc/mod.rs`.
 - `DisconnectRequest` encodes to zero bytes, so an empty frame is a disconnect.
+  The host rejects an empty connection string before sending, which guarantees
+  that a connect request always produces a non-empty frame.

@@ -18,8 +18,9 @@ pub struct CommandSpec {
 }
 
 impl CommandSpec {
-    /// Parse `raw`, resolving a relative program against the current directory
-    /// first and then `base_dir` (the sidecar's deployment location).
+    /// Parse `raw`, resolving a relative program against `base_dir` (the
+    /// configuration file's directory) first and the current directory only as
+    /// a last resort.
     pub fn parse(raw: &str, base_dir: Option<&Path>) -> Result<Self, PlatformError> {
         if raw.trim().is_empty() {
             return Err(PlatformError::CommandLine(
@@ -61,16 +62,18 @@ fn resolve_program(program: &str, base_dir: Option<&Path>) -> Result<PathBuf, Pl
         };
     }
 
-    if let Ok(cwd) = std::env::current_dir() {
-        let path = cwd.join(candidate);
+    if let Some(base) = base_dir {
+        let path = base.join(candidate);
         if path.is_file() {
             return Ok(path);
         }
         tried.push(path);
     }
 
-    if let Some(base) = base_dir {
-        let path = base.join(candidate);
+    // The current directory is controlled by whatever host loaded the DLL
+    // (often an untrusted document folder), so it is only a last resort.
+    if let Ok(cwd) = std::env::current_dir() {
+        let path = cwd.join(candidate);
         if path.is_file() {
             return Ok(path);
         }
@@ -195,6 +198,110 @@ pub fn current_module_dir() -> Option<PathBuf> {
     None
 }
 
+/// Decode a string supplied through an ANSI ODBC entrypoint.
+///
+/// The `SQL...` functions (as opposed to `SQL...W`) receive characters in the
+/// current ANSI code page, while protobuf `string` fields are UTF-8. Converting
+/// here is what keeps non-ASCII DSN/UID/PWD values intact.
+#[cfg(windows)]
+pub fn decode_ansi(bytes: &[u8]) -> String {
+    use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
+
+    if bytes.is_empty() {
+        return String::new();
+    }
+
+    let length = i32::try_from(bytes.len()).unwrap_or(i32::MAX);
+    // SAFETY: `bytes` is readable for `length` bytes and the output pointer is
+    // null with a zero-sized destination, which asks for the required length.
+    let needed =
+        unsafe { MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), length, std::ptr::null_mut(), 0) };
+    if needed <= 0 {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+
+    let mut wide = vec![0u16; needed as usize];
+    // SAFETY: `wide` is writable for `wide.len()` UTF-16 units.
+    let written = unsafe {
+        MultiByteToWideChar(
+            CP_ACP,
+            0,
+            bytes.as_ptr(),
+            length,
+            wide.as_mut_ptr(),
+            wide.len() as i32,
+        )
+    };
+    if written <= 0 {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    wide.truncate(written as usize);
+    String::from_utf16_lossy(&wide)
+}
+
+#[cfg(not(windows))]
+pub fn decode_ansi(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Encode a Rust string for an ANSI ODBC output buffer.
+///
+/// Characters that the active code page cannot represent become `?`, as ODBC
+/// requires of a driver that cannot fail a diagnostic write.
+#[cfg(windows)]
+pub fn encode_ansi(text: &str) -> Vec<u8> {
+    use windows_sys::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
+
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    if wide.is_empty() {
+        return Vec::new();
+    }
+
+    let length = i32::try_from(wide.len()).unwrap_or(i32::MAX);
+    // SAFETY: `wide` is readable for `length` units and the output pointer is
+    // null with a zero-sized destination, which asks for the required length.
+    let needed = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            0,
+            wide.as_ptr(),
+            length,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+        )
+    };
+    if needed <= 0 {
+        return text.as_bytes().to_vec();
+    }
+
+    let mut out = vec![0u8; needed as usize];
+    // SAFETY: `out` is writable for `out.len()` bytes.
+    let written = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            0,
+            wide.as_ptr(),
+            length,
+            out.as_mut_ptr(),
+            out.len() as i32,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+        )
+    };
+    if written <= 0 {
+        return text.as_bytes().to_vec();
+    }
+    out.truncate(written as usize);
+    out
+}
+
+#[cfg(not(windows))]
+pub fn encode_ansi(text: &str) -> Vec<u8> {
+    text.as_bytes().to_vec()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,5 +347,26 @@ mod tests {
         let spec = CommandSpec::parse("definitely-not-installed-xyz --flag", None).expect("spec");
         assert_eq!(spec.program, PathBuf::from("definitely-not-installed-xyz"));
         assert_eq!(spec.args, vec!["--flag".to_owned()]);
+    }
+
+    #[test]
+    fn ansi_round_trip_preserves_ascii() {
+        let encoded = encode_ansi("DSN=mock;UID=user;");
+        assert_eq!(decode_ansi(&encoded), "DSN=mock;UID=user;");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ansi_uses_the_active_code_page() {
+        use windows_sys::Win32::Globalization::GetACP;
+
+        // 0xE9 is `é` in Windows-1252, the code page used by the CI runner and
+        // most en-US systems. Other code pages are not asserted here.
+        // SAFETY: GetACP has no preconditions.
+        if unsafe { GetACP() } != 1252 {
+            return;
+        }
+        assert_eq!(decode_ansi(&[b'c', b'a', b'f', 0xE9]), "café");
+        assert_eq!(encode_ansi("café"), vec![b'c', b'a', b'f', 0xE9]);
     }
 }

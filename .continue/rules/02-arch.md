@@ -18,9 +18,9 @@ The goal of **flex-odbc** is to provide a high-performance host that delegates d
 ## 2. The Discovery Mechanism
 - Every driver instance must have a `.properties` file containing:
   - `implementation.cmd`: The shell command to start the sidecar.
-  - `protocol.type`: Defaults to `protobuf`.
+  - `protocol.type`: Required; must be `protobuf`.
   - `ipc.mode`: `pipe` (implemented) or `socket` (not implemented).
-- Resolution order: `FLEX_ODBC_CONFIG`, then `<DLL dir>\config\driver.properties`, then `<CWD>\config\driver.properties`.
+- Resolution order: `FLEX_ODBC_CONFIG` (required when set), then `<DLL dir>\config\driver.properties`, then `<DLL dir>\driver.properties`. The process current directory is not searched.
 
 ## 3. The Implementation Samples
 - Located in `/samples/rust_sample`, `/samples/java_sample`, and `/samples/csharp_sample`.

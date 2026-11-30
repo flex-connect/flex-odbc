@@ -36,14 +36,23 @@ Push-Location $RepoRoot
 try {
     Write-Host "Building the driver..." -ForegroundColor Cyan
     cargo build --release -p flex-odbc
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build --release -p flex-odbc failed with exit code $LASTEXITCODE"
+    }
 
     # `cargo test` builds the mock's test harness, not the runnable binary, so
     # build it explicitly for the end-to-end test.
     Write-Host "Building the mock sidecar..." -ForegroundColor Cyan
     cargo build -p flex-odbc-mock-sidecar
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build -p flex-odbc-mock-sidecar failed with exit code $LASTEXITCODE"
+    }
 
     Write-Host "Running tests..." -ForegroundColor Cyan
     cargo test --workspace -- --test-threads=1
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo test failed with exit code $LASTEXITCODE"
+    }
 
     $Dll = Join-Path $RepoRoot "target\release\flex_odbc.dll"
     if (-not (Test-Path $Dll)) {
@@ -63,6 +72,7 @@ try {
             'SQLAllocHandle', 'SQLFreeHandle',
             'SQLAllocEnv', 'SQLFreeEnv',
             'SQLAllocConnect', 'SQLFreeConnect',
+            'SQLSetEnvAttr',
             'SQLConnect', 'SQLDriverConnect', 'SQLDisconnect',
             'SQLGetDiagRec', 'SQLGetDiagField'
         )

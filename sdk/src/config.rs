@@ -5,14 +5,17 @@
 //! separators, or continuations.
 //!
 //! Discovery order (first existing file wins):
-//! 1. `FLEX_ODBC_CONFIG` (test/deployment override)
+//! 1. `FLEX_ODBC_CONFIG` (test/deployment override; when set, this exact file
+//!    must exist and be readable)
 //! 2. `<dll dir>\config\driver.properties`
 //! 3. `<dll dir>\driver.properties`
-//! 4. `<cwd>\config\driver.properties`
-//! 5. `<cwd>\driver.properties`
+//!
+//! The process current directory is deliberately not searched: the DLL is
+//! loaded into arbitrary host applications, and a document folder should never
+//! be able to supply the driver's configuration.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
 use crate::platform;
@@ -34,7 +37,7 @@ pub struct DriverConfig {
 pub struct LoadedConfig {
     pub config: DriverConfig,
     /// Path the values came from; relative sidecar commands resolve against its
-    /// directory.
+    /// directory first.
     pub path: PathBuf,
 }
 
@@ -81,7 +84,7 @@ impl DriverConfig {
 pub fn config_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
 
-    if let Some(path) = std::env::var_os(CONFIG_PATH_ENV) {
+    if let Some(path) = std::env::var_os(CONFIG_PATH_ENV).filter(|value| !value.is_empty()) {
         candidates.push(PathBuf::from(path));
     }
 
@@ -90,28 +93,64 @@ pub fn config_candidates() -> Vec<PathBuf> {
         candidates.push(dir.join(CONFIG_FILE));
     }
 
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("config").join(CONFIG_FILE));
-        candidates.push(cwd.join(CONFIG_FILE));
-    }
-
     candidates
 }
 
 fn read_first_existing() -> Result<(PathBuf, String), ConfigError> {
+    // An explicitly selected configuration must be the one that is used: a
+    // typo in FLEX_ODBC_CONFIG is an error, not a reason to load another file.
+    if let Some(value) = std::env::var_os(CONFIG_PATH_ENV).filter(|value| !value.is_empty()) {
+        let path = PathBuf::from(value);
+        let text = read_text(&path)?;
+        return Ok((path, text));
+    }
+
     let candidates = config_candidates();
     for path in &candidates {
         if path.is_file() {
-            let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Io {
-                path: path.clone(),
-                source,
-            })?;
-            return Ok((path.clone(), text));
+            return Ok((path.clone(), read_text(path)?));
         }
     }
     Err(ConfigError::NotFound {
         searched: candidates,
     })
+}
+
+fn read_text(path: &Path) -> Result<String, ConfigError> {
+    let bytes = std::fs::read(path).map_err(|source| ConfigError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    Ok(decode_text(&bytes))
+}
+
+/// Decode `driver.properties` bytes.
+///
+/// Windows editors and PowerShell redirection produce UTF-16 files, and older
+/// tools may write the legacy ANSI code page, so BOMs are honoured and anything
+/// that is not valid UTF-8 is decoded with the active ANSI code page.
+fn decode_text(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(rest).into_owned();
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return decode_utf16(rest, u16::from_le_bytes);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return decode_utf16(rest, u16::from_be_bytes);
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(_) => platform::decode_ansi(bytes),
+    }
+}
+
+fn decode_utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| unit([pair[0], pair[1]]))
+        .collect();
+    String::from_utf16_lossy(&units)
 }
 
 #[cfg(test)]
@@ -173,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn env_override_is_the_first_candidate() {
+    fn env_override_is_the_first_candidate_and_required() {
         // SAFETY: single-threaded test with a unique variable name.
         unsafe { std::env::set_var(CONFIG_PATH_ENV, r"C:\injected\driver.properties") };
         let candidates = config_candidates();
@@ -181,7 +220,35 @@ mod tests {
             candidates.first().map(PathBuf::as_path),
             Some(std::path::Path::new(r"C:\injected\driver.properties"))
         );
+
+        // A configured-but-missing file must not fall through to another
+        // candidate.
+        let temp = tempfile::tempdir().expect("tempdir");
+        let missing = temp.path().join("missing.properties");
+        // SAFETY: as above.
+        unsafe { std::env::set_var(CONFIG_PATH_ENV, &missing) };
+        assert!(matches!(DriverConfig::load(), Err(ConfigError::Io { .. })));
+
         // SAFETY: as above.
         unsafe { std::env::remove_var(CONFIG_PATH_ENV) };
+    }
+
+    #[test]
+    fn decodes_utf16_and_utf8_bom_text() {
+        let text = "implementation.cmd=./sidecar.exe\nprotocol.type=protobuf\nipc.mode=pipe\n";
+
+        let mut utf8 = vec![0xEF, 0xBB, 0xBF];
+        utf8.extend_from_slice(text.as_bytes());
+        assert_eq!(decode_text(&utf8), text);
+
+        let mut utf16_le = vec![0xFF, 0xFE];
+        utf16_le.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(decode_text(&utf16_le), text);
+
+        let mut utf16_be = vec![0xFE, 0xFF];
+        utf16_be.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+        assert_eq!(decode_text(&utf16_be), text);
+
+        assert_eq!(decode_text(text.as_bytes()), text);
     }
 }
