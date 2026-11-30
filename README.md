@@ -54,6 +54,24 @@ py .\scripts\install-tools.py --with-sqlserver   # also start SQL Server 2022 in
 # -> target\release\flex_odbc.dll
 ```
 
+## 🧪 Testing a sidecar
+
+`test-harness` is a reusable conformance harness for your implementation. Build
+the driver and point the CLI at your sidecar command:
+
+```powershell
+cargo build --release -p flex-odbc
+cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
+  --sidecar "path\to\your-sidecar.exe --your-flag"
+```
+
+Use `--library` to drive the SDK library linked into the harness instead of the
+DLL. `--sidecar` is repeatable; without it, the harness reads newline-separated
+commands from `FLEX_ODBC_CONFORMANCE_SIDECARS`. It currently covers the
+implemented lifecycle (environment/connection allocation, connect/disconnect,
+diagnostics, reconnect, truncation, non-ASCII, and free/reap) and will grow with
+the execute/fetch surface.
+
 ## 📚 Documentation
 
 - [BUILD.md](./BUILD.md) — prerequisites, building, testing, and protobuf regeneration.

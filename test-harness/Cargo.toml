@@ -1,14 +1,23 @@
 [package]
-name = "flex-odbc-test-support"
+name = "flex-odbc-test-harness"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "Shared test harness for flex-odbc host and sidecar tests"
+description = "Reusable conformance harness for flex-odbc sidecar implementations"
+
+[lib]
+name = "flex_odbc_test_harness"
+
+[[bin]]
+name = "flex-odbc-test-harness"
+path = "src/main.rs"
 
 [dependencies]
 flex-odbc = { path = "../sdk" }
+flex-odbc-proto = { path = "../crates/flex-odbc-proto" }
+libloading.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]

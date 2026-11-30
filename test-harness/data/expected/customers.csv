@@ -1,0 +1,8 @@
+# query: select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id
+customer_id,name,country,created_at,credit_limit,active,rating
+1,Alice,US,2023-01-15T10:30:00Z,5000.00,true,4.5
+2,Bob,US,2023-02-20T08:00:00Z,2500.50,true,3.8
+3,Carol,CA,2023-03-05T12:15:30Z,7500.00,false,4.9
+4,Dan,DE,2023-04-10T16:45:00Z,1000.00,true,2.5
+5,Eve,FR,2023-05-25T09:05:10Z,3000.75,true,4.2
+6,Frank,US,2023-06-30T23:59:59Z,0.00,false,1.0

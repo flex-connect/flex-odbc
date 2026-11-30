@@ -16,4 +16,4 @@ flex-odbc-proto = { path = "../../crates/flex-odbc-proto" }
 prost.workspace = true
 
 [dev-dependencies]
-flex-odbc-test-support = { path = "../../test-support" }
+flex-odbc-test-harness = { path = "../../test-harness" }

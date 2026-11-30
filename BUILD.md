@@ -65,6 +65,37 @@ sample's own conformance test (`samples/rust_sample/tests`) does the same
 against `rust-sidecar.exe`. See
 [DEVELOPMENT.md](./DEVELOPMENT.md#test-strategy) for what each test tier covers.
 
+## Testing a sidecar implementation
+
+`test-harness` is a reusable conformance harness for any sidecar implementation,
+not just the samples. Build the driver and run the CLI against your sidecar:
+
+```powershell
+cargo build --release -p flex-odbc
+cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
+  --sidecar "path\to\your-sidecar.exe --your-flag"
+```
+
+- `--library` drives the SDK library linked into the harness instead of the DLL.
+- `--sidecar` is repeatable. If omitted, the harness reads newline-separated
+  command lines from `FLEX_ODBC_CONFORMANCE_SIDECARS`.
+- It covers the currently implemented lifecycle: environment and connection
+  allocation, connect/disconnect, SQLSTATE diagnostics, reconnect, truncation,
+  non-ASCII values, and free/reap. It will grow with the execute/fetch surface.
+
+The repository's cross-implementation check builds the Rust, C#, and Java
+samples and runs both modes:
+
+```powershell
+$env:FLEX_ODBC_CONFORMANCE_SIDECARS = @(
+  "target\debug\rust-sidecar.exe",
+  "dotnet samples\csharp_sample\src\bin\Debug\net10.0\CSharpSidecar.dll",
+  "java -jar samples\java_sample\target\java-sidecar.jar"
+) -join "`n"
+cargo run -p flex-odbc-test-harness -- --library
+cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll
+```
+
 ## Protobuf contract
 
 `proto/driver.proto` is the single source of truth. Rust types are generated at

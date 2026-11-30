@@ -59,6 +59,9 @@ jobs:
       - name: SDK conformance tests (mock sidecar)
         run: cargo test -p flex-odbc-conformance-tests -- --test-threads=1
 
+      - name: Test-harness fixture tests
+        run: cargo test -p flex-odbc-test-harness -- --test-threads=1
+
   rust-sample:
     runs-on: windows-latest
     steps:
@@ -171,5 +174,5 @@ jobs:
             "dotnet `"$workspace\samples\csharp_sample\src\bin\Release\net10.0\CSharpSidecar.dll`"",
             "java -jar `"$workspace\samples\java_sample\target\java-sidecar.jar`""
           ) -join "`n"
-          cargo test -p flex-odbc-conformance-tests --test external_sidecars -- --test-threads=1
-          cargo test -p flex-odbc-abi-tests -- --test-threads=1
+          cargo run -p flex-odbc-test-harness -- --library
+          cargo run -p flex-odbc-test-harness -- --dll "$workspace\target\release\flex_odbc.dll"
