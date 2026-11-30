@@ -1,13 +1,14 @@
 # Rust sidecar sample
 
-A minimal, working sidecar for the flex-odbc host. It speaks the same protocol
-as the C# and Java samples:
+A minimal, working sidecar for the flex-odbc host. It speaks protocol version 1:
+a versioned `Request`/`Response` envelope inside the host's framing,
 
 ```
-[u32 little-endian length][protobuf payload]
+[u32 little-endian length][Request or Response protobuf]
 ```
 
-on stdin/stdout, one request and one response at a time.
+on stdin/stdout, one request and one response at a time. The host spawns one
+sidecar per ODBC environment and calls `alloc_env` at `SQLAllocEnv`.
 
 ## Build
 
@@ -38,18 +39,25 @@ containing `FAIL` so the error path can be exercised.
 
 ## Extend it
 
-`Backend` in `src/main.rs` is the only place that needs real database logic:
+`Backend` in `src/main.rs` is the implementer surface; `DemoBackend` is a
+placeholder:
 
-- `connect` — open a session and map failures to `(sql_state, message)`.
-- `disconnect` — release it.
+- `alloc_env` / `free_env` — load and release client libraries or other
+  environment state.
+- `set_env_attr` — apply `SQL_ATTR_ODBC_VERSION` and any future environment
+  attributes.
+- `alloc_connect` / `free_connect` — create and release connection objects.
+  `alloc_connect` returns the unique `connection_id`.
+- `connect` / `disconnect` — open and close the data source for a connection
+  object, mapping failures to `(sql_state, message)`.
 
-The protocol carries no message-type tag, so dispatch is by position: an empty
-frame is a disconnect, everything else is a connect. When the host grows
-`SQLExecDirect`/`SQLFetch`, add a message envelope (or a type tag) before adding
-handlers for `ExecuteRequest` and `FetchRequest`.
+Every handler returns an `OperationResponse`; the host maps `success`,
+`sql_state`, and `error_message` to ODBC diagnostics.
 
 ## Notes
 
 - Log to stderr only. stdout is the frame stream; a stray `println!` will be
   read as a frame header.
 - Keep `MAX_FRAME_BYTES` in sync with the host (64 MiB).
+- Answer every request in order and echo the request id; the host validates
+  both `protocol_version` and `request_id`.

@@ -15,13 +15,16 @@
 #![allow(clippy::missing_safety_doc)]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{
-    DisconnectRequest, DisconnectResponse, DriverConnectRequest, DriverConnectResponse,
+    AllocConnectRequest, AllocEnvRequest, ConnectRequest, DisconnectRequest, FreeConnectRequest,
+    FreeEnvRequest, HelloRequest, OperationResponse, SetEnvAttrRequest, request, response,
 };
 
 use crate::config::DriverConfig;
 use crate::error::DriverError;
+use crate::ipc::PROTOCOL_VERSION;
 use crate::odbc::diag::{DiagSink, SQL_STATE_LEN};
 use crate::odbc::handles::{self, Connection, HandleObject};
 use crate::odbc::*;
@@ -105,22 +108,65 @@ pub unsafe extern "system" fn SQLAllocHandle(
 
         match handle_type {
             SQL_HANDLE_ENV => {
-                let id = handles::alloc_env();
+                let env_id = handles::alloc_env();
+                let Some(env) = handles::get_env(env_id) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                if let Err(error) = alloc_env(&env) {
+                    // Environment allocation has no handle to carry a
+                    // diagnostic, so the details go to stderr.
+                    eprintln!("flex-odbc: SQLAllocHandle(ENV) failed: {error}");
+                    let _ = handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id));
+                    return SQL_ERROR;
+                }
                 // SAFETY: checked non-null above.
-                unsafe { *output_handle = handles::to_handle(id) };
+                unsafe { *output_handle = handles::to_handle(env_id) };
                 SQL_SUCCESS
             }
             SQL_HANDLE_DBC => {
                 let Some(env_id) = handles::from_handle(input_handle) else {
                     return SQL_INVALID_HANDLE;
                 };
-                match handles::alloc_dbc(env_id) {
-                    Some(id) => {
-                        // SAFETY: checked non-null above.
-                        unsafe { *output_handle = handles::to_handle(id) };
-                        SQL_SUCCESS
+                let Some(env) = handles::get_env(env_id) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                env.diags.clear();
+                match env.request(request::Body::AllocConnect(AllocConnectRequest {})) {
+                    Ok(response::Body::Operation(operation)) if operation.success => {
+                        if operation.connection_id == 0 {
+                            env.diags.set(
+                                "08001",
+                                0,
+                                "The sidecar returned an invalid connection id (0)",
+                            );
+                            return SQL_ERROR;
+                        }
+                        match handles::alloc_dbc(env_id, operation.connection_id) {
+                            Some(id) => {
+                                // SAFETY: checked non-null above.
+                                unsafe { *output_handle = handles::to_handle(id) };
+                                SQL_SUCCESS
+                            }
+                            None => SQL_INVALID_HANDLE,
+                        }
                     }
-                    None => SQL_INVALID_HANDLE,
+                    Ok(response::Body::Operation(operation)) => {
+                        handle_operation(&env.diags, operation)
+                    }
+                    Ok(_) => {
+                        env.diags.set(
+                            "08001",
+                            0,
+                            "The sidecar returned an unexpected response to alloc_connect",
+                        );
+                        SQL_ERROR
+                    }
+                    Err(error) => {
+                        env.diags
+                            .set("08001", 0, format!("Sidecar communication failed: {error}"));
+                        env.shutdown();
+                        SQL_ERROR
+                    }
                 }
             }
             SQL_HANDLE_STMT => {
@@ -146,7 +192,44 @@ pub unsafe extern "system" fn SQLFreeHandle(
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,
 ) -> SQLRETURN {
-    guard_with_handle(handle_type, handle, || handles::free(handle_type, handle))
+    guard_with_handle(handle_type, handle, || {
+        let Some(id) = handles::from_handle(handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+
+        match handle_type {
+            SQL_HANDLE_DBC => {
+                if let Some(dbc) = handles::get_dbc(id) {
+                    if !handles::lock(&dbc.statements).is_empty() {
+                        dbc.diags.set(
+                            "HY010",
+                            0,
+                            "Function sequence error: the connection still has allocated statements",
+                        );
+                        return SQL_ERROR;
+                    }
+                    release_connection(&dbc);
+                }
+            }
+            SQL_HANDLE_ENV => {
+                if let Some(env) = handles::get_env(id) {
+                    if !handles::lock(&env.connections).is_empty() {
+                        env.diags.set(
+                            "HY010",
+                            0,
+                            "Function sequence error: the environment still has allocated connections",
+                        );
+                        return SQL_ERROR;
+                    }
+                    let _ = env.request(request::Body::FreeEnv(FreeEnvRequest {}));
+                    env.shutdown();
+                }
+            }
+            _ => {}
+        }
+
+        handles::free(handle_type, handle)
+    })
 }
 
 // -------------------------------------------------------------------------
@@ -219,8 +302,32 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                     );
                     return SQL_ERROR;
                 }
-                *handles::lock(&env.odbc_version) = version;
-                SQL_SUCCESS
+                match env.request(request::Body::SetEnvAttr(SetEnvAttrRequest {
+                    attribute,
+                    value: i64::from(version),
+                })) {
+                    Ok(response::Body::Operation(operation)) if operation.success => {
+                        *handles::lock(&env.odbc_version) = version;
+                        SQL_SUCCESS
+                    }
+                    Ok(response::Body::Operation(operation)) => {
+                        handle_operation(&env.diags, operation)
+                    }
+                    Ok(_) => {
+                        env.diags.set(
+                            "08001",
+                            0,
+                            "The sidecar returned an unexpected response to set_env_attr",
+                        );
+                        SQL_ERROR
+                    }
+                    Err(error) => {
+                        env.diags
+                            .set("08001", 0, format!("Sidecar communication failed: {error}"));
+                        env.shutdown();
+                        SQL_ERROR
+                    }
+                }
             }
             _ => {
                 env.diags.set(
@@ -371,21 +478,39 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
         };
         dbc.diags.clear();
 
-        // Take the sidecar out of the slot and release the lock before the
-        // blocking round-trip, so another thread touching the connection is
-        // never held up by a slow sidecar.
-        let Some(mut sidecar) = handles::lock(&dbc.sidecar).take() else {
+        if !dbc.connected.load(Ordering::Acquire) {
             dbc.diags.set("08003", 0, "Connection not open");
             return SQL_ERROR;
-        };
-        let result = sidecar.request::<_, DisconnectResponse>(&DisconnectRequest {});
-        sidecar.shutdown();
+        }
 
-        match result {
-            Ok(response) if response.success => SQL_SUCCESS,
+        let Some(env) = handles::get_env(dbc.env) else {
+            dbc.diags
+                .set("08001", 0, "The environment is not available");
+            return SQL_ERROR;
+        };
+
+        let request = request::Body::Disconnect(DisconnectRequest {
+            connection_id: dbc.connection_id,
+        });
+        match env.request(request) {
+            Ok(response::Body::Operation(operation)) if operation.success => {
+                dbc.connected.store(false, Ordering::Release);
+                SQL_SUCCESS
+            }
+            Ok(response::Body::Operation(operation)) => {
+                // A sidecar reporting 08003 has no session for this connection;
+                // keep the host state in sync so a later connect is not 08002.
+                if operation.sql_state == "08003" {
+                    dbc.connected.store(false, Ordering::Release);
+                }
+                handle_operation(&dbc.diags, operation)
+            }
             Ok(_) => {
-                dbc.diags
-                    .set("HY000", 0, "The sidecar reported a failed disconnect");
+                dbc.diags.set(
+                    "08001",
+                    0,
+                    "The sidecar returned an unexpected response to disconnect",
+                );
                 SQL_ERROR
             }
             Err(error) => {
@@ -394,15 +519,111 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                     0,
                     format!("Sidecar communication failed during disconnect: {error}"),
                 );
+                env.shutdown();
+                dbc.connected.store(false, Ordering::Release);
                 SQL_ERROR
             }
         }
     })
 }
 
-/// Spawn the sidecar, hand it the connection string, and keep it on success.
+/// Spawn the sidecar for an environment and run the handshake and `alloc_env`.
+fn alloc_env(env: &handles::Environment) -> Result<(), String> {
+    let loaded = DriverConfig::load()
+        .map_err(|error| format!("Unable to load the driver configuration: {error}"))?;
+
+    if !loaded.config.ipc_mode.eq_ignore_ascii_case("pipe") {
+        return Err(format!(
+            "Unsupported ipc.mode '{}': only 'pipe' is implemented",
+            loaded.config.ipc_mode
+        ));
+    }
+    if !loaded.config.protocol_type.eq_ignore_ascii_case("protobuf") {
+        return Err(format!(
+            "Unsupported protocol.type '{}': only 'protobuf' is implemented",
+            loaded.config.protocol_type
+        ));
+    }
+
+    let spec = CommandSpec::parse(&loaded.config.implementation_cmd, loaded.path.parent())
+        .map_err(|error| format!("Cannot launch the sidecar: {error}"))?;
+    let mut sidecar =
+        Sidecar::spawn(&spec).map_err(|error| format!("Cannot spawn the sidecar: {error}"))?;
+
+    let hello = sidecar.request(
+        0,
+        request::Body::Hello(HelloRequest {
+            min_version: PROTOCOL_VERSION,
+            max_version: PROTOCOL_VERSION,
+        }),
+    );
+    match hello {
+        Ok(response::Body::Hello(hello)) if hello.version == PROTOCOL_VERSION => {}
+        Ok(response::Body::Hello(hello)) => {
+            sidecar.shutdown();
+            return Err(format!(
+                "sidecar selected unsupported protocol version {}",
+                hello.version
+            ));
+        }
+        Ok(_) => {
+            sidecar.shutdown();
+            return Err("sidecar returned an unexpected handshake response".to_owned());
+        }
+        Err(error) => {
+            sidecar.shutdown();
+            return Err(format!("sidecar handshake failed: {error}"));
+        }
+    }
+
+    let opened = sidecar.request(1, request::Body::AllocEnv(AllocEnvRequest {}));
+    match opened {
+        Ok(response::Body::Operation(operation)) if operation.success => {}
+        Ok(response::Body::Operation(operation)) => {
+            sidecar.shutdown();
+            return Err(if operation.error_message.is_empty() {
+                "the sidecar rejected alloc_env".to_owned()
+            } else {
+                operation.error_message
+            });
+        }
+        Ok(_) => {
+            sidecar.shutdown();
+            return Err("sidecar returned an unexpected alloc_env response".to_owned());
+        }
+        Err(error) => {
+            sidecar.shutdown();
+            return Err(format!("alloc_env failed: {error}"));
+        }
+    }
+
+    *handles::lock(&env.sidecar) = Some(sidecar);
+    env.set_next_request_id(2);
+    Ok(())
+}
+
+/// Map a sidecar operation result onto an ODBC return code and diagnostics.
+fn handle_operation(diags: &DiagSink, operation: OperationResponse) -> SQLRETURN {
+    if operation.success {
+        return SQL_SUCCESS;
+    }
+    let state = if operation.sql_state.is_empty() {
+        "HY000"
+    } else {
+        operation.sql_state.as_str()
+    };
+    let message = if operation.error_message.is_empty() {
+        "The sidecar rejected the operation"
+    } else {
+        operation.error_message.as_str()
+    };
+    diags.set(state, 0, message);
+    SQL_ERROR
+}
+
+/// Open the data source on an allocated connection object.
 fn connect(dbc: &Connection, connection_string: &str) -> SQLRETURN {
-    if handles::lock(&dbc.sidecar).is_some() {
+    if dbc.connected.load(Ordering::Acquire) {
         dbc.diags.set(
             "08002",
             0,
@@ -411,100 +632,57 @@ fn connect(dbc: &Connection, connection_string: &str) -> SQLRETURN {
         return SQL_ERROR;
     }
 
-    // An empty request would encode to a zero-length frame, which every sidecar
-    // reads as DisconnectRequest. This driver does not implement prompting, so
-    // an empty connection string is simply invalid.
     if connection_string.trim().is_empty() {
         dbc.diags.set("08001", 0, "The connection string is empty");
         return SQL_ERROR;
     }
 
-    let loaded = match DriverConfig::load() {
-        Ok(loaded) => loaded,
-        Err(error) => {
-            dbc.diags.set(
-                "IM002",
-                0,
-                format!("Unable to load the driver configuration: {error}"),
-            );
-            return SQL_ERROR;
-        }
-    };
-
-    if loaded.config.ipc_mode != "pipe" {
-        dbc.diags.set(
-            "IM001",
-            0,
-            format!(
-                "Unsupported ipc.mode '{}': only 'pipe' is implemented",
-                loaded.config.ipc_mode
-            ),
-        );
+    let Some(env) = handles::get_env(dbc.env) else {
+        dbc.diags
+            .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
-    }
-
-    if !loaded.config.protocol_type.eq_ignore_ascii_case("protobuf") {
-        dbc.diags.set(
-            "IM001",
-            0,
-            format!(
-                "Unsupported protocol.type '{}': only 'protobuf' is implemented",
-                loaded.config.protocol_type
-            ),
-        );
-        return SQL_ERROR;
-    }
-
-    let spec = match CommandSpec::parse(&loaded.config.implementation_cmd, loaded.path.parent()) {
-        Ok(spec) => spec,
-        Err(error) => {
-            dbc.diags
-                .set("08001", 0, format!("Cannot launch the sidecar: {error}"));
-            return SQL_ERROR;
-        }
     };
 
-    let mut sidecar = match Sidecar::spawn(&spec) {
-        Ok(sidecar) => sidecar,
-        Err(error) => {
-            dbc.diags
-                .set("08001", 0, format!("Cannot spawn the sidecar: {error}"));
-            return SQL_ERROR;
-        }
-    };
-
-    let request = DriverConnectRequest {
+    let request = request::Body::Connect(ConnectRequest {
+        connection_id: dbc.connection_id,
         connection_string: connection_string.to_owned(),
-    };
-    let response: DriverConnectResponse = match sidecar.request(&request) {
-        Ok(response) => response,
+    });
+    match env.request(request) {
+        Ok(response::Body::Operation(operation)) if operation.success => {
+            dbc.connected.store(true, Ordering::Release);
+            SQL_SUCCESS
+        }
+        Ok(response::Body::Operation(operation)) => handle_operation(&dbc.diags, operation),
+        Ok(_) => {
+            dbc.diags.set(
+                "08001",
+                0,
+                "The sidecar returned an unexpected response to connect",
+            );
+            SQL_ERROR
+        }
         Err(error) => {
             dbc.diags
                 .set("08001", 0, format!("Sidecar communication failed: {error}"));
-            sidecar.shutdown();
-            return SQL_ERROR;
+            env.shutdown();
+            SQL_ERROR
         }
-    };
-
-    if !response.success {
-        let state = if response.sql_state.is_empty() {
-            "HY000"
-        } else {
-            response.sql_state.as_str()
-        };
-        let message = if response.error_message.is_empty() {
-            "The sidecar rejected the connection".to_owned()
-        } else {
-            response.error_message
-        };
-        dbc.diags.set(state, 0, message);
-        sidecar.shutdown();
-        return SQL_ERROR;
     }
+}
 
-    // Replacing the Option drops any previous sidecar, killing that child.
-    *handles::lock(&dbc.sidecar) = Some(sidecar);
-    SQL_SUCCESS
+/// Best-effort release of a connection object before the host forgets it.
+fn release_connection(dbc: &Connection) {
+    let Some(env) = handles::get_env(dbc.env) else {
+        return;
+    };
+    if dbc.connected.swap(false, Ordering::AcqRel) {
+        let _ = env.request(request::Body::Disconnect(DisconnectRequest {
+            connection_id: dbc.connection_id,
+        }));
+    }
+    let _ = env.request(request::Body::FreeConnect(FreeConnectRequest {
+        connection_id: dbc.connection_id,
+    }));
 }
 
 // -------------------------------------------------------------------------
@@ -874,26 +1052,12 @@ mod tests {
     }
 
     #[test]
-    fn set_env_attr_accepts_odbc_version_and_rejects_unknown() {
+    fn set_env_attr_rejects_invalid_values_and_attributes() {
         let env = handles::alloc_env();
         let handle = handles::to_handle(env);
+        let env_object = handles::get_env(env).expect("env");
 
         // SAFETY: freshly allocated handle and valid value pointer.
-        unsafe {
-            assert_eq!(
-                SQLSetEnvAttr(
-                    handle,
-                    SQL_ATTR_ODBC_VERSION,
-                    SQL_OV_ODBC3 as isize as SQLPOINTER,
-                    0
-                ),
-                SQL_SUCCESS
-            );
-        }
-        let env_object = handles::get_env(env).expect("env");
-        assert_eq!(*handles::lock(&env_object.odbc_version), SQL_OV_ODBC3);
-
-        // SAFETY: as above.
         unsafe {
             assert_eq!(
                 SQLSetEnvAttr(handle, SQL_ATTR_ODBC_VERSION, 99isize as SQLPOINTER, 0),
@@ -917,7 +1081,7 @@ mod tests {
     #[test]
     fn set_env_attr_after_connection_is_a_sequence_error() {
         let env = handles::alloc_env();
-        let dbc = handles::alloc_dbc(env).expect("dbc");
+        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
 
         // SAFETY: valid handles and value pointer.
         unsafe {

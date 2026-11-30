@@ -50,5 +50,14 @@ jobs:
       - name: Build mock sidecar
         run: cargo build -p flex-odbc-mock-sidecar
 
-      - name: Test
-        run: cargo test --workspace -- --test-threads=1
+      - name: Unit tests (host)
+        run: cargo test -p flex-odbc --lib -- --test-threads=1
+
+      - name: ABI tests
+        run: cargo test -p flex-odbc-abi-tests -- --test-threads=1
+
+      - name: SDK conformance tests (mock sidecar)
+        run: cargo test -p flex-odbc-conformance-tests -- --test-threads=1
+
+      - name: Rust sample tests (unit + conformance)
+        run: cargo test -p flex-odbc-rust-sample -- --test-threads=1

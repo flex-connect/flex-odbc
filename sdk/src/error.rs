@@ -35,6 +35,9 @@ pub enum FrameError {
     #[error("frame of {0} bytes exceeds the maximum allowed size")]
     TooLarge(usize),
 
+    #[error("the peer sent an empty frame")]
+    Empty,
+
     #[error("peer closed the pipe")]
     Closed,
 
@@ -49,6 +52,9 @@ pub enum IpcError {
 
     #[error("protobuf decode failed: {0}")]
     Decode(#[from] prost::DecodeError),
+
+    #[error("protocol error: {0}")]
+    Protocol(String),
 
     #[error("the sidecar transport is closed")]
     Closed,

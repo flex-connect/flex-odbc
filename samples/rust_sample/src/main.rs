@@ -1,22 +1,25 @@
 //! Example flex-odbc sidecar.
 //!
-//! The host spawns one of these per ODBC connection and speaks
-//! `[u32 little-endian length][protobuf payload]` frames over stdin/stdout.
-//! stdout carries frames only; diagnostics go to stderr.
+//! The host spawns one of these per ODBC environment and speaks
+//! `[u32 little-endian length][Request/Response protobuf]` frames over
+//! stdin/stdout. stdout carries frames only; diagnostics go to stderr.
 //!
-//! The wire protocol has no message-type tag. The host sends requests in a
-//! known order, and `DisconnectRequest` has no fields (so it encodes to zero
-//! bytes); an empty frame therefore means disconnect. Everything else is a
-//! `DriverConnectRequest` today; execute/fetch will need an envelope.
+//! Implement [`Backend`] to provide the real driver behavior. The host calls
+//! `alloc_env` when the ODBC environment is allocated, then
+//! `alloc_connect` / `connect` / `disconnect` / `free_connect` as the
+//! application uses the connection handle.
 
+use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
-use flex_odbc_proto::{DisconnectResponse, DriverConnectRequest, DriverConnectResponse};
+use flex_odbc_proto::{HelloResponse, OperationResponse, Request, Response, request, response};
 use prost::Message;
 
 /// Must match the host's frame limit.
 const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+const PROTOCOL_VERSION: u32 = 1;
+const SQL_ATTR_ODBC_VERSION: i32 = 200;
 
 fn main() -> ExitCode {
     match run() {
@@ -36,84 +39,218 @@ fn run() -> io::Result<()> {
     let stdout = io::stdout();
     let mut output = stdout.lock();
 
-    let mut backend = DemoBackend::default();
-
-    while let Some(frame) = read_frame(&mut input)? {
-        if frame.is_empty() {
-            let response = backend.disconnect();
-            write_frame(&mut output, &response.encode_to_vec())?;
-            break;
-        }
-
-        let request = match DriverConnectRequest::decode(frame.as_slice()) {
-            Ok(request) => request,
-            Err(error) => {
-                eprintln!("rust-sidecar: undecodable request: {error}");
-                break;
-            }
-        };
-
-        eprintln!(
-            "rust-sidecar: connect request for '{}'",
-            request.connection_string
-        );
-        let response = backend.connect(&request.connection_string);
-        write_frame(&mut output, &response.encode_to_vec())?;
-    }
-
-    Ok(())
+    let mut backend = DemoBackend::new();
+    serve(&mut backend, &mut input, &mut output)
 }
 
-/// Replace this with real database logic.
-trait Backend {
-    /// Attempt to open a session. Map failures to a SQLSTATE and a message.
-    fn connect(&mut self, connection_string: &str) -> DriverConnectResponse;
+/// The implementer surface. Replace [`DemoBackend`] with real database logic.
+pub trait Backend {
+    /// Initialize the environment (load client libraries, read configuration).
+    fn alloc_env(&mut self) -> OperationResponse {
+        success(0)
+    }
 
-    /// Release the session.
-    fn disconnect(&mut self) -> DisconnectResponse;
+    /// Release the environment.
+    fn free_env(&mut self) {}
+
+    /// Apply an environment attribute such as `SQL_ATTR_ODBC_VERSION`.
+    fn set_env_attr(&mut self, attribute: i32, value: i64) -> OperationResponse;
+
+    /// Create a connection object. The returned `connection_id` must be unique.
+    fn alloc_connect(&mut self) -> OperationResponse;
+
+    /// Open the data source for an allocated connection object.
+    fn connect(&mut self, connection_id: u64, connection_string: &str) -> OperationResponse;
+
+    /// Close the data source, keeping the connection object allocated.
+    fn disconnect(&mut self, connection_id: u64) -> OperationResponse;
+
+    /// Release a connection object.
+    fn free_connect(&mut self, connection_id: u64) -> OperationResponse;
+}
+
+fn success(connection_id: u64) -> OperationResponse {
+    OperationResponse {
+        success: true,
+        sql_state: String::new(),
+        error_message: String::new(),
+        connection_id,
+    }
+}
+
+fn failure(sql_state: &str, message: &str) -> OperationResponse {
+    OperationResponse {
+        success: false,
+        sql_state: sql_state.to_owned(),
+        error_message: message.to_owned(),
+        connection_id: 0,
+    }
 }
 
 /// A placeholder backend that accepts any non-empty connection string.
 #[derive(Default)]
-struct DemoBackend {
-    connected: bool,
+pub struct DemoBackend {
+    next_connection_id: u64,
+    connections: HashMap<u64, bool>,
+}
+
+impl DemoBackend {
+    pub fn new() -> Self {
+        Self {
+            next_connection_id: 1,
+            connections: HashMap::new(),
+        }
+    }
 }
 
 impl Backend for DemoBackend {
-    fn connect(&mut self, connection_string: &str) -> DriverConnectResponse {
+    fn set_env_attr(&mut self, attribute: i32, value: i64) -> OperationResponse {
+        if attribute != SQL_ATTR_ODBC_VERSION {
+            return failure("HY092", "unsupported environment attribute");
+        }
+        if value != 2 && value != 3 {
+            return failure("HY024", "invalid SQL_ATTR_ODBC_VERSION value");
+        }
+        success(0)
+    }
+
+    fn alloc_connect(&mut self) -> OperationResponse {
+        let connection_id = self.next_connection_id;
+        self.next_connection_id += 1;
+        self.connections.insert(connection_id, false);
+        success(connection_id)
+    }
+
+    fn connect(&mut self, connection_id: u64, connection_string: &str) -> OperationResponse {
+        if !self.connections.contains_key(&connection_id) {
+            return failure("HY000", "unknown connection id");
+        }
         if connection_string.trim().is_empty() {
-            return DriverConnectResponse {
-                success: false,
-                sql_state: "08001".to_owned(),
-                error_message: "the connection string is empty".to_owned(),
-            };
+            return failure("08001", "the connection string is empty");
         }
 
         // Makes the failure path easy to exercise end to end.
         if connection_string.contains("FAIL") {
-            return DriverConnectResponse {
-                success: false,
-                sql_state: "28000".to_owned(),
-                error_message: "the demo backend rejects connection strings containing FAIL"
-                    .to_owned(),
-            };
+            return failure(
+                "28000",
+                "the demo backend rejects connection strings containing FAIL",
+            );
         }
 
-        self.connected = true;
-        DriverConnectResponse {
-            success: true,
-            sql_state: "00000".to_owned(),
-            error_message: String::new(),
+        self.connections.insert(connection_id, true);
+        success(connection_id)
+    }
+
+    fn disconnect(&mut self, connection_id: u64) -> OperationResponse {
+        match self.connections.get_mut(&connection_id) {
+            Some(connected) => {
+                *connected = false;
+                success(connection_id)
+            }
+            None => failure("08003", "connection not open"),
         }
     }
 
-    fn disconnect(&mut self) -> DisconnectResponse {
-        eprintln!(
-            "rust-sidecar: disconnect (was connected: {})",
-            self.connected
-        );
-        self.connected = false;
-        DisconnectResponse { success: true }
+    fn free_connect(&mut self, connection_id: u64) -> OperationResponse {
+        self.connections.remove(&connection_id);
+        success(connection_id)
+    }
+}
+
+fn response(request_id: u64, body: response::Body) -> Response {
+    Response {
+        protocol_version: PROTOCOL_VERSION,
+        request_id,
+        body: Some(body),
+    }
+}
+
+/// Serve requests until EOF or `free_env`.
+fn serve<B: Backend, R: Read, W: Write>(
+    backend: &mut B,
+    reader: &mut R,
+    writer: &mut W,
+) -> io::Result<()> {
+    loop {
+        let Some(payload) = read_frame(reader)? else {
+            return Ok(());
+        };
+
+        let request = match Request::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(error) => {
+                eprintln!("rust-sidecar: undecodable request: {error}");
+                return Ok(());
+            }
+        };
+        let request_id = request.request_id;
+
+        if request.protocol_version != PROTOCOL_VERSION {
+            let reply = response(
+                request_id,
+                response::Body::Operation(failure("08001", "unsupported protocol version")),
+            );
+            write_frame(writer, &reply.encode_to_vec())?;
+            return Ok(());
+        }
+
+        let Some(body) = request.body else {
+            let reply = response(
+                request_id,
+                response::Body::Operation(failure("08001", "request had no body")),
+            );
+            write_frame(writer, &reply.encode_to_vec())?;
+            return Ok(());
+        };
+
+        let mut free_env = false;
+        let reply = match body {
+            request::Body::Hello(_) => response(
+                request_id,
+                response::Body::Hello(HelloResponse {
+                    version: PROTOCOL_VERSION,
+                    implementation: "rust-sidecar".to_owned(),
+                }),
+            ),
+            request::Body::AllocEnv(_) => {
+                response(request_id, response::Body::Operation(backend.alloc_env()))
+            }
+            request::Body::FreeEnv(_) => {
+                free_env = true;
+                backend.free_env();
+                response(request_id, response::Body::Operation(success(0)))
+            }
+            request::Body::SetEnvAttr(attribute) => response(
+                request_id,
+                response::Body::Operation(
+                    backend.set_env_attr(attribute.attribute, attribute.value),
+                ),
+            ),
+            request::Body::AllocConnect(_) => response(
+                request_id,
+                response::Body::Operation(backend.alloc_connect()),
+            ),
+            request::Body::Connect(connect) => response(
+                request_id,
+                response::Body::Operation(
+                    backend.connect(connect.connection_id, &connect.connection_string),
+                ),
+            ),
+            request::Body::Disconnect(disconnect) => response(
+                request_id,
+                response::Body::Operation(backend.disconnect(disconnect.connection_id)),
+            ),
+            request::Body::FreeConnect(free) => response(
+                request_id,
+                response::Body::Operation(backend.free_connect(free.connection_id)),
+            ),
+        };
+
+        write_frame(writer, &reply.encode_to_vec())?;
+
+        if free_env {
+            return Ok(());
+        }
     }
 }
 
@@ -127,6 +264,9 @@ fn read_frame<R: Read>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
     }
 
     let length = u32::from_le_bytes(length_bytes) as usize;
+    if length == 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "empty frame"));
+    }
     if length > MAX_FRAME_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -144,4 +284,100 @@ fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> io::Result<()> {
     writer.write_all(&(payload.len() as u32).to_le_bytes())?;
     writer.write_all(payload)?;
     writer.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allocates_connects_and_disconnects() {
+        let mut backend = DemoBackend::new();
+        let allocated = backend.alloc_connect();
+        assert!(allocated.success);
+        let id = allocated.connection_id;
+
+        assert!(backend.connect(id, "DSN=mock").success);
+        assert!(backend.disconnect(id).success);
+        assert!(backend.free_connect(id).success);
+    }
+
+    #[test]
+    fn rejects_empty_and_failing_connection_strings() {
+        let mut backend = DemoBackend::new();
+        let id = backend.alloc_connect().connection_id;
+
+        assert_eq!(backend.connect(id, "  ").sql_state, "08001");
+        assert_eq!(backend.connect(id, "DSN=FAIL").sql_state, "28000");
+    }
+
+    #[test]
+    fn rejects_unknown_connections() {
+        let mut backend = DemoBackend::new();
+        assert_eq!(backend.connect(99, "DSN=mock").sql_state, "HY000");
+        assert_eq!(backend.disconnect(99).sql_state, "08003");
+    }
+
+    #[test]
+    fn validates_environment_attributes() {
+        let mut backend = DemoBackend::new();
+        assert!(backend.set_env_attr(SQL_ATTR_ODBC_VERSION, 3).success);
+        assert_eq!(
+            backend.set_env_attr(SQL_ATTR_ODBC_VERSION, 99).sql_state,
+            "HY024"
+        );
+        assert_eq!(backend.set_env_attr(1234, 3).sql_state, "HY092");
+    }
+
+    #[test]
+    fn serve_answers_the_handshake_and_alloc_env() {
+        let mut backend = DemoBackend::new();
+        let hello = Request {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: 1,
+            body: Some(request::Body::Hello(Default::default())),
+        };
+        let alloc_env = Request {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: 2,
+            body: Some(request::Body::AllocEnv(Default::default())),
+        };
+
+        let mut input = Vec::new();
+        write_frame(&mut input, &hello.encode_to_vec()).expect("hello frame");
+        write_frame(&mut input, &alloc_env.encode_to_vec()).expect("alloc_env frame");
+
+        let mut output = Vec::new();
+        serve(&mut backend, &mut input.as_slice(), &mut output).expect("serve");
+
+        let mut cursor = output.as_slice();
+        let hello_reply = Response::decode(
+            read_frame(&mut cursor)
+                .expect("frame")
+                .expect("payload")
+                .as_slice(),
+        )
+        .expect("hello reply");
+        assert_eq!(hello_reply.request_id, 1);
+        assert!(matches!(
+            hello_reply.body,
+            Some(response::Body::Hello(HelloResponse { version: 1, .. }))
+        ));
+
+        let alloc_env_reply = Response::decode(
+            read_frame(&mut cursor)
+                .expect("frame")
+                .expect("payload")
+                .as_slice(),
+        )
+        .expect("alloc_env reply");
+        assert_eq!(alloc_env_reply.request_id, 2);
+        assert!(matches!(
+            alloc_env_reply.body,
+            Some(response::Body::Operation(OperationResponse {
+                success: true,
+                ..
+            }))
+        ));
+    }
 }

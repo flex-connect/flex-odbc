@@ -9,3 +9,4 @@ description = "Loads flex_odbc.dll through libloading and verifies its C ABI"
 
 [dev-dependencies]
 libloading.workspace = true
+tempfile.workspace = true

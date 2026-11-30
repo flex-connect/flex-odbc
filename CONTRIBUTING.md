@@ -26,7 +26,8 @@ We welcome contributions from the community! Please follow these guidelines when
 
 ## Before You Submit
 - Format and lint: `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings`.
-- Test: `cargo build -p flex-odbc-mock-sidecar` then `cargo test --workspace -- --test-threads=1`.
+- Test: `cargo build -p flex-odbc-mock-sidecar`, then
+  `cargo test --workspace -- --test-threads=1`.
 - Add tests for new behaviour; [DEVELOPMENT.md](./DEVELOPMENT.md#test-strategy) explains which tier a test belongs to.
 
 ## License

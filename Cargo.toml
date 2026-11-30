@@ -6,6 +6,8 @@ members = [
     "samples/rust_sample",
     "tests/mock-sidecar",
     "tests/abi",
+    "tests/conformance",
+    "test-support",
 ]
 
 [workspace.package]

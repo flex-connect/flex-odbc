@@ -28,7 +28,9 @@ Flex-ODBC acts as a **High-Speed Bridge**. It handles the complex state manageme
 2.  **Schema (Protobuf):** The shared "Contract" for requests and data.
 3.  **Sidecar (Java/C#/anything):** Your custom database implementation.
 
-Each frame on the wire is a 4-byte little-endian length followed by the protobuf payload, written to the sidecar's stdin and read from its stdout.
+Each frame on the wire is a 4-byte little-endian length followed by a
+`Request`/`Response` protobuf envelope (protocol version 1), written to the
+sidecar's stdin and read from its stdout.
 
 ---
 

@@ -1,0 +1,11 @@
+[package]
+name = "flex-odbc-conformance-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "SDK conformance tests against the mock sidecar"
+
+[dev-dependencies]
+flex-odbc-test-support = { path = "../../test-support" }

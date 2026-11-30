@@ -17,11 +17,15 @@ sdk/                       the driver crate -> flex_odbc.dll
   src/sidecar.rs           child process lifecycle and request/response
   src/config.rs            driver.properties discovery and parsing
   src/platform.rs          Windows helpers (module path, command line)
-  tests/connect_e2e.rs     end-to-end test
 crates/flex-odbc-proto/    prost-generated protocol types
-tests/mock-sidecar/        protocol-speaking test double (binary)
-tests/abi/                 loads the built DLL and checks the C ABI
-samples/                   sidecar samples in Rust, C#, and Java
+test-support/              shared harness for host <-> sidecar tests
+tests/mock-sidecar/        protocol-speaking test double (binary, SDK tests)
+tests/abi/                 loads the built DLL and checks the C ABI (SDK)
+tests/conformance/         SDK conformance against the mock sidecar
+samples/                   sidecar samples, each with its own source and tests
+  rust_sample/tests/       SDK -> Rust sample conformance test
+  csharp_sample/test/      C# sample tests (protocol v1, planned)
+  java_sample/src/test/    Java sample tests (protocol v1, planned)
 scripts/                   build, test, protobuf regeneration, tool setup
 config/driver.properties   default sidecar configuration
 ```
@@ -51,8 +55,8 @@ Rules that keep the boundary sound:
 3. If it needs the sidecar, add request/response messages to
    `proto/driver.proto`, regenerate, and extend the dispatch table in
    `sdk/src/ipc/mod.rs`.
-4. Add a unit test for pure logic; extend the end-to-end test when the call
-   crosses the process boundary.
+4. Add a unit test for pure logic; extend the conformance scenario when the
+   call crosses the process boundary.
 5. Confirm the symbol is exported (`dumpbin /exports`, or `scripts/test.ps1`).
 
 ## Test strategy
@@ -62,42 +66,67 @@ Three tiers, by where they live:
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 49 | One module, including private items |
-| Integration / ABI | `tests/abi/tests/exports.rs` | 3 | The built `flex_odbc.dll`, resolved via `libloading` |
-| End-to-end | `sdk/tests/connect_e2e.rs` | 1 | Driver API → mock sidecar process → pipes |
+| Unit | `samples/rust_sample/src/main.rs` | 5 | Backend and envelope handling |
+| Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
+| SDK conformance | `tests/conformance/tests/mock_sidecar.rs` | 1 | Driver API → mock sidecar |
+| Sample conformance | `samples/rust_sample/tests/conformance.rs` | 1 | Driver API → `rust-sidecar.exe` |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/diag.rs` (3),
 `odbc/ffi.rs` (15), `odbc/handles.rs` (8), `platform.rs` (7).
 
-The end-to-end test (`connect_disconnect_round_trip`) allocates handles, calls
-`SQLDriverConnect` with `SQL_NTS`, checks the echoed connection string and the
-sidecar's received bytes, and covers reconnect (08002), disconnect (and 08003 on
-a second call), sidecar failure/close/garbage responses, `SQLConnect` (including
-an empty DSN), empty connection strings, output truncation (01004), and
-non-ASCII values crossing the ANSI/UTF-8 boundary.
+`test-support` holds the shared harness: it writes a temporary
+`driver.properties`, sets `FLEX_ODBC_CONFIG`, and provides the ODBC wrappers,
+diagnostic helpers, process checks, and the common lifecycle scenario. It
+allocates an environment (which spawns the sidecar and runs the handshake),
+sets the ODBC version, allocates two connections that share the process, and
+covers connect, reconnect (08002), disconnect (and 08003 on a second call),
+truncation (01004), non-ASCII values, `SQLConnect` (including an empty DSN),
+empty connection strings, and freeing the environment while connections remain
+(HY010).
+
+- The SDK conformance test (`tests/conformance`) runs that scenario against the
+  mock with its report/pid assertions, then covers `fail`, `close`, `garbage`,
+  `bad-version`, `die-after-env`, `die-after-connect`, and the ODBC 2.x
+  wrappers.
+- The Rust sample's conformance test (`samples/rust_sample/tests`) runs the same
+  scenario against the sample binary (located through `CARGO_BIN_EXE`) and
+  checks its `FAIL` connection-string failure (`28000`).
+
+The C# and Java samples still speak the old protocol. Their protocol-v1
+implementations and tests are planned under `samples/csharp_sample/test` and
+`samples/java_sample/src/test` (ADR phases 2 and 3); the C# test project exists
+but has no test sources yet, and the Java sample has no server entrypoint yet.
 
 ### Running
 
 ```powershell
-cargo test -p flex-odbc --lib                                   # unit only
-cargo test -p flex-odbc --test connect_e2e -- --test-threads=1  # end-to-end
-cargo test -p flex-odbc-abi-tests                               # ABI (build the DLL first)
+cargo test -p flex-odbc --lib                                  # unit only
+cargo build -p flex-odbc-mock-sidecar
+cargo test -p flex-odbc-conformance-tests -- --test-threads=1  # SDK -> mock
+cargo test -p flex-odbc-rust-sample --test conformance         # SDK -> sample
+cargo test -p flex-odbc-abi-tests                              # ABI (build the DLL first)
 .\scripts\test.ps1                                             # everything + export table
 ```
 
 `cargo test` alone does not build the mock sidecar binary, and the ABI tests
-need `flex_odbc.dll` from a prior `cargo build`. `scripts/test.ps1` handles both.
+need `flex_odbc.dll` from a prior `cargo build`. The Rust sample's conformance
+test builds its binary automatically (`CARGO_BIN_EXE`). `scripts/test.ps1`
+handles the rest.
 
-The end-to-end test mutates process-global environment variables that spawned
-sidecars inherit (`FLEX_ODBC_CONFIG`, `MOCK_SIDECAR_*`), so run it with
-`--test-threads=1`.
+The conformance tests set process-global environment variables that spawned
+sidecars inherit (`FLEX_ODBC_CONFIG`, `MOCK_SIDECAR_*`), so run the workspace
+with `--test-threads=1`.
 
 ### The mock sidecar
 
 `tests/mock-sidecar` is a test fixture, not a test. Its behaviour is selected
-with `MOCK_SIDECAR_MODE` (`ok`, `fail`, `close`, `garbage`), plus
-`MOCK_SIDECAR_REPORT` and `MOCK_SIDECAR_PIDFILE` for assertions. `garbage`
-answers with a well-formed frame carrying invalid protobuf, so the host's decode
-path is exercised.
+with `MOCK_SIDECAR_MODE` (`ok`, `fail`, `close`, `garbage`, `bad-version`,
+`die-after-env`, `die-after-connect`), plus `MOCK_SIDECAR_REPORT` and
+`MOCK_SIDECAR_PIDFILE` for assertions. `garbage` answers with a well-formed
+frame carrying invalid protobuf, so the host's decode path is exercised;
+`bad-version` completes the handshake with the wrong protocol version;
+`die-after-env`/`die-after-connect` exit after that operation's response to
+exercise the mid-session `08001` paths.
 
 ### Not covered yet
 
@@ -113,10 +142,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## Protocol notes
 
-- Wire format: 4-byte little-endian length, then the protobuf payload.
-- There is no message envelope or correlation ID; the host knows the response
-  type per call and the sidecar must answer in order. See the dispatch table in
+- Wire format: 4-byte little-endian length, then a `Request`/`Response`
+  envelope (`protocol_version = 1`, `request_id`, `oneof` body).
+- One sidecar process per environment: `SQLAllocEnv` spawns it and runs
+  `hello` + `alloc_env`; `SQLFreeEnv` runs `free_env` and reaps it.
+- Dispatch is ordered: one outstanding request per environment, answered in
+  order. The request id is echoed and validated.
+- There is no empty-frame disconnect; a zero-length frame is a protocol error.
+  See `docs/adr/0001-sidecar-per-environment.md` and the table in
   `sdk/src/ipc/mod.rs`.
-- `DisconnectRequest` encodes to zero bytes, so an empty frame is a disconnect.
-  The host rejects an empty connection string before sending, which guarantees
-  that a connect request always produces a non-empty frame.
