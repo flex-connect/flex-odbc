@@ -96,6 +96,11 @@ public final class SidecarServer {
             case FREE_CONNECT:
                 response.setOperation(backend.freeConnect(request.getFreeConnect().getConnectionId()));
                 return new Result(response.build(), false);
+            case FREE_STMT:
+                response.setOperation(backend.freeStmt(
+                    request.getFreeStmt().getConnectionId(),
+                    request.getFreeStmt().getStatementId()));
+                return new Result(response.build(), false);
             case BODY_NOT_SET:
             default:
                 return new Result(

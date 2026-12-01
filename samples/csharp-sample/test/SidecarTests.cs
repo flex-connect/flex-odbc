@@ -161,6 +161,18 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void FreesAStatement()
+        {
+            var backend = new DemoBackend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+
+            OperationResponse response = backend.FreeStmt(connectionId, 7);
+
+            Assert.True(response.Success);
+            Assert.Equal(connectionId, response.ConnectionId);
+        }
+
+        [Fact]
         public void ValidatesEnvironmentAttributes()
         {
             var backend = new DemoBackend();

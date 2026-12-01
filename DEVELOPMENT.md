@@ -72,14 +72,15 @@ The test tiers are:
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 49 | One module, including private items |
-| Unit | `samples/rust-sample/src/main.rs` | 5 | Backend and envelope handling |
+| Unit | `samples/rust-sample/src/main.rs` | 6 | Backend and envelope handling |
 | Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `tests/conformance/tests/connection_lifecycle.rs` | 1 | Driver API → mock sidecar lifecycle |
 | SDK conformance | `tests/conformance/tests/statement_alloc.rs` | 1 | `SQLAllocHandle(STMT)` connected gate |
+| SDK conformance | `tests/conformance/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
 | SDK conformance | `tests/conformance/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
 | SDK conformance | `tests/conformance/tests/function_replay.rs` | 2 | Captured function baselines replayed against the mock |
-| C# sample | `samples/csharp-sample/test/SidecarTests.cs` | 12 | Envelope dispatch, `OdbcBackend`, and `DemoBackend` |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 9 | Envelope dispatch and `DemoBackend` |
+| C# sample | `samples/csharp-sample/test/SidecarTests.cs` | 13 | Envelope dispatch, `OdbcBackend`, and `DemoBackend` |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 10 | Envelope dispatch and `DemoBackend` |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/diag.rs` (3),
 `odbc/ffi/` (15: common 2, diagnostics 2, env 2, strings 9), `odbc/handles/`
@@ -109,6 +110,10 @@ the mock; the CLI runs it against any sidecar with `--replay`.
 - `statement_alloc` covers the `SQLAllocHandle(STMT)` connected gate before
   connect and after disconnect, plus successful allocation on an open
   connection.
+- `statement_free` covers `SQLFreeHandle(SQL_HANDLE_STMT)`: the mock records the
+  best-effort `free_stmt` notification, a double free and a null handle return
+  `SQL_INVALID_HANDLE`, and a sidecar `free_stmt` failure (`free-stmt-fail`) is
+  ignored so the local free still returns success.
 - `scripts/test.ps1` builds `rust-sidecar.exe` first, then runs the harness CLI
   in library and DLL modes against it; the sample crate has no dependency on
   the harness. CI's `sample-conformance` job drives the compiled Rust, C#, and

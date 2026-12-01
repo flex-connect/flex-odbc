@@ -103,6 +103,10 @@ process.
 - The wire format is protocol version 1: a 4-byte **little-endian** length,
   then a `Request`/`Response` envelope (`protocol_version`, `request_id`, and a
   `oneof` body). 64 MiB maximum, checked before allocation.
+- The envelope carries the lifecycle requests (`hello`, `alloc_env`, `free_env`,
+  `set_env_attr`, `alloc_connect`, `connect`, `disconnect`, `free_connect`) and
+  `free_stmt = 22`, the first statement-scoped entry. `ExecuteRequest`,
+  `FetchRequest`, and `RowSet` are defined outside the envelope and unused.
 - One sidecar process per ODBC environment. It is spawned during
   `SQLAllocHandle(ENV)`, the host runs a `hello` handshake and `alloc_env`, and
   `SQLFreeHandle(ENV)` runs `free_env` and reaps it. Connections under the
@@ -141,6 +145,10 @@ process.
   disconnect when closed → `08003`; empty `SQLConnect` DSN → `IM002`.
   `SQLAllocHandle(SQL_HANDLE_STMT)` requires an open connection
   (`SQL_ERROR`/`08003` otherwise).
+- `SQLFreeHandle(SQL_HANDLE_STMT)` sends a best-effort `free_stmt` with the
+  connection and statement ids before the local free; the reply and any IPC
+  error are ignored. `SQLFreeStmt` is still unexported and its options are out
+  of scope.
 - `SQLSetEnvAttr`: only `SQL_ATTR_ODBC_VERSION` (ODBC 2/3), set before
   connections are allocated; unknown attribute → `HY092`, bad value → `HY024`,
   too late → `HY010`.
@@ -241,10 +249,10 @@ Guardrails:
 - Do not add the fully mapped ODBC 2.x allocation/free entrypoints
   (`SQLAllocEnv`, `SQLAllocConnect`, `SQLAllocStmt`, `SQLFreeEnv`,
   `SQLFreeConnect`) to the DLL; the Driver Manager maps them to
-  `SQLAllocHandle`/`SQLFreeHandle`. `SQLFreeStmt` stays exported because only
-  `SQL_DROP` is mapped, so CLOSE/UNBIND/RESET_PARAMS pass through to the driver
-  (D10). The existing 2.x exports are retained for back-compat; removing them is
-  a separate planned change.
+  `SQLAllocHandle`/`SQLFreeHandle`. When `SQLFreeStmt` lands it stays exported
+  because only `SQL_DROP` is mapped, so CLOSE/UNBIND/RESET_PARAMS pass through
+  to the driver (D10). The existing 2.x exports are retained for back-compat;
+  removing them is a separate planned change.
 - Do not leave history comments in code (for example "legacy v0",
   "formerly", "used to", "not used by version 1"). Comments describe current
   behavior; project history belongs in the ADR and git history.

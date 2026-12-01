@@ -67,6 +67,9 @@ pub trait Backend {
 
     /// Release a connection object.
     fn free_connect(&mut self, connection_id: u64) -> OperationResponse;
+
+    /// Release a statement and any pending results it owns.
+    fn free_stmt(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse;
 }
 
 fn success(connection_id: u64) -> OperationResponse {
@@ -153,6 +156,10 @@ impl Backend for DemoBackend {
 
     fn free_connect(&mut self, connection_id: u64) -> OperationResponse {
         self.connections.remove(&connection_id);
+        success(connection_id)
+    }
+
+    fn free_stmt(&mut self, connection_id: u64, _statement_id: u64) -> OperationResponse {
         success(connection_id)
     }
 }
@@ -244,6 +251,10 @@ fn serve<B: Backend, R: Read, W: Write>(
                 request_id,
                 response::Body::Operation(backend.free_connect(free.connection_id)),
             ),
+            request::Body::FreeStmt(free) => response(
+                request_id,
+                response::Body::Operation(backend.free_stmt(free.connection_id, free.statement_id)),
+            ),
         };
 
         write_frame(writer, &reply.encode_to_vec())?;
@@ -316,6 +327,17 @@ mod tests {
         let mut backend = DemoBackend::new();
         assert_eq!(backend.connect(99, "DSN=mock").sql_state, "HY000");
         assert_eq!(backend.disconnect(99).sql_state, "08003");
+    }
+
+    #[test]
+    fn frees_a_statement() {
+        let mut backend = DemoBackend::new();
+        let id = backend.alloc_connect().connection_id;
+        assert!(backend.connect(id, "DSN=mock").success);
+
+        let response = backend.free_stmt(id, 7);
+        assert!(response.success);
+        assert_eq!(response.connection_id, id);
     }
 
     #[test]

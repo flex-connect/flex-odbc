@@ -72,4 +72,9 @@ public final class DemoBackend implements SidecarBackend {
         connections.remove(connectionId);
         return SidecarServer.success(connectionId);
     }
+
+    @Override
+    public OperationResponse freeStmt(long connectionId, long statementId) {
+        return SidecarServer.success(connectionId);
+    }
 }

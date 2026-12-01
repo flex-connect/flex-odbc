@@ -13,6 +13,7 @@ namespace FlexOdbc.Sidecar.CSharp
         OperationResponse Connect(ulong connectionId, string connectionString);
         OperationResponse Disconnect(ulong connectionId);
         OperationResponse FreeConnect(ulong connectionId);
+        OperationResponse FreeStmt(ulong connectionId, ulong statementId);
     }
 
     /// <summary>Dispatches envelope requests to the backend.</summary>
@@ -71,6 +72,11 @@ namespace FlexOdbc.Sidecar.CSharp
                     break;
                 case Request.BodyOneofCase.FreeConnect:
                     response.Operation = backend.FreeConnect(request.FreeConnect.ConnectionId);
+                    break;
+                case Request.BodyOneofCase.FreeStmt:
+                    response.Operation = backend.FreeStmt(
+                        request.FreeStmt.ConnectionId,
+                        request.FreeStmt.StatementId);
                     break;
                 default:
                     close = true;
@@ -194,6 +200,11 @@ namespace FlexOdbc.Sidecar.CSharp
             {
                 connection?.Dispose();
             }
+            return SidecarServer.Success(connectionId);
+        }
+
+        public OperationResponse FreeStmt(ulong connectionId, ulong statementId)
+        {
             return SidecarServer.Success(connectionId);
         }
 

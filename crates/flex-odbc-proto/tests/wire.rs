@@ -1,6 +1,8 @@
 //! Pins the live envelope encoding so a file split cannot change the wire.
 
-use flex_odbc_proto::{ConnectRequest, Request, Row, RowSet, SetEnvAttrRequest, request};
+use flex_odbc_proto::{
+    ConnectRequest, FreeStmtRequest, Request, Row, RowSet, SetEnvAttrRequest, request,
+};
 use prost::Message;
 
 #[test]
@@ -36,6 +38,27 @@ fn set_env_attr_request_bytes_are_unchanged() {
         request.encode_to_vec(),
         [
             0x08, 0x01, 0x10, 0x01, 0x6A, 0x05, 0x08, 0xC8, 0x01, 0x10, 0x03
+        ]
+    );
+}
+
+#[test]
+fn free_stmt_request_bytes_are_unchanged() {
+    let request = Request {
+        protocol_version: 1,
+        request_id: 7,
+        body: Some(request::Body::FreeStmt(FreeStmtRequest {
+            connection_id: 42,
+            statement_id: 7,
+        })),
+    };
+    assert_eq!(
+        request.encode_to_vec(),
+        [
+            // protocol_version = 1, request_id = 7
+            0x08, 0x01, 0x10, 0x07, // field 22 (0xB2 0x01), length 4
+            0xB2, 0x01, 0x04, // connection_id = 42, statement_id = 7
+            0x08, 0x2A, 0x10, 0x07,
         ]
     );
 }

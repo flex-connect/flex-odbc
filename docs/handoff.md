@@ -30,20 +30,22 @@ one by one. Treat this as an architecture/infrastructure review first.
   clean; the recent PRs are merged.
 - Proto is a flat domain set under `proto/` (`driver.proto` envelope plus
   `env`, `connection`, `statement`, `result`, `row`); a pinned-bytes wire test
-  exists.
+  exists. The envelope carries the lifecycle entries and `free_stmt = 22`, the
+  first statement-scoped entry.
 - Conformance tests are `connection_lifecycle`, `statement_alloc`,
-  `transport_failures`, and `function_replay` (baseline replay against the
-  mock). Parent teardown relies on the Driver Manager; the assumption and the
-  future close marker are in `docs/deferred.md`.
+  `statement_free`, `transport_failures`, and `function_replay` (baseline replay
+  against the mock). Parent teardown relies on the Driver Manager; the
+  assumption and the future close marker are in `docs/deferred.md`.
 - Test-first workflow, spec precedence, and the ODBC 3.5 target are in
   `CLAUDE.md`; roadmap D16 and the tester → coder → reviewer orchestration are
   in `docs/roadmap.md`.
 - The `odbc-test-author` skill and the `odbc-tester`, `odbc-coder`, and
   `odbc-reviewer` agents are committed under `.claude/`.
 - `.claude/settings.json` exists: it allows read-only git, cargo, dotnet, and
-  mvn commands through PowerShell, and denies push/merge/rebase/reset and
-  `gh pr`/`gh issue` creation.
-- SQL Server baselines: 51 function scenarios in
+  mvn commands through PowerShell. The PowerShell deny entries for `git push`
+  and `gh pr` were removed; PowerShell `gh issue create` remains denied, as do
+  the Bash deny rules and the git merge/rebase/reset/clean denies.
+- SQL Server baselines: 53 function scenarios in
   `test-harness/data/expected/function-baselines.json` and three query
   fixtures; `tools/sqlserver-baseline` owns capture. Connect steps record
   input kind and output length (never the connection string).
@@ -64,7 +66,7 @@ The environment review and completion pass are done. Verify rather than redo:
 1. `git status -sb` and `git log --oneline -8`.
 2. `.\scripts\test.ps1` is green end to end.
 3. `cargo run -p flex-odbc-test-harness -- --library --replay --sidecar
-   "<mock sidecar>"` reports 11 passed, 31 pending, 0 failed.
+   "<mock sidecar>"` reports 12 passed, 32 pending, 0 failed.
 4. The skill and the three agents load and match
    `docs/roadmap.md#orchestration-protocol`.
 
@@ -79,7 +81,9 @@ The environment review and completion pass are done. Verify rather than redo:
 2. Run the gate and the replay CLI.
 3. Report drift, if any.
 
-The `SQLAllocHandle(STMT)` connected-connection gate has landed, per
-`docs/test-specs/phase-0/sql-alloc-handle-stmt-gate.md`. The next Phase 0 work
-is `SQLExecDirect`, then `SQLFreeStmt`, `SQLPrepare`, and `SQLExecute`; do not
+The `SQLAllocHandle(STMT)` connected-connection gate and
+`SQLFreeHandle(SQL_HANDLE_STMT)` (a best-effort `free_stmt` before the local
+free) have landed, per `docs/test-specs/phase-0/sql-alloc-handle-stmt-gate.md`
+and `docs/test-specs/phase-0/sql-free-handle-stmt.md`. The next Phase 0 work is
+`SQLExecDirect`, then `SQLFreeStmt`, `SQLPrepare`, and `SQLExecute`; do not
 start it until the user says so.

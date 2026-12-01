@@ -5,9 +5,10 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|close|garbage|bad-version|die-after-env|die-after-connect` (default `ok`)
+//! - `MOCK_SIDECAR_MODE=ok|fail|close|garbage|bad-version|die-after-env|die-after-connect|free-stmt-fail` (default `ok`)
 //! - `MOCK_SIDECAR_SQLSTATE`, `MOCK_SIDECAR_MESSAGE` (connection failure record)
-//! - `MOCK_SIDECAR_REPORT=<file>` — append every connection string received
+//! - `MOCK_SIDECAR_REPORT=<file>` — append every connection string received and
+//!   every `free_stmt` (as `free_stmt <connection_id> <statement_id>`)
 //! - `MOCK_SIDECAR_PIDFILE=<file>` — write this process id at startup
 
 use std::collections::HashMap;
@@ -235,6 +236,32 @@ fn main() {
             request::Body::FreeConnect(free) => {
                 session.connections.remove(&free.connection_id);
                 operation(request_id, true, "", "", free.connection_id)
+            }
+            request::Body::FreeStmt(free) => {
+                if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(report)
+                        .and_then(|mut file| {
+                            writeln!(
+                                file,
+                                "free_stmt {} {}",
+                                free.connection_id, free.statement_id
+                            )
+                        });
+                }
+                if mode == "free-stmt-fail" {
+                    operation(
+                        request_id,
+                        false,
+                        "HY000",
+                        "mock free_stmt failure",
+                        free.connection_id,
+                    )
+                } else {
+                    operation(request_id, true, "", "", free.connection_id)
+                }
             }
         };
 
