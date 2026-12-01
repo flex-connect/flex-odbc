@@ -99,9 +99,10 @@ process.
   in the active code page; use `platform::decode_ansi`/`encode_ansi` (`CP_ACP`)
   instead of assuming UTF-8.
 - stdout is the protocol stream; sidecars must log to stderr only.
-- The schema is `proto/driver.proto`. Rust types regenerate at build time
-  (`crates/flex-odbc-proto/build.rs`); regenerate C#/Java with
-  `scripts/compile-proto.ps1` (requires `protoc`).
+- The schema is `proto/driver.proto`. Every implementation generates its
+  bindings at build time and none are checked in: Rust via
+  `crates/flex-odbc-proto/build.rs`, C# via `Grpc.Tools`, Java via
+  `protobuf-maven-plugin`.
 
 ## ODBC behavior
 
@@ -148,7 +149,7 @@ process.
   (`samples/csharp-sample/test` and `samples/java-sample/src/test` hold the C#
   and Java unit tests; the harness CLI drives the compiled Rust sample)
 - `samples/rust-sample/`, `samples/csharp-sample/`, `samples/java-sample/`
-- `scripts/` — build, test, protobuf regeneration, dev toolchain installer
+- `scripts/` — build, test, dev toolchain installer
 - `config/driver.properties` — default configuration template
 
 ## Working conventions

@@ -13,8 +13,9 @@ frames on stdin/stdout.
    toolset. In the installer this is the "Desktop development with C++" workload;
    it supplies the `link.exe` that Rust's `x86_64-pc-windows-msvc` target uses.
 
-The driver build needs no machine-level `protoc`: protobuf code generation uses
-the vendored `protoc` from `protoc-bin-vendored`.
+The build needs no machine-level `protoc`: every implementation generates its
+protobuf bindings at build time. Rust uses the vendored `protoc` from
+`protoc-bin-vendored`.
 
 64-bit Windows is the only supported target; 32-bit builds are rejected at
 compile time with a clear error.
@@ -98,13 +99,17 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll
 
 ## Protobuf contract
 
-`proto/driver.proto` is the single source of truth. Rust types are generated at
-build time by `crates/flex-odbc-proto/build.rs`. Regenerate the C# and Java
-sample sources with:
+`proto/driver.proto` is the single source of truth. Bindings are generated at
+build time and are never checked in:
 
-```powershell
-.\scripts\compile-proto.ps1   # requires protoc on PATH
-```
+- Rust — `crates/flex-odbc-proto/build.rs`, using the vendored `protoc`.
+- C# — `samples/csharp-sample/src/Sidecar.csproj`, using `Grpc.Tools`, which
+  bundles a matching `protoc`.
+- Java — `samples/java-sample/pom.xml`, using `protobuf-maven-plugin`, which
+  downloads a matching `protoc`.
+
+To build your own sidecar, add the same `Protobuf` item or Maven plugin to your
+project and point it at `proto/driver.proto`.
 
 ## Samples
 

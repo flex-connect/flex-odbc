@@ -11,7 +11,7 @@
     <properties>
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
-        <!-- Must match the gencode version emitted by scripts/compile-proto.ps1. -->
+        <!-- Runtime version; the build downloads the matching protoc below. -->
         <protobuf.version>4.34.1</protobuf.version>
     </properties>
 
@@ -37,7 +37,29 @@
 
     <build>
         <finalName>java-sidecar</finalName>
+        <extensions>
+            <!-- Supplies os.detected.classifier for the protoc artifact below. -->
+            <extension>
+                <groupId>kr.motd.maven</groupId>
+                <artifactId>os-maven-plugin</artifactId>
+                <version>1.7.1</version>
+            </extension>
+        </extensions>
         <plugins>
+            <plugin>
+                <groupId>org.xolstice.maven.plugins</groupId>
+                <artifactId>protobuf-maven-plugin</artifactId>
+                <version>0.6.1</version>
+                <configuration>
+                    <protocArtifact>com.google.protobuf:protoc:${protobuf.version}:exe:${os.detected.classifier}</protocArtifact>
+                    <protoSourceRoot>${project.basedir}/../../proto</protoSourceRoot>
+                </configuration>
+                <executions>
+                    <execution>
+                        <goals><goal>compile</goal></goals>
+                    </execution>
+                </executions>
+            </plugin>
             <!-- Checkstyle Plugin for Linting -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -53,8 +75,6 @@
                     <configLocation>checkstyle.xml</configLocation>
                     <consoleOutput>true</consoleOutput>
                     <failsOnError>true</failsOnError>
-                    <!-- protoc output is checked in; don't lint generated code. -->
-                    <excludes>**/proto/**</excludes>
                 </configuration>
             </plugin>
             <plugin>

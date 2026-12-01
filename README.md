@@ -74,6 +74,6 @@ the execute/fetch surface.
 
 ## 📚 Documentation
 
-- [BUILD.md](./BUILD.md) — prerequisites, building, testing, and protobuf regeneration.
+- [BUILD.md](./BUILD.md) — prerequisites, building, testing, and protobuf generation.
 - [DEVELOPMENT.md](./DEVELOPMENT.md) — repository layout, layers, and test strategy.
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — branch/PR process and code style.

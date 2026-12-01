@@ -417,7 +417,6 @@ def install_dev_stack(with_sqlserver=False):
         "Visual Studio Code": "Microsoft.VisualStudioCode",
         "Git": "Git.Git",
         "Rust (rustup)": "Rustlang.Rustup",
-        "Protocol Buffers (protoc)": "Google.Protobuf",
         "Microsoft OpenJDK 21": "Microsoft.OpenJDK.21",
         "C# .NET 10 SDK": "Microsoft.DotNet.SDK.10",
     }
