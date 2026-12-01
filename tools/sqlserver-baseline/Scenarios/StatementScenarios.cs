@@ -158,5 +158,31 @@ internal static partial class Scenarios
             context.Fetch(stmt);
             context.FreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
         }),
+        new("exec_direct_empty_string", 0, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, string.Empty, match: ["return", "sql_state"]);
+        }),
+        new("exec_direct_null_sql", 0, "flex", "dm", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, null, nullPointer: true, match: ["return", "sql_state"]);
+        }),
+        new("exec_direct_explicit_length", 0, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            // TextLength ends at the 1; the trailing comment is inert, so a
+            // success proves the call carries the explicit length, not that
+            // SQL Server parsed the trailing text.
+            const string text = "SELECT 1 -- ignored";
+            const int length = 8;
+            context.ExecDirect(stmt, text, textLength: length, match: ["return"]);
+        }),
+        new("exec_direct_after_prepare", 0, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, SelectCustomerIds);
+            context.ExecDirect(stmt, SelectCustomers, match: ["return"]);
+        }),
     ];
 }
