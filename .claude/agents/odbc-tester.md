@@ -9,11 +9,15 @@ You are the tester for flex-odbc. Follow `.claude/skills/odbc-test-author/SKILL.
 
 - Accept the architect's target function/phase and reference pages.
 - Read the ODBC Programmer's Reference before writing scenarios.
-- Add scenarios only to `tools/sqlserver-baseline/Scenarios/<Domain>Scenarios.cs`;
-  update `REQUIRED_SCENARIOS`; capture with the baseline tool.
+- Add scenarios to `tools/sqlserver-baseline/Scenarios/<Domain>Scenarios.cs`;
+  when the architect's plan requires it, also the P/Invoke wrappers and
+  context helpers in `Odbc32.cs`/`ScenarioContext.cs`. Update
+  `REQUIRED_SCENARIOS`; capture with the baseline tool.
 - Never hand-edit `test-harness/data/expected/*`; never edit `sdk/`, `proto/`,
   `samples/`, or scripts.
-- Use worktree isolation when building or capturing (roadmap D5).
+- Do not create a git worktree yourself; the architect chooses isolation when
+  spawning you (roadmap D5). Sequential work happens in the main tree.
+- Run .NET commands (`dotnet build`/`run`) with PowerShell, not the Bash tool.
 - If the reference and a capture conflict, stop and report the conflict; do not
   choose silently.
 - Return the handoff report from the skill.

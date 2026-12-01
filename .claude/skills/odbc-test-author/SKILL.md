@@ -24,13 +24,21 @@ silently.
 
 - Never hand-edit `function-baselines.json` or `data/expected/*.csv`.
 - Do not edit `sdk/`, `proto/`, `samples/`, or `scripts/`; those belong to the
-  coder.
-- Use a git worktree when building or capturing (roadmap D5).
+  coder. You may edit `tools/sqlserver-baseline/` only: the `Scenarios/`
+  domain files, and — when the architect's plan for the phase requires it —
+  the P/Invoke wrappers and context helpers in `Odbc32.cs`/
+  `ScenarioContext.cs` (for example a `SQLWCHAR` surface for Phase 5).
+- Do not create a git worktree yourself; worktree isolation is chosen by the
+  architect that spawns you (roadmap D5). Sequential work happens in the
+  main tree.
 - One scenario per behavior: success, boundary, error, sequence, handle state,
   disconnect, invalid handle.
 - Use `match` only for portable fields. Leave SQL Server message text and native
   errors unmatched.
 - Keep state-reproduction steps as `role: "setup"`; the matcher skips them.
+- Record enough in step `args` for a replay: the call's distinguishing inputs
+  (kinds and lengths, never connection strings or credentials) and handle
+  names.
 
 ## Before starting
 
@@ -42,6 +50,11 @@ silently.
 
 ## Steps
 
+0. Capture needs a reachable SQL Server. The tool uses container
+   `sql_server_dev` on `localhost,1433` by default and can create or start it
+   (SA password from `MSSQL_SA_PASSWORD`, `FLEX_ODBC_BASELINE_PASSWORD`, or
+   the container's environment). If `functions --no-load` cannot connect, run
+   the `load` command first — it creates and starts the container.
 1. Add `ScenarioDefinition` entries to the domain file:
    `EnvironmentScenarios.cs`, `ConnectionScenarios.cs`,
    `StatementScenarios.cs`, `MetadataScenarios.cs`, or `FetchScenarios.cs`.

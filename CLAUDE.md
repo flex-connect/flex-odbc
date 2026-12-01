@@ -41,6 +41,11 @@ Always run workspace tests with `--test-threads=1`: the conformance and config
 tests mutate process-global environment variables (`FLEX_ODBC_CONFIG`,
 `MOCK_SIDECAR_*`).
 
+On Windows, run Rust builds and tests with PowerShell, not the Bash tool: in
+Git Bash `link` resolves to coreutils' `/usr/bin/link`, which makes `cargo
+build`/`cargo test` fail with a misleading linker error. Subagents inherit
+this rule (`.claude/agents/*`).
+
 Test tiers:
 
 - unit — `#[cfg(test)]` modules in `sdk/src/**`, plus `samples/rust-sample`'s
@@ -171,8 +176,11 @@ Guardrails:
 
 - Never hand-edit `function-baselines.json` or `data/expected/*.csv`; change a
   scenario under `tools/sqlserver-baseline/Scenarios/` and re-capture.
-- One PR per phase or function; shared files change once per PR (D2).
-- Subagents that build or test use worktree isolation (D5).
+- One PR per phase with one commit pair per function; the tester's fixture
+  commit precedes every implementation commit, and shared files change once per
+  PR (D2).
+- Worktree isolation is an architect decision made at spawn time; sequential
+  agents share the main tree (D5).
 - The architect never pushes, opens, or merges a PR without the user's explicit
   go for that phase.
 

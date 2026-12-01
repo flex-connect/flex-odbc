@@ -4,6 +4,24 @@ Items discovered while implementing a phase that are intentionally not fixed in
 that phase. The driver agent records them here; they become GitHub issues in a
 batch the user approves (roadmap D4).
 
+## How to record an item
+
+Any role (tester, coder, reviewer, architect) may add an item; the architect
+curates this file and is the only one who files GitHub issues, in a batch the
+user approves. Use this format — a single `###` heading per item, newest first:
+
+```markdown
+### <YYYY-MM-DD> — <short title> — <open|resolved>
+- Found by: <role>, while <phase / scenario / function>
+- Observed: <capture or host behavior, with file/scenario references>
+- Expected: <ODBC reference section, or the decision that governs it>
+- Needed: <what must be decided or done, and by when / by whom>
+```
+
+Spec-vs-capture conflicts are recorded the same way and escalated to the user
+before any behavior or capture changes. Never change a capture or driver
+behavior to resolve an item silently.
+
 ## Function baselines (Phase 0a)
 
 - **Replay the captured scenarios against flex-odbc.** The JSON and matcher live

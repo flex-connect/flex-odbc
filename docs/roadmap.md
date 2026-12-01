@@ -37,11 +37,15 @@ statement-scoped request and keys cursor state by
 `(connection_id, statement_id)`. Statement ids may repeat across processes;
 they are scoped to their connection in every message.
 
-**D2 — one PR per phase.** Shared files (`proto/*.proto`, the dispatch `match`,
-`ffi/`, the export lists in `tests/abi` and `scripts/test.ps1`,
-`tools/sqlserver-baseline/Scenarios/`, and the three sample dispatchers) change
-once per PR instead of colliding across functions. Implementation is sequential
-within a phase; review fans out.
+**D2 — one PR per phase, one commit pair per function.** Shared files
+(`proto/*.proto`, the dispatch `match`, `ffi/`, the export lists in `tests/abi`
+and `scripts/test.ps1`, `tools/sqlserver-baseline/`, and the three sample
+dispatchers) change once per PR instead of colliding across functions. Within
+the phase PR: the tester's fixture commit (scenarios, captured JSON,
+`REQUIRED_SCENARIOS`, test spec — green, adds no replay assertion) precedes
+every implementation commit, there is one implementation commit per function,
+and shared spine files change only in the first implementation commit.
+Implementation is sequential within a phase; review fans out.
 
 **D3 — every phase is gated** by `cargo fmt --all -- --check`, `cargo clippy
 --workspace --all-targets -- -D warnings`, and `.\scripts\test.ps1`, plus the
@@ -50,9 +54,12 @@ external-sidecar conformance tier when sidecars are configured.
 **D4 — deferred findings** are recorded in `docs/deferred.md` in the phase PR.
 The driver files them as GitHub issues only in a batch the user approves.
 
-**D5 — subagents that build or test use worktree isolation**, because the suite
-requires `--test-threads=1` and mutates process-global `FLEX_ODBC_CONFIG` /
-`MOCK_SIDECAR_*`; two agents in one tree also contend for `target/`.
+**D5 — worktree isolation is an architect decision made at spawn time.** A
+subagent cannot choose its own isolation. Sequential tester → coder → reviewer
+share the main tree: there is no `--test-threads=1` or `target/` contention
+while agents do not overlap. The architect spawns an agent with worktree
+isolation only when agents would build or test in parallel, or when isolated
+verification of the committed tree is wanted.
 
 **D6 — SQL Server baseline capture lives in one .NET tool.** `tools/sqlserver-baseline`
 is a console app with `load`, `queries`, `functions`, and `all` commands. It
@@ -120,9 +127,10 @@ reproducing the checked-in JSON order. `setup-env.py`, `build-sdk.ps1`, and
 9. Expectations come from SQL Server: function-level codes and diagnostics from
    `function-baselines.json`, result rows from `data/expected/*.csv`. Never
    hand-write either; extend the capture catalog instead.
-10. Cross-process entrypoints inherit the per-request deadline and cancellation
-    rules from ADR 0002; add a timeout test and, for long-running operations, a
-    cancel test.
+10. Cross-process entrypoints record their timeout and cancellation status:
+    until #1 lands the per-request deadline and cancellation (ADR 0002), the
+    spec and `docs/deferred.md` note the pending timeout test (and cancel test
+    for long-running operations) instead of adding it.
 11. Before implementation, the tester extends the domain scenario catalog,
     captures SQL Server responses, and writes the test spec; the coder adds the
     replay test and implementation.
@@ -132,7 +140,7 @@ reproducing the checked-in JSON order. `setup-env.py`, `build-sdk.ps1`, and
 | Phase | Scope | Depends on | Main risk |
 |---|---|---|---|
 | 0a | Baseline capture: `tools/sqlserver-baseline` (load/queries/functions/all), checked-in CSVs and JSON, Rust schema/matcher validation | — | scenario catalog completeness |
-| 0 | Statement spine: statement identity in the envelope, `SQLAllocStmt`, `SQLFreeStmt` (drop), `SQLPrepare`, `SQLExecDirect`, `SQLExecute` happy path | 0a | protocol shape |
+| 0 | Statement spine: statement identity in the envelope, the `SQLAllocHandle(STMT)` connected-connection gate, `SQLFreeStmt`, `SQLPrepare`, `SQLExecDirect`, `SQLExecute` happy path | 0a | protocol shape |
 | 1 | Result metadata: `SQLNumResultCols`, `SQLDescribeCol`, `SQLRowCount`, `SQLColAttribute` | 0 | descriptor semantics |
 | 2 | Fetch path: `SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, `SQLFreeStmt` close/reset | 0, 1 | buffer/indicator handling |
 | 3 | Parameters: `SQLBindParameter`, `SQLDescribeParam`, `SQLNumParams` | 2 | type conversions |
@@ -174,6 +182,30 @@ message ExecDirectRequest{ uint64 connection_id = 1; uint64 statement_id = 2; st
 message FetchRequest     { uint64 connection_id = 1; uint64 statement_id = 2; uint32 max_rows = 3; }
 message FreeStmtRequest  { uint64 connection_id = 1; uint64 statement_id = 2; }
 
+message ColumnDesc {
+  string name = 1;
+  sint32 type_code = 2;      // ODBC SQL_TYPE_*
+  uint64 column_size = 3;
+  sint32 decimal_digits = 4;
+  bool nullable = 5;
+}
+
+message Cell {
+  bool null = 1;             // SQL_NULL_DATA marker
+  sint64 indicator = 2;     // byte length of value
+  bytes value = 3;
+}
+
+message Row {
+  repeated Cell cells = 1;
+}
+
+message RowSet {
+  repeated ColumnDesc columns = 1; // Phase 1 metadata rides here
+  repeated Row rows = 2;
+  bool has_more = 3;
+}
+
 message OperationResponse {
   bool success = 1;
   string sql_state = 2;
@@ -182,6 +214,13 @@ message OperationResponse {
   RowSet row_set = 5;
 }
 ```
+
+The result shape is settled in the same PR, not deferred to Phase 1–2: the
+current `Row` (`repeated bytes columns`) cannot represent a NULL cell, a
+column type, or an indicator at all, so `SQLDescribeCol`/`SQLGetData` would
+force a second wire change. `RowSet`/`Row` in `result.proto`/`row.proto` are
+replaced by the messages above in the same commit, and the pinned-bytes test
+(`crates/flex-odbc-proto/tests/wire.rs`) is updated with them.
 
 Envelope entries are `prepare = 18`, `execute = 19`, `exec_direct = 20`,
 `fetch = 21`, and `free_stmt = 22`. `fetch` is defined in Phase 0 so the wire
@@ -194,8 +233,13 @@ samples and the mock are updated in the same PR.
 
 ### Host behavior
 
-- `SQLAllocStmt` / `SQLAllocHandle(STMT)` is a host-local token, but it returns
-  `SQL_ERROR`/`08003` unless the connection is connected (captured).
+- `SQLAllocHandle(STMT)` is a host-local token, but it returns
+  `SQL_ERROR`/`08003` unless the connection is connected (captured; D1). No
+  literal `SQLAllocStmt` export is added: the Driver Manager maps
+  `SQLAllocStmt` to `SQLAllocHandle` for ODBC 3 drivers. `SQLFreeStmt` is
+  exported, because the Driver Manager passes CLOSE, UNBIND, and
+  RESET_PARAMS through to it (it maps only SQL_DROP to
+  `SQLFreeHandle(STMT)`, so DROP must be handled in both paths).
 - `SQLPrepare(stmt, sql, len)` sends `prepare`; an empty or invalid statement
   may still succeed at prepare and fail at execute (captured).
 - `SQLExecDirect(stmt, sql, len)` sends `exec_direct` in one round-trip; a later
@@ -219,13 +263,21 @@ scrollable fetch, and wide entrypoints.
 
 ## Orchestration protocol
 
-- The **architect** (the main session) owns the shared files in D2, settles the
-  protocol shape, sequences work, commits, and opens PRs.
+- **Ownership.** The **architect** (the main session) settles the protocol
+  shape and spine changes, sequences work, commits, and opens PRs. Within an
+  approved plan: the **coder** implements `sdk/`, `proto/`, the mock, the
+  samples, and the export lists; the **tester** owns
+  `tools/sqlserver-baseline/` — the `Scenarios/` domain files, and (with the
+  architect's approval in the plan) the P/Invoke wrappers and context helpers
+  in `Odbc32.cs`/`ScenarioContext.cs` that new scenarios need — plus
+  `REQUIRED_SCENARIOS` and `docs/test-specs/`; the **reviewer** edits nothing.
+  A shared file changes once per PR (D2) inside the plan that needs it; the
+  architect reviews that change.
 - Per function or phase, in order:
   1. **Tester** reads the ODBC reference, adds scenarios to the domain file,
-     captures SQL Server responses, updates `REQUIRED_SCENARIOS`, and writes the
-     test spec. Handoff: scenario names, captured JSON path/diff, spec path,
-     commands and results.
+     captures SQL Server responses, updates `REQUIRED_SCENARIOS`, and writes
+     the test spec. Handoff: scenario names, captured JSON path/diff, spec
+     path, commands and results.
   2. **Coder** implements against the captured expectations and adds the replay
      test and `DriverApi` surface. Handoff: files changed, commands and results,
      `deferred` items as `{title, body, rationale}`.
@@ -237,8 +289,19 @@ scrollable fetch, and wide entrypoints.
   contain both commits, but the fixture commit must precede the implementation
   commit. Do not merge red tests or commit an `#[ignore]` placeholder; when
   replay depends on a later phase, record the pending assertion in the spec.
-- Subagents that build or test use worktree isolation (D5). Reviewers do not
-  edit.
+- **Replay policy.** Replay tests run scenarios with
+  `replay == "flex" && portability == "portable"`. `portability == "dm"`
+  captures are reference-only: the Driver Manager screens those calls before
+  the driver sees them. The `origin` field is advisory only — its capture
+  heuristic mislabels Driver-Manager diagnostics as `driver`. Any
+  flex/portable scenario that cannot replay yet is listed in the harness's
+  `PENDING_REPLAY` table with a reason (a known capture/host deviation, or an
+  entrypoint that does not exist yet); the replay coverage test fails if a
+  flex/portable scenario is neither replayed nor pending. When a function is
+  implemented, its scenarios move from `PENDING_REPLAY` into the replayed set
+  in the implementation commit.
+- Worktree isolation is an architect decision at spawn time (D5); sequential
+  agents share the main tree. Reviewers do not edit.
 - The architect may not push or open a PR without the user's explicit go for
   that phase; it never merges.
 - Update the ledger below on every phase completion, including deferred items.
