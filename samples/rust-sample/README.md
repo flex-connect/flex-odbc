@@ -37,6 +37,27 @@ $env:FLEX_ODBC_CONFIG = "$PWD\config\driver.properties"
 The sidecar accepts any non-empty connection string and rejects strings
 containing `FAIL` so the error path can be exercised.
 
+## Test
+
+Unit tests run inside the sample crate:
+
+```powershell
+cargo test -p flex-odbc-rust-sample
+```
+
+Functional conformance is external: build the binary, then let the harness
+drive it as a separate process. The sample crate has no dependency on the
+harness.
+
+```powershell
+cargo build -p flex-odbc-rust-sample
+cargo run -p flex-odbc-test-harness -- --library --sidecar "target\debug\rust-sidecar.exe"
+cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
+  --sidecar "target\debug\rust-sidecar.exe"
+```
+
+`scripts/test.ps1` runs both harness modes after building the sample.
+
 ## Extend it
 
 `Backend` in `src/main.rs` is the implementer surface; `DemoBackend` is a

@@ -170,8 +170,8 @@ The sidecar implementer surface becomes an explicit interface in each sample:
 The mock sidecar implements the versioned protocol (`ok`, `fail`, `close`,
 `garbage`, `bad-version`, plus `die-after-env` and `die-after-connect` for
 mid-session transport failures). `tests/conformance` runs the lifecycle against
-the mock, and `samples/rust-sample/tests` runs the same scenario against the
-sample binary. Together they cover:
+the mock, and the harness CLI runs the same scenario against the compiled Rust,
+C#, and Java samples. Together they cover:
 
 - environment allocation spawns one child; the mock's pid file is checked not
   to change when a second connection is allocated;

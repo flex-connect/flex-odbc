@@ -83,7 +83,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - name: Test Rust sample (unit + conformance)
+      - name: Test Rust sample (unit)
         run: cargo test -p flex-odbc-rust-sample -- --test-threads=1
 
   csharp-sample:

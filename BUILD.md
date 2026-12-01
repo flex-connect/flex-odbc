@@ -60,9 +60,9 @@ cargo test --workspace -- --test-threads=1
 
 The SDK conformance tests (`tests/conformance`) write a temporary
 `driver.properties` pointing at the mock, select it with `FLEX_ODBC_CONFIG`, and
-drive connect/disconnect/diagnostics through the exported functions. The Rust
-sample's own conformance test (`samples/rust-sample/tests`) does the same
-against `rust-sidecar.exe`. See
+drive connect/disconnect/diagnostics through the exported functions.
+`scripts/test.ps1` builds `rust-sidecar.exe` and runs the harness CLI against it;
+the sample crate does not depend on the harness. See
 [DEVELOPMENT.md](./DEVELOPMENT.md#test-strategy) for what each test tier covers.
 
 ## Testing a sidecar implementation
