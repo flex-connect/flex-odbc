@@ -47,6 +47,11 @@ batch the user approves (roadmap D4).
 - **ODBC asynchronous execution is out of scope.** `SQL_ATTR_ASYNC_ENABLE`,
   `SQL_STILL_EXECUTING`, `SQLCompleteAsync`, and polling are not implemented; the
   Driver Manager's per-handle rules are recorded in ADR 0002.
+- **Parent teardown is not locally atomic.** `SQLFreeHandle` checks the child
+  set and then tears down; the Driver Manager is expected to serialize that
+  against child allocation. Direct-FFI callers must not race a parent free. A
+  future transport-level close marker (gRPC or equivalent) will restore the
+  local reservation before the RPC.
 - **Idle sidecar reuse/shutdown is tracked in #22.** Today `SQLFreeHandle(ENV)`
   sends `free_env` and kills/reaps the child; there is no idle pool. The Windows
   Job Object follow-up from ADR 0001 remains open.

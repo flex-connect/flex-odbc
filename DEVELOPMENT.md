@@ -13,7 +13,7 @@ proto/*.proto              canonical sidecar contract (driver.proto envelope + d
 sdk/                       the driver crate -> flex_odbc.dll
   src/lib.rs               module tree and 64-bit guard
   src/odbc/ffi/            C ABI entrypoints and their helpers
-  src/odbc/handles/        registry, lifecycle, environment, connection, statement
+  src/odbc/handles/        registry, environment, connection, statement
   src/ipc/                 transport trait, framing, pipe implementation
   src/sidecar.rs           child process lifecycle and request/response
   src/config.rs            driver.properties discovery and parsing
@@ -44,10 +44,11 @@ Rules that keep the boundary sound:
 - Handles are opaque integer tokens; no application-supplied pointer is ever
   dereferenced.
 - The registry lock is released before taking an object lock or doing I/O.
-- Parent handles (`Environment`, `Connection`) share a `Lifecycle` guard:
-  `begin_close` reserves teardown and rejects new children, so a live
-  environment never points at a stopped sidecar and a live connection never
-  gains a statement after `free_connect`.
+- Parent handles track children in `Environment.connections` and
+  `Connection.statements`; freeing a parent with live children is
+  `SQL_ERROR`/`HY010`. Concurrent child allocation against a parent free is
+  expected to be gated by the Driver Manager; direct-FFI callers must not race a
+  parent free until the future transport close marker lands.
 - Frames are length-prefixed, bounded, and explicitly little-endian.
 - stderr is never part of the protocol stream; stdout carries frames only.
 
@@ -70,18 +71,17 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 56 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 49 | One module, including private items |
 | Unit | `samples/rust-sample/src/main.rs` | 5 | Backend and envelope handling |
 | Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `tests/conformance/tests/connection_lifecycle.rs` | 1 | Driver API → mock sidecar lifecycle |
 | SDK conformance | `tests/conformance/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
-| SDK conformance | `tests/conformance/tests/lifecycle_teardown.rs` | 1 | Connection allocation racing environment teardown |
 | C# sample | `samples/csharp-sample/test/SidecarTests.cs` | 12 | Envelope dispatch, `OdbcBackend`, and `DemoBackend` |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 9 | Envelope dispatch and `DemoBackend` |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/diag.rs` (3),
 `odbc/ffi/` (15: common 2, diagnostics 2, env 2, strings 9), `odbc/handles/`
-(15: registry 12, lifecycle 3), `platform.rs` (7).
+(8: registry 8), `platform.rs` (7).
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`
 write a temporary `driver.properties`, set `FLEX_ODBC_CONFIG`, provide the ODBC

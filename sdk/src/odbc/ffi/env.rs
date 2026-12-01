@@ -121,7 +121,7 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                     );
                     return SQL_ERROR;
                 }
-                if !env.lifecycle.is_empty() {
+                if !handles::lock(&env.connections).is_empty() {
                     env.diags.set(
                         "HY010",
                         0,

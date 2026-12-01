@@ -11,7 +11,7 @@ use crate::odbc::{
 
 use super::connection::Connection;
 use super::environment::Environment;
-use super::lifecycle::CloseError;
+use super::lock;
 use super::statement::Statement;
 
 #[derive(Clone)]
@@ -87,24 +87,15 @@ pub fn alloc_dbc(env_id: usize, connection_id: u64) -> Option<usize> {
         env_id,
         connection_id,
     ))));
-    if env.lifecycle.attach(id) {
-        Some(id)
-    } else {
-        // Teardown was reserved between the lookup and the attachment.
-        registry().remove(&id);
-        None
-    }
+    lock(&env.connections).insert(id);
+    Some(id)
 }
 
 pub fn alloc_stmt(dbc_id: usize) -> Option<usize> {
     let dbc = get_dbc(dbc_id)?;
     let id = register(HandleObject::Stmt(Arc::new(Statement::new(dbc_id))));
-    if dbc.lifecycle.attach(id) {
-        Some(id)
-    } else {
-        registry().remove(&id);
-        None
-    }
+    lock(&dbc.statements).insert(id);
+    Some(id)
 }
 
 /// `SQLFreeHandle` semantics.
@@ -121,46 +112,36 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
 
     match (handle_type, object) {
         (SQL_HANDLE_ENV, HandleObject::Env(env)) => {
-            match env.lifecycle.begin_close() {
-                // The caller already reserved teardown, or is finishing a
-                // direct call; both proceed with removal.
-                Ok(()) | Err(CloseError::AlreadyClosing) | Err(CloseError::AlreadyClosed) => {}
-                Err(CloseError::ChildrenAllocated) => {
-                    env.diags.set(
-                        "HY010",
-                        0,
-                        "Function sequence error: the environment still has allocated connections",
-                    );
-                    return SQL_ERROR;
-                }
+            if !lock(&env.connections).is_empty() {
+                env.diags.set(
+                    "HY010",
+                    0,
+                    "Function sequence error: the environment still has allocated connections",
+                );
+                return SQL_ERROR;
             }
-            env.lifecycle.finish_close();
             registry().remove(&id);
             SQL_SUCCESS
         }
         (SQL_HANDLE_DBC, HandleObject::Dbc(dbc)) => {
-            match dbc.lifecycle.begin_close() {
-                Ok(()) | Err(CloseError::AlreadyClosing) | Err(CloseError::AlreadyClosed) => {}
-                Err(CloseError::ChildrenAllocated) => {
-                    dbc.diags.set(
-                        "HY010",
-                        0,
-                        "Function sequence error: the connection still has allocated statements",
-                    );
-                    return SQL_ERROR;
-                }
+            if !lock(&dbc.statements).is_empty() {
+                dbc.diags.set(
+                    "HY010",
+                    0,
+                    "Function sequence error: the connection still has allocated statements",
+                );
+                return SQL_ERROR;
             }
             if let Some(env) = get_env(dbc.env) {
-                env.lifecycle.detach(id);
+                lock(&env.connections).remove(&id);
             }
-            dbc.lifecycle.finish_close();
             registry().remove(&id);
             drop(dbc);
             SQL_SUCCESS
         }
         (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)) => {
             if let Some(dbc) = get_dbc(stmt.connection) {
-                dbc.lifecycle.detach(id);
+                lock(&dbc.statements).remove(&id);
             }
             registry().remove(&id);
             drop(stmt);
@@ -178,10 +159,6 @@ pub fn live_handles() -> usize {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use crate::odbc::handles::{CloseError, State};
-
     use super::*;
 
     #[test]
@@ -271,172 +248,5 @@ mod tests {
             }
         });
         assert_eq!(free(SQL_HANDLE_ENV, to_handle(env)), SQL_SUCCESS);
-    }
-
-    #[test]
-    fn close_is_reserved_and_blocks_new_connections() {
-        let env = alloc_env();
-        let environment = get_env(env).expect("env");
-        let dbc = alloc_dbc(env, 1).expect("dbc");
-
-        assert_eq!(
-            environment.lifecycle.begin_close(),
-            Err(CloseError::ChildrenAllocated)
-        );
-        // A failed reservation leaves the environment open.
-        let second = alloc_dbc(env, 2).expect("second dbc");
-        assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc)), SQL_SUCCESS);
-
-        assert_eq!(
-            environment.lifecycle.begin_close(),
-            Err(CloseError::ChildrenAllocated)
-        );
-        assert_eq!(free(SQL_HANDLE_DBC, to_handle(second)), SQL_SUCCESS);
-
-        assert_eq!(environment.lifecycle.begin_close(), Ok(()));
-        assert_eq!(environment.lifecycle.state(), State::Closing);
-        assert_eq!(
-            environment.lifecycle.begin_close(),
-            Err(CloseError::AlreadyClosing)
-        );
-        assert!(
-            alloc_dbc(env, 3).is_none(),
-            "a connection was allocated after teardown was reserved"
-        );
-
-        assert_eq!(free(SQL_HANDLE_ENV, to_handle(env)), SQL_SUCCESS);
-        assert_eq!(environment.lifecycle.state(), State::Closed);
-    }
-
-    #[test]
-    fn close_is_reserved_and_blocks_new_statements() {
-        let env = alloc_env();
-        let dbc = alloc_dbc(env, 1).expect("dbc");
-        let connection = get_dbc(dbc).expect("dbc object");
-        let stmt = alloc_stmt(dbc).expect("stmt");
-
-        assert_eq!(
-            connection.lifecycle.begin_close(),
-            Err(CloseError::ChildrenAllocated)
-        );
-        // A failed reservation leaves the connection open.
-        let second = alloc_stmt(dbc).expect("second stmt");
-        assert_eq!(free(SQL_HANDLE_STMT, to_handle(stmt)), SQL_SUCCESS);
-
-        assert_eq!(
-            connection.lifecycle.begin_close(),
-            Err(CloseError::ChildrenAllocated)
-        );
-        assert_eq!(free(SQL_HANDLE_STMT, to_handle(second)), SQL_SUCCESS);
-
-        assert_eq!(connection.lifecycle.begin_close(), Ok(()));
-        assert_eq!(connection.lifecycle.state(), State::Closing);
-        assert!(
-            alloc_stmt(dbc).is_none(),
-            "a statement was allocated after teardown was reserved"
-        );
-
-        assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc)), SQL_SUCCESS);
-        assert_eq!(connection.lifecycle.state(), State::Closed);
-        assert_eq!(free(SQL_HANDLE_ENV, to_handle(env)), SQL_SUCCESS);
-    }
-
-    #[test]
-    fn concurrent_alloc_and_close_never_interleave() {
-        for _ in 0..50 {
-            let env = alloc_env();
-            let environment = get_env(env).expect("env");
-
-            std::thread::scope(|scope| {
-                for _ in 0..3 {
-                    let environment = Arc::clone(&environment);
-                    scope.spawn(move || {
-                        for _ in 0..200 {
-                            let Some(dbc) = alloc_dbc(env, 1) else {
-                                // Only a reserved or completed teardown can
-                                // reject allocation.
-                                assert!(
-                                    matches!(
-                                        environment.lifecycle.begin_close(),
-                                        Err(CloseError::AlreadyClosing | CloseError::AlreadyClosed)
-                                    ),
-                                    "allocation failed while the environment was still open"
-                                );
-                                return;
-                            };
-                            // While this connection is live, teardown cannot be
-                            // reserved, so the environment and sidecar stay up.
-                            assert_eq!(
-                                environment.lifecycle.begin_close(),
-                                Err(CloseError::ChildrenAllocated)
-                            );
-                            assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc)), SQL_SUCCESS);
-                        }
-                    });
-                }
-
-                let environment = Arc::clone(&environment);
-                scope.spawn(move || {
-                    loop {
-                        match environment.lifecycle.begin_close() {
-                            Ok(()) => break,
-                            Err(CloseError::ChildrenAllocated) => std::hint::spin_loop(),
-                            Err(error) => panic!("unexpected close state: {error:?}"),
-                        }
-                    }
-                    assert_eq!(free(SQL_HANDLE_ENV, to_handle(env)), SQL_SUCCESS);
-                });
-            });
-        }
-    }
-
-    #[test]
-    fn concurrent_alloc_stmt_and_close_dbc_never_interleave() {
-        for _ in 0..50 {
-            let env = alloc_env();
-            let dbc = alloc_dbc(env, 1).expect("dbc");
-            let connection = get_dbc(dbc).expect("dbc");
-
-            std::thread::scope(|scope| {
-                for _ in 0..3 {
-                    let connection = Arc::clone(&connection);
-                    scope.spawn(move || {
-                        for _ in 0..200 {
-                            let Some(stmt) = alloc_stmt(dbc) else {
-                                assert!(
-                                    matches!(
-                                        connection.lifecycle.begin_close(),
-                                        Err(CloseError::AlreadyClosing | CloseError::AlreadyClosed)
-                                    ),
-                                    "allocation failed while the connection was still open"
-                                );
-                                return;
-                            };
-                            // While this statement is live, teardown cannot be
-                            // reserved on the connection.
-                            assert_eq!(
-                                connection.lifecycle.begin_close(),
-                                Err(CloseError::ChildrenAllocated)
-                            );
-                            assert_eq!(free(SQL_HANDLE_STMT, to_handle(stmt)), SQL_SUCCESS);
-                        }
-                    });
-                }
-
-                let connection = Arc::clone(&connection);
-                scope.spawn(move || {
-                    loop {
-                        match connection.lifecycle.begin_close() {
-                            Ok(()) => break,
-                            Err(CloseError::ChildrenAllocated) => std::hint::spin_loop(),
-                            Err(error) => panic!("unexpected close state: {error:?}"),
-                        }
-                    }
-                    assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc)), SQL_SUCCESS);
-                });
-            });
-
-            assert_eq!(free(SQL_HANDLE_ENV, to_handle(env)), SQL_SUCCESS);
-        }
     }
 }
