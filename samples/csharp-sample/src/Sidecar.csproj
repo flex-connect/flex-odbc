@@ -14,6 +14,10 @@
     <PackageReference Include="System.Data.Odbc" Version="10.0.15" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Sidecar.Tests" />
+  </ItemGroup>
+
   <!-- Bindings are generated from the repository contract at build time. -->
   <ItemGroup>
     <Protobuf Include="../../../proto/*.proto" ProtoRoot="../../../proto" GrpcServices="None" />

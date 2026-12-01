@@ -1,0 +1,214 @@
+using System;
+using System.Collections.Generic;
+using System.Data.Odbc;
+using FlexConnect.Odbc.Proto;
+using FlexOdbc.Sidecar.CSharp.Model;
+using FlexOdbc.Sidecar.CSharp.View;
+
+namespace FlexOdbc.Sidecar.CSharp.Backend
+{
+    /// <summary>Connects to the data source through System.Data.Odbc.</summary>
+    public sealed class OdbcBackend : ISidecarBackend, IDisposable
+    {
+        private const int SqlAttrOdbcVersion = 200;
+
+        private readonly Dictionary<ulong, OdbcConnection?> connections = new();
+        private ulong nextConnectionId = 1;
+
+        public OperationResponse AllocEnv()
+        {
+            return ResponseFactory.Success();
+        }
+
+        public OperationResponse FreeEnv()
+        {
+            DisposeConnections();
+            return ResponseFactory.Success();
+        }
+
+        public OperationResponse SetEnvAttr(int attribute, long value)
+        {
+            if (attribute != SqlAttrOdbcVersion)
+            {
+                return ResponseFactory.Failure("HY092", "unsupported environment attribute");
+            }
+            if (value != 2 && value != 3)
+            {
+                return ResponseFactory.Failure("HY024", "invalid SQL_ATTR_ODBC_VERSION value");
+            }
+            return ResponseFactory.Success();
+        }
+
+        public OperationResponse AllocConnect()
+        {
+            ulong connectionId = nextConnectionId++;
+            connections[connectionId] = null;
+            return ResponseFactory.Success(connectionId);
+        }
+
+        public OperationResponse Connect(ulong connectionId, string connectionString)
+        {
+            if (!connections.ContainsKey(connectionId))
+            {
+                return ResponseFactory.Failure("HY000", "unknown connection id");
+            }
+            if (string.IsNullOrWhiteSpace(connectionString))
+            {
+                return ResponseFactory.Failure("08001", "the connection string is empty");
+            }
+
+            try
+            {
+                var connection = new OdbcConnection(connectionString);
+                connection.Open();
+                connections[connectionId]?.Dispose();
+                connections[connectionId] = connection;
+                return ResponseFactory.Success(connectionId);
+            }
+            catch (OdbcException ex)
+            {
+                string sqlState = ex.Errors.Count > 0 ? ex.Errors[0].SQLState : "HY000";
+                return ResponseFactory.Failure(sqlState, ex.Message);
+            }
+            catch (Exception ex)
+            {
+                return ResponseFactory.Failure("HY000", ex.Message);
+            }
+        }
+
+        public OperationResponse Disconnect(ulong connectionId)
+        {
+            if (connections.TryGetValue(connectionId, out OdbcConnection? connection)
+                && connection is not null)
+            {
+                connection.Dispose();
+                connections[connectionId] = null;
+                return ResponseFactory.Success(connectionId);
+            }
+            return ResponseFactory.Failure("08003", "connection not open");
+        }
+
+        public OperationResponse FreeConnect(ulong connectionId)
+        {
+            if (connections.Remove(connectionId, out OdbcConnection? connection))
+            {
+                connection?.Dispose();
+            }
+            return ResponseFactory.Success(connectionId);
+        }
+
+        public OperationResponse FreeStmt(ulong connectionId, ulong statementId)
+        {
+            return ResponseFactory.Success(connectionId);
+        }
+
+        public OperationResponse ExecDirect(
+            ulong connectionId,
+            ulong statementId,
+            string query,
+            uint maxRows)
+        {
+            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+                || connection is null)
+            {
+                return ResponseFactory.Failure("08003", "connection not open");
+            }
+            if (string.IsNullOrEmpty(query))
+            {
+                return ResponseFactory.Success(
+                    connectionId,
+                    ResultProjection.ToResult(ResultSchema.Empty),
+                    ResultProjection.ToPage(DataPage.Empty));
+            }
+
+            try
+            {
+                using OdbcCommand command = connection.CreateCommand();
+                command.CommandText = query;
+                using OdbcDataReader reader = command.ExecuteReader();
+
+                var columns = new List<ColumnSpec>();
+                for (int i = 0; i < reader.FieldCount; i++)
+                {
+                    columns.Add(new ColumnSpec(reader.GetName(i), 0, 0, 0, true));
+                }
+                var schema = new ResultSchema(columns);
+
+                var rows = new List<DataRow>();
+                bool hasMore = false;
+                if (maxRows == 0)
+                {
+                    while (reader.Read())
+                    {
+                        rows.Add(ReadRow(reader));
+                    }
+                }
+                else
+                {
+                    while ((uint)rows.Count < maxRows && reader.Read())
+                    {
+                        rows.Add(ReadRow(reader));
+                    }
+                    if ((uint)rows.Count >= maxRows && reader.Read())
+                    {
+                        hasMore = true;
+                    }
+                }
+                return ResponseFactory.Success(
+                    connectionId,
+                    ResultProjection.ToResult(schema),
+                    ResultProjection.ToPage(new DataPage(rows, hasMore)));
+            }
+            catch (OdbcException ex)
+            {
+                string sqlState = ex.Errors.Count > 0 ? ex.Errors[0].SQLState : "HY000";
+                return ResponseFactory.Failure(sqlState, ex.Message);
+            }
+            catch (Exception ex)
+            {
+                return ResponseFactory.Failure("HY000", ex.Message);
+            }
+        }
+
+        public OperationResponse Fetch(ulong connectionId, ulong statementId, uint maxRows)
+        {
+            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+                || connection is null)
+            {
+                return ResponseFactory.Failure("08003", "connection not open");
+            }
+            // The ODBC backend has no cursor state yet; ExecDirect has already
+            // delivered the result page.
+            return ResponseFactory.SuccessWithPage(
+                connectionId,
+                ResultProjection.ToPage(DataPage.Empty));
+        }
+
+        private static DataRow ReadRow(OdbcDataReader reader)
+        {
+            var cells = new List<DataCell>();
+            for (int i = 0; i < reader.FieldCount; i++)
+            {
+                object value = reader.GetValue(i);
+                cells.Add(value is DBNull
+                    ? DataCell.Null
+                    : DataCell.FromText(value.ToString() ?? string.Empty));
+            }
+            return new DataRow(cells);
+        }
+
+        public void Dispose()
+        {
+            DisposeConnections();
+        }
+
+        private void DisposeConnections()
+        {
+            foreach (OdbcConnection? connection in connections.Values)
+            {
+                connection?.Dispose();
+            }
+            connections.Clear();
+        }
+    }
+}

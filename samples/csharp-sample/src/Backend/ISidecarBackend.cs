@@ -1,0 +1,19 @@
+using FlexConnect.Odbc.Proto;
+
+namespace FlexOdbc.Sidecar.CSharp.Backend
+{
+    /// <summary>The implementer surface for the versioned sidecar protocol.</summary>
+    public interface ISidecarBackend
+    {
+        OperationResponse AllocEnv();
+        OperationResponse FreeEnv();
+        OperationResponse SetEnvAttr(int attribute, long value);
+        OperationResponse AllocConnect();
+        OperationResponse Connect(ulong connectionId, string connectionString);
+        OperationResponse Disconnect(ulong connectionId);
+        OperationResponse FreeConnect(ulong connectionId);
+        OperationResponse FreeStmt(ulong connectionId, ulong statementId);
+        OperationResponse ExecDirect(ulong connectionId, ulong statementId, string query, uint maxRows);
+        OperationResponse Fetch(ulong connectionId, ulong statementId, uint maxRows);
+    }
+}

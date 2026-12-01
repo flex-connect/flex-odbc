@@ -1,0 +1,158 @@
+using FlexConnect.Odbc.Proto;
+using FlexOdbc.Sidecar.CSharp.Backend;
+using FlexOdbc.Sidecar.CSharp.Controller;
+using Xunit;
+
+namespace FlexOdbc.Sidecar.CSharp.Tests
+{
+    public class RequestRouterTests
+    {
+        [Fact]
+        public void HelloUsesProtocolVersionOne()
+        {
+            using var backend = new OdbcBackend();
+            var request = new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 5,
+                Hello = new HelloRequest(),
+            };
+
+            RoutingResult result = RequestRouter.Route(request, backend);
+
+            Assert.False(result.Close);
+            Assert.Equal(Response.BodyOneofCase.Hello, result.Response.BodyCase);
+            Assert.Equal(1u, result.Response.Hello.Version);
+            Assert.Equal(5ul, result.Response.RequestId);
+        }
+
+        [Fact]
+        public void RejectsWrongProtocolVersionAndCloses()
+        {
+            using var backend = new OdbcBackend();
+            var request = new Request
+            {
+                ProtocolVersion = 2,
+                RequestId = 6,
+                Hello = new HelloRequest(),
+            };
+
+            RoutingResult result = RequestRouter.Route(request, backend);
+
+            Assert.True(result.Close);
+            Assert.Equal(Response.BodyOneofCase.Operation, result.Response.BodyCase);
+            Assert.False(result.Response.Operation.Success);
+            Assert.Equal("08001", result.Response.Operation.SqlState);
+        }
+
+        [Fact]
+        public void FreeEnvClosesTheSidecar()
+        {
+            using var backend = new OdbcBackend();
+            var request = new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 7,
+                FreeEnv = new FreeEnvRequest(),
+            };
+
+            RoutingResult result = RequestRouter.Route(request, backend);
+
+            Assert.True(result.Close);
+            Assert.True(result.Response.Operation.Success);
+        }
+
+        [Fact]
+        public void DispatchesAllocEnv()
+        {
+            using var backend = new OdbcBackend();
+            var request = new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 8,
+                AllocEnv = new AllocEnvRequest(),
+            };
+
+            RoutingResult result = RequestRouter.Route(request, backend);
+
+            Assert.False(result.Close);
+            Assert.True(result.Response.Operation.Success);
+        }
+
+        [Fact]
+        public void DispatchesExecDirect()
+        {
+            CsvBackend backend = FixtureData.Backend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+            var request = new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 9,
+                ExecDirect = new ExecDirectRequest
+                {
+                    ConnectionId = connectionId,
+                    StatementId = 1,
+                    Query = "select customer_id from customers order by customer_id",
+                    MaxRows = 0,
+                },
+            };
+
+            RoutingResult result = RequestRouter.Route(request, backend);
+
+            Assert.False(result.Close);
+            Assert.True(result.Response.Operation.Success);
+            Assert.Single(result.Response.Operation.Result.Columns);
+            Assert.Equal(2, result.Response.Operation.Page.Rows.Count);
+            Assert.True(result.Response.Operation.Page.HasMore);
+        }
+
+        [Fact]
+        public void DispatchesFetch()
+        {
+            CsvBackend backend = FixtureData.Backend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+            var request = new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 11,
+                Fetch = new FetchRequest
+                {
+                    ConnectionId = connectionId,
+                    StatementId = 1,
+                    MaxRows = 0,
+                },
+            };
+
+            RoutingResult result = RequestRouter.Route(request, backend);
+
+            Assert.False(result.Close);
+            Assert.True(result.Response.Operation.Success);
+            Assert.Empty(result.Response.Operation.Page.Rows);
+        }
+
+        [Fact]
+        public void RejectsPrepareAsNotImplemented()
+        {
+            CsvBackend backend = FixtureData.Backend();
+            var request = new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 10,
+                Prepare = new PrepareRequest
+                {
+                    ConnectionId = 1,
+                    StatementId = 1,
+                    Query = "select 1",
+                },
+            };
+
+            RoutingResult result = RequestRouter.Route(request, backend);
+
+            Assert.False(result.Close);
+            Assert.False(result.Response.Operation.Success);
+            Assert.Equal("HY010", result.Response.Operation.SqlState);
+        }
+    }
+}

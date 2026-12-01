@@ -1,0 +1,162 @@
+using System.Collections.Generic;
+using System.Linq;
+using FlexConnect.Odbc.Proto;
+using FlexOdbc.Sidecar.CSharp.Data;
+using FlexOdbc.Sidecar.CSharp.Model;
+using FlexOdbc.Sidecar.CSharp.View;
+
+namespace FlexOdbc.Sidecar.CSharp.Backend
+{
+    /// <summary>A backend that answers the fixture queries from the source CSVs.</summary>
+    public sealed class CsvBackend : ISidecarBackend
+    {
+        private const int SqlAttrOdbcVersion = 200;
+
+        private readonly QueryEvaluator evaluator;
+        private readonly Dictionary<ulong, bool> connections = new();
+        private readonly Dictionary<(ulong Connection, ulong Statement), RowCursor> cursors = new();
+        private ulong nextConnectionId = 1;
+
+        private CsvBackend(SampleData data)
+        {
+            evaluator = new QueryEvaluator(data);
+        }
+
+        /// <summary>Load from <c>FLEX_ODBC_SAMPLE_DATA</c> at startup.</summary>
+        public static CsvBackend LoadFromEnvironment()
+        {
+            return new CsvBackend(CsvDataSource.LoadFromEnvironment());
+        }
+
+        /// <summary>Load from an explicit directory (also used by unit tests).</summary>
+        public static CsvBackend Load(string directory)
+        {
+            return new CsvBackend(CsvDataSource.Load(directory));
+        }
+
+        public OperationResponse AllocEnv()
+        {
+            return ResponseFactory.Success();
+        }
+
+        public OperationResponse FreeEnv()
+        {
+            connections.Clear();
+            cursors.Clear();
+            return ResponseFactory.Success();
+        }
+
+        public OperationResponse SetEnvAttr(int attribute, long value)
+        {
+            if (attribute != SqlAttrOdbcVersion)
+            {
+                return ResponseFactory.Failure("HY092", "unsupported environment attribute");
+            }
+            if (value != 2 && value != 3)
+            {
+                return ResponseFactory.Failure("HY024", "invalid SQL_ATTR_ODBC_VERSION value");
+            }
+            return ResponseFactory.Success();
+        }
+
+        public OperationResponse AllocConnect()
+        {
+            ulong connectionId = nextConnectionId++;
+            connections[connectionId] = false;
+            return ResponseFactory.Success(connectionId);
+        }
+
+        public OperationResponse Connect(ulong connectionId, string connectionString)
+        {
+            if (!connections.ContainsKey(connectionId))
+            {
+                return ResponseFactory.Failure("HY000", "unknown connection id");
+            }
+            if (string.IsNullOrWhiteSpace(connectionString))
+            {
+                return ResponseFactory.Failure("08001", "the connection string is empty");
+            }
+            if (connectionString.Contains("FAIL"))
+            {
+                return ResponseFactory.Failure(
+                    "28000",
+                    "the CSV backend rejects connection strings containing FAIL");
+            }
+            connections[connectionId] = true;
+            return ResponseFactory.Success(connectionId);
+        }
+
+        public OperationResponse Disconnect(ulong connectionId)
+        {
+            if (connections.TryGetValue(connectionId, out bool connected) && connected)
+            {
+                connections[connectionId] = false;
+                DropCursors(connectionId);
+                return ResponseFactory.Success(connectionId);
+            }
+            return ResponseFactory.Failure("08003", "connection not open");
+        }
+
+        public OperationResponse FreeConnect(ulong connectionId)
+        {
+            connections.Remove(connectionId);
+            DropCursors(connectionId);
+            return ResponseFactory.Success(connectionId);
+        }
+
+        public OperationResponse FreeStmt(ulong connectionId, ulong statementId)
+        {
+            cursors.Remove((connectionId, statementId));
+            return ResponseFactory.Success(connectionId);
+        }
+
+        public OperationResponse ExecDirect(
+            ulong connectionId,
+            ulong statementId,
+            string query,
+            uint maxRows)
+        {
+            if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
+            {
+                return ResponseFactory.Failure("08003", "connection not open");
+            }
+
+            QuerySpec? selected = QueryCatalog.Lookup(QueryNormalizer.Normalize(query));
+            if (selected is null)
+            {
+                return ResponseFactory.Failure("HY000", "unknown query");
+            }
+
+            QuerySelection selection = evaluator.Evaluate(selected);
+            var cursor = new RowCursor(selection.Rows);
+            DataPage page = cursor.TakePage(maxRows);
+            cursors[(connectionId, statementId)] = cursor;
+            return ResponseFactory.Success(
+                connectionId,
+                ResultProjection.ToResult(selection.Schema),
+                ResultProjection.ToPage(page));
+        }
+
+        public OperationResponse Fetch(ulong connectionId, ulong statementId, uint maxRows)
+        {
+            if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
+            {
+                return ResponseFactory.Failure("08003", "connection not open");
+            }
+            DataPage page = cursors.TryGetValue((connectionId, statementId), out RowCursor? cursor)
+                ? cursor.TakePage(maxRows)
+                : DataPage.Empty;
+            return ResponseFactory.SuccessWithPage(
+                connectionId,
+                ResultProjection.ToPage(page));
+        }
+
+        private void DropCursors(ulong connectionId)
+        {
+            foreach (var key in cursors.Keys.Where(key => key.Connection == connectionId).ToList())
+            {
+                cursors.Remove(key);
+            }
+        }
+    }
+}
