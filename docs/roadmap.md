@@ -313,6 +313,19 @@ scrollable fetch, and wide entrypoints.
      `deferred` items as `{title, body, rationale}`.
   3. **Reviewer** verifies code, tests, spec/capture agreement, wire neutrality,
      and the D3 gate. Read/test-only.
+- **Sequencing and consultation.** The tester and coder are sequential for the
+  same function: the fixture is the coder's contract and precedes
+  implementation (D2). Parallel work is limited to independent functions on
+  architect-chosen worktree isolation with disjoint shared files, and read-only
+  reviewer fan-out; same-tree builds, the harness's process-global environment
+  variables, and the SQL Server capture/test share make parallel runs flaky
+  (D5). Keep the tester resumable as a consultant: the coder routes questions
+  through the architect, who resumes the tester and relays the answer. The
+  tester does not edit implementation; the coder does not edit the spec or
+  baseline and never asks for an expectation change to make code pass. Once
+  implementation starts the fixture commit is frozen; a genuine capture/spec
+  defect stops the work and is resolved by a new fixture commit/re-capture
+  before implementation continues.
 
 ### Agent briefs (spawn prompts)
 
@@ -333,7 +346,8 @@ Add scenarios to tools/sqlserver-baseline/Scenarios/<Domain>Scenarios.cs
 (append; Catalog order is fixed), capture with the baseline tool, update
 REQUIRED_SCENARIOS, classify every scenario per the skill's replay policy,
 and write docs/test-specs/<phase>/<function>.md.
-Do not implement driver behavior. Do not commit.
+Do not implement driver behavior. Do not commit. Stay available after the
+handoff for questions routed through the architect.
 Report the skill's handoff: files changed; commands and results; scenario
 names and JSON diff; spec path; per-scenario classification (golden list,
 PENDING_REPLAY entry, or auto-pending call); deferred/conflict items.
@@ -354,6 +368,10 @@ dispatch, mock handler with failure modes, the three sample dispatchers,
 export lists, the DriverApi surface, and the replay runner mapping. Move the
 function's scenarios out of PENDING_REPLAY in the same change and update the
 golden lists; the staleness test names anything left behind.
+If a captured step or the spec is ambiguous or looks wrong, stop and report
+the question instead of guessing; the architect will consult the tester and
+relay the answer. Do not edit the spec or baseline, and never change an
+expectation to make the implementation pass.
 Run the D3 gate with PowerShell (--test-threads=1 for cargo test). Do not
 commit. Report files changed; commands and results; deferred items as
 {title, body, rationale}.
