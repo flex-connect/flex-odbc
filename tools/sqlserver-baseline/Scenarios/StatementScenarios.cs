@@ -146,5 +146,17 @@ internal static partial class Scenarios
             context.Disconnect(dbc);
             context.AllocStmt(dbc, "assert", ["return", "sql_state"]);
         }),
+        new("free_handle_stmt", 0, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.FreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
+        }),
+        new("free_handle_stmt_with_open_cursor", 0, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomers);
+            context.Fetch(stmt);
+            context.FreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
+        }),
     ];
 }
