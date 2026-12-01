@@ -161,3 +161,12 @@ process.
   behavior; project history belongs in the ADR and git history.
 - Add tests for new behavior and update `BUILD.md`/`DEVELOPMENT.md` when
   behavior or commands change.
+- Test expectations are captured from the Microsoft SQL Server ODBC driver,
+  never guessed. This covers both query result sets
+  (`test-harness/data/expected/*.csv`, generated with
+  `scripts/sqlserver-baseline.ps1`) and function-level behavior: before
+  encoding an expected return code, SQLSTATE, diagnostic record, or handle
+  state for an entrypoint such as `SQLSetEnvAttr`, run the same call sequence
+  against SQL Server through its ODBC driver and record the response. Only
+  query result sets can be captured today; add function-level capture to the
+  baseline tooling rather than hand-writing expected values.
