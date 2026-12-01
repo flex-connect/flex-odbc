@@ -3,7 +3,7 @@ resolver = "3"
 members = [
     "sdk",
     "crates/flex-odbc-proto",
-    "samples/rust_sample",
+    "samples/rust-sample",
     "tests/mock-sidecar",
     "tests/abi",
     "tests/conformance",

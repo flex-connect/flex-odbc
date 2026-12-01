@@ -299,7 +299,7 @@ pub fn load_orders() -> Result<Vec<Order>, String> {
 
 /// Expected rows for the country/revenue query from `data/expected`.
 pub fn load_expected_country_revenue() -> Result<Vec<Vec<String>>, String> {
-    read_csv("expected/country_revenue.csv", &["country", "revenue"])
+    read_csv("expected/country-revenue.csv", &["country", "revenue"])
 }
 
 /// Expected rows for the typed customer query from `data/expected`.
@@ -367,7 +367,7 @@ pub fn country_revenue_rows() -> Result<Vec<Vec<String>>, String> {
 pub fn country_revenue_case() -> Result<QueryCase, String> {
     Ok(QueryCase {
         name: "country_revenue",
-        sql: read_query("expected/country_revenue.csv")?,
+        sql: read_query("expected/country-revenue.csv")?,
         expected: load_expected_country_revenue()?,
     })
 }

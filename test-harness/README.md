@@ -20,8 +20,8 @@ work:
 
 ```
 cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
-  --sidecar "dotnet samples\csharp_sample\src\bin\Debug\net10.0\CSharpSidecar.dll" `
-  --sidecar "java -jar samples\java_sample\target\java-sidecar.jar"
+  --sidecar "dotnet samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll" `
+  --sidecar "java -jar samples\java-sample\target\java-sidecar.jar"
 ```
 
 For each command the harness allocates an environment and two connections,
@@ -90,7 +90,7 @@ in code.
 
 ### Expected cases
 
-- `expected/country_revenue.csv` — join + group by country:
+- `expected/country-revenue.csv` — join + group by country:
 
   ```sql
   select c.country, sum(o.revenue) as revenue
@@ -182,4 +182,4 @@ Comparison conventions:
 - ordered by default, with unordered matching available.
 
 `country_revenue_rows()` computes the join from the source CSVs; the tests
-assert it matches `expected/country_revenue.csv`.
+assert it matches `expected/country-revenue.csv`.

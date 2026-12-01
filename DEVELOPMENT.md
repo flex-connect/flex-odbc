@@ -24,9 +24,9 @@ tests/mock-sidecar/        protocol-speaking test double (binary, SDK tests)
 tests/abi/                 loads the built DLL and checks the C ABI (SDK)
 tests/conformance/         SDK conformance against the mock sidecar
 samples/                   sidecar samples, each with its own source and tests
-  rust_sample/tests/       SDK -> Rust sample conformance test
-  csharp_sample/test/      C# sidecar unit tests
-  java_sample/src/test/    Java sidecar unit tests
+  rust-sample/tests/       SDK -> Rust sample conformance test
+  csharp-sample/test/      C# sidecar unit tests
+  java-sample/src/test/    Java sidecar unit tests
 scripts/                   build, test, protobuf regeneration, tool setup
 config/driver.properties   default sidecar configuration
 ```
@@ -71,13 +71,13 @@ The test tiers are:
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 56 | One module, including private items |
-| Unit | `samples/rust_sample/src/main.rs` | 5 | Backend and envelope handling |
+| Unit | `samples/rust-sample/src/main.rs` | 5 | Backend and envelope handling |
 | Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
-| SDK conformance | `tests/conformance/tests/mock_sidecar.rs` | 1 | Driver API → mock sidecar |
-| SDK conformance | `tests/conformance/tests/env_free_race.rs` | 1 | Connection allocation racing environment teardown |
-| Sample conformance | `samples/rust_sample/tests/conformance.rs` | 1 | Driver API → `rust-sidecar.exe` |
-| C# sample | `samples/csharp_sample/test/SidecarTests.cs` | 12 | Envelope dispatch, `OdbcBackend`, and `DemoBackend` |
-| Java sample | `samples/java_sample/src/test/java/dev/flexconnect/odbc` | 9 | Envelope dispatch and `DemoBackend` |
+| SDK conformance | `tests/conformance/tests/mock-sidecar.rs` | 1 | Driver API → mock sidecar |
+| SDK conformance | `tests/conformance/tests/env-free-race.rs` | 1 | Connection allocation racing environment teardown |
+| Sample conformance | `samples/rust-sample/tests/conformance.rs` | 1 | Driver API → `rust-sidecar.exe` |
+| C# sample | `samples/csharp-sample/test/SidecarTests.cs` | 12 | Envelope dispatch, `OdbcBackend`, and `DemoBackend` |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 9 | Envelope dispatch and `DemoBackend` |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/diag.rs` (3),
 `odbc/ffi/` (15: common 2, diagnostics 2, env 2, strings 9), `odbc/handles/`
@@ -97,18 +97,18 @@ strings, and freeing the environment while connections remain (HY010).
   mock with its report/pid assertions, then covers `fail`, `close`, `garbage`,
   `bad-version`, `die-after-env`, `die-after-connect`, and the ODBC 2.x
   wrappers.
-- The Rust sample's conformance test (`samples/rust_sample/tests`) runs the same
+- The Rust sample's conformance test (`samples/rust-sample/tests`) runs the same
   scenario against the sample binary (located through `CARGO_BIN_EXE`) and
   checks its `FAIL` connection-string failure (`28000`).
 
 The C# and Java samples implement the same version-1 interface:
 
-- `samples/csharp_sample/src/SidecarServer.cs` holds `ISidecarBackend`, the
+- `samples/csharp-sample/src/SidecarServer.cs` holds `ISidecarBackend`, the
   envelope dispatcher (`SidecarServer`), and `OdbcBackend` (using
   `System.Data.Odbc`). `DemoBackend` is the default in-memory implementation;
   `--odbc` selects `OdbcBackend`. Its xunit tests cover dispatch/version
   handling and both backends.
-- `samples/java_sample/src/main/java/dev/flexconnect/odbc/SidecarServer.java`
+- `samples/java-sample/src/main/java/dev/flexconnect/odbc/SidecarServer.java`
   holds the same pieces with an in-memory `DemoBackend`. Its JUnit tests cover
   the same behavior. `mvn package` produces the executable
   `target/java-sidecar.jar`.
@@ -141,8 +141,8 @@ cargo build -p flex-odbc-mock-sidecar
 cargo test -p flex-odbc-conformance-tests -- --test-threads=1  # SDK -> mock
 cargo test -p flex-odbc-rust-sample --test conformance         # SDK -> sample
 cargo test -p flex-odbc-abi-tests                              # ABI (build the DLL first)
-dotnet test samples\csharp_sample\test\Sidecar.Tests.csproj    # C# sample
-mvn -B -f samples\java_sample\pom.xml test                     # Java sample
+dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj    # C# sample
+mvn -B -f samples\java-sample\pom.xml test                     # Java sample
 .\scripts\test.ps1                                             # Rust + export table
 ```
 
@@ -152,8 +152,8 @@ commands configured:
 ```powershell
 $env:FLEX_ODBC_CONFORMANCE_SIDECARS = @(
   "target\debug\rust-sidecar.exe",
-  "dotnet samples\csharp_sample\src\bin\Debug\net10.0\CSharpSidecar.dll",
-  "java -jar samples\java_sample\target\java-sidecar.jar"
+  "dotnet samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll",
+  "java -jar samples\java-sample\target\java-sidecar.jar"
 ) -join "`n"
 cargo run -p flex-odbc-test-harness -- --library
 cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll

@@ -7,8 +7,8 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 $ProtoDirectory = Join-Path $RepoRoot "proto"
 $ProtoFile = "driver.proto"
-$CSharpOutput = Join-Path $RepoRoot "samples\csharp_sample\src\proto_gen"
-$JavaOutput = Join-Path $RepoRoot "samples\java_sample\src\main\java"
+$CSharpOutput = Join-Path $RepoRoot "samples\csharp-sample\src\proto-gen"
+$JavaOutput = Join-Path $RepoRoot "samples\java-sample\src\main\java"
 
 New-Item -ItemType Directory -Force -Path $CSharpOutput | Out-Null
 New-Item -ItemType Directory -Force -Path $JavaOutput | Out-Null

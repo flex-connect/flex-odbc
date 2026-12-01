@@ -50,7 +50,7 @@ py .\scripts\install-tools.py --with-sqlserver   # also start SQL Server 2022 in
 ### 2. Build the driver
 
 ```powershell
-.\scripts\build_sdk.ps1
+.\scripts\build-sdk.ps1
 # -> target\release\flex_odbc.dll
 ```
 
