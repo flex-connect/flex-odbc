@@ -626,6 +626,7 @@ mod tests {
                 "disconnect_when_closed",
                 "free_dbc_with_live_stmt",
                 "free_env_with_live_dbc",
+                "free_handle_stmt",
                 "set_env_attr_after_alloc_connect",
                 "set_env_attr_invalid_value",
                 "set_env_attr_valid_odbc3",
