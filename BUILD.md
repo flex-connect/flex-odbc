@@ -4,6 +4,10 @@
 process per ODBC environment and talks to it over length-prefixed protobuf
 frames on stdin/stdout.
 
+`ipc.mode=pipe` is the only accepted transport. A remote/gRPC sidecar is not a
+configuration switch; see ADR 0002. `ipc.timeout.ms` (default 30000, `0` = no
+deadline) is planned in issue #1 and is not read by the current host.
+
 ## Prerequisites
 
 1. **Rust** — `winget install Rustlang.Rustup`, or <https://rustup.rs>. The exact
@@ -83,6 +87,8 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
 - It covers the currently implemented lifecycle: environment and connection
   allocation, connect/disconnect, SQLSTATE diagnostics, reconnect, truncation,
   non-ASCII values, and free/reap. It will grow with the execute/fetch surface.
+  It does not yet cover hung sidecars, cancellation, or idle reuse (see #1 and
+  #22).
 
 The repository's cross-implementation check builds the Rust, C#, and Java
 samples and runs both modes:

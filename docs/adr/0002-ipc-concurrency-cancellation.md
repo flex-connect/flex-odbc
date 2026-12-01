@@ -1,0 +1,265 @@
+# ADR 0002: IPC concurrency, timeouts, and cancellation
+
+- **Status:** Accepted (design); implementation tracked in #1 and #22
+- **Date:** 2026-11-30
+- **Deciders:** project owner
+- **Related:** #1 (timeouts and cancellation), #22 (sidecar reuse and idle shutdown), #4 (Linux/unixODBC)
+- **Amends:** 0001 (serialization rationale in section 1, dispatch ordering in section 3)
+
+## Context
+
+The host owns one sidecar process per ODBC environment and talks to it over a
+single blocking stdin/stdout pipe.
+
+- `sdk/src/ipc/mod.rs` defines `Transport` as a `&mut self` `send_frame` /
+  `recv_frame` pair. It has no request id, timeout, or non-blocking variant.
+- `sdk/src/ipc/frame.rs` reads with `Read::read_exact` and no deadline.
+- `sdk/src/sidecar.rs` sends one frame and then blocks in `recv_frame`.
+- `sdk/src/odbc/handles/environment.rs` holds `Mutex<Option<Sidecar>>` across
+  the entire send/receive round trip and allocates `request_id` under the lock.
+- One sidecar serves every connection under an environment, so a slow or hung
+  sidecar blocks every connection and `Environment::shutdown`.
+- `SQLFreeHandle(ENV)` sends `free_env` and then kills and reaps the child.
+  `SQLDisconnect` leaves it running; `SQLFreeHandle(DBC)` does not kill it.
+- The host exports no `SQLCancel`/`SQLCancelHandle`, implements no
+  `SQL_ATTR_ASYNC_ENABLE` or `SQL_STILL_EXECUTING`, and has no request deadline.
+
+This ADR records the concurrency and cancellation model. It amends ADR 0001's
+statement that connection requests "must be serialized inside the host": that
+serialization is a host choice, not a Driver Manager requirement.
+
+## Driver Manager rules
+
+These rules constrain any cancellation or async design:
+
+1. While a statement operation returns `SQL_STILL_EXECUTING`, only these calls
+   are allowed: the original function (to poll completion), `SQLCancel`,
+   `SQLCancelHandle(SQL_HANDLE_STMT)`, `SQLGetDiagField`, and `SQLGetDiagRec`
+   (on the statement or its parent connection/environment).
+2. While a connection operation returns `SQL_STILL_EXECUTING`, only the original
+   function, `SQLCancelHandle(SQL_HANDLE_DBC)`, `SQLGetDiagField`, and
+   `SQLGetDiagRec` are allowed.
+3. `SQLCancel` is an out-of-band cancellation entry point. It may be called
+   from another thread while a long statement function is executing.
+   `SQLCancelHandle` generalizes cancellation to a statement or connection
+   handle. Driver thread-safety levels govern how safely threads interact
+   with shared handles.
+4. After `SQLCancel`/`SQLCancelHandle`, call the original function again to
+   observe completion: `SQL_ERROR`/`HY008` if cancelled, or another completion
+   code if it finished first.
+5. `SQLCancel` with no active operation is driver-specific and may close
+   cursors. `SQLCloseCursor` is the normal way to close a cursor.
+6. The Driver Manager enforces per-handle function-sequence rules and returns
+   `HY010` for most re-entrant calls, but it explicitly permits out-of-band
+   cancel. Different connection handles may run concurrently, subject to the
+   driver's thread-safety level.
+
+## Decisions
+
+### 1. Keep one data request in flight per environment
+
+Data requests remain serialized per environment. The host keeps a round-trip
+slot for data operations. This is a deliberate v1 simplification that avoids
+general multiplexing; it is not a Driver Manager rule. General per-connection
+concurrency remains out of scope.
+
+### 2. Per-request deadline
+
+Add `ipc.timeout.ms` to `driver.properties`:
+
+- optional; default `30000`; `0` means no deadline;
+- validate it in `sdk/src/config.rs`; a non-numeric or negative value fails
+  `SQLAllocHandle(ENV)` with a clear message;
+- one deadline per request, not per sidecar;
+- applies to every cross-process request, including `free_env` and future
+  `free_stmt`.
+
+On expiry: record `08001` on the calling handle, kill and reap the sidecar, mark
+the environment transport dead, and return `SQL_ERROR`. Later calls fail
+`08001` without blocking. `SQLFreeHandle(ENV)` remains idempotent and does not
+block on a dead child.
+
+### 3. Reader/dispatcher and writer separation
+
+Replace the whole-round-trip environment mutex with a sidecar handle that owns:
+
+- a **writer mutex**, so frames are written atomically;
+- a **reader thread**, which decodes responses and dispatches by `request_id`;
+- a **pending map** (`request_id` to waiter);
+- a **round-trip slot**, which preserves one data request at a time;
+- an **in-flight record** (`request_id`, target connection/statement), readable
+  by cancel without taking the round-trip slot.
+
+`Environment::request` must not hold `Mutex<Option<Sidecar>>` across the wait.
+It clones the sidecar handle, registers a waiter, releases the environment
+lock, writes the frame, and waits with a deadline. The `Transport` trait can
+remain the blocking pipe core; `Sidecar` owns the orchestration.
+
+### 4. Out-of-band cancellation is same-pipe, single-slot control
+
+One data request plus at most one cancel control request may be outstanding.
+This adds no OS endpoint, no Windows handle inheritance, and no named-pipe ACL,
+and it reuses the existing framing and `request_id`.
+
+Protocol additions, negotiated by capability rather than a version bump:
+
+```proto
+message HelloRequest {
+  uint32 min_version = 1;
+  uint32 max_version = 2;
+  bool supports_cancel = 3;      // host can send CancelRequest
+}
+
+message HelloResponse {
+  uint32 version = 1;
+  string implementation = 2;
+  bool supports_cancel = 3;      // sidecar can process CancelRequest
+}
+
+message CancelRequest {
+  uint64 target_request_id = 1;
+}
+
+message CancelResponse {
+  uint64 target_request_id = 1;
+  bool accepted = 2;
+  bool success = 3;
+  string sql_state = 4;
+  string error_message = 5;
+}
+```
+
+`Request.body` gains `CancelRequest cancel = 30`; `Response.body` gains
+`CancelResponse cancel = 30`. Field 30 is outside the statement range 18–22.
+
+The host sends a cancel frame only when the sidecar advertised
+`supports_cancel`. A sidecar that does not advertise it never receives an
+unknown body and therefore never closes on it.
+
+Exports: `SQLCancel(SQLHSTMT)` and `SQLCancelHandle(SQLSMALLINT, SQLHANDLE)`
+(14 exports total).
+
+Semantics:
+
+| Situation | Original call | Cancel call |
+|---|---|---|
+| Cancelled | `SQL_ERROR`/`HY008` | `SQL_SUCCESS` |
+| Finished first | normal result | `SQL_SUCCESS` (advisory) |
+| Idle or wrong handle | unchanged | `SQL_SUCCESS`, no frame written |
+| Sidecar lacks support, operation in flight | unchanged until deadline | `SQL_ERROR`/`HYC00` |
+| Cancel ack timeout or transport failure | `08001` after kill | `SQL_ERROR`/`08001` |
+| Request timeout | `SQL_ERROR`/`08001` | n/a |
+| Invalid handle or `SQL_HANDLE_ENV` | n/a | `SQL_INVALID_HANDLE` |
+
+`SQLCancelHandle(DBC)` targets the in-flight request for that connection.
+`SQLCancelHandle(STMT)` targets a statement request once statement execution
+exists; `SQLCancel(stmt)` delegates to the statement form. Until statement
+execution lands, a statement cancel is a no-op success. The testable cancel path
+today is `SQLCancelHandle(SQL_HANDLE_DBC, ...)` during a hung connect or
+disconnect.
+
+The cancel ack uses the same per-request deadline (`ipc.timeout.ms`).
+
+### 5. Sidecar responsibilities
+
+- Keep reading frames while an operation runs (a worker thread or executor).
+- One data operation in flight per environment; a second data request is
+  `HY010` and does not close the session.
+- On `CancelRequest`, match `target_request_id`, invoke the backend cancel hook,
+  reply `CancelResponse` promptly, and let the original operation finish with
+  `HY008`.
+- Synchronize response writes between the read loop and the worker.
+- Cancellation is advisory. If the backend cannot interrupt, the original
+  returns whatever it produced, and the host deadline remains the backstop.
+
+Backend hooks are sidecar-specific: `OdbcCommand.Cancel()` in C#, `Statement.cancel()`
+or `Connection.abort(executor)` in Java, and the underlying ODBC cancel or a
+cooperative flag in the Rust sample.
+
+The mock and the Rust sample implement the worker and cancel hook first. The C#
+and Java samples keep working by advertising `supports_cancel=false` until
+their hooks land; the host never sends them cancel frames.
+
+### 6. Fetch stays pull/unary
+
+The host sends a `FetchRequest` only when the application calls `SQLFetch`. Each
+response carries one bounded `RowSet` with `has_more`. There is no prefetch, no
+server-initiated streaming, and no background row push. This is the contract to
+preserve when execute/fetch land.
+
+### 7. Pipe is the only transport; remote/gRPC is not an `ipc.mode` switch
+
+`ipc.mode=pipe` remains the only implemented and accepted value. Anything else
+fails environment allocation.
+
+gRPC or a socket transport changes the trust boundary:
+
+- a localhost listener is reachable by other local processes; stdin/stdout is
+  private to the parent-child relationship;
+- a per-spawn token passed through the environment is weak against same-user
+  processes; an inherited handle or restricted-ACL bootstrap is stronger;
+- remote sidecars need TLS/mTLS, certificate provisioning and rotation, and
+  authorization for who may submit SQL and use stored credentials;
+- the sidecar holds DSN/UID/PWD and returns row data, so encryption, replay
+  protection, logging, and credential storage all become part of the threat
+  model;
+- remote lifecycle differs: no Job Object kill-on-close and no child reaping;
+  deadlines and cancellation map to protocol or transport mechanisms.
+
+A gRPC transport would be a separate ADR and a separate sidecar SDK surface. The
+`Transport` trait is the seam, but the wire protocol and error model differ.
+
+### 8. Asynchronous execution is out of scope
+
+Do not implement `SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`,
+`SQLCompleteAsync`, or notification mode. The Driver Manager rules above are
+recorded as the future design constraint. A future async design must map
+polling onto the sidecar without server streaming and keep `SQLCancel` callable
+out of band.
+
+### 9. Sidecar lifetime and idle shutdown
+
+Keep the current lifetime: spawn at environment allocation;
+`free_env` + kill/reap at environment free. Reuse and idle shutdown are tracked
+in #22. ADR 0001's Windows Job Object follow-up
+(`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) remains open and is part of #22.
+
+## Alternatives considered
+
+- **Overlapped I/O or waiting on the pipe handle.** Workable, but it requires
+  different handle setup and diverges from the portable pipe transport.
+- **A second control pipe, named pipe, or socket.** Truly out-of-band, but it
+  adds a new OS endpoint, Windows handle inheritance or named-pipe ACLs, a
+  second reader/writer in every sidecar language, and a second lifecycle.
+  Same-pipe cancel frames are sufficient for one data request plus one cancel.
+- **Full request multiplexing.** A much larger state machine and test surface.
+  The Driver Manager does not require it, and general per-connection concurrency
+  is out of scope.
+- **Closing stdin to cancel.** A sidecar blocked in the backend does not read
+  stdin, so this does not interrupt it; it destroys the channel and forces a
+  respawn.
+- **gRPC now.** It solves multiplexing and gives standard cancellation, but it
+  does not by itself make the host concurrent or the backend cancellable, and it
+  adds a listener, a token, an async runtime, and heavier dependencies.
+
+## Consequences and risks
+
+- The host gains a reader thread, pending map, writer lock, round-trip slot,
+  in-flight record, and two new exports.
+- Sidecars must run operations concurrently to be cancellable. A sidecar that
+  cannot cancel still works, with `HYC00` and the host deadline as the backstop.
+- A slow-but-healthy sidecar can be killed by the deadline; the default is
+  configurable and `0` disables it.
+- Timeout kills lose session state and mark the environment transport dead.
+- Diagnostics can race between the original call and `SQLCancel`; the original
+  call owns `HY008`/`08001`, and cancel reports only its own outcome.
+- Idle reuse makes orphan prevention more important; the Job Object follow-up
+  in #22 remains open.
+
+## Implementation status
+
+- Timeouts, the reader/dispatcher, and cancellation: tracked in #1, implemented
+  in phases (mock + Rust first, then C#/Java).
+- Sidecar reuse and idle shutdown: tracked in #22.
+- ODBC asynchronous execution: not scheduled; out of scope in #1.
+- Remote/gRPC transport: not scheduled; requires a separate ADR.

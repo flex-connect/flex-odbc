@@ -30,7 +30,12 @@ Flex-ODBC acts as a **High-Speed Bridge**. It handles the complex state manageme
 
 Each frame on the wire is a 4-byte little-endian length followed by a
 `Request`/`Response` protobuf envelope (protocol version 1), written to the
-sidecar's stdin and read from its stdout.
+sidecar's stdin and read from its stdout. The host keeps one sidecar per
+environment and serializes data requests over the pipe. Per-request deadlines and
+out-of-band `SQLCancel` are tracked in
+[#1](https://github.com/flex-connect/flex-odbc/issues/1) and ADR 0002;
+`ipc.mode=pipe` is the only supported transport, and a remote/gRPC sidecar is
+future work with its own security model.
 
 ---
 
@@ -70,7 +75,8 @@ DLL. `--sidecar` is repeatable; without it, the harness reads newline-separated
 commands from `FLEX_ODBC_CONFORMANCE_SIDECARS`. It currently covers the
 implemented lifecycle (environment/connection allocation, connect/disconnect,
 diagnostics, reconnect, truncation, non-ASCII, and free/reap) and will grow with
-the execute/fetch surface.
+the execute/fetch surface. It does not yet cover hung sidecars, cancellation, or
+idle reuse (see #1 and #22).
 
 Expected query results and function-level ODBC responses are captured from SQL
 Server, never hand-written; see [BUILD.md](./BUILD.md) for the baseline tool.
