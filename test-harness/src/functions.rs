@@ -62,6 +62,7 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "free_stmt_invalid_option",
     "free_handle_stmt_double_free",
     "disconnect_with_live_statement",
+    "alloc_stmt_after_disconnect",
     "num_result_cols_after_execute",
     "num_result_cols_country_revenue",
     "describe_col_identity",

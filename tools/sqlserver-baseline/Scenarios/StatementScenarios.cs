@@ -140,5 +140,11 @@ internal static partial class Scenarios
             context.Disconnect(dbc);
             context.Execute(stmt, match: ["return", "sql_state"]);
         }),
+        new("alloc_stmt_after_disconnect", 0, "flex", "portable", context =>
+        {
+            (_, IntPtr dbc) = Setup(context, connect: true);
+            context.Disconnect(dbc);
+            context.AllocStmt(dbc, "assert", ["return", "sql_state"]);
+        }),
     ];
 }
