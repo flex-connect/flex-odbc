@@ -362,7 +362,7 @@ impl Backend for CsvBackend {
         if connection_string.contains("FAIL") {
             return failure(
                 "28000",
-                "the demo backend rejects connection strings containing FAIL",
+                "the CSV backend rejects connection strings containing FAIL",
             );
         }
         self.connections.insert(connection_id, true);
@@ -371,13 +371,13 @@ impl Backend for CsvBackend {
 
     fn disconnect(&mut self, connection_id: u64) -> OperationResponse {
         match self.connections.get_mut(&connection_id) {
-            Some(connected) => {
+            Some(connected) if *connected => {
                 *connected = false;
                 self.cursors
                     .retain(|(cursor_connection, _), _| *cursor_connection != connection_id);
                 success(connection_id)
             }
-            None => failure("08003", "connection not open"),
+            _ => failure("08003", "connection not open"),
         }
     }
 
@@ -718,8 +718,15 @@ fn parse_timestamp(value: &str, what: &str) -> Result<String, String> {
         && digits(11..13)
         && digits(14..16)
         && digits(17..19);
-    let valid_ranges = number(5, 7).is_some_and(|month| (1..=12).contains(&month))
-        && number(8, 10).is_some_and(|day| (1..=31).contains(&day))
+    let year = number(0, 4);
+    let month = number(5, 7);
+    let day = number(8, 10);
+    let valid_date = matches!(
+        (year, month, day),
+        (Some(year), Some(month), Some(day))
+            if (1..=days_in_month(year, month)).contains(&day)
+    );
+    let valid_ranges = valid_date
         && number(11, 13).is_some_and(|hour| hour <= 23)
         && number(14, 16).is_some_and(|minute| minute <= 59)
         && number(17, 19).is_some_and(|second| second <= 59);
@@ -730,6 +737,20 @@ fn parse_timestamp(value: &str, what: &str) -> Result<String, String> {
         Err(format!(
             "invalid {what} {value:?}; expected YYYY-MM-DDTHH:MM:SSZ"
         ))
+    }
+}
+
+fn is_leap_year(year: u32) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 0,
     }
 }
 
@@ -938,6 +959,7 @@ mod tests {
     fn allocates_connects_and_disconnects() {
         let (mut backend, id) = connected();
         assert!(backend.disconnect(id).success);
+        assert_eq!(backend.disconnect(id).sql_state, "08003");
         assert!(backend.free_connect(id).success);
     }
 
@@ -1103,6 +1125,16 @@ mod tests {
         let error = CsvBackend::load_from(Path::new("does-not-exist"))
             .expect_err("a missing data directory is an error");
         assert!(error.contains("customers.csv"), "unexpected error: {error}");
+    }
+
+    #[test]
+    fn rejects_impossible_calendar_dates() {
+        assert!(parse_timestamp("2023-02-31T00:00:00Z", "created_at").is_err());
+        assert!(parse_timestamp("2023-02-29T00:00:00Z", "created_at").is_err());
+        assert!(parse_timestamp("1900-02-29T00:00:00Z", "created_at").is_err());
+        assert!(parse_timestamp("2024-02-29T00:00:00Z", "created_at").is_ok());
+        assert!(parse_timestamp("2000-02-29T00:00:00Z", "created_at").is_ok());
+        assert!(parse_timestamp("2023-04-31T00:00:00Z", "created_at").is_err());
     }
 
     #[test]

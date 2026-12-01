@@ -9,6 +9,7 @@ import dev.flexconnect.odbc.proto.Result;
 import dev.flexconnect.odbc.proto.Row;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -93,7 +94,7 @@ public final class CsvBackend implements SidecarBackend {
         if (connectionString.contains("FAIL")) {
             return SidecarServer.failure(
                 "28000",
-                "the demo backend rejects connection strings containing FAIL");
+                "the CSV backend rejects connection strings containing FAIL");
         }
         connections.put(connectionId, Boolean.TRUE);
         return SidecarServer.success(connectionId);
@@ -222,7 +223,7 @@ public final class CsvBackend implements SidecarBackend {
                 customer.createdAt,
                 String.format(Locale.ROOT, "%.2f", customer.creditLimit),
                 customer.active ? "true" : "false",
-                Double.toString(customer.rating)));
+                formatFloat(customer.rating)));
         }
         return rows;
     }
@@ -237,7 +238,7 @@ public final class CsvBackend implements SidecarBackend {
                 Long.toString(order.customerId),
                 formatMoneyCents(order.revenueCents),
                 order.orderTs,
-                Double.toString(order.discountRate),
+                formatFloat(order.discountRate),
                 Long.toString(order.quantity),
                 order.paid ? "true" : "false"));
         }
@@ -278,10 +279,11 @@ public final class CsvBackend implements SidecarBackend {
     private static Row textRow(String... values) {
         Row.Builder row = Row.newBuilder();
         for (String value : values) {
+            byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
             row.addCells(Cell.newBuilder()
                 .setNull(false)
-                .setIndicator(value.length())
-                .setValue(ByteString.copyFromUtf8(value)));
+                .setIndicator(bytes.length)
+                .setValue(ByteString.copyFrom(bytes)));
         }
         return row.build();
     }
@@ -494,13 +496,14 @@ public final class CsvBackend implements SidecarBackend {
             && isDigits(text, 17, 2);
         boolean validRanges = false;
         if (validShape) {
+            int year = number(text, 0, 4);
             int month = number(text, 5, 2);
             int day = number(text, 8, 2);
             int hour = number(text, 11, 2);
             int minute = number(text, 14, 2);
             int second = number(text, 17, 2);
-            validRanges = month >= 1 && month <= 12
-                && day >= 1 && day <= 31
+            boolean validDate = day >= 1 && day <= daysInMonth(year, month);
+            validRanges = validDate
                 && hour <= 23
                 && minute <= 59
                 && second <= 59;
@@ -523,6 +526,41 @@ public final class CsvBackend implements SidecarBackend {
 
     private static int number(String value, int start, int length) {
         return Integer.parseInt(value.substring(start, start + length));
+    }
+
+    private static boolean isLeapYear(int year) {
+        return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    }
+
+    private static int daysInMonth(int year, int month) {
+        switch (month) {
+            case 1:
+            case 3:
+            case 5:
+            case 7:
+            case 8:
+            case 10:
+            case 12:
+                return 31;
+            case 4:
+            case 6:
+            case 9:
+            case 11:
+                return 30;
+            case 2:
+                return isLeapYear(year) ? 29 : 28;
+            default:
+                return 0;
+        }
+    }
+
+    private static String formatFloat(double value) {
+        if (value == Math.rint(value)
+            && value >= Long.MIN_VALUE
+            && value <= Long.MAX_VALUE) {
+            return Long.toString((long) value);
+        }
+        return Double.toString(value);
     }
 
     private static long parseMoneyCents(String value) {

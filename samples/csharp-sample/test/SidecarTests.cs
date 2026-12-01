@@ -437,5 +437,33 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
 
             Assert.Contains("customers.csv", error.Message);
         }
+
+        [Fact]
+        public void RejectsImpossibleCalendarDates()
+        {
+            string directory = Path.Combine(
+                Path.GetTempPath(),
+                "flex-odbc-bad-date-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                File.WriteAllText(
+                    Path.Combine(directory, "customers.csv"),
+                    "customer_id,name,country,created_at,credit_limit,active,rating\n"
+                    + "1,Alice,US,2023-02-31T00:00:00Z,5000.00,true,4.5\n");
+                File.WriteAllText(
+                    Path.Combine(directory, "orders.csv"),
+                    "order_id,customer_id,revenue,order_ts,discount_rate,quantity,paid\n");
+
+                InvalidOperationException error = Assert.Throws<InvalidOperationException>(
+                    () => CsvBackend.Load(directory));
+
+                Assert.Contains("2023-02-31", error.Message);
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
     }
 }

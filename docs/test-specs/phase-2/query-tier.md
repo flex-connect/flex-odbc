@@ -94,7 +94,8 @@ Cursor and page contract (per `(connection_id, statement_id)`):
 The three samples must implement identical results, parsing, case matching, and
 page boundaries. Matching normalizes the received SQL (trim, collapse runs of
 whitespace to one space, ASCII case-insensitive) against the exact strings
-below. Any other SQL returns `SQL_ERROR` / `HY000` “unknown query” (the demo
+below plus the function-replay shapes in “Function-replay SQL the samples also
+answer”. Any other SQL returns `SQL_ERROR` / `HY000` “unknown query” (the demo
 backend fallback); the tier never sends unknown SQL, so sample unit tests cover
 that path.
 
@@ -192,6 +193,31 @@ Column metadata is sent in `Result.Column` (names above; a sensible
 `discount_rate` 8/53/0/false, `quantity` 4/10/0/false, `paid` -7/1/0/false,
 `country_revenue.country` 12/2/0/false). Metadata values are **not asserted** in
 this tier (see “Not covered”); names and column counts must be correct.
+
+### Function-replay SQL the samples also answer
+
+The CSV backend is not limited to the three query cases: so that the existing
+`--replay` tier can run against the samples, each backend also recognizes the
+function-baseline SQL shapes below with the same normalized matching. The mock
+sidecar remains the function-replay oracle; the sample replay is an additional
+cross-implementation check.
+
+| Normalized SQL | Result |
+|---|---|
+| `""` (empty statement text) | success, empty result (no columns, no rows) |
+| `select 1` | success, empty result (no columns, no rows); `SELECT 1 -- ignored` with `TextLength = 8` reaches the sidecar as `SELECT 1` |
+| `select customer_id from customers order by customer_id` | 1 column, 6 rows (`1`..`6`) |
+| `select name from customers order by customer_id` | 1 column, 6 rows (`Alice`..`Frank`) |
+| `select customer_id, name from customers order by customer_id` | 2 columns, 6 rows |
+| `select cast(null as int) as nullable_value` | 1 column, 1 NULL row |
+| `select customer_id from customers where 1 = 0` | 1 column, 0 rows |
+
+These results follow the same page contract (2 rows, `has_more`). With this
+shape set in place, the function replay against all three samples is
+**27 passed, 27 pending, 0 failed**; the same `--replay` run against the mock
+produces the same totals and remains the oracle. A future function scenario
+whose SQL is not in this table would make that sample's replay fail with
+`HY000` until the table is extended.
 
 ## `--queries` procedure
 
@@ -314,9 +340,11 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll --quer
 - The C# `OdbcBackend` (real SQL Server access) is not exercised by the tier;
   it remains a manual/real-DB backend. Rust and Java have no real-DB backend.
 - Streaming, prefetch, timeouts, and cancellation (pull/unary; #1, ADR 0002).
-- The function replay tier: the samples are not function-replay targets (the
-  mock sidecar is), and their synthetic demo queries are replaced by the CSV
-  cases.
+- Function-baseline assertions are a separate tier: the mock sidecar remains
+  the function-replay oracle, and the `--queries` tier does not assert function
+  baselines. The CSV samples are additionally verified by `--replay` (27
+  passed, 27 pending, 0 failed) because the backend also answers the
+  function-replay SQL shapes listed above.
 
 ## Deferred items resolved / new gaps
 
@@ -350,9 +378,13 @@ New gaps and decisions this spec introduces:
   files: samples read `customers.csv`/`orders.csv` from
   `FLEX_ODBC_SAMPLE_DATA`, while `expected/*.csv` stay harness-only. Update the
   comment when implementing.
-- The samples’ former `DemoBackend` pages for the function-replay queries are
-  removed; the mock sidecar remains the function oracle. Any manual workflow
-  that drove those synthetic queries through a sample is no longer supported.
+- The CSV backend must keep answering the function-replay SQL shapes in
+  addition to the three query cases, so `--replay` stays green against the
+  samples (27 passed, 27 pending, 0 failed). The mock remains the
+  function-replay oracle; the sample replay is an additional
+  cross-implementation check, not a replacement. Adding a function scenario
+  whose SQL the CSV backend does not recognize would make the sample replay
+  fail with `HY000`, so extend the sample match list with the scenario.
 
 ## Conflicts / pending
 

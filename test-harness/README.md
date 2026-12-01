@@ -238,8 +238,9 @@ CSVs. Function-level baselines are captured, schema-validated, and replayed: the
 connection/environment, `SQLExecDirect`, `SQLFetch`, `SQLGetData`, and
 free-handle scenarios replay green today, and the prepare/execute,
 `SQLFreeStmt`, metadata, and `SQLCloseCursor` scenarios are pending their
-entrypoints (see Replay above). `query_cases()`, `compare_page()`, and the
-baseline matcher are the prepared validation path.
+entrypoints (see Replay above). `query_cases()` and `compare_rows()` drive the
+query tier; `compare_page()` covers raw-`Page` fixture tests, and the baseline
+matcher covers function replay.
 
 ```rust
 use flex_odbc_test_harness::queries::{

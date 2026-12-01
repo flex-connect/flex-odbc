@@ -4,6 +4,8 @@ import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.Page;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -197,6 +199,30 @@ class CsvBackendTest {
             () -> CsvBackend.load(Path.of("flex-odbc-missing-data")));
 
         assertTrue(error.getMessage().contains("customers.csv"));
+    }
+
+    @Test
+    void rejectsImpossibleCalendarDates() throws IOException {
+        Path directory = Files.createTempDirectory("flex-odbc-bad-date-");
+        try {
+            Files.writeString(
+                directory.resolve("customers.csv"),
+                "customer_id,name,country,created_at,credit_limit,active,rating\n"
+                    + "1,Alice,US,2023-02-31T00:00:00Z,5000.00,true,4.5\n");
+            Files.writeString(
+                directory.resolve("orders.csv"),
+                "order_id,customer_id,revenue,order_ts,discount_rate,quantity,paid\n");
+
+            IllegalArgumentException error = assertThrows(
+                IllegalArgumentException.class,
+                () -> CsvBackend.load(directory));
+
+            assertTrue(error.getMessage().contains("2023-02-31"));
+        } finally {
+            Files.deleteIfExists(directory.resolve("customers.csv"));
+            Files.deleteIfExists(directory.resolve("orders.csv"));
+            Files.deleteIfExists(directory);
+        }
     }
 
     @Test
