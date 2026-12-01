@@ -25,11 +25,35 @@ tests/mock-sidecar/        protocol-speaking test double (binary, SDK tests)
 tests/abi/                 loads the built DLL and checks the C ABI (SDK)
 tests/conformance/         SDK conformance against the mock sidecar
 samples/                   sidecar samples, each with its own source and tests
-  csharp-sample/test/      C# sidecar unit tests
-  java-sample/src/test/    Java sidecar unit tests
+  rust-sample/src/         Rust sidecar: library + thin binary (MVC layers)
+  csharp-sample/           C# sidecar (src/ and test/)
+  java-sample/             Java sidecar (src/main and src/test)
 scripts/                   build, test, tool setup
 config/driver.properties   default sidecar configuration
 ```
+
+All three samples use the same layers:
+
+```
+main / Program / Main  ->  server  ->  controller  ->  backend  ->  model
+                                            |            |
+                                            +-> view ----+-> data
+```
+
+- `model` — fixture entities, result metadata, row values, cursor/page policy,
+  and normalized-query dispatch. No protobuf, I/O, or environment access.
+- `data` — CSV discovery (via `FLEX_ODBC_SAMPLE_DATA`), headers, parsing, and
+  validation. No protobuf.
+- `view` — projects the model onto protobuf `Result`/`Page`/`Row`/`Cell` and
+  builds the response envelopes.
+- `backend` — the implementer surface plus the CSV-backed backend (and the C#
+  `OdbcBackend`); owns connection/cursor state and SQLSTATE decisions.
+- `controller` — `RequestRouter` and the environment/connection/statement
+  handlers; owns version, missing-body, and close decisions.
+- `transport` — the 4-byte little-endian frame codec and its 64 MiB bound.
+- `server` — the read/decode/route/write loop.
+- the entry point (`main.rs`, `Program.cs`, `Main.java`) is the composition
+  root: backend selection, data load, stderr diagnostics, and exit code.
 
 ## Layers
 
@@ -72,7 +96,7 @@ The test tiers are:
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 58 | One module, including private items |
-| Unit | `samples/rust-sample/src/main.rs` | 16 | CSV backend and envelope handling |
+| Unit | `samples/rust-sample/src/**` | 16 | CSV backend, data parsing, and envelope handling |
 | Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `tests/conformance/tests/connection_lifecycle.rs` | 1 | Driver API → mock sidecar lifecycle |
 | SDK conformance | `tests/conformance/tests/statement_alloc.rs` | 1 | `SQLAllocHandle(STMT)` connected gate |
@@ -82,8 +106,8 @@ The test tiers are:
 | SDK conformance | `tests/conformance/tests/statement_get_data.rs` | 1 | `SQLGetData` values, indicators, and part reads |
 | SDK conformance | `tests/conformance/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
 | SDK conformance | `tests/conformance/tests/function_replay.rs` | 2 | Captured function baselines replayed against the mock |
-| C# sample | `samples/csharp-sample/test/SidecarTests.cs` | 27 | Envelope dispatch, `OdbcBackend`, and `CsvBackend` |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 23 | Envelope dispatch and `CsvBackend` |
+| C# sample | `samples/csharp-sample/test` | 27 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 23 | Envelope routing and `CsvBackend` |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/diag.rs` (3),
 `odbc/ffi/` (16: common 2, diagnostics 2, env 2, strings 10), `odbc/handles/`
@@ -143,16 +167,26 @@ without manual environment setup.
   the harness. CI's `sample-conformance` job drives the compiled Rust, C#, and
   Java sidecars the same way.
 
-The C# and Java samples implement the same version-1 interface:
+The C# and Java samples implement the same version-1 interface with the same
+layers as the Rust sample:
 
-- `samples/csharp-sample/src/SidecarServer.cs` holds `ISidecarBackend`, the
-  envelope dispatcher (`SidecarServer`), and `OdbcBackend` (using
-  `System.Data.Odbc`); `CsvBackend` is the default. `--odbc` selects
-  `OdbcBackend`. Its xunit tests cover dispatch/version handling and both
-  backends.
-- `samples/java-sample/src/main/java/dev/flexconnect/odbc/SidecarServer.java`
-  holds the same pieces with a `CsvBackend`. Its JUnit tests cover the same
-  behavior. `mvn package` produces the executable `target/java-sidecar.jar`.
+- `samples/csharp-sample/src/Program.cs` is the composition root. `Model/` and
+  `Data/` are protobuf-free; `View/` projects onto `Result`/`Page` and builds
+  responses; `Backend/ISidecarBackend.cs` is the implementer surface,
+  `Backend/CsvBackend.cs` is the default, and `Backend/OdbcBackend.cs` (chosen
+  with `--odbc`) uses `System.Data.Odbc`; `Controller/RequestRouter.cs` owns
+  envelope routing and the per-domain handlers; `Transport/FrameCodec.cs` and
+  `Server/SidecarServer.cs` handle framing and the loop. Its xunit tests live in
+  `test/Backend` and `test/Controller`.
+- `samples/java-sample/src/main/java/dev/flexconnect/odbc/Main.java` is the
+  composition root with the same packages (`model`, `data`, `view`, `backend`,
+  `controller`, `transport`, `server`). Its JUnit tests live in
+  `src/test/java/dev/flexconnect/odbc/{backend,controller,support}`.
+  `mvn package` produces the executable `target/java-sidecar.jar` whose manifest
+  class is `dev.flexconnect.odbc.Main`.
+- The Rust sample is a library (`src/lib.rs`) plus a thin `src/main.rs`; its
+  modules are `model`, `data`, `view`, `backend`, `controller`, `transport`, and
+  `server`.
 - The Rust, C#, and Java CSV backends load the source `customers.csv` and
   `orders.csv` from `FLEX_ODBC_SAMPLE_DATA` at startup and answer the fixture
   queries with two-row pages; the expected files remain harness-only.
