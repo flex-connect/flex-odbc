@@ -1,0 +1,148 @@
+package dev.flexconnect.odbc.backend;
+
+import dev.flexconnect.odbc.data.CsvDataSource;
+import dev.flexconnect.odbc.model.DataPage;
+import dev.flexconnect.odbc.model.QueryCatalog;
+import dev.flexconnect.odbc.model.QueryEvaluator;
+import dev.flexconnect.odbc.model.QueryNormalizer;
+import dev.flexconnect.odbc.model.QuerySelection;
+import dev.flexconnect.odbc.model.RowCursor;
+import dev.flexconnect.odbc.model.SampleData;
+import dev.flexconnect.odbc.proto.OperationResponse;
+import dev.flexconnect.odbc.view.ResponseFactory;
+import dev.flexconnect.odbc.view.ResultProjection;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
+
+/** A backend that answers the fixture queries from the source CSVs. */
+public final class CsvBackend implements SidecarBackend {
+    private static final int SQL_ATTR_ODBC_VERSION = 200;
+
+    private final QueryEvaluator evaluator;
+    private final Map<Long, Boolean> connections = new HashMap<>();
+    private final Map<Key, RowCursor> cursors = new HashMap<>();
+    private long nextConnectionId = 1;
+
+    private CsvBackend(SampleData data) {
+        this.evaluator = new QueryEvaluator(data);
+    }
+
+    /** Load from {@code FLEX_ODBC_SAMPLE_DATA} at startup. */
+    public static CsvBackend loadFromEnvironment() {
+        return new CsvBackend(CsvDataSource.loadFromEnvironment());
+    }
+
+    /** Load from an explicit directory (also used by unit tests). */
+    public static CsvBackend load(Path directory) {
+        return new CsvBackend(CsvDataSource.load(directory));
+    }
+
+    @Override
+    public OperationResponse allocEnv() {
+        return ResponseFactory.success(0);
+    }
+
+    @Override
+    public OperationResponse freeEnv() {
+        connections.clear();
+        cursors.clear();
+        return ResponseFactory.success(0);
+    }
+
+    @Override
+    public OperationResponse setEnvAttr(int attribute, long value) {
+        if (attribute != SQL_ATTR_ODBC_VERSION) {
+            return ResponseFactory.failure("HY092", "unsupported environment attribute");
+        }
+        if (value != 2 && value != 3) {
+            return ResponseFactory.failure("HY024", "invalid SQL_ATTR_ODBC_VERSION value");
+        }
+        return ResponseFactory.success(0);
+    }
+
+    @Override
+    public OperationResponse allocConnect() {
+        long connectionId = nextConnectionId;
+        nextConnectionId++;
+        connections.put(connectionId, Boolean.FALSE);
+        return ResponseFactory.success(connectionId);
+    }
+
+    @Override
+    public OperationResponse connect(long connectionId, String connectionString) {
+        if (!connections.containsKey(connectionId)) {
+            return ResponseFactory.failure("HY000", "unknown connection id");
+        }
+        if (connectionString == null || connectionString.isBlank()) {
+            return ResponseFactory.failure("08001", "the connection string is empty");
+        }
+        if (connectionString.contains("FAIL")) {
+            return ResponseFactory.failure(
+                "28000",
+                "the CSV backend rejects connection strings containing FAIL");
+        }
+        connections.put(connectionId, Boolean.TRUE);
+        return ResponseFactory.success(connectionId);
+    }
+
+    @Override
+    public OperationResponse disconnect(long connectionId) {
+        if (Boolean.TRUE.equals(connections.get(connectionId))) {
+            connections.put(connectionId, Boolean.FALSE);
+            dropCursors(connectionId);
+            return ResponseFactory.success(connectionId);
+        }
+        return ResponseFactory.failure("08003", "connection not open");
+    }
+
+    @Override
+    public OperationResponse freeConnect(long connectionId) {
+        connections.remove(connectionId);
+        dropCursors(connectionId);
+        return ResponseFactory.success(connectionId);
+    }
+
+    @Override
+    public OperationResponse freeStmt(long connectionId, long statementId) {
+        cursors.remove(new Key(connectionId, statementId));
+        return ResponseFactory.success(connectionId);
+    }
+
+    @Override
+    public OperationResponse execDirect(
+            long connectionId, long statementId, String query, int maxRows) {
+        if (!Boolean.TRUE.equals(connections.get(connectionId))) {
+            return ResponseFactory.failure("08003", "connection not open");
+        }
+        QueryCatalog.Spec selected = QueryCatalog.lookup(QueryNormalizer.normalize(query));
+        if (selected == null) {
+            return ResponseFactory.failure("HY000", "unknown query");
+        }
+        QuerySelection selection = evaluator.evaluate(selected);
+        RowCursor cursor = new RowCursor(selection.rows());
+        DataPage page = cursor.takePage(maxRows);
+        cursors.put(new Key(connectionId, statementId), cursor);
+        return ResponseFactory.success(
+            connectionId,
+            ResultProjection.toResult(selection.schema()),
+            ResultProjection.toPage(page));
+    }
+
+    @Override
+    public OperationResponse fetch(long connectionId, long statementId, int maxRows) {
+        if (!Boolean.TRUE.equals(connections.get(connectionId))) {
+            return ResponseFactory.failure("08003", "connection not open");
+        }
+        RowCursor cursor = cursors.get(new Key(connectionId, statementId));
+        DataPage page = cursor == null ? DataPage.EMPTY : cursor.takePage(maxRows);
+        return ResponseFactory.successWithPage(connectionId, ResultProjection.toPage(page));
+    }
+
+    private void dropCursors(long connectionId) {
+        cursors.keySet().removeIf(key -> key.connection() == connectionId);
+    }
+
+    private record Key(long connection, long statement) {
+    }
+}

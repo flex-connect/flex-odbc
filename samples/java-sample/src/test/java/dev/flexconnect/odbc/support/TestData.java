@@ -1,14 +1,15 @@
-package dev.flexconnect.odbc;
+package dev.flexconnect.odbc.support;
 
+import dev.flexconnect.odbc.backend.CsvBackend;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 /** Shared fixture-directory and backend helpers for the Java sample tests. */
-final class TestData {
+public final class TestData {
     private TestData() {
     }
 
-    static Path dataDir() {
+    public static Path dataDir() {
         Path directory = Path.of(System.getProperty("user.dir")).toAbsolutePath();
         while (directory != null) {
             Path candidate = directory.resolve("test-harness/data/customers.csv");
@@ -21,7 +22,7 @@ final class TestData {
             "test-harness/data not found above " + System.getProperty("user.dir"));
     }
 
-    static CsvBackend backend() {
+    public static CsvBackend backend() {
         return CsvBackend.load(dataDir());
     }
 }
