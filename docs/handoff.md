@@ -29,10 +29,13 @@ one by one. Treat this as an architecture/infrastructure review first.
 - `main` is at or after the environment-completion commit; the working tree is
   clean; the recent PRs are merged.
 - Proto is a flat domain set under `proto/` (`driver.proto` envelope plus
-  `env`, `connection`, `statement`, `result`, `row`); pinned-bytes wire tests
-  exist. The envelope carries the lifecycle entries and the statement entries
-  `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
+  `env`, `connection`, `statement`, `result`, `page`, `row`); pinned-bytes wire
+  tests exist. The envelope carries the lifecycle entries and the statement
+  entries `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
   `free_stmt = 22`; only `exec_direct`, `fetch`, and `free_stmt` are sent today.
+  `OperationResponse.result` carries `Result`/`Column` metadata and
+  `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell` batch with
+  `has_more`; the host asks for `PAGE_SIZE` (100) rows per page.
 - Conformance tests are `connection_lifecycle`, `statement_alloc`,
   `statement_free`, `statement_exec_direct`, `statement_fetch`,
   `transport_failures`, and `function_replay` (baseline replay against the
@@ -90,8 +93,8 @@ free), `SQLExecDirect` (including `SQLDisconnect` statement invalidation), and
 `docs/test-specs/phase-0/sql-free-handle-stmt.md`,
 `docs/test-specs/phase-0/sql-exec-direct.md`, and
 `docs/test-specs/phase-2/sql-fetch.md`. `SQLFetch` landed early in Phase 2 at
-the user's request: it advances the cursor over the `RowSet` buffered by
-`SQLExecDirect` and sends `FetchRequest` only when that batch reports
+the user's request: it advances the cursor over the `Page` buffered by
+`SQLExecDirect` and sends `FetchRequest` only when that page reports
 `has_more`; no column data is readable until `SQLGetData`/`SQLBindCol`. The next
 Phase 2 work is `SQLGetData`/`SQLBindCol`; `SQLFreeStmt`, `SQLPrepare`, and
 `SQLExecute` remain from Phase 0. Do not start them until the user says so.

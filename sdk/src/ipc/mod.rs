@@ -19,8 +19,8 @@
 //! | `SQLConnect` / `SQLDriverConnect` | `ConnectRequest` | `OperationResponse` |
 //! | `SQLDisconnect` | `DisconnectRequest` | `OperationResponse` |
 //! | `SQLFreeConnect` | `FreeConnectRequest` | `OperationResponse` |
-//! | `SQLExecDirect` | `ExecDirectRequest` | `OperationResponse` (with `row_set`) |
-//! | `SQLFetch` | `FetchRequest` | `OperationResponse` (with `row_set`) |
+//! | `SQLExecDirect` | `ExecDirectRequest` | `OperationResponse` (with `result` and `page`) |
+//! | `SQLFetch` | `FetchRequest` | `OperationResponse` (with `page`) |
 //! | `SQLFreeHandle(STMT)` | `FreeStmtRequest` | `OperationResponse` |
 //! | `SQLFreeEnv` | `FreeEnvRequest` | `OperationResponse` |
 //!

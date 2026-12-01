@@ -21,21 +21,23 @@ same commit that completes a phase.
   one returns `SQL_INVALID_HANDLE`.
 - `SQLFetch` landed early in Phase 2 at the user's request, before
   `SQLFreeStmt`, `SQLPrepare`, `SQLExecute`, and the Phase 1 metadata functions.
-  It advances a cursor over the batch `SQLExecDirect` buffered on the statement:
-  no open cursor is `SQL_ERROR`/`HY010`, a buffered row advances and returns
-  `SQL_SUCCESS`, and the end of the result set returns `SQL_NO_DATA` and stays
-  there. A `FetchRequest` is sent only when the batch reports `has_more`; no
-  column data is readable until `SQLGetData`/`SQLBindCol`.
+  It advances a cursor over the `Page` that `SQLExecDirect` buffered on the
+  statement: no open cursor is `SQL_ERROR`/`HY010`, a buffered row advances and
+  returns `SQL_SUCCESS`, and the end of the result set returns `SQL_NO_DATA` and
+  stays there. A `FetchRequest` is sent only when the page reports `has_more`;
+  no column data is readable until `SQLGetData`/`SQLBindCol`.
 - The protocol v1 envelope carries `hello`, `alloc_env`, `free_env`,
   `set_env_attr`, `alloc_connect`, `connect`, `disconnect`, `free_connect`, and
   the Phase 0 statement entries `prepare = 18`, `execute = 19`,
   `exec_direct = 20`, `fetch = 21`, and `free_stmt = 22`; the host sends
   `exec_direct`, `fetch`, and `free_stmt` today. The remaining statement
   entries are answered `HY010` by sidecars until their entrypoints land.
-- The result shape is settled: `OperationResponse.row_set` carries
-  `RowSet`/`Row`/`Cell` (column metadata, NULL cells, and indicators), and
-  `exec_direct` stores the batch on the statement for Phase 1 metadata and
-  Phase 2 fetch.
+- The result shape is split: `OperationResponse.result` carries `Result`/`Column`
+  metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
+  batch with `has_more`. The host drives bulk reads: it asks for at most
+  `PAGE_SIZE` (100) rows in `ExecDirectRequest.max_rows` and
+  `FetchRequest.max_rows`, and `exec_direct` stores the `Result` and first
+  `Page` on the statement for Phase 1 metadata and Phase 2 fetch.
 - `SQLFreeHandle(SQL_HANDLE_STMT)` sends a best-effort `free_stmt` before the
   local free; the reply and any IPC error are ignored. `SQLFreeStmt` stays
   unexported.
@@ -215,10 +217,10 @@ remote/gRPC sidecars (future ADR).
 
 ### Protocol additions
 
-One response shape: extend `OperationResponse` with an optional `RowSet` so
-execute and fetch replies reuse the ordered-dispatch contract (one data request
-outstanding, response matched by `request_id`); the only control exception is the
-`CancelRequest` frame defined in ADR 0002.
+One response shape: extend `OperationResponse` with an optional `Result` and
+`Page` so execute and fetch replies reuse the ordered-dispatch contract (one
+data request outstanding, response matched by `request_id`); the only control
+exception is the `CancelRequest` frame defined in ADR 0002.
 
 ```proto
 message PrepareRequest   { uint64 connection_id = 1; uint64 statement_id = 2; string query = 3; }
@@ -227,12 +229,16 @@ message ExecDirectRequest{ uint64 connection_id = 1; uint64 statement_id = 2; st
 message FetchRequest     { uint64 connection_id = 1; uint64 statement_id = 2; uint32 max_rows = 3; }
 message FreeStmtRequest  { uint64 connection_id = 1; uint64 statement_id = 2; }
 
-message ColumnDesc {
+message Column {
   string name = 1;
   sint32 type_code = 2;      // ODBC SQL_TYPE_*
   uint64 column_size = 3;
   sint32 decimal_digits = 4;
   bool nullable = 5;
+}
+
+message Result {
+  repeated Column columns = 1; // Phase 1 metadata rides here
 }
 
 message Cell {
@@ -245,10 +251,9 @@ message Row {
   repeated Cell cells = 1;
 }
 
-message RowSet {
-  repeated ColumnDesc columns = 1; // Phase 1 metadata rides here
-  repeated Row rows = 2;
-  bool has_more = 3;
+message Page {
+  repeated Row rows = 1;
+  bool has_more = 2;
 }
 
 message OperationResponse {
@@ -256,15 +261,17 @@ message OperationResponse {
   string sql_state = 2;
   string error_message = 3;
   uint64 connection_id = 4;
-  RowSet row_set = 5;
+  reserved 5;                // was row_set before Result/Page were split
+  Result result = 6;
+  Page page = 7;
 }
 ```
 
 The result shape is settled in the same PR, not deferred to Phase 1–2: the
 current `Row` (`repeated bytes columns`) cannot represent a NULL cell, a
 column type, or an indicator at all, so `SQLDescribeCol`/`SQLGetData` would
-force a second wire change. `RowSet`/`Row` in `result.proto`/`row.proto` are
-replaced by the messages above in the same commit, and the pinned-bytes test
+force a second wire change. `Result`/`Page`/`Row`/`Cell` replace the combined
+`RowSet` in `result.proto`/`page.proto`/`row.proto`, and the pinned-bytes test
 (`crates/flex-odbc-proto/tests/wire.rs`) is updated with them.
 
 Envelope entries are `prepare = 18`, `execute = 19`, `exec_direct = 20`,
@@ -291,7 +298,7 @@ samples and the mock are updated in the same PR.
   `SQLExecute` is `HY010` (captured).
 - `SQLExecute(stmt)` requires a successful prepare; a second execute after
   prepare is `24000`; execute before prepare is `HY010` (captured).
-- `SQLExecute` buffers the initial `RowSet` for Phase 2 fetch.
+- `SQLExecute` buffers the initial `Result` and `Page` for Phase 2 fetch.
 - `SQLFreeStmt`: `SQL_DROP` releases the sidecar statement and frees the handle;
   `SQL_CLOSE`, `SQL_UNBIND`, and `SQL_RESET_PARAMS` succeed; an unknown option is
   `HY092` (captured).

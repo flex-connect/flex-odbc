@@ -1,9 +1,10 @@
 package dev.flexconnect.odbc;
 
-import dev.flexconnect.odbc.proto.ColumnDesc;
+import dev.flexconnect.odbc.proto.Column;
 import dev.flexconnect.odbc.proto.OperationResponse;
+import dev.flexconnect.odbc.proto.Page;
+import dev.flexconnect.odbc.proto.Result;
 import dev.flexconnect.odbc.proto.Row;
-import dev.flexconnect.odbc.proto.RowSet;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -86,7 +87,7 @@ public final class DemoBackend implements SidecarBackend {
     public OperationResponse execDirect(
         long connectionId, long statementId, String query, int maxRows) {
         if (Boolean.TRUE.equals(connections.get(connectionId))) {
-            return SidecarServer.success(connectionId, demoRowSet(query));
+            return SidecarServer.success(connectionId, demoResult(), demoPage(query));
         }
         return SidecarServer.failure("08003", "connection not open");
     }
@@ -94,24 +95,31 @@ public final class DemoBackend implements SidecarBackend {
     @Override
     public OperationResponse fetch(long connectionId, long statementId, int maxRows) {
         if (Boolean.TRUE.equals(connections.get(connectionId))) {
-            return SidecarServer.success(connectionId, RowSet.getDefaultInstance());
+            return SidecarServer.successWithPage(connectionId, Page.getDefaultInstance());
         }
         return SidecarServer.failure("08003", "connection not open");
     }
 
-    /** One column and six rows, or none for an empty query or the empty-result marker. */
-    private static RowSet demoRowSet(String query) {
-        RowSet.Builder rowSet = RowSet.newBuilder().addColumns(ColumnDesc.newBuilder()
-            .setName("customer_id")
-            .setTypeCode(4)
-            .setColumnSize(10)
-            .setNullable(false));
+    /** The demo result metadata: one column. */
+    private static Result demoResult() {
+        return Result.newBuilder()
+            .addColumns(Column.newBuilder()
+                .setName("customer_id")
+                .setTypeCode(4)
+                .setColumnSize(10)
+                .setNullable(false))
+            .build();
+    }
+
+    /** Six rows, or none for an empty query or the empty-result marker. */
+    private static Page demoPage(String query) {
+        Page.Builder page = Page.newBuilder();
         if (query == null || query.isEmpty() || query.contains("where 1 = 0")) {
-            return rowSet.build();
+            return page.build();
         }
         for (int i = 0; i < DEMO_ROW_COUNT; i++) {
-            rowSet.addRows(Row.getDefaultInstance());
+            page.addRows(Row.getDefaultInstance());
         }
-        return rowSet.build();
+        return page.build();
     }
 }

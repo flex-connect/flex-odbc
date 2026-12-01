@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+// Reverse-DNS package for flexconnect.dev / github.com/flex-connect/flex-odbc.
+package dev.flexconnect.odbc;
+
+import "row.proto";
+
+// Language-specific options
+option java_package = "dev.flexconnect.odbc.proto";
+option java_multiple_files = true;
+option csharp_namespace = "FlexConnect.Odbc.Proto";
+
+// One bounded batch of result rows. `has_more` tells the host whether another
+// `FetchRequest` is needed; the column metadata is carried once by `Result`.
+message Page {
+    repeated Row rows = 1;
+    bool has_more = 2;
+}

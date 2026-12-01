@@ -5,6 +5,7 @@ package dev.flexconnect.odbc;
 
 import "connection.proto";
 import "env.proto";
+import "page.proto";
 import "result.proto";
 import "statement.proto";
 
@@ -61,5 +62,7 @@ message OperationResponse {
     string sql_state = 2;
     string error_message = 3;
     uint64 connection_id = 4; // set by alloc_connect
-    RowSet row_set = 5;       // results and Phase 1 metadata
+    reserved 5;               // was row_set before Result/Page were split
+    Result result = 6;        // column metadata for a result set
+    Page page = 7;            // the next bounded batch of rows
 }

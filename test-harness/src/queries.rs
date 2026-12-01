@@ -2,19 +2,19 @@
 //!
 //! The CSVs under `test-harness/data` model two upstream collections
 //! (`customers` and `orders`). A sidecar may fetch them from a REST API, join
-//! them locally, and return a `RowSet`; the harness compares that result with
+//! them locally, and return a `Page`; the harness compares that result with
 //! the expected rows derived from these files. The samples and sidecars must
 //! not read the fixtures directly.
 //!
 //! Each expected file starts with a `# query:` line; the CSV section below it
 //! is the expected result. The fixtures are not driven against implementations
 //! yet: the harness currently validates the connection lifecycle. Execute/fetch
-//! (#10) will use `query_cases()` and `compare_row_set`.
+//! (#10) will use `query_cases()` and `compare_page`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use flex_odbc_proto::RowSet;
+use flex_odbc_proto::Page;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Customer {
@@ -356,7 +356,7 @@ pub fn country_revenue() -> Result<Vec<(String, i64)>, String> {
     Ok(totals.into_iter().collect())
 }
 
-/// Computed country/revenue rows in text form, for comparison with a `RowSet`.
+/// Computed country/revenue rows in text form, for comparison with a `Page`.
 pub fn country_revenue_rows() -> Result<Vec<Vec<String>>, String> {
     Ok(country_revenue()?
         .into_iter()
@@ -397,12 +397,8 @@ pub fn query_cases() -> Result<Vec<QueryCase>, String> {
     ])
 }
 
-/// Compare a sidecar `RowSet` with expected text rows.
-pub fn compare_row_set(
-    actual: &RowSet,
-    expected: &[Vec<String>],
-    ordered: bool,
-) -> Result<(), String> {
+/// Compare the rows of a sidecar `Page` with expected text rows.
+pub fn compare_page(actual: &Page, expected: &[Vec<String>], ordered: bool) -> Result<(), String> {
     let actual_rows: Vec<Vec<String>> = actual
         .rows
         .iter()
@@ -481,8 +477,8 @@ mod tests {
     use super::*;
     use flex_odbc_proto::{Cell, Row};
 
-    fn row_set(rows: &[&[&str]]) -> RowSet {
-        RowSet {
+    fn page(rows: &[&[&str]]) -> Page {
+        Page {
             rows: rows
                 .iter()
                 .map(|row| Row {
@@ -496,7 +492,7 @@ mod tests {
                         .collect(),
                 })
                 .collect(),
-            ..Default::default()
+            has_more: false,
         }
     }
 
@@ -619,27 +615,27 @@ mod tests {
     }
 
     #[test]
-    fn compare_row_set_accepts_expected_rows() {
+    fn compare_page_accepts_expected_rows() {
         let case = country_revenue_case().expect("case");
-        let actual = row_set(&[
+        let actual = page(&[
             &["CA", "50.25"],
             &["DE", "300.0"],
             &["FR", "100.00"],
             &["US", "400"],
         ]);
-        compare_row_set(&actual, &case.expected, true).expect("rows should match");
+        compare_page(&actual, &case.expected, true).expect("rows should match");
     }
 
     #[test]
-    fn compare_row_set_rejects_wrong_values() {
+    fn compare_page_rejects_wrong_values() {
         let case = country_revenue_case().expect("case");
-        let actual = row_set(&[
+        let actual = page(&[
             &["CA", "50.25"],
             &["DE", "300.00"],
             &["FR", "100.00"],
             &["US", "1"],
         ]);
-        let error = compare_row_set(&actual, &case.expected, true).expect_err("should differ");
+        let error = compare_page(&actual, &case.expected, true).expect_err("should differ");
         assert!(error.contains("400.00"), "unexpected error: {error}");
     }
 

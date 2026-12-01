@@ -3,9 +3,9 @@ package dev.flexconnect.odbc;
 import com.google.protobuf.InvalidProtocolBufferException;
 import dev.flexconnect.odbc.proto.HelloResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
+import dev.flexconnect.odbc.proto.Page;
 import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.proto.Response;
-import dev.flexconnect.odbc.proto.RowSet;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
@@ -46,11 +46,21 @@ public final class SidecarServer {
             .build();
     }
 
-    static OperationResponse success(long connectionId, RowSet rowSet) {
+    static OperationResponse success(
+        long connectionId, dev.flexconnect.odbc.proto.Result result, Page page) {
         return OperationResponse.newBuilder()
             .setSuccess(true)
             .setConnectionId(connectionId)
-            .setRowSet(rowSet)
+            .setResult(result)
+            .setPage(page)
+            .build();
+    }
+
+    static OperationResponse successWithPage(long connectionId, Page page) {
+        return OperationResponse.newBuilder()
+            .setSuccess(true)
+            .setConnectionId(connectionId)
+            .setPage(page)
             .build();
     }
 

@@ -54,7 +54,7 @@ connection-level.
 
 `data/customers.csv` and `data/orders.csv` model two upstream collections and
 are the canonical fixture data. A sidecar can fetch `/customers/` and `/orders/`
-from a REST API, join them locally, and return a `RowSet`; the harness compares
+from a REST API, join them locally, and return a `Page`; the harness compares
 that result with rows derived from the CSVs. Implementations must not read the
 fixtures.
 
@@ -230,18 +230,18 @@ captured, schema-validated, and replayed: the connection/environment,
 `SQLExecDirect`, `SQLFetch`, and free-handle scenarios replay green today, and
 the prepare/execute, `SQLFreeStmt`, metadata, `SQLGetData`, and
 `SQLCloseCursor` scenarios are pending their entrypoints (see Replay above).
-`query_cases()`, `compare_row_set()`, and the baseline matcher are the prepared
+`query_cases()`, `compare_page()`, and the baseline matcher are the prepared
 validation path.
 
 ```rust
 use flex_odbc_test_harness::queries::{
-    compare_row_set, country_revenue_case, country_revenue_rows,
+    compare_page, country_revenue_case, country_revenue_rows,
 };
 
 let case = country_revenue_case()?;
 assert_eq!(country_revenue_rows()?, case.expected);
-// Once execute/fetch is implemented and a RowSet is returned:
-// compare_row_set(&row_set, &case.expected, true)?;
+// Once execute/fetch is implemented and a Page is returned:
+// compare_page(&page, &case.expected, true)?;
 ```
 
 Comparison conventions:

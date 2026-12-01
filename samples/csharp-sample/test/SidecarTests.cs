@@ -101,7 +101,8 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
 
             Assert.False(close);
             Assert.True(response.Operation.Success);
-            Assert.Equal(6, response.Operation.RowSet.Rows.Count);
+            Assert.Single(response.Operation.Result.Columns);
+            Assert.Equal(6, response.Operation.Page.Rows.Count);
         }
 
         [Fact]
@@ -126,7 +127,7 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
 
             Assert.False(close);
             Assert.True(response.Operation.Success);
-            Assert.Empty(response.Operation.RowSet.Rows);
+            Assert.Empty(response.Operation.Page.Rows);
         }
 
         [Fact]
@@ -266,9 +267,9 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             OperationResponse response = backend.ExecDirect(connectionId, 1, "select 1", 0);
 
             Assert.True(response.Success);
-            Assert.Single(response.RowSet.Columns);
-            Assert.Equal(6, response.RowSet.Rows.Count);
-            Assert.False(response.RowSet.HasMore);
+            Assert.Single(response.Result.Columns);
+            Assert.Equal(6, response.Page.Rows.Count);
+            Assert.False(response.Page.HasMore);
         }
 
         [Fact]
@@ -285,11 +286,12 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
                 0);
 
             Assert.True(response.Success);
-            Assert.Empty(response.RowSet.Rows);
+            Assert.Single(response.Result.Columns);
+            Assert.Empty(response.Page.Rows);
         }
 
         [Fact]
-        public void FetchReturnsAnEmptyBatch()
+        public void FetchReturnsAnEmptyPage()
         {
             var backend = new DemoBackend();
             ulong connectionId = backend.AllocConnect().ConnectionId;
@@ -298,7 +300,7 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             OperationResponse response = backend.Fetch(connectionId, 1, 0);
 
             Assert.True(response.Success);
-            Assert.Empty(response.RowSet.Rows);
+            Assert.Empty(response.Page.Rows);
         }
 
         [Fact]

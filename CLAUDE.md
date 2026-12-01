@@ -108,8 +108,12 @@ process.
   entries `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
   `free_stmt = 22`. The host sends `exec_direct`, `fetch`, and `free_stmt`
   today; the other statement entries are reserved and answered `HY010` until
-  their entrypoints land. `OperationResponse.row_set` carries `RowSet`/`Row`/`Cell`
-  (column metadata, NULL cells, and indicators).
+  their entrypoints land. `OperationResponse.result` carries `Result`/`Column`
+  metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
+  batch with `has_more`. Bulk reads are host-driven: `ExecDirectRequest.max_rows`
+  and `FetchRequest.max_rows` carry the host's page size (`PAGE_SIZE`, 100 rows
+  in `sdk/src/odbc/mod.rs`), and a page is requested only when the buffered one
+  reports `has_more`.
 - One sidecar process per ODBC environment. It is spawned during
   `SQLAllocHandle(ENV)`, the host runs a `hello` handshake and `alloc_env`, and
   `SQLFreeHandle(ENV)` runs `free_env` and reaps it. Connections under the
@@ -128,7 +132,7 @@ process.
 - stdout is the protocol stream; sidecars must log to stderr only.
 - The schema is the flat `proto/*.proto` set: `driver.proto` holds the
   versioned envelope and the other files hold domain messages (env, connection,
-  statement, result, row), all in package `dev.flexconnect.odbc`. Every
+  statement, result, page, row), all in package `dev.flexconnect.odbc`. Every
   implementation generates its bindings at build time and none are checked in:
   Rust via `crates/flex-odbc-proto/build.rs`, C# via `Grpc.Tools`, Java via
   `protobuf-maven-plugin`.
@@ -153,19 +157,20 @@ process.
 - `SQLExecDirect` validates the text pointer and length before the round trip:
   a null `StatementText` is `HY009`, and a `TextLength` that is zero or negative
   other than `SQL_NTS` is `HY090` (the length is `SQLINTEGER`, so lengths above
-  `i16::MAX` are valid). The request carries the query and `max_rows = 0`; a
-  successful reply stores its `row_set` on the statement, and a transport
-  failure is `08S01` with the sidecar shut down.
+  `i16::MAX` are valid). The request carries the query and `max_rows =
+  PAGE_SIZE`; a successful reply stores its `Result` and first `Page` on the
+  statement, and a transport failure is `08S01` with the sidecar shut down.
 - `SQLFreeHandle(SQL_HANDLE_STMT)` sends a best-effort `free_stmt` with the
   connection and statement ids before the local free; the reply and any IPC
   error are ignored. `SQLFreeStmt` is still unexported and its options are out
   of scope.
-- `SQLFetch` advances the cursor over the `RowSet` buffered by the last
-  successful execute. No open cursor (nothing executed, or a statement with no
-  result set) → `SQL_ERROR`/`HY010`; a buffered row → `SQL_SUCCESS`; the end of
-  the result set → `SQL_NO_DATA`, and further fetches stay `SQL_NO_DATA`.
-  `FetchRequest { connection_id, statement_id, max_rows: 0 }` is sent only when
-  the buffered batch reports `has_more`; a transport failure is `08S01` with the
+- `SQLFetch` advances the cursor over the `Page` buffered by the last
+  successful execute, keeping the statement's `Result` metadata. No open cursor
+  (nothing executed, or a statement with no result set) → `SQL_ERROR`/`HY010`; a
+  buffered row → `SQL_SUCCESS`; the end of the result set → `SQL_NO_DATA`, and
+  further fetches stay `SQL_NO_DATA`. `FetchRequest { connection_id,
+  statement_id, max_rows: PAGE_SIZE }` is sent only when the buffered page
+  reports `has_more`; a transport failure is `08S01` with the
   sidecar shut down. Do not hold an object lock across the round trip. No
   column data is readable until `SQLGetData`/`SQLBindCol`. `SQLFetch` landed
   early in Phase 2, before `SQLFreeStmt`, `SQLPrepare`, `SQLExecute`, and the

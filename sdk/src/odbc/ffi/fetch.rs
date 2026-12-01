@@ -59,20 +59,18 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
         let request = request::Body::Fetch(FetchRequest {
             connection_id: dbc.connection_id,
             statement_id: stmt_id as u64,
-            // Zero asks the sidecar for its default batch size.
-            max_rows: 0,
+            // The host drives bulk reads with a bounded page size.
+            max_rows: PAGE_SIZE,
         });
-        let row_set = match env.request(request) {
-            Ok(response::Body::Operation(operation)) if operation.success => {
-                match operation.row_set {
-                    Some(row_set) => row_set,
-                    None => {
-                        stmt.diags
-                            .set("08001", 0, "The sidecar returned no row set for fetch");
-                        return SQL_ERROR;
-                    }
+        let page = match env.request(request) {
+            Ok(response::Body::Operation(operation)) if operation.success => match operation.page {
+                Some(page) => page,
+                None => {
+                    stmt.diags
+                        .set("08001", 0, "The sidecar returned no page for fetch");
+                    return SQL_ERROR;
                 }
-            }
+            },
             Ok(response::Body::Operation(operation)) => {
                 return handle_operation(&stmt.diags, operation);
             }
@@ -94,9 +92,9 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
 
         let mut cursor = handles::lock(&stmt.cursor);
         match cursor.as_mut() {
-            Some(cursor) => match cursor.replace_batch(row_set) {
+            Some(cursor) => match cursor.replace_page(page) {
                 CursorStep::Row => SQL_SUCCESS,
-                // An empty reply, or one that cannot carry another row.
+                // An empty page, or one that cannot carry another row.
                 CursorStep::More | CursorStep::NoData => SQL_NO_DATA,
             },
             // The cursor disappears if a concurrent execute or free raced this

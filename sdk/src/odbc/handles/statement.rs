@@ -2,15 +2,18 @@
 
 use std::sync::Mutex;
 
-use flex_odbc_proto::RowSet;
+use flex_odbc_proto::{Page, Result as ResultMeta};
 
 use crate::odbc::diag::DiagSink;
 
-/// The result batch buffered by the most recent successful execute, and the
-/// position of the cursor within it.
+/// The result metadata and current page buffered by the most recent successful
+/// execute, and the position of the cursor within the page.
 pub struct Cursor {
-    pub row_set: RowSet,
-    /// Number of rows already returned from `row_set`.
+    /// The column metadata; it survives across fetched pages.
+    pub result: ResultMeta,
+    /// The page the cursor is positioned in.
+    pub page: Page,
+    /// Number of rows already returned from `page`.
     pub next_row: usize,
     /// No more rows can be returned from this result set.
     pub exhausted: bool,
@@ -21,48 +24,46 @@ pub struct Cursor {
 pub enum CursorStep {
     /// A row was consumed; `SQLFetch` returns `SQL_SUCCESS`.
     Row,
-    /// The batch is consumed and the sidecar reported more rows.
+    /// The page is consumed and the sidecar reported more rows.
     More,
     /// The result set is exhausted; `SQLFetch` returns `SQL_NO_DATA`.
     NoData,
 }
 
 impl Cursor {
-    pub fn new(row_set: RowSet) -> Self {
+    pub fn new(result: ResultMeta, page: Page) -> Self {
         Self {
-            row_set,
+            result,
+            page,
             next_row: 0,
             exhausted: false,
         }
     }
 
-    /// Advance within the buffered batch.
+    /// Advance within the buffered page.
     pub fn advance(&mut self) -> CursorStep {
         if self.exhausted {
             return CursorStep::NoData;
         }
-        if self.next_row < self.row_set.rows.len() {
+        if self.next_row < self.page.rows.len() {
             self.next_row += 1;
             return CursorStep::Row;
         }
-        if self.row_set.has_more {
+        if self.page.has_more {
             return CursorStep::More;
         }
         self.exhausted = true;
         CursorStep::NoData
     }
 
-    /// Replace the buffered batch with one returned by the sidecar and consume
-    /// its first row. An empty reply means no rows are left. The batch's column
-    /// metadata is kept when the fetch reply carries none.
-    pub fn replace_batch(&mut self, mut row_set: RowSet) -> CursorStep {
-        if row_set.columns.is_empty() {
-            row_set.columns = self.row_set.columns.clone();
-        }
-        self.row_set = row_set;
+    /// Replace the buffered page with one returned by the sidecar and consume
+    /// its first row. An empty reply means no rows are left. The result
+    /// metadata is kept.
+    pub fn replace_page(&mut self, page: Page) -> CursorStep {
+        self.page = page;
         self.next_row = 0;
         self.exhausted = false;
-        if self.row_set.rows.is_empty() {
+        if self.page.rows.is_empty() {
             self.exhausted = true;
             return CursorStep::NoData;
         }
@@ -90,13 +91,21 @@ impl Statement {
 
 #[cfg(test)]
 mod tests {
-    use flex_odbc_proto::{ColumnDesc, Row, RowSet};
+    use flex_odbc_proto::{Column, Page, Result as ResultMeta, Row};
 
     use super::{Cursor, CursorStep};
 
-    fn row_set(rows: usize, has_more: bool) -> RowSet {
-        RowSet {
-            columns: Vec::new(),
+    fn result() -> ResultMeta {
+        ResultMeta {
+            columns: vec![Column {
+                name: "customer_id".to_owned(),
+                ..Default::default()
+            }],
+        }
+    }
+
+    fn page(rows: usize, has_more: bool) -> Page {
+        Page {
             rows: (0..rows).map(|_| Row::default()).collect(),
             has_more,
         }
@@ -104,7 +113,7 @@ mod tests {
 
     #[test]
     fn returns_every_buffered_row_then_no_data() {
-        let mut cursor = Cursor::new(row_set(2, false));
+        let mut cursor = Cursor::new(result(), page(2, false));
 
         assert_eq!(cursor.advance(), CursorStep::Row);
         assert_eq!(cursor.advance(), CursorStep::Row);
@@ -113,8 +122,8 @@ mod tests {
     }
 
     #[test]
-    fn asks_for_more_rows_at_the_end_of_a_batch() {
-        let mut cursor = Cursor::new(row_set(1, true));
+    fn asks_for_more_rows_at_the_end_of_a_page() {
+        let mut cursor = Cursor::new(result(), page(1, true));
 
         assert_eq!(cursor.advance(), CursorStep::Row);
         assert_eq!(cursor.advance(), CursorStep::More);
@@ -122,36 +131,31 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_batch_is_exhausted() {
-        let mut cursor = Cursor::new(row_set(0, false));
+    fn an_empty_page_is_exhausted() {
+        let mut cursor = Cursor::new(result(), page(0, false));
 
         assert_eq!(cursor.advance(), CursorStep::NoData);
         assert_eq!(cursor.advance(), CursorStep::NoData);
     }
 
     #[test]
-    fn replacing_a_batch_consumes_its_first_row_and_keeps_columns() {
-        let mut first = row_set(1, true);
-        first.columns = vec![ColumnDesc {
-            name: "customer_id".to_owned(),
-            ..Default::default()
-        }];
-        let mut cursor = Cursor::new(first);
+    fn replacing_a_page_consumes_its_first_row_and_keeps_the_result() {
+        let mut cursor = Cursor::new(result(), page(1, true));
         assert_eq!(cursor.advance(), CursorStep::Row);
 
-        assert_eq!(cursor.replace_batch(row_set(2, false)), CursorStep::Row);
+        assert_eq!(cursor.replace_page(page(2, false)), CursorStep::Row);
         assert_eq!(cursor.next_row, 1);
-        assert_eq!(cursor.row_set.columns.len(), 1);
+        assert_eq!(cursor.result.columns.len(), 1);
         assert_eq!(cursor.advance(), CursorStep::Row);
         assert_eq!(cursor.advance(), CursorStep::NoData);
     }
 
     #[test]
-    fn replacing_with_an_empty_batch_is_no_data() {
-        let mut cursor = Cursor::new(row_set(1, true));
+    fn replacing_with_an_empty_page_is_no_data() {
+        let mut cursor = Cursor::new(result(), page(1, true));
         assert_eq!(cursor.advance(), CursorStep::Row);
 
-        assert_eq!(cursor.replace_batch(row_set(0, true)), CursorStep::NoData);
+        assert_eq!(cursor.replace_page(page(0, true)), CursorStep::NoData);
         assert!(cursor.exhausted);
         assert_eq!(cursor.advance(), CursorStep::NoData);
     }

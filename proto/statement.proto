@@ -17,20 +17,20 @@ message PrepareRequest {
 message ExecuteRequest {
     uint64 connection_id = 1;
     uint64 statement_id = 2;
-    uint32 max_rows = 3; // 0 means the sidecar's default batch size
+    uint32 max_rows = 3; // page size; 0 asks the sidecar for its default
 }
 
 message ExecDirectRequest {
     uint64 connection_id = 1;
     uint64 statement_id = 2;
     string query = 3;
-    uint32 max_rows = 4; // 0 means the sidecar's default batch size
+    uint32 max_rows = 4; // page size; 0 asks the sidecar for its default
 }
 
 message FetchRequest {
     uint64 connection_id = 1;
     uint64 statement_id = 2;
-    uint32 max_rows = 3; // 0 means the sidecar's default batch size
+    uint32 max_rows = 3; // page size; 0 asks the sidecar for its default
 }
 
 message FreeStmtRequest {

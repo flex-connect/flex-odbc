@@ -3,14 +3,14 @@ syntax = "proto3";
 // Reverse-DNS package for flexconnect.dev / github.com/flex-connect/flex-odbc.
 package dev.flexconnect.odbc;
 
-import "row.proto";
-
 // Language-specific options
 option java_package = "dev.flexconnect.odbc.proto";
 option java_multiple_files = true;
 option csharp_namespace = "FlexConnect.Odbc.Proto";
 
-message ColumnDesc {
+// The column metadata of a result set. Rows arrive separately in `Page`
+// messages so the host can pull bounded batches without resending descriptors.
+message Column {
     string name = 1;
     sint32 type_code = 2; // ODBC SQL_TYPE_*
     uint64 column_size = 3;
@@ -18,9 +18,6 @@ message ColumnDesc {
     bool nullable = 5;
 }
 
-// Represents a batch of rows plus the column metadata that describes them.
-message RowSet {
-    repeated ColumnDesc columns = 1; // Phase 1 metadata rides here
-    repeated Row rows = 2;
-    bool has_more = 3;
+message Result {
+    repeated Column columns = 1; // Phase 1 metadata rides here
 }
