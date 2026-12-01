@@ -12,7 +12,8 @@ rust-toolchain.toml        pinned stable toolchain
 proto/driver.proto         canonical sidecar contract
 sdk/                       the driver crate -> flex_odbc.dll
   src/lib.rs               module tree and 64-bit guard
-  src/odbc/                C ABI: types, exports, handles, diagnostics
+  src/odbc/ffi/            C ABI entrypoints and their helpers
+  src/odbc/handles/        registry, lifecycle, environment, connection, statement
   src/ipc/                 transport trait, framing, pipe implementation
   src/sidecar.rs           child process lifecycle and request/response
   src/config.rs            driver.properties discovery and parsing
@@ -33,7 +34,7 @@ config/driver.properties   default sidecar configuration
 ## Layers
 
 ```
-ffi.rs (C ABI)  ->  handles.rs (registry)  ->  sidecar.rs (process)  ->  ipc/ (frames)  ->  child process
+ffi/ (C ABI)  ->  handles/ (registry)  ->  sidecar.rs (process)  ->  ipc/ (frames)  ->  child process
 ```
 
 Rules that keep the boundary sound:
@@ -52,7 +53,7 @@ Rules that keep the boundary sound:
 
 ### Adding an ODBC entrypoint
 
-1. Add the signature in `sdk/src/odbc/ffi.rs` and wrap the body in `guard`.
+1. Add the signature in `sdk/src/odbc/ffi/` and wrap the body in `guard`.
 2. Validate the handle through `handles::get_*`; on failure record a diagnostic
    on the handle (`dbc.diags.set(sql_state, native, message)`) and return
    `SQL_INVALID_HANDLE` or `SQL_ERROR`.
@@ -69,7 +70,7 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 49 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 56 | One module, including private items |
 | Unit | `samples/rust_sample/src/main.rs` | 5 | Backend and envelope handling |
 | Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `tests/conformance/tests/mock_sidecar.rs` | 1 | Driver API → mock sidecar |
@@ -79,7 +80,8 @@ The test tiers are:
 | Java sample | `samples/java_sample/src/test/java/dev/flexconnect/odbc` | 9 | Envelope dispatch and `DemoBackend` |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/diag.rs` (3),
-`odbc/ffi.rs` (15), `odbc/handles.rs` (8), `platform.rs` (7).
+`odbc/ffi/` (15: common 2, diagnostics 2, env 2, strings 9), `odbc/handles/`
+(15: registry 12, lifecycle 3), `platform.rs` (7).
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`
 write a temporary `driver.properties`, set `FLEX_ODBC_CONFIG`, provide the ODBC

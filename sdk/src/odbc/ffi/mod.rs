@@ -1,0 +1,29 @@
+//! The exported ODBC entrypoints.
+//!
+//! Every function is `extern "system"` (matching `SQL_API`) and wrapped in a
+//! panic firewall: a panic must become `SQL_ERROR`, never unwind into the host
+//! application (Excel, Access, Power BI, ...).
+//!
+//! # Safety
+//!
+//! These are C ABI entrypoints called by an ODBC Driver Manager. Each pointer
+//! must be valid for the length supplied with it, output buffers must be
+//! writable for the given size, and handles must have come from
+//! `SQLAllocHandle`. Invalid handles are reported as `SQL_INVALID_HANDLE`;
+//! invalid buffers are the caller's responsibility, as in any ODBC driver.
+
+#![allow(clippy::missing_safety_doc)]
+
+mod common;
+mod connection;
+mod diagnostics;
+mod env;
+mod handles;
+mod strings;
+
+pub use connection::{
+    SQLAllocConnect, SQLConnect, SQLDisconnect, SQLDriverConnect, SQLFreeConnect,
+};
+pub use diagnostics::{SQLGetDiagField, SQLGetDiagRec};
+pub use env::{SQLAllocEnv, SQLFreeEnv, SQLSetEnvAttr};
+pub use handles::{SQLAllocHandle, SQLFreeHandle};
