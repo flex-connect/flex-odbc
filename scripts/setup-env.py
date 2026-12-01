@@ -50,14 +50,16 @@ def run_command(cmd, info_msg=None, cwd=None):
 
 def is_winget_success(result):
     """
-    Returns True if winget succeeded OR if it returned 'No upgrade found'.
-    Winget return code 0x8a15003f (-1978335169) means already up to date.
+    Returns True if winget succeeded or reported the package as already
+    present/up to date. Those outcomes use non-zero exit codes:
+    0x8a15003f (no upgrade found), 0x8a15002b (update not applicable), and
+    0x8a150061 (package already installed).
     """
     if not result:
         return False
 
-    NO_UPGRADE_CODE = -1978335169
-    if result.returncode == 0 or result.returncode == NO_UPGRADE_CODE:
+    SUCCESS_CODES = (-1978335169, -1978335189, -1978335135)
+    if result.returncode == 0 or result.returncode in SUCCESS_CODES:
         return True
 
     output = (result.stdout + result.stderr).lower()
@@ -80,10 +82,16 @@ def install_or_update_app(name, tool_id):
             f"winget install --id {tool_id} --source winget --exact --silent --accept-package-agreements --accept-source-agreements",
             f"Installing {name}",
         )
-        if install_res.returncode == 0:
+        # Winget reports "already installed" and "no available upgrade" with
+        # non-zero codes, and some installers surface 3010/1641 when a reboot
+        # is required after a successful install.
+        if is_winget_success(install_res) or install_res.returncode in (3010, 1641):
             print(f"✅ {name} installed successfully.")
             return True
-        print(f"❌ Failed to install {name}. Output: {install_res.stdout.strip()}")
+        details = (install_res.stderr or install_res.stdout or "").strip()
+        print(
+            f"❌ Failed to install {name} (exit {install_res.returncode}): {details}"
+        )
         return False
 
     # 3. Found -> Try Upgrade; presence is what the setup needs.
@@ -374,8 +382,9 @@ def ensure_docker():
 
     if not docker_daemon_ready(docker):
         print(
-            "❌ Docker Desktop is installed but its engine is not running. "
-            "Start Docker Desktop, wait for it to finish starting, then re-run "
+            "❌ The Docker engine is not reachable. If Docker Desktop is "
+            "installed, start it and wait for it to finish starting; if it is "
+            "not installed, install Docker Desktop. Then re-run "
             "setup-env.py --with-sqlserver."
         )
         return None
