@@ -51,6 +51,13 @@ and shared spine files change only in the first implementation commit.
 D18 makes the function the branch/PR boundary; implementation is sequential
 within a phase and review fans out.
 
+**D18 — one ODBC function per branch and PR.** Each function gets its own
+branch and PR; a second function is never bundled into a function branch/PR. If
+work on the function reveals a minor defect in an already-implemented function,
+land a separate fix PR first and base the new function PR on it. A major defect
+is recorded in `docs/deferred.md`, filed as a GitHub issue in the next approved
+batch (D4), and deferred rather than blocking the function.
+
 **D3 — every phase is gated** by `cargo fmt --all -- --check`, `cargo clippy
 --workspace --all-targets -- -D warnings`, and `.\scripts\test.ps1`, plus the
 external-sidecar conformance tier when sidecars are configured.
@@ -115,13 +122,6 @@ conformance tests are flat files under `tests/conformance/tests/`; SQL Server
 scenarios live in `Scenarios/<Domain>Scenarios.cs` with `Catalog.All`
 reproducing the checked-in JSON order. `setup-env.py`, `build-sdk.ps1`, and
 `test.ps1` are pipeline stages and are not split by object.
-
-**D18 — one ODBC function per branch and PR.** Each function gets its own
-branch and PR; a second function is never bundled into a function branch/PR. If
-work on the function reveals a minor defect in an already-implemented function,
-land a separate fix PR first and base the new function PR on it. A major defect
-is recorded in `docs/deferred.md`, filed as a GitHub issue in the next approved
-batch (D4), and deferred rather than blocking the function.
 
 ## Definition of done per entrypoint
 
