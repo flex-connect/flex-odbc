@@ -75,8 +75,9 @@ The test tiers are:
 | Unit | `samples/rust-sample/src/main.rs` | 5 | Backend and envelope handling |
 | Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `tests/conformance/tests/connection_lifecycle.rs` | 1 | Driver API → mock sidecar lifecycle |
+| SDK conformance | `tests/conformance/tests/statement_alloc.rs` | 1 | `SQLAllocHandle(STMT)` connected gate |
 | SDK conformance | `tests/conformance/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
-| SDK conformance | `tests/conformance/tests/function_replay.rs` | 1 | Captured function baselines replayed against the mock |
+| SDK conformance | `tests/conformance/tests/function_replay.rs` | 2 | Captured function baselines replayed against the mock |
 | C# sample | `samples/csharp-sample/test/SidecarTests.cs` | 12 | Envelope dispatch, `OdbcBackend`, and `DemoBackend` |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 9 | Envelope dispatch and `DemoBackend` |
 
@@ -105,6 +106,9 @@ the mock; the CLI runs it against any sidecar with `--replay`.
   mock with its report/pid assertions, then covers `fail`, `close`, `garbage`,
   `bad-version`, `die-after-env`, `die-after-connect`, and the ODBC 2.x
   wrappers.
+- `statement_alloc` covers the `SQLAllocHandle(STMT)` connected gate before
+  connect and after disconnect, plus successful allocation on an open
+  connection.
 - `scripts/test.ps1` builds `rust-sidecar.exe` first, then runs the harness CLI
   in library and DLL modes against it; the sample crate has no dependency on
   the harness. CI's `sample-conformance` job drives the compiled Rust, C#, and

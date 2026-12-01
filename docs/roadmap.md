@@ -10,9 +10,12 @@ same commit that completes a phase.
 
 - The DLL exports 12 entrypoints, all environment/connection lifecycle,
   connect, and diagnostics (`tests/abi/tests/exports.rs`, `scripts/test.ps1`).
-- Statement handles exist internally (`sdk/src/odbc/handles/`: `alloc_stmt`,
-  `free_stmt`, free-with-live-children checks) but no statement entrypoint is
-  exported. `SQLAllocHandle(SQL_HANDLE_STMT)` already works locally.
+- Statement handles are host-local tokens (`sdk/src/odbc/handles/`:
+  `alloc_stmt`, `free`, free-with-live-children checks).
+  `SQLAllocHandle(SQL_HANDLE_STMT)` enforces the connected gate with
+  `SQL_ERROR`/`08003` both before the first connect and after `SQLDisconnect`.
+  Both gate scenarios (`alloc_stmt_on_allocated_connection`,
+  `alloc_stmt_after_disconnect`) replay green.
 - The protocol v1 envelope carries only `hello`, `alloc_env`, `free_env`,
   `set_env_attr`, `alloc_connect`, `connect`, `disconnect`, `free_connect`.
   `ExecuteRequest`, `FetchRequest`, and `RowSet` are defined outside the
@@ -114,6 +117,18 @@ conformance tests are flat files under `tests/conformance/tests/`; SQL Server
 scenarios live in `Scenarios/<Domain>Scenarios.cs` with `Catalog.All`
 reproducing the checked-in JSON order. `setup-env.py`, `build-sdk.ps1`, and
 `test.ps1` are pipeline stages and are not split by object.
+
+**D17 — one active statement per connection; statement handles are unlimited.**
+`SQLGetInfo` will report `SQL_MAX_CONCURRENT_ACTIVITIES = 1` and its ODBC 2.x
+alias `SQL_ACTIVE_STATEMENTS = 1` when it lands in Phase 4. Allocation is not
+limited: any number of statement handles may exist under a connection. "Active"
+follows ODBC (results pending). In Phase 2, when fetch introduces sidecar
+cursor state, the sidecar enforces the limit and returns its backend's busy
+SQLSTATE (for SQL Server, `HY000` "Connection is busy with results for another
+hstmt" — capture it before pinning it); until then no active-statement check
+exists. The host will not duplicate the check; the per-environment transport
+serialization (D11) is unrelated. `SQLAllocHandle(SQL_HANDLE_STMT)` returns
+`SQL_ERROR`/`08003` unless the connection is open (D1).
 
 ## Definition of done per entrypoint
 

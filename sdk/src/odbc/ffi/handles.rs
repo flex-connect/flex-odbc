@@ -1,5 +1,7 @@
 //! Handle allocation and teardown entrypoints.
 
+use std::sync::atomic::Ordering;
+
 use flex_odbc_proto::{AllocConnectRequest, FreeEnvRequest, request, response};
 
 use crate::odbc::handles;
@@ -96,6 +98,15 @@ pub unsafe extern "system" fn SQLAllocHandle(
                 let Some(dbc_id) = handles::from_handle(input_handle) else {
                     return SQL_INVALID_HANDLE;
                 };
+                let Some(dbc) = handles::get_dbc(dbc_id) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                // Diagnostics belong on the parent handle this call operates on.
+                dbc.diags.clear();
+                if !dbc.connected.load(Ordering::Acquire) {
+                    dbc.diags.set("08003", 0, "Connection not open");
+                    return SQL_ERROR;
+                }
                 match handles::alloc_stmt(dbc_id) {
                     Some(id) => {
                         // SAFETY: checked non-null above.
