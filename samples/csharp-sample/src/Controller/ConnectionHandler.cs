@@ -1,0 +1,32 @@
+using FlexConnect.Odbc.Proto;
+using FlexOdbc.Sidecar.CSharp.Backend;
+
+namespace FlexOdbc.Sidecar.CSharp.Controller
+{
+    /// <summary>Connection-level operations.</summary>
+    internal static class ConnectionHandler
+    {
+        public static OperationResponse AllocConnect(ISidecarBackend backend)
+        {
+            return backend.AllocConnect();
+        }
+
+        public static OperationResponse Connect(
+            ISidecarBackend backend,
+            ulong connectionId,
+            string connectionString)
+        {
+            return backend.Connect(connectionId, connectionString);
+        }
+
+        public static OperationResponse Disconnect(ISidecarBackend backend, ulong connectionId)
+        {
+            return backend.Disconnect(connectionId);
+        }
+
+        public static OperationResponse FreeConnect(ISidecarBackend backend, ulong connectionId)
+        {
+            return backend.FreeConnect(connectionId);
+        }
+    }
+}

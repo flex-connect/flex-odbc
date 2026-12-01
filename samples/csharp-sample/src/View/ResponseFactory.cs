@@ -1,0 +1,74 @@
+using FlexConnect.Odbc.Proto;
+
+namespace FlexOdbc.Sidecar.CSharp.View
+{
+    /// <summary>Builds operation responses and response envelopes.</summary>
+    public static class ResponseFactory
+    {
+        public const uint ProtocolVersion = 1;
+
+        public static OperationResponse Success(ulong connectionId = 0)
+        {
+            return new OperationResponse
+            {
+                Success = true,
+                ConnectionId = connectionId,
+            };
+        }
+
+        public static OperationResponse Success(ulong connectionId, Result result, Page page)
+        {
+            return new OperationResponse
+            {
+                Success = true,
+                ConnectionId = connectionId,
+                Result = result,
+                Page = page,
+            };
+        }
+
+        public static OperationResponse SuccessWithPage(ulong connectionId, Page page)
+        {
+            return new OperationResponse
+            {
+                Success = true,
+                ConnectionId = connectionId,
+                Page = page,
+            };
+        }
+
+        public static OperationResponse Failure(string sqlState, string message)
+        {
+            return new OperationResponse
+            {
+                Success = false,
+                SqlState = sqlState,
+                ErrorMessage = message,
+            };
+        }
+
+        public static Response Operation(ulong requestId, OperationResponse operation)
+        {
+            return new Response
+            {
+                ProtocolVersion = ProtocolVersion,
+                RequestId = requestId,
+                Operation = operation,
+            };
+        }
+
+        public static Response Hello(ulong requestId, string implementation)
+        {
+            return new Response
+            {
+                ProtocolVersion = ProtocolVersion,
+                RequestId = requestId,
+                Hello = new HelloResponse
+                {
+                    Version = ProtocolVersion,
+                    Implementation = implementation,
+                },
+            };
+        }
+    }
+}

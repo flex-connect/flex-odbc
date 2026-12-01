@@ -1,0 +1,108 @@
+using FlexConnect.Odbc.Proto;
+using FlexOdbc.Sidecar.CSharp.Backend;
+using FlexOdbc.Sidecar.CSharp.View;
+
+namespace FlexOdbc.Sidecar.CSharp.Controller
+{
+    /// <summary>Routes one request envelope to the backend.</summary>
+    internal static class RequestRouter
+    {
+        public static RoutingResult Route(Request request, ISidecarBackend backend)
+        {
+            if (request.ProtocolVersion != ResponseFactory.ProtocolVersion)
+            {
+                return new RoutingResult(
+                    ResponseFactory.Operation(
+                        request.RequestId,
+                        ResponseFactory.Failure("08001", "unsupported protocol version")),
+                    Close: true);
+            }
+
+            switch (request.BodyCase)
+            {
+                case Request.BodyOneofCase.Hello:
+                    return new RoutingResult(
+                        ResponseFactory.Hello(request.RequestId, "csharp-sidecar"),
+                        Close: false);
+                case Request.BodyOneofCase.AllocEnv:
+                    return Operation(
+                        request.RequestId,
+                        EnvironmentHandler.AllocEnv(backend));
+                case Request.BodyOneofCase.FreeEnv:
+                    return new RoutingResult(
+                        ResponseFactory.Operation(
+                            request.RequestId,
+                            EnvironmentHandler.FreeEnv(backend)),
+                        Close: true);
+                case Request.BodyOneofCase.SetEnvAttr:
+                    return Operation(
+                        request.RequestId,
+                        EnvironmentHandler.SetEnvAttr(
+                            backend,
+                            request.SetEnvAttr.Attribute,
+                            request.SetEnvAttr.Value));
+                case Request.BodyOneofCase.AllocConnect:
+                    return Operation(
+                        request.RequestId,
+                        ConnectionHandler.AllocConnect(backend));
+                case Request.BodyOneofCase.Connect:
+                    return Operation(
+                        request.RequestId,
+                        ConnectionHandler.Connect(
+                            backend,
+                            request.Connect.ConnectionId,
+                            request.Connect.ConnectionString));
+                case Request.BodyOneofCase.Disconnect:
+                    return Operation(
+                        request.RequestId,
+                        ConnectionHandler.Disconnect(backend, request.Disconnect.ConnectionId));
+                case Request.BodyOneofCase.FreeConnect:
+                    return Operation(
+                        request.RequestId,
+                        ConnectionHandler.FreeConnect(backend, request.FreeConnect.ConnectionId));
+                case Request.BodyOneofCase.FreeStmt:
+                    return Operation(
+                        request.RequestId,
+                        StatementHandler.FreeStmt(
+                            backend,
+                            request.FreeStmt.ConnectionId,
+                            request.FreeStmt.StatementId));
+                case Request.BodyOneofCase.ExecDirect:
+                    return Operation(
+                        request.RequestId,
+                        StatementHandler.ExecDirect(
+                            backend,
+                            request.ExecDirect.ConnectionId,
+                            request.ExecDirect.StatementId,
+                            request.ExecDirect.Query,
+                            request.ExecDirect.MaxRows));
+                case Request.BodyOneofCase.Fetch:
+                    return Operation(
+                        request.RequestId,
+                        StatementHandler.Fetch(
+                            backend,
+                            request.Fetch.ConnectionId,
+                            request.Fetch.StatementId,
+                            request.Fetch.MaxRows));
+                case Request.BodyOneofCase.Prepare:
+                case Request.BodyOneofCase.Execute:
+                    return Operation(
+                        request.RequestId,
+                        StatementHandler.Unsupported());
+                default:
+                    return new RoutingResult(
+                        ResponseFactory.Operation(
+                            request.RequestId,
+                            ResponseFactory.Failure("08001", "request had no body")),
+                        Close: true);
+            }
+        }
+
+        private static RoutingResult Operation(ulong requestId, OperationResponse operation)
+        {
+            return new RoutingResult(
+                ResponseFactory.Operation(requestId, operation),
+                Close: false);
+        }
+    }
+}

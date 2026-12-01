@@ -1,0 +1,109 @@
+namespace FlexOdbc.Sidecar.CSharp.Model
+{
+    /// <summary>The fixture queries the sample answers, keyed by normalized SQL.</summary>
+    public enum QueryKind
+    {
+        Empty,
+        CustomerIds,
+        CustomerNames,
+        CustomerIdAndName,
+        NullableValue,
+        NoRows,
+        CustomerTypes,
+        OrderTypes,
+        CountryRevenue,
+    }
+
+    /// <summary>A matched query's kind and result descriptor.</summary>
+    public sealed record QuerySpec(QueryKind Kind, ResultSchema Schema);
+
+    /// <summary>Maps a normalized SQL string to its query kind and result descriptor.</summary>
+    public static class QueryCatalog
+    {
+        public static QuerySpec? Lookup(string query)
+        {
+            switch (query)
+            {
+                case "":
+                case "select 1":
+                    return new QuerySpec(QueryKind.Empty, ResultSchema.Empty);
+                case "select customer_id from customers order by customer_id":
+                    return new QuerySpec(QueryKind.CustomerIds, CustomerIdResult());
+                case "select name from customers order by customer_id":
+                    return new QuerySpec(QueryKind.CustomerNames, NameResult());
+                case "select customer_id, name from customers order by customer_id":
+                    return new QuerySpec(QueryKind.CustomerIdAndName, CustomerIdNameResult());
+                case "select cast(null as int) as nullable_value":
+                    return new QuerySpec(QueryKind.NullableValue, NullableResult());
+                case "select customer_id from customers where 1 = 0":
+                    return new QuerySpec(QueryKind.NoRows, CustomerIdResult());
+                case "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id":
+                    return new QuerySpec(QueryKind.CustomerTypes, CustomerTypesResult());
+                case "select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id":
+                    return new QuerySpec(QueryKind.OrderTypes, OrderTypesResult());
+                case "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country":
+                    return new QuerySpec(QueryKind.CountryRevenue, CountryRevenueResult());
+                default:
+                    return null;
+            }
+        }
+
+        private static ResultSchema ResultWith(params ColumnSpec[] columns)
+        {
+            return new ResultSchema(columns);
+        }
+
+        private static ResultSchema CustomerIdResult()
+        {
+            return ResultWith(new ColumnSpec("customer_id", 4, 10, 0, false));
+        }
+
+        private static ResultSchema NameResult()
+        {
+            return ResultWith(new ColumnSpec("name", -9, 64, 0, false));
+        }
+
+        private static ResultSchema CustomerIdNameResult()
+        {
+            return ResultWith(
+                new ColumnSpec("customer_id", 4, 10, 0, false),
+                new ColumnSpec("name", -9, 64, 0, false));
+        }
+
+        private static ResultSchema NullableResult()
+        {
+            return ResultWith(new ColumnSpec("nullable_value", 4, 10, 0, true));
+        }
+
+        private static ResultSchema CustomerTypesResult()
+        {
+            return ResultWith(
+                new ColumnSpec("customer_id", 4, 10, 0, false),
+                new ColumnSpec("name", -9, 64, 0, false),
+                new ColumnSpec("country", 12, 2, 0, false),
+                new ColumnSpec("created_at", 93, 23, 3, false),
+                new ColumnSpec("credit_limit", 3, 10, 2, false),
+                new ColumnSpec("active", -7, 1, 0, false),
+                new ColumnSpec("rating", 8, 53, 0, false));
+        }
+
+        private static ResultSchema OrderTypesResult()
+        {
+            return ResultWith(
+                new ColumnSpec("order_id", 4, 10, 0, false),
+                new ColumnSpec("customer_id", 4, 10, 0, false),
+                new ColumnSpec("revenue", 3, 10, 2, false),
+                new ColumnSpec("order_ts", 93, 23, 3, false),
+                new ColumnSpec("discount_rate", 8, 53, 0, false),
+                new ColumnSpec("quantity", 4, 10, 0, false),
+                new ColumnSpec("paid", -7, 1, 0, false));
+        }
+
+        private static ResultSchema CountryRevenueResult()
+        {
+            return ResultWith(
+                new ColumnSpec("country", 12, 2, 0, false),
+                new ColumnSpec("revenue", 3, 10, 2, false));
+        }
+    }
+}
