@@ -81,6 +81,10 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "alloc_stmt_on_allocated_connection",
         "awaits the D1 08003 gate (Phase 0 pilot; docs/test-specs/phase-0/)",
     ),
+    (
+        "alloc_stmt_after_disconnect",
+        "awaits the D1 08003 gate (Phase 0 pilot; docs/test-specs/phase-0/)",
+    ),
 ];
 
 /// Whether the replay policy admits a scenario.
