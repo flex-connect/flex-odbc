@@ -82,6 +82,8 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "get_data_by_column",
     "get_data_truncation",
     "close_cursor_then_fetch",
+    "fetch_before_exec_direct",
+    "fetch_empty_result_set",
 ];
 
 #[derive(Debug, Deserialize)]

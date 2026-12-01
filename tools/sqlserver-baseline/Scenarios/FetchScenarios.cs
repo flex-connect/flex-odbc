@@ -2,6 +2,11 @@ namespace SqlServerBaseline;
 
 internal static partial class Scenarios
 {
+    // A well-formed select against an existing table that matches no rows, so
+    // the result set is created but empty and the first fetch is past the end.
+    private const string SelectNoCustomers =
+        "select customer_id from customers where 1 = 0";
+
     internal static IReadOnlyList<ScenarioDefinition> Fetch { get; } =
     [
         new("fetch_until_end", 2, "flex", "portable", context =>
@@ -44,6 +49,17 @@ internal static partial class Scenarios
             context.ExecDirect(stmt, SelectCustomerIds);
             context.Fetch(stmt);
             context.CloseCursor(stmt, ["return"]);
+            context.Fetch(stmt);
+        }),
+        new("fetch_before_exec_direct", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Fetch(stmt);
+        }),
+        new("fetch_empty_result_set", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectNoCustomers);
             context.Fetch(stmt);
         }),
     ];
