@@ -1,7 +1,8 @@
-package dev.flexconnect.odbc;
+package dev.flexconnect.odbc.backend;
 
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.Page;
+import dev.flexconnect.odbc.support.TestData;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;

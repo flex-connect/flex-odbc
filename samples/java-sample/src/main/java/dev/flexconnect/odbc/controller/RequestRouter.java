@@ -1,0 +1,116 @@
+package dev.flexconnect.odbc.controller;
+
+import dev.flexconnect.odbc.backend.SidecarBackend;
+import dev.flexconnect.odbc.proto.Request;
+import dev.flexconnect.odbc.proto.Response;
+import dev.flexconnect.odbc.view.ResponseFactory;
+
+/** Routes one request envelope to the backend. */
+public final class RequestRouter {
+    private RequestRouter() {
+    }
+
+    public static RoutingResult route(Request request, SidecarBackend backend) {
+        if (request.getProtocolVersion() != ResponseFactory.PROTOCOL_VERSION) {
+            return new RoutingResult(
+                ResponseFactory.response(
+                    request.getRequestId(),
+                    ResponseFactory.failure("08001", "unsupported protocol version")),
+                true);
+        }
+
+        Response response;
+        boolean close = false;
+        switch (request.getBodyCase()) {
+            case HELLO:
+                return new RoutingResult(
+                    ResponseFactory.hello(request.getRequestId(), "java-sidecar"),
+                    false);
+            case ALLOC_ENV:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    EnvironmentHandler.allocEnv(backend));
+                break;
+            case FREE_ENV:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    EnvironmentHandler.freeEnv(backend));
+                close = true;
+                break;
+            case SET_ENV_ATTR:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    EnvironmentHandler.setEnvAttr(
+                        backend,
+                        request.getSetEnvAttr().getAttribute(),
+                        request.getSetEnvAttr().getValue()));
+                break;
+            case ALLOC_CONNECT:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    ConnectionHandler.allocConnect(backend));
+                break;
+            case CONNECT:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    ConnectionHandler.connect(
+                        backend,
+                        request.getConnect().getConnectionId(),
+                        request.getConnect().getConnectionString()));
+                break;
+            case DISCONNECT:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    ConnectionHandler.disconnect(
+                        backend, request.getDisconnect().getConnectionId()));
+                break;
+            case FREE_CONNECT:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    ConnectionHandler.freeConnect(
+                        backend, request.getFreeConnect().getConnectionId()));
+                break;
+            case FREE_STMT:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    StatementHandler.freeStmt(
+                        backend,
+                        request.getFreeStmt().getConnectionId(),
+                        request.getFreeStmt().getStatementId()));
+                break;
+            case EXEC_DIRECT:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    StatementHandler.execDirect(
+                        backend,
+                        request.getExecDirect().getConnectionId(),
+                        request.getExecDirect().getStatementId(),
+                        request.getExecDirect().getQuery(),
+                        request.getExecDirect().getMaxRows()));
+                break;
+            case FETCH:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    StatementHandler.fetch(
+                        backend,
+                        request.getFetch().getConnectionId(),
+                        request.getFetch().getStatementId(),
+                        request.getFetch().getMaxRows()));
+                break;
+            case PREPARE:
+            case EXECUTE:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    StatementHandler.unsupported());
+                break;
+            case BODY_NOT_SET:
+            default:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    ResponseFactory.failure("08001", "request had no body"));
+                close = true;
+                break;
+        }
+        return new RoutingResult(response, close);
+    }
+}

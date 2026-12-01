@@ -1,5 +1,6 @@
-package dev.flexconnect.odbc;
+package dev.flexconnect.odbc.controller;
 
+import dev.flexconnect.odbc.backend.CsvBackend;
 import dev.flexconnect.odbc.proto.AllocEnvRequest;
 import dev.flexconnect.odbc.proto.ExecDirectRequest;
 import dev.flexconnect.odbc.proto.FetchRequest;
@@ -8,13 +9,14 @@ import dev.flexconnect.odbc.proto.HelloRequest;
 import dev.flexconnect.odbc.proto.PrepareRequest;
 import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.proto.Response;
+import dev.flexconnect.odbc.support.TestData;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class SidecarServerTest {
+class RequestRouterTest {
     @Test
     void helloUsesProtocolVersionOne() {
         CsvBackend backend = TestData.backend();
@@ -24,7 +26,7 @@ class SidecarServerTest {
             .setHello(HelloRequest.getDefaultInstance())
             .build();
 
-        SidecarServer.Result result = SidecarServer.handle(request, backend);
+        RoutingResult result = RequestRouter.route(request, backend);
 
         assertFalse(result.close());
         assertEquals(Response.BodyCase.HELLO, result.response().getBodyCase());
@@ -41,7 +43,7 @@ class SidecarServerTest {
             .setHello(HelloRequest.getDefaultInstance())
             .build();
 
-        SidecarServer.Result result = SidecarServer.handle(request, backend);
+        RoutingResult result = RequestRouter.route(request, backend);
 
         assertTrue(result.close());
         assertEquals(Response.BodyCase.OPERATION, result.response().getBodyCase());
@@ -58,7 +60,7 @@ class SidecarServerTest {
             .setFreeEnv(FreeEnvRequest.getDefaultInstance())
             .build();
 
-        SidecarServer.Result result = SidecarServer.handle(request, backend);
+        RoutingResult result = RequestRouter.route(request, backend);
 
         assertTrue(result.close());
         assertTrue(result.response().getOperation().getSuccess());
@@ -73,7 +75,7 @@ class SidecarServerTest {
             .setAllocEnv(AllocEnvRequest.getDefaultInstance())
             .build();
 
-        SidecarServer.Result result = SidecarServer.handle(request, backend);
+        RoutingResult result = RequestRouter.route(request, backend);
 
         assertFalse(result.close());
         assertTrue(result.response().getOperation().getSuccess());
@@ -94,7 +96,7 @@ class SidecarServerTest {
                 .setMaxRows(0))
             .build();
 
-        SidecarServer.Result result = SidecarServer.handle(request, backend);
+        RoutingResult result = RequestRouter.route(request, backend);
 
         assertFalse(result.close());
         assertTrue(result.response().getOperation().getSuccess());
@@ -117,7 +119,7 @@ class SidecarServerTest {
                 .setMaxRows(0))
             .build();
 
-        SidecarServer.Result result = SidecarServer.handle(request, backend);
+        RoutingResult result = RequestRouter.route(request, backend);
 
         assertFalse(result.close());
         assertTrue(result.response().getOperation().getSuccess());
@@ -136,7 +138,7 @@ class SidecarServerTest {
                 .setQuery("select 1"))
             .build();
 
-        SidecarServer.Result result = SidecarServer.handle(request, backend);
+        RoutingResult result = RequestRouter.route(request, backend);
 
         assertFalse(result.close());
         assertFalse(result.response().getOperation().getSuccess());

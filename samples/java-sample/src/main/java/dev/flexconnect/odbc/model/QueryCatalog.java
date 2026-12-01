@@ -1,0 +1,102 @@
+package dev.flexconnect.odbc.model;
+
+import java.util.List;
+
+/** Maps a normalized SQL string to its query kind and result descriptor. */
+public final class QueryCatalog {
+    /** The fixture queries the sample answers. */
+    public enum Kind {
+        EMPTY,
+        CUSTOMER_IDS,
+        CUSTOMER_NAMES,
+        CUSTOMER_ID_AND_NAME,
+        NULLABLE_VALUE,
+        NO_ROWS,
+        CUSTOMER_TYPES,
+        ORDER_TYPES,
+        COUNTRY_REVENUE,
+    }
+
+    /** A matched query's kind and result descriptor. */
+    public record Spec(Kind kind, ResultSchema schema) {
+    }
+
+    private QueryCatalog() {
+    }
+
+    public static Spec lookup(String query) {
+        switch (query) {
+            case "":
+            case "select 1":
+                return new Spec(Kind.EMPTY, ResultSchema.empty());
+            case "select customer_id from customers order by customer_id":
+                return new Spec(Kind.CUSTOMER_IDS, customerIdResult());
+            case "select name from customers order by customer_id":
+                return new Spec(Kind.CUSTOMER_NAMES, nameResult());
+            case "select customer_id, name from customers order by customer_id":
+                return new Spec(Kind.CUSTOMER_ID_AND_NAME, customerIdNameResult());
+            case "select cast(null as int) as nullable_value":
+                return new Spec(Kind.NULLABLE_VALUE, nullableResult());
+            case "select customer_id from customers where 1 = 0":
+                return new Spec(Kind.NO_ROWS, customerIdResult());
+            case "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id":
+                return new Spec(Kind.CUSTOMER_TYPES, customerTypesResult());
+            case "select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id":
+                return new Spec(Kind.ORDER_TYPES, orderTypesResult());
+            case "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country":
+                return new Spec(Kind.COUNTRY_REVENUE, countryRevenueResult());
+            default:
+                return null;
+        }
+    }
+
+    private static ResultSchema result(ColumnSpec... columns) {
+        return new ResultSchema(List.of(columns));
+    }
+
+    private static ResultSchema customerIdResult() {
+        return result(new ColumnSpec("customer_id", 4, 10, 0, false));
+    }
+
+    private static ResultSchema nameResult() {
+        return result(new ColumnSpec("name", -9, 64, 0, false));
+    }
+
+    private static ResultSchema customerIdNameResult() {
+        return result(
+            new ColumnSpec("customer_id", 4, 10, 0, false),
+            new ColumnSpec("name", -9, 64, 0, false));
+    }
+
+    private static ResultSchema nullableResult() {
+        return result(new ColumnSpec("nullable_value", 4, 10, 0, true));
+    }
+
+    private static ResultSchema customerTypesResult() {
+        return result(
+            new ColumnSpec("customer_id", 4, 10, 0, false),
+            new ColumnSpec("name", -9, 64, 0, false),
+            new ColumnSpec("country", 12, 2, 0, false),
+            new ColumnSpec("created_at", 93, 23, 3, false),
+            new ColumnSpec("credit_limit", 3, 10, 2, false),
+            new ColumnSpec("active", -7, 1, 0, false),
+            new ColumnSpec("rating", 8, 53, 0, false));
+    }
+
+    private static ResultSchema orderTypesResult() {
+        return result(
+            new ColumnSpec("order_id", 4, 10, 0, false),
+            new ColumnSpec("customer_id", 4, 10, 0, false),
+            new ColumnSpec("revenue", 3, 10, 2, false),
+            new ColumnSpec("order_ts", 93, 23, 3, false),
+            new ColumnSpec("discount_rate", 8, 53, 0, false),
+            new ColumnSpec("quantity", 4, 10, 0, false),
+            new ColumnSpec("paid", -7, 1, 0, false));
+    }
+
+    private static ResultSchema countryRevenueResult() {
+        return result(
+            new ColumnSpec("country", 12, 2, 0, false),
+            new ColumnSpec("revenue", 3, 10, 2, false));
+    }
+}

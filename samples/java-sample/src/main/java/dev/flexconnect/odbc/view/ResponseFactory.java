@@ -1,0 +1,65 @@
+package dev.flexconnect.odbc.view;
+
+import dev.flexconnect.odbc.proto.HelloResponse;
+import dev.flexconnect.odbc.proto.OperationResponse;
+import dev.flexconnect.odbc.proto.Page;
+import dev.flexconnect.odbc.proto.Response;
+import dev.flexconnect.odbc.proto.Result;
+
+/** Builds operation responses and response envelopes. */
+public final class ResponseFactory {
+    public static final int PROTOCOL_VERSION = 1;
+
+    private ResponseFactory() {
+    }
+
+    public static OperationResponse success(long connectionId) {
+        return OperationResponse.newBuilder()
+            .setSuccess(true)
+            .setConnectionId(connectionId)
+            .build();
+    }
+
+    public static OperationResponse success(long connectionId, Result result, Page page) {
+        return OperationResponse.newBuilder()
+            .setSuccess(true)
+            .setConnectionId(connectionId)
+            .setResult(result)
+            .setPage(page)
+            .build();
+    }
+
+    public static OperationResponse successWithPage(long connectionId, Page page) {
+        return OperationResponse.newBuilder()
+            .setSuccess(true)
+            .setConnectionId(connectionId)
+            .setPage(page)
+            .build();
+    }
+
+    public static OperationResponse failure(String sqlState, String message) {
+        return OperationResponse.newBuilder()
+            .setSuccess(false)
+            .setSqlState(sqlState)
+            .setErrorMessage(message)
+            .build();
+    }
+
+    public static Response response(long requestId, OperationResponse operation) {
+        return Response.newBuilder()
+            .setProtocolVersion(PROTOCOL_VERSION)
+            .setRequestId(requestId)
+            .setOperation(operation)
+            .build();
+    }
+
+    public static Response hello(long requestId, String implementation) {
+        return Response.newBuilder()
+            .setProtocolVersion(PROTOCOL_VERSION)
+            .setRequestId(requestId)
+            .setHello(HelloResponse.newBuilder()
+                .setVersion(PROTOCOL_VERSION)
+                .setImplementation(implementation))
+            .build();
+    }
+}

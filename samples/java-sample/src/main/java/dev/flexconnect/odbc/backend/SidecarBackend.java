@@ -1,4 +1,4 @@
-package dev.flexconnect.odbc;
+package dev.flexconnect.odbc.backend;
 
 import dev.flexconnect.odbc.proto.OperationResponse;
 
