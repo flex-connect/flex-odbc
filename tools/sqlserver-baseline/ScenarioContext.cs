@@ -84,7 +84,7 @@ internal sealed class ScenarioContext
         return handle;
     }
 
-    internal IntPtr AllocStmt(IntPtr connection, string role = "setup")
+    internal IntPtr AllocStmt(IntPtr connection, string role = "setup", string[]? match = null)
     {
         IntPtr handle = IntPtr.Zero;
         Run(
@@ -92,7 +92,7 @@ internal sealed class ScenarioContext
             "SQLAllocHandle",
             Args(("handleType", "SQL_HANDLE_STMT"), ("input", "dbc")),
             role,
-            ["return"],
+            match ?? ["return"],
             () =>
             {
                 handle = AllocHandleOut(Odbc.SQL_HANDLE_STMT, connection, out short code);
@@ -133,7 +133,14 @@ internal sealed class ScenarioContext
             return Run(
                 "connect",
                 "SQLDriverConnect",
-                Args(("kind", "driver_connect"), ("dbc", "dbc")),
+                // Record the input kind and output length, never the
+                // connection string itself: it carries credentials, and the
+                // replay runner supplies its own string.
+                Args(
+                    ("kind", "driver_connect"),
+                    ("dbc", "dbc"),
+                    ("input", text is null ? "default" : text.Length == 0 ? "empty" : "given"),
+                    ("outputLength", (int)outputLength)),
                 role,
                 match ?? ["return"],
                 () => Odbc.SQLDriverConnect(

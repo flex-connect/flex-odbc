@@ -2,7 +2,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use flex_odbc_test_harness::{
-    DriverMode, SIDECAR_COMMANDS_ENV, configured_sidecar_commands, run_commands, target_dir,
+    DriverMode, SIDECAR_COMMANDS_ENV, SidecarConfig, configured_sidecar_commands, functions,
+    replay, run_commands, target_dir,
 };
 
 fn main() -> ExitCode {
@@ -19,6 +20,7 @@ fn main() -> ExitCode {
 fn run() -> Result<bool, String> {
     let mut mode: Option<DriverMode> = None;
     let mut commands = Vec::new();
+    let mut do_replay = false;
     let mut args = std::env::args().skip(1);
 
     while let Some(argument) = args.next() {
@@ -32,6 +34,7 @@ fn run() -> Result<bool, String> {
                 let command = args.next().ok_or("--sidecar needs a command line")?;
                 commands.push(command);
             }
+            "--replay" => do_replay = true,
             "-h" | "--help" => {
                 print_usage();
                 return Ok(true);
@@ -53,6 +56,10 @@ fn run() -> Result<bool, String> {
     let mode = mode.unwrap_or_else(default_mode);
     println!("mode: {mode:?}");
 
+    if do_replay {
+        return run_replay(&mode, &commands);
+    }
+
     let results = run_commands(&mode, &commands);
     let mut failures = 0;
     for (command, result) in results {
@@ -72,6 +79,35 @@ fn run() -> Result<bool, String> {
         println!("{failures} of {} sidecar(s) failed", commands.len());
         Ok(false)
     }
+}
+
+/// Replay the captured function baselines against each sidecar.
+fn run_replay(mode: &DriverMode, commands: &[String]) -> Result<bool, String> {
+    let driver = mode
+        .driver()
+        .map_err(|error| format!("could not create the driver: {error}"))?;
+    let document = functions::load(&functions::baselines_path())?;
+
+    let mut all_passed = true;
+    for command in commands {
+        let _config = SidecarConfig::from_command(command);
+        let summary = replay::replay_document(driver.as_ref(), &document);
+        println!("replay against: {command}");
+        for (name, reason) in &summary.pending {
+            println!("PEND  {name}\n      {reason}");
+        }
+        for (name, error) in &summary.failed {
+            println!("FAIL  {name}\n      {error}");
+        }
+        println!(
+            "      {} passed, {} pending, {} failed",
+            summary.passed.len(),
+            summary.pending.len(),
+            summary.failed.len()
+        );
+        all_passed &= summary.failed.is_empty();
+    }
+    Ok(all_passed)
 }
 
 fn default_mode() -> DriverMode {
@@ -113,14 +149,18 @@ fn newest_driver_dll() -> Option<PathBuf> {
 }
 
 fn usage() -> &'static str {
-    "Usage: flex-odbc-test-harness [--library | --dll <path>] [--sidecar <command>]...
+    "Usage: flex-odbc-test-harness [--library | --dll <path>] [--replay] [--sidecar <command>]...
 
 Runs the SDK conformance lifecycle (connect, reconnect, disconnect, SQLConnect,
-non-ASCII, free) against each sidecar implementation.
+non-ASCII, free) against each sidecar implementation. With --replay, runs the
+captured function-baseline scenarios (the flex/portable subset that is not in
+PENDING_REPLAY) instead of the fixed lifecycle.
 
   --library            Use the SDK library linked into this harness.
   --dll <path>         Load a built flex_odbc DLL (default: target/release/flex_odbc.dll
                        when present, otherwise --library).
+  --replay             Replay the captured function baselines (see
+                       test-harness/src/replay.rs for the policy and pending list).
   --sidecar <command>  Sidecar command line; repeat for multiple implementations.
                        If omitted, reads newline-separated commands from
                        FLEX_ODBC_CONFORMANCE_SIDECARS.

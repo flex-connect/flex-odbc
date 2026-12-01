@@ -22,12 +22,16 @@ use libloading::Library;
 
 pub mod functions;
 pub mod queries;
+pub mod replay;
 
 pub use flex_odbc::odbc::ffi::*;
 pub use flex_odbc::odbc::*;
 use flex_odbc::platform::{decode_ansi, encode_ansi};
 
 pub const SQL_NTS_LEN: SQLSMALLINT = -3;
+
+/// Diagnostic identifier for the record count (`SQLGetDiagField`).
+pub const SQL_DIAG_NUMBER: SQLSMALLINT = 2;
 
 /// The workspace `target` directory.
 pub fn target_dir() -> PathBuf {
@@ -172,6 +176,11 @@ pub trait DriverApi {
     fn try_alloc_env(&self) -> (SQLRETURN, SQLHENV);
     fn set_env_attr(&self, env: SQLHENV) -> SQLRETURN;
     fn try_alloc_dbc(&self, env: SQLHENV) -> (SQLRETURN, SQLHDBC);
+    /// Statement allocation on a connection handle.
+    fn try_alloc_stmt(&self, dbc: SQLHDBC) -> (SQLRETURN, SQLHSTMT);
+    /// `SQLSetEnvAttr` with an arbitrary attribute and value, for replaying
+    /// captured attribute arguments.
+    fn set_env_attr_raw(&self, env: SQLHENV, attribute: SQLINTEGER, value: SQLLEN) -> SQLRETURN;
     fn driver_connect(
         &self,
         dbc: SQLHDBC,
@@ -189,12 +198,23 @@ pub trait DriverApi {
     fn disconnect(&self, dbc: SQLHDBC) -> SQLRETURN;
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN;
     fn diagnostics(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String;
+    /// The record-count diagnostic field (`SQL_DIAG_NUMBER`), for replaying
+    /// captured `SQLGetDiagField` steps.
+    fn diag_number(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> (SQLRETURN, i32);
     fn diag_record_return(
         &self,
         handle_type: SQLSMALLINT,
         handle: SQLHANDLE,
         record: SQLSMALLINT,
     ) -> SQLRETURN;
+
+    /// The first diagnostic SQLSTATE of a handle, or `None` when the handle
+    /// carries no (well-formed) diagnostic.
+    fn diag_sql_state(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> Option<String> {
+        let text = self.diagnostics(handle_type, handle);
+        let state = text.split(':').next().unwrap_or_default();
+        (state.len() == 5).then(|| state.to_owned())
+    }
 }
 
 /// Uses the linked SDK library.
@@ -211,6 +231,14 @@ impl DriverApi for LibraryDriver {
 
     fn try_alloc_dbc(&self, env: SQLHENV) -> (SQLRETURN, SQLHDBC) {
         try_alloc_dbc(env)
+    }
+
+    fn try_alloc_stmt(&self, dbc: SQLHDBC) -> (SQLRETURN, SQLHSTMT) {
+        try_alloc_stmt(dbc)
+    }
+
+    fn set_env_attr_raw(&self, env: SQLHENV, attribute: SQLINTEGER, value: SQLLEN) -> SQLRETURN {
+        set_env_attr_raw(env, attribute, value)
     }
 
     fn driver_connect(
@@ -248,6 +276,10 @@ impl DriverApi for LibraryDriver {
         diagnostics(handle_type, handle)
     }
 
+    fn diag_number(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> (SQLRETURN, i32) {
+        diag_number(handle_type, handle)
+    }
+
     fn diag_record_return(
         &self,
         handle_type: SQLSMALLINT,
@@ -282,6 +314,15 @@ type SqlConnectFn = unsafe extern "system" fn(
     SQLSMALLINT,
 ) -> SQLRETURN;
 type DisconnectFn = unsafe extern "system" fn(SQLHDBC) -> SQLRETURN;
+type GetDiagFieldFn = unsafe extern "system" fn(
+    SQLSMALLINT,
+    SQLHANDLE,
+    SQLSMALLINT,
+    SQLSMALLINT,
+    SQLPOINTER,
+    SQLSMALLINT,
+    *mut SQLSMALLINT,
+) -> SQLRETURN;
 type GetDiagRecFn = unsafe extern "system" fn(
     SQLSMALLINT,
     SQLHANDLE,
@@ -303,6 +344,7 @@ pub struct DllDriver {
     sql_connect: SqlConnectFn,
     disconnect: DisconnectFn,
     get_diag_rec: GetDiagRecFn,
+    get_diag_field: GetDiagFieldFn,
 }
 
 impl DllDriver {
@@ -326,6 +368,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLDisconnect: {error}"))?;
         let get_diag_rec = *unsafe { library.get::<GetDiagRecFn>(b"SQLGetDiagRec\0") }
             .map_err(|error| format!("missing SQLGetDiagRec: {error}"))?;
+        let get_diag_field = *unsafe { library.get::<GetDiagFieldFn>(b"SQLGetDiagField\0") }
+            .map_err(|error| format!("missing SQLGetDiagField: {error}"))?;
 
         Ok(Self {
             _library: library,
@@ -336,6 +380,7 @@ impl DllDriver {
             sql_connect,
             disconnect,
             get_diag_rec,
+            get_diag_field,
         })
     }
 }
@@ -365,6 +410,18 @@ impl DriverApi for DllDriver {
         // SAFETY: the environment handle is live and the output pointer is valid.
         let return_code = unsafe { (self.alloc)(SQL_HANDLE_DBC, env, &mut dbc) };
         (return_code, dbc)
+    }
+
+    fn try_alloc_stmt(&self, dbc: SQLHDBC) -> (SQLRETURN, SQLHSTMT) {
+        let mut stmt: SQLHSTMT = std::ptr::null_mut();
+        // SAFETY: the connection handle is live and the output pointer is valid.
+        let return_code = unsafe { (self.alloc)(SQL_HANDLE_STMT, dbc, &mut stmt) };
+        (return_code, stmt)
+    }
+
+    fn set_env_attr_raw(&self, env: SQLHENV, attribute: SQLINTEGER, value: SQLLEN) -> SQLRETURN {
+        // SAFETY: the handle is live and ValuePtr is the integer value itself.
+        unsafe { (self.set_env_attr)(env, attribute, value as SQLPOINTER, 0) }
     }
 
     fn driver_connect(
@@ -488,6 +545,24 @@ impl DriverApi for DllDriver {
             )
         }
     }
+
+    fn diag_number(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> (SQLRETURN, i32) {
+        let mut count: SQLINTEGER = 0;
+        let mut length: SQLSMALLINT = 0;
+        // SAFETY: the buffer is sized for a SQLINTEGER diagnostic field.
+        let return_code = unsafe {
+            (self.get_diag_field)(
+                handle_type,
+                handle,
+                0,
+                SQL_DIAG_NUMBER,
+                &mut count as *mut SQLINTEGER as SQLPOINTER,
+                std::mem::size_of::<SQLINTEGER>() as SQLSMALLINT,
+                &mut length,
+            )
+        };
+        (return_code, count)
+    }
 }
 
 /// Which SDK surface the harness drives.
@@ -500,7 +575,8 @@ pub enum DriverMode {
 }
 
 impl DriverMode {
-    fn driver(&self) -> Result<Box<dyn DriverApi>, String> {
+    /// The driver for this mode, shared by the CLI's lifecycle and replay runs.
+    pub fn driver(&self) -> Result<Box<dyn DriverApi>, String> {
         match self {
             Self::Library => Ok(Box::new(LibraryDriver)),
             Self::Dll(path) => Ok(Box::new(DllDriver::load(path)?)),
@@ -597,6 +673,39 @@ pub fn set_env_attr(env: SQLHENV) -> SQLRETURN {
             0,
         )
     }
+}
+
+/// `SQLSetEnvAttr` with an arbitrary attribute and value.
+pub fn set_env_attr_raw(env: SQLHENV, attribute: SQLINTEGER, value: SQLLEN) -> SQLRETURN {
+    // SAFETY: the handle is live and ValuePtr is the integer value itself.
+    unsafe { SQLSetEnvAttr(env, attribute, value as SQLPOINTER, 0) }
+}
+
+/// Statement allocation on a connection handle.
+pub fn try_alloc_stmt(dbc: SQLHDBC) -> (SQLRETURN, SQLHSTMT) {
+    let mut stmt: SQLHSTMT = std::ptr::null_mut();
+    // SAFETY: the connection handle is live and the output pointer is valid.
+    let return_code = unsafe { SQLAllocHandle(SQL_HANDLE_STMT, dbc, &mut stmt) };
+    (return_code, stmt)
+}
+
+/// The record-count diagnostic field.
+pub fn diag_number(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> (SQLRETURN, i32) {
+    let mut count: SQLINTEGER = 0;
+    let mut length: SQLSMALLINT = 0;
+    // SAFETY: the buffer is sized for a SQLINTEGER diagnostic field.
+    let return_code = unsafe {
+        SQLGetDiagField(
+            handle_type,
+            handle,
+            0,
+            SQL_DIAG_NUMBER,
+            &mut count as *mut SQLINTEGER as SQLPOINTER,
+            std::mem::size_of::<SQLINTEGER>() as SQLSMALLINT,
+            &mut length,
+        )
+    };
+    (return_code, count)
 }
 
 pub fn driver_connect(dbc: SQLHDBC, input: &mut [u8], out: &mut [u8]) -> (SQLRETURN, SQLSMALLINT) {

@@ -145,6 +145,10 @@ pub struct ActualOutcome {
     pub sql_state: Option<String>,
     pub native_error: Option<i32>,
     pub message: Option<String>,
+    /// Output values the step captured in `result` (column counts, row
+    /// counts, indicators, text). Produced by the replay runner when the
+    /// call exposes them; required when the step matches on `result`.
+    pub result: Option<serde_json::Value>,
 }
 
 /// Path to the checked-in function baselines.
@@ -206,6 +210,14 @@ pub fn step_matches(step: &Step, actual: &ActualOutcome) -> Result<(), String> {
                     ));
                 }
             }
+            "result" => {
+                if actual.result != step.result {
+                    return Err(format!(
+                        "{}: result {:?} (expected {:?})",
+                        step.id, actual.result, step.result
+                    ));
+                }
+            }
             other => return Err(format!("{}: unknown match field '{other}'", step.id)),
         }
     }
@@ -249,6 +261,7 @@ mod tests {
             sql_state: sql_state.map(str::to_owned),
             native_error: Some(0),
             message: message.map(str::to_owned),
+            result: None,
         }
     }
 
@@ -413,5 +426,33 @@ mod tests {
         let expected = step(&["return", "not_a_field"]);
         let matched = actual(Some("HY010"), Some("expected"));
         assert!(step_matches(&expected, &matched).is_err());
+    }
+
+    #[test]
+    fn matcher_asserts_result_when_named() {
+        let mut expected = step(&["return", "result"]);
+        expected.result = Some(serde_json::json!({ "columnCount": 2 }));
+        let mut matched = actual(Some("HY010"), Some("expected"));
+        matched.result = Some(serde_json::json!({ "columnCount": 2 }));
+        assert!(step_matches(&expected, &matched).is_ok());
+    }
+
+    #[test]
+    fn matcher_rejects_wrong_result() {
+        let mut expected = step(&["return", "result"]);
+        expected.result = Some(serde_json::json!({ "columnCount": 2 }));
+        let mut matched = actual(Some("HY010"), Some("expected"));
+        matched.result = Some(serde_json::json!({ "columnCount": 3 }));
+        let error = step_matches(&expected, &matched).expect_err("wrong result");
+        assert!(error.contains("result"), "unexpected error: {error}");
+    }
+
+    #[test]
+    fn matcher_rejects_missing_result() {
+        let mut expected = step(&["return", "result"]);
+        expected.result = Some(serde_json::json!({ "rowCount": 0 }));
+        let matched = actual(Some("HY010"), Some("expected"));
+        let error = step_matches(&expected, &matched).expect_err("missing result");
+        assert!(error.contains("result"), "unexpected error: {error}");
     }
 }

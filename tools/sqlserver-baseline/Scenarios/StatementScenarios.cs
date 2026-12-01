@@ -19,7 +19,7 @@ internal static partial class Scenarios
         new("alloc_stmt_on_allocated_connection", 0, "flex", "portable", context =>
         {
             (_, IntPtr dbc) = Setup(context, connect: false);
-            context.AllocStmt(dbc, "assert");
+            context.AllocStmt(dbc, "assert", ["return", "sql_state"]);
         }),
         new("alloc_stmt_with_null_output", 0, "flex", "dm", context =>
         {

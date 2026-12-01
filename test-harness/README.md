@@ -5,7 +5,7 @@ the SDK (the linked library or a built `flex_odbc.dll`) through the implemented
 ODBC lifecycle against any sidecar command line.
 
 ```
-cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--sidecar <command>]...
+cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--replay] [--sidecar <command>]...
 ```
 
 - `--library` — drive the SDK library linked into the harness.
@@ -14,6 +14,8 @@ cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--sidecar <co
 - `--sidecar <command>` — repeat for multiple implementations. If omitted, the
   harness reads newline-separated command lines from
   `FLEX_ODBC_CONFORMANCE_SIDECARS`.
+- `--replay` — run the captured function-baseline scenarios instead of the fixed
+  lifecycle (see below).
 
 The command is a full `implementation.cmd` line, so quoted paths and runtimes
 work:
@@ -180,16 +182,49 @@ asserted (`match`): return codes and portable SQLSTATEs are the contract;
 SQL Server message text and native errors are reference only. Never hand-edit
 the generated JSON — change the catalog and re-capture.
 
+Step `args` record what a replay needs to rebuild the call: handle names
+(`env`/`dbc`/`stmt`), numeric arguments (attribute, value, record), and
+argument kinds rather than content (`input: default|empty|given` and
+`outputLength` for connect steps — the connection string itself is never
+recorded, it carries credentials).
+
+### Replay
+
+`test-harness/src/replay.rs` turns captured scenarios back into the same calls
+against the driver and asserts them with the baseline matcher:
+
+- **Policy:** only `replay == "flex" && portability == "portable"` scenarios
+  run. `dm` captures are reference-only (the Driver Manager screens those
+  calls before the driver), and `capture-only` scenarios assert server
+  behavior.
+- **Pending:** a flex/portable scenario that cannot replay yet is listed in
+  `PENDING_REPLAY` with a reason (a known capture/host deviation from
+  `docs/deferred.md`, or the Phase 0 pilot gate), or contains a call the
+  runner does not map yet (statement/metadata/fetch entrypoints). Classification
+  tests fail if a scenario is neither replayed nor pending, so the set is
+  always explicit.
+- The harness CLI runs it with `--replay`; the SDK conformance suite runs it
+  against the mock in `tests/conformance/tests/function_replay.rs`.
+
+```powershell
+cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
+  --replay --sidecar "target\debug\rust-sidecar.exe"
+```
+
+When a function is implemented, its scenarios move out of `PENDING_REPLAY`
+into the replayed set in the same commit as the implementation.
+
 The tester workflow is in `.claude/skills/odbc-test-author/SKILL.md`; the
 `odbc-tester` agent follows it.
 
 ### Status and comparison
 
-The query fixtures are **not driven against implementations yet**: the harness
-currently validates the connection lifecycle, and execute/fetch is pending
-(#10). Function-level baselines are captured and schema-validated; replaying
-them against flex-odbc starts with the statement surface. `query_cases()`,
-`compare_row_set()`, and the baseline matcher are the prepared validation path.
+The query fixtures are **not driven against implementations yet**: execute and
+fetch are pending the statement surface (#10). Function-level baselines are
+captured, schema-validated, and replayed: the connection/environment scenarios
+replay green today, and the statement/metadata/fetch scenarios are pending
+their entrypoints (see Replay above). `query_cases()`, `compare_row_set()`, and
+the baseline matcher are the prepared validation path.
 
 ```rust
 use flex_odbc_test_harness::queries::{

@@ -1,0 +1,474 @@
+//! Replays captured function baselines against a driver through `DriverApi`.
+//!
+//! The checked-in captures (`data/expected/function-baselines.json`) describe
+//! call sequences as steps. This module turns a scenario back into the same
+//! calls against flex-odbc — the linked library or a built DLL — and asserts
+//! the outcomes with [`step_matches`].
+//!
+//! Replay policy (roadmap, orchestration protocol): only scenarios with
+//! `replay == "flex" && portability == "portable"` run. `portability == "dm"`
+//! captures are reference-only, because the Driver Manager screens those calls
+//! before the driver sees them; `replay == "capture-only"` captures assert
+//! server-specific behavior. A flex/portable scenario that cannot replay yet
+//! must be listed in [`PENDING_REPLAY`] with a reason, or contain a call the
+//! runner does not map yet; the classification tests in this module and the
+//! coverage test in `tests/conformance` fail otherwise.
+
+use crate::functions::{ActualOutcome, BaselineDocument, Scenario, Step, step_matches};
+use crate::{
+    DriverApi, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQLHANDLE, SQLHDBC, SQLHENV,
+    SQLHSTMT, SQLLEN, SQLRETURN, SQLSMALLINT,
+};
+
+/// The connection string the replay uses for "default"/"given" connect steps.
+/// The capture never records the SQL Server connection string (credentials),
+/// so replay connects with its own; setup steps are not asserted, and every
+/// assert step checks return code and SQLSTATE, not the string.
+const REPLAY_CONNECTION_STRING: &[u8] = b"DSN=replay;\0";
+
+/// Calls the runner can execute against today's `DriverApi` surface.
+const SUPPORTED_CALLS: &[&str] = &[
+    "SQLAllocHandle",
+    "SQLSetEnvAttr",
+    "SQLDriverConnect",
+    "SQLConnect",
+    "SQLDisconnect",
+    "SQLFreeHandle",
+    "SQLGetDiagRec",
+    "SQLGetDiagField",
+];
+
+/// Every call name the capture catalog may contain. A flex/portable scenario
+/// using a call outside `SUPPORTED_CALLS` is pending on that call landing;
+/// anything not in this list at all is a catalog or runner bug.
+const KNOWN_CALLS: &[&str] = &[
+    "SQLAllocHandle",
+    "SQLSetEnvAttr",
+    "SQLDriverConnect",
+    "SQLConnect",
+    "SQLDisconnect",
+    "SQLFreeHandle",
+    "SQLGetDiagRec",
+    "SQLGetDiagField",
+    "SQLPrepare",
+    "SQLExecDirect",
+    "SQLExecute",
+    "SQLFreeStmt",
+    "SQLFetch",
+    "SQLGetData",
+    "SQLCloseCursor",
+    "SQLNumResultCols",
+    "SQLDescribeCol",
+    "SQLRowCount",
+];
+
+/// Flex/portable scenarios that cannot replay yet, with the reason the
+/// coverage test reports. Every entry must name a real catalog scenario.
+pub const PENDING_REPLAY: &[(&str, &str)] = &[
+    (
+        "set_env_attr_invalid_attribute",
+        "known capture/host deviation: HY011 vs HY092 (docs/deferred.md)",
+    ),
+    (
+        "connect_empty_connection_string",
+        "known capture/host deviation: IM002 vs 08001 (docs/deferred.md)",
+    ),
+    (
+        "diag_rec_iteration",
+        "known capture/host deviation: HY011 vs HY092 on the invalid attribute step (docs/deferred.md)",
+    ),
+    (
+        "alloc_stmt_on_allocated_connection",
+        "awaits the D1 08003 gate (Phase 0 pilot; docs/test-specs/phase-0/)",
+    ),
+];
+
+/// Whether the replay policy admits a scenario.
+pub fn replay_policy_allows(scenario: &Scenario) -> bool {
+    scenario.replay == "flex" && scenario.portability == "portable"
+}
+
+/// What the runner will do with a policy-admitted scenario.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReplayStatus {
+    Replayable,
+    Pending(String),
+}
+
+/// Classify a policy-admitted scenario without executing it.
+pub fn classify_scenario(scenario: &Scenario) -> Result<ReplayStatus, String> {
+    if let Some((_, reason)) = PENDING_REPLAY
+        .iter()
+        .find(|(name, _)| *name == scenario.name)
+    {
+        return Ok(ReplayStatus::Pending((*reason).to_owned()));
+    }
+    for step in &scenario.steps {
+        if !KNOWN_CALLS.contains(&step.call.as_str()) {
+            return Err(format!(
+                "step '{}': unknown call '{}' (not a known capture call)",
+                step.id, step.call
+            ));
+        }
+        if !SUPPORTED_CALLS.contains(&step.call.as_str()) {
+            return Ok(ReplayStatus::Pending(format!(
+                "call '{}' has no replay mapping yet (statement/metadata/fetch entrypoints land in Phases 0-2)",
+                step.call
+            )));
+        }
+    }
+    Ok(ReplayStatus::Replayable)
+}
+
+/// Result of replaying the whole baseline.
+#[derive(Debug, Default)]
+pub struct ReplaySummary {
+    pub passed: Vec<String>,
+    pub failed: Vec<(String, String)>,
+    pub pending: Vec<(String, String)>,
+}
+
+/// Replay every policy-admitted scenario of a document.
+pub fn replay_document(driver: &dyn DriverApi, document: &BaselineDocument) -> ReplaySummary {
+    let mut summary = ReplaySummary::default();
+    for scenario in &document.scenarios {
+        if !replay_policy_allows(scenario) {
+            continue;
+        }
+        match classify_scenario(scenario) {
+            Err(error) => summary.failed.push((scenario.name.clone(), error)),
+            Ok(ReplayStatus::Pending(reason)) => {
+                summary.pending.push((scenario.name.clone(), reason))
+            }
+            Ok(ReplayStatus::Replayable) => match replay_scenario(driver, scenario) {
+                Ok(()) => summary.passed.push(scenario.name.clone()),
+                Err(error) => summary.failed.push((scenario.name.clone(), error)),
+            },
+        }
+    }
+    summary
+}
+
+/// The handles a replayed scenario holds. Capture scenarios use one env, one
+/// dbc, and one stmt, named "env"/"dbc"/"stmt" in step args.
+#[derive(Default)]
+struct ReplayState {
+    env: SQLHENV,
+    dbc: SQLHDBC,
+    stmt: SQLHSTMT,
+}
+
+impl ReplayState {
+    fn handle(&self, name: &str) -> SQLHANDLE {
+        match name {
+            "env" => self.env,
+            "dbc" => self.dbc,
+            "stmt" => self.stmt,
+            _ => std::ptr::null_mut(),
+        }
+    }
+
+    fn handle_of_type(&self, handle_type: &str) -> Result<SQLHANDLE, String> {
+        match handle_type {
+            "SQL_HANDLE_ENV" => Ok(self.env),
+            "SQL_HANDLE_DBC" => Ok(self.dbc),
+            "SQL_HANDLE_STMT" => Ok(self.stmt),
+            other => Err(format!("unknown handle type '{other}'")),
+        }
+    }
+}
+
+/// Replay one scenario: execute every step in order and assert the `match`
+/// fields of each assert step. Handles are torn down afterwards, mirroring
+/// the capture tool's `Cleanup()`.
+pub fn replay_scenario(driver: &dyn DriverApi, scenario: &Scenario) -> Result<(), String> {
+    let mut state = ReplayState::default();
+    let result = (|| {
+        for step in &scenario.steps {
+            let outcome = execute_step(driver, &mut state, step)?;
+            step_matches(step, &outcome)
+                .map_err(|error| format!("scenario '{}': {error}", scenario.name))?;
+        }
+        Ok(())
+    })();
+    teardown(driver, &state);
+    result
+}
+
+fn teardown(driver: &dyn DriverApi, state: &ReplayState) {
+    if !state.stmt.is_null() {
+        let _ = driver.free_handle(SQL_HANDLE_STMT, state.stmt);
+    }
+    if !state.dbc.is_null() {
+        let _ = driver.free_handle(SQL_HANDLE_DBC, state.dbc);
+    }
+    if !state.env.is_null() {
+        let _ = driver.free_handle(SQL_HANDLE_ENV, state.env);
+    }
+}
+
+fn execute_step(
+    driver: &dyn DriverApi,
+    state: &mut ReplayState,
+    step: &Step,
+) -> Result<ActualOutcome, String> {
+    match step.call.as_str() {
+        "SQLAllocHandle" => alloc_handle(driver, state, step),
+        "SQLSetEnvAttr" => {
+            let attribute = arg_i64(step, "attribute")?;
+            let value = arg_i64(step, "value")?;
+            let return_code = driver.set_env_attr_raw(state.env, attribute as i32, value as SQLLEN);
+            Ok(outcome(driver, return_code, SQL_HANDLE_ENV, state.env))
+        }
+        "SQLDriverConnect" => {
+            let mut input = match arg_str(step, "input")? {
+                "empty" => b"\0".to_vec(),
+                // The capture never records the connection string itself;
+                // "default" and "given" both replay with the runner's string.
+                "default" | "given" => REPLAY_CONNECTION_STRING.to_vec(),
+                other => return Err(format!("unknown connect input kind '{other}'")),
+            };
+            let output_length = arg_i64(step, "outputLength")?;
+            let output_length = usize::try_from(output_length)
+                .map_err(|_| format!("{}: bad outputLength", step.id))?;
+            let mut output = vec![0u8; output_length];
+            let (return_code, _) = driver.driver_connect(state.dbc, &mut input, &mut output);
+            Ok(outcome(driver, return_code, SQL_HANDLE_DBC, state.dbc))
+        }
+        "SQLConnect" => {
+            let return_code = match arg_str(step, "dsn")? {
+                "empty" => driver.sql_connect_empty_dsn(state.dbc),
+                "provided" => {
+                    let mut server = b"replay\0".to_vec();
+                    let mut user = b"user\0".to_vec();
+                    let mut auth = b"secret\0".to_vec();
+                    driver.sql_connect(state.dbc, &mut server, &mut user, &mut auth)
+                }
+                other => return Err(format!("unknown dsn kind '{other}'")),
+            };
+            Ok(outcome(driver, return_code, SQL_HANDLE_DBC, state.dbc))
+        }
+        "SQLDisconnect" => {
+            let return_code = driver.disconnect(state.dbc);
+            Ok(outcome(driver, return_code, SQL_HANDLE_DBC, state.dbc))
+        }
+        "SQLFreeHandle" => {
+            let handle_type = handle_type_code(arg_str(step, "handleType")?)?;
+            let handle = state.handle(arg_str(step, "handle")?);
+            if handle.is_null() {
+                return Ok(plain(crate::SQL_INVALID_HANDLE));
+            }
+            let return_code = driver.free_handle(handle_type, handle);
+            Ok(outcome(driver, return_code, handle_type, handle))
+        }
+        "SQLGetDiagRec" => {
+            let handle_type_name = arg_str(step, "handleType")?;
+            let handle_type = handle_type_code(handle_type_name)?;
+            let handle = state.handle_of_type(handle_type_name)?;
+            let record = arg_i64(step, "record")? as SQLSMALLINT;
+            // The capture records no diagnostics for this step, so the
+            // outcome carries only the return code.
+            let return_code = driver.diag_record_return(handle_type, handle, record);
+            Ok(plain(return_code))
+        }
+        "SQLGetDiagField" => {
+            let handle_type_name = arg_str(step, "handleType")?;
+            let handle_type = handle_type_code(handle_type_name)?;
+            let handle = state.handle_of_type(handle_type_name)?;
+            match arg_str(step, "identifier")? {
+                "SQL_DIAG_NUMBER" => {
+                    let (return_code, count) = driver.diag_number(handle_type, handle);
+                    Ok(ActualOutcome {
+                        return_code,
+                        sql_state: None,
+                        native_error: None,
+                        message: None,
+                        result: Some(serde_json::json!({ "count": count })),
+                    })
+                }
+                other => Err(format!("unsupported diagnostic identifier '{other}'")),
+            }
+        }
+        other => Err(format!(
+            "step '{}': call '{}' is not mapped by the replay runner",
+            step.id, other
+        )),
+    }
+}
+
+/// `SQL_INVALID_HANDLE` for steps that free a null handle.
+fn plain(return_code: i16) -> ActualOutcome {
+    ActualOutcome {
+        return_code,
+        sql_state: None,
+        native_error: None,
+        message: None,
+        result: None,
+    }
+}
+
+fn outcome(
+    driver: &dyn DriverApi,
+    return_code: SQLRETURN,
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+) -> ActualOutcome {
+    let sql_state = if return_code != crate::SQL_SUCCESS {
+        driver.diag_sql_state(handle_type, handle)
+    } else {
+        None
+    };
+    ActualOutcome {
+        return_code,
+        sql_state,
+        native_error: None,
+        message: None,
+        result: None,
+    }
+}
+
+fn alloc_handle(
+    driver: &dyn DriverApi,
+    state: &mut ReplayState,
+    step: &Step,
+) -> Result<ActualOutcome, String> {
+    match arg_str(step, "handleType")? {
+        "SQL_HANDLE_ENV" => {
+            let (return_code, env) = driver.try_alloc_env();
+            state.env = env;
+            Ok(plain(return_code))
+        }
+        "SQL_HANDLE_DBC" => {
+            let (return_code, dbc) = driver.try_alloc_dbc(state.env);
+            state.dbc = dbc;
+            Ok(outcome(driver, return_code, SQL_HANDLE_ENV, state.env))
+        }
+        "SQL_HANDLE_STMT" => {
+            let (return_code, stmt) = driver.try_alloc_stmt(state.dbc);
+            state.stmt = stmt;
+            Ok(outcome(driver, return_code, SQL_HANDLE_DBC, state.dbc))
+        }
+        other => Err(format!("unsupported handle type '{other}'")),
+    }
+}
+
+fn handle_type_code(name: &str) -> Result<SQLSMALLINT, String> {
+    match name {
+        "SQL_HANDLE_ENV" => Ok(SQL_HANDLE_ENV),
+        "SQL_HANDLE_DBC" => Ok(SQL_HANDLE_DBC),
+        "SQL_HANDLE_STMT" => Ok(SQL_HANDLE_STMT),
+        other => Err(format!("unknown handle type '{other}'")),
+    }
+}
+
+fn arg_str<'a>(step: &'a Step, key: &str) -> Result<&'a str, String> {
+    step.args
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| format!("step '{}': missing string arg '{key}'", step.id))
+}
+
+fn arg_i64(step: &Step, key: &str) -> Result<i64, String> {
+    step.args
+        .get(key)
+        .and_then(serde_json::Value::as_i64)
+        .ok_or_else(|| format!("step '{}': missing numeric arg '{key}'", step.id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::functions::{baselines_path, load};
+
+    fn document() -> BaselineDocument {
+        load(&baselines_path()).expect("the checked-in function baselines load")
+    }
+
+    #[test]
+    fn catalog_calls_are_known() {
+        for scenario in &document().scenarios {
+            for step in &scenario.steps {
+                assert!(
+                    KNOWN_CALLS.contains(&step.call.as_str()),
+                    "{} / {}: unknown call '{}'",
+                    scenario.name,
+                    step.id,
+                    step.call
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pending_entries_name_real_flex_portable_scenarios() {
+        let document = document();
+        for (name, reason) in PENDING_REPLAY {
+            let scenario = document
+                .scenarios
+                .iter()
+                .find(|scenario| scenario.name == *name)
+                .unwrap_or_else(|| panic!("PENDING_REPLAY entry '{name}' is not in the catalog"));
+            assert!(
+                replay_policy_allows(scenario),
+                "PENDING_REPLAY entry '{name}' is not flex/portable"
+            );
+            assert!(
+                !reason.is_empty(),
+                "PENDING_REPLAY entry '{name}' has no reason"
+            );
+        }
+    }
+
+    #[test]
+    fn every_flex_portable_scenario_is_replayed_or_pending() {
+        for scenario in &document().scenarios {
+            if !replay_policy_allows(scenario) {
+                continue;
+            }
+            let status = classify_scenario(scenario)
+                .unwrap_or_else(|error| panic!("scenario '{}': {error}", scenario.name));
+            if let ReplayStatus::Pending(reason) = status {
+                assert!(!reason.is_empty(), "scenario '{}'", scenario.name);
+            }
+        }
+    }
+
+    #[test]
+    fn policy_excludes_dm_and_capture_only_scenarios() {
+        let document = document();
+        assert!(
+            document
+                .scenarios
+                .iter()
+                .any(|scenario| !replay_policy_allows(scenario))
+        );
+    }
+
+    #[test]
+    fn replayable_scenarios_are_the_expected_set() {
+        let mut replayable: Vec<String> = document()
+            .scenarios
+            .iter()
+            .filter(|scenario| replay_policy_allows(scenario))
+            .filter(|scenario| classify_scenario(scenario) == Ok(ReplayStatus::Replayable))
+            .map(|scenario| scenario.name.clone())
+            .collect();
+        replayable.sort();
+        assert_eq!(
+            replayable,
+            [
+                "connect_reconnect",
+                "connect_truncated_output",
+                "disconnect_when_closed",
+                "free_dbc_with_live_stmt",
+                "free_env_with_live_dbc",
+                "set_env_attr_after_alloc_connect",
+                "set_env_attr_invalid_value",
+                "set_env_attr_valid_odbc3",
+                "sqlconnect_empty_dsn",
+            ],
+            "the replayable set changed; update this list deliberately and \
+             move newly implemented scenarios out of PENDING_REPLAY"
+        );
+    }
+}

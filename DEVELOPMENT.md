@@ -76,6 +76,7 @@ The test tiers are:
 | Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `tests/conformance/tests/connection_lifecycle.rs` | 1 | Driver API → mock sidecar lifecycle |
 | SDK conformance | `tests/conformance/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
+| SDK conformance | `tests/conformance/tests/function_replay.rs` | 1 | Captured function baselines replayed against the mock |
 | C# sample | `samples/csharp-sample/test/SidecarTests.cs` | 12 | Envelope dispatch, `OdbcBackend`, and `DemoBackend` |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 9 | Envelope dispatch and `DemoBackend` |
 
@@ -92,6 +93,13 @@ version, allocates two connections that share the process, and covers connect,
 reconnect (08002), disconnect (and 08003 on a second call), truncation (01004),
 non-ASCII values, `SQLConnect` (including an empty DSN), empty connection
 strings, and freeing the environment while connections remain (HY010).
+
+The harness also replays the captured function baselines
+(`test-harness/src/replay.rs`): flex/portable scenarios run against the driver
+and are asserted with the baseline matcher; scenarios that cannot replay yet
+are listed in `PENDING_REPLAY` with reasons (a known deviation, or an
+entrypoint that has not landed). `tests/conformance` runs the replay against
+the mock; the CLI runs it against any sidecar with `--replay`.
 
 - The SDK conformance test (`tests/conformance`) runs that scenario against the
   mock with its report/pid assertions, then covers `fail`, `close`, `garbage`,

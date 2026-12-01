@@ -278,7 +278,9 @@
           "role": "assert",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "empty",
+            "outputLength": 1024
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -356,7 +358,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -386,7 +390,9 @@
           "role": "assert",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -464,7 +470,9 @@
           "role": "assert",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 8
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -785,7 +793,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -1117,7 +1127,8 @@
           "message": "[Microsoft][ODBC Driver Manager] Connection not open",
           "origin": "driver",
           "match": [
-            "return"
+            "return",
+            "sql_state"
           ],
           "diagnostics": [
             {
@@ -1264,7 +1275,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -1390,7 +1403,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -1516,7 +1531,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -1629,7 +1646,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -1752,7 +1771,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -1864,7 +1885,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -2006,7 +2029,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -2128,7 +2153,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -2240,7 +2267,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -2363,7 +2392,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -2489,7 +2520,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -2626,7 +2659,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -2777,7 +2812,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -2918,7 +2955,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -3030,7 +3069,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -3157,7 +3198,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -3284,7 +3327,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -3396,7 +3441,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -3519,7 +3566,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -3646,7 +3695,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -3788,7 +3839,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -3917,7 +3970,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -4046,7 +4101,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -4181,7 +4238,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -4316,7 +4375,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -4451,7 +4512,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -4586,7 +4649,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -4721,7 +4786,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -4850,7 +4917,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -5060,7 +5129,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -5196,7 +5267,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -5343,7 +5416,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -5522,7 +5597,9 @@
           "role": "setup",
           "args": {
             "kind": "driver_connect",
-            "dbc": "dbc"
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
