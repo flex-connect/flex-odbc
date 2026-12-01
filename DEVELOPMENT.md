@@ -193,8 +193,17 @@ exercise the mid-session `08001` paths.
 
 ### Not covered yet
 
-A sidecar that accepts a request and never answers — tracked in
-[issue #1](https://github.com/flex-connect/flex-odbc/issues/1).
+- A sidecar that accepts a request and never answers: timeouts and out-of-band
+  cancellation are tracked in [issue #1](https://github.com/flex-connect/flex-odbc/issues/1)
+  and ADR 0002. Planned mock modes are `hang`, `hang-until-cancel`,
+  `ignore-cancel`, and `slow`.
+- Out-of-band `SQLCancel`/`SQLCancelHandle` (not exported yet).
+- ODBC asynchronous execution (`SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`,
+  `SQLCompleteAsync`).
+- Idle sidecar reuse/shutdown and a Windows Job Object
+  ([issue #22](https://github.com/flex-connect/flex-odbc/issues/22),
+  ADR 0001).
+- Remote/gRPC sidecars (`ipc.mode=pipe` only).
 
 ## Formatting and lint
 
@@ -209,8 +218,17 @@ cargo clippy --workspace --all-targets -- -D warnings
   envelope (`protocol_version = 1`, `request_id`, `oneof` body).
 - One sidecar process per environment: `SQLAllocEnv` spawns it and runs
   `hello` + `alloc_env`; `SQLFreeEnv` runs `free_env` and reaps it.
-- Dispatch is ordered: one outstanding request per environment, answered in
-  order. The request id is echoed and validated.
+- Data dispatch is ordered: one data request outstanding per environment,
+  answered in order. The request id is echoed and validated. ADR 0002 defines the
+  planned per-request deadline and same-pipe cancel control frame; no cancel body
+  is sent today.
+- **Synchronization is a host choice, not a Driver Manager rule.** The DM
+  enforces per-handle function-sequence rules (`HY010`) but explicitly permits
+  out-of-band `SQLCancel`/`SQLCancelHandle`; different connection handles may run
+  concurrently subject to the driver's thread-safety level. The per-environment
+  serialization here is deliberate (one data request, ADR 0002).
+- Fetch remains pull/unary when implemented: the host sends a fetch request only
+  from `SQLFetch`, with no server streaming or prefetch.
 - There is no empty-frame disconnect; a zero-length frame is a protocol error.
   See `docs/adr/0001-sidecar-per-environment.md` and the table in
   `sdk/src/ipc/mod.rs`.

@@ -4,6 +4,7 @@
 - **Date:** 2026-11-30
 - **Deciders:** project owner
 - **Related:** #3 (ODBCINST.INI configuration), #4 (Linux/unixODBC)
+- **Amended by:** 0002 (IPC concurrency, timeouts, cancellation)
 
 ## Context
 
@@ -44,7 +45,11 @@ Two decisions were made for the redesign:
 
 All connections under one environment share one process. This matches the ODBC
 handle hierarchy but means requests on different connection handles must be
-serialized inside the host (a per-environment transport mutex).
+serialized inside the host (a per-environment transport mutex). This
+serialization is a host choice, not a Driver Manager requirement: the Driver
+Manager permits out-of-band `SQLCancel`, and different connection handles may run
+concurrently subject to the driver's thread-safety level. ADR 0002 records the
+Driver Manager rules and the cancellation design.
 
 ### 2. Wire protocol version 1: versioned envelope
 
@@ -126,9 +131,10 @@ returns `SQL_ERROR` / `08001` (or logs and fails environment allocation). Any
 message whose `protocol_version` is not the negotiated version is a protocol
 error. Unsupported body variants are protocol errors.
 
-`request_id` is monotonic per environment and echoed in the response. Dispatch is
-still ordered (one outstanding request per environment), but the id makes
-mismatches detectable and leaves room for correlation later.
+`request_id` is monotonic per environment and echoed in the response. Data
+dispatch is still ordered (one data request outstanding per environment), but the
+id makes mismatches detectable and leaves room for correlation later. ADR 0002
+keeps this as a host choice and adds an optional cancel control frame.
 
 ### 4. Handle mapping and diagnostics
 
@@ -209,6 +215,7 @@ Phases 1–3 are implemented; phase 4 remains a follow-up.
 - Environment allocation failures cannot carry diagnostics (no handle); details
   go to stderr.
 - All connections under one environment are serialized through one transport.
+  ADR 0002 keeps this as a host choice and adds out-of-band cancellation.
 - The wire format changes before any release; there are no released sidecars to
   keep compatible, so the legacy unversioned format is simply replaced.
 - Long-lived per-environment sidecars make orphan prevention more important;

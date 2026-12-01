@@ -81,6 +81,11 @@ process.
 - The DLL must not import the ODBC Driver Manager (`odbc32`) — it is a driver.
 - Keep `unsafe` at the FFI boundary with a `SAFETY` comment. Prefer borrowing,
   and validate lengths before allocating.
+- Do not add a second transport (`ipc.mode` other than `pipe`), export
+  `SQLCancel`/`SQLCancelHandle`, or treat the per-environment serialization as a
+  Driver Manager rule without following ADR 0002 and #1. Cancellation is
+  negotiated with the sidecar; a sidecar that does not advertise
+  `supports_cancel` must not receive cancel frames.
 
 ## Wire protocol
 
@@ -90,9 +95,13 @@ process.
 - One sidecar process per ODBC environment. It is spawned during
   `SQLAllocHandle(ENV)`, the host runs a `hello` handshake and `alloc_env`, and
   `SQLFreeHandle(ENV)` runs `free_env` and reaps it. Connections under the
-  environment share the process, so requests serialize through one transport.
-- Dispatch is ordered: one request is outstanding per environment and the
-  sidecar answers in order. `request_id` is echoed and validated.
+  environment share the process, so data requests serialize through one
+  transport. This serialization is a host choice, not a Driver Manager
+  requirement; the DM permits out-of-band `SQLCancel` (ADR 0002).
+- Data dispatch is ordered: one data request is outstanding per environment and
+  the sidecar answers in order. `request_id` is echoed and validated. There is
+  no deadline, cancel frame, or reader dispatcher yet; a hung sidecar blocks the
+  caller and every other request under the environment (issue #1, ADR 0002).
 - There is no empty-frame disconnect: every operation is carried in the
   envelope, and a zero-length frame is a protocol error.
 - Protobuf `string` fields are UTF-8. ANSI ODBC entrypoints receive characters
@@ -106,6 +115,13 @@ process.
 
 ## ODBC behavior
 
+- **Synchronization is a host choice, not a Driver Manager rule.** The DM
+  enforces per-handle function-sequence rules (`HY010`) but explicitly permits
+  out-of-band `SQLCancel`/`SQLCancelHandle`; different connection handles may run
+  concurrently subject to the driver's thread-safety level. The per-environment
+  serialization in this host is deliberate (one data request, ADR 0002). Do not
+  add locks "because ODBC requires them", do not put the cancel path behind the
+  data-channel mutex, and do not claim the DM serializes cross-handle calls.
 - Connection: `SQLAllocEnv` spawns the sidecar and can fail if the
   configuration or handshake fails (details on stderr, since there is no handle
   yet); empty connection string → `08001`; reconnect while open → `08002`;
@@ -128,14 +144,18 @@ process.
   → `<dll>\driver.properties`. The process CWD is never searched.
 - `implementation.cmd` is a full command line; relative programs resolve against
   the config file's directory first, then the CWD. `protocol.type` must be
-  `protobuf` (case-insensitive); `ipc.mode` must be `pipe`.
+  `protobuf` (case-insensitive); `ipc.mode` must be `pipe`. `ipc.mode=pipe` is
+  the only accepted value; a socket/gRPC/remote sidecar is not a mode switch and
+  needs its own ADR and security model (ADR 0002).
 - Sidecars are spawned at environment allocation with stderr separate from the
   protocol pipe. `SQLDisconnect` leaves the process running; `SQLFreeHandle(DBC)`
   sends `free_connect`; `SQLFreeHandle(ENV)` sends `free_env` and reaps the
   child. Do not leave zombies.
-- Known follow-ups (issues): read timeouts/cancellation (#1), `ODBCINST.INI`
-  configuration (#3), Linux/unixODBC (#4), execute/fetch, a Windows setup DLL,
-  and wide (`SQL...W`) entrypoints.
+- Known follow-ups (issues): read timeouts and cancellation (#1, ADR 0002),
+  sidecar reuse/idle shutdown (#22), `ODBCINST.INI` configuration (#3),
+  Linux/unixODBC (#4), execute/fetch (pull/unary), a Windows setup DLL, wide
+  (`SQL...W`) entrypoints, and ODBC asynchronous execution (future; out of
+  scope).
 
 ## Repository map
 

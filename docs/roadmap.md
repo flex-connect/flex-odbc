@@ -20,6 +20,9 @@ same commit that completes a phase.
 - Three sidecar samples implement v1 (Rust, C#, Java). `test-harness` provides
   a reusable library and the `flex-odbc-test-harness` CLI to run the connection
   lifecycle against any sidecar (linked library or built DLL).
+- No `SQLCancel`/`SQLCancelHandle`, request deadline, or ODBC asynchronous
+  execution exists. One data request is outstanding per environment, and a hung
+  sidecar blocks the caller (issue #1, ADR 0002).
 
 ## Decisions
 
@@ -70,6 +73,30 @@ but never asserted. Server-specific scenarios are `capture-only`.
 **D10 — `SQLFreeStmt` options follow the capture.** CLOSE, UNBIND, and
 RESET_PARAMS succeed; an unknown option is `SQL_ERROR`/`HY092`.
 
+**D11 — host serialization is a choice, not a Driver Manager rule.** The Driver
+Manager enforces per-handle function-sequence rules (`HY010`) but explicitly
+permits out-of-band `SQLCancel`; different connection handles may run
+concurrently subject to the driver's thread-safety level. The host keeps one
+data request in flight per environment; cancellation is the only control
+exception (ADR 0002).
+
+**D12 — pipe is the only transport.** `ipc.mode=pipe` is the only implemented and
+accepted value. A socket/gRPC/remote sidecar is not an `ipc.mode` switch: it
+changes the trust boundary and needs a separate ADR covering localhost exposure,
+per-spawn tokens, TLS/mTLS for remote, and authorization (ADR 0002).
+
+**D13 — cancellation is same-pipe, single-slot control.** The first
+implementation adds `CancelRequest`/`CancelResponse` and a worker-side cancel
+hook; general multiplexing and per-connection concurrency are not adopted
+(ADR 0002, #1).
+
+**D14 — fetch is pull/unary.** The host sends a fetch request only when the
+application calls `SQLFetch`; no server streaming or prefetch (ADR 0002).
+
+**D15 — async execution and idle reuse are tracked, not implemented.** ODBC
+async (`SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`, `SQLCompleteAsync`) and
+sidecar idle reuse/shutdown are future work (#1, #22).
+
 ## Definition of done per entrypoint
 
 1. Export in `sdk/src/odbc/ffi/` under `guard_with_handle`, with handle
@@ -85,6 +112,9 @@ RESET_PARAMS succeed; an unknown option is `SQL_ERROR`/`HY092`.
 9. Expectations come from SQL Server: function-level codes and diagnostics from
    `function-baselines.json`, result rows from `data/expected/*.csv`. Never
    hand-write either; extend the capture catalog instead.
+10. Cross-process entrypoints inherit the per-request deadline and cancellation
+    rules from ADR 0002; add a timeout test and, for long-running operations, a
+    cancel test.
 
 ## Phases
 
@@ -102,16 +132,29 @@ Phase 4 is the one place a deterministic `Workflow` pipeline (implement →
 review per function) is likely cheaper than sequential driver work, because the
 functions share an identical shape.
 
-Tracked separately, not in this plan: read timeouts/cancel (#1), ODBCINST.INI
-configuration (#3), Linux/unixODBC (#4), a Windows setup DLL, and `SQLCancel`.
+Tracked separately, not in this plan: read timeouts and out-of-band cancellation
+(#1; ADR 0002), sidecar reuse and idle shutdown (#22), ODBCINST.INI configuration
+(#3), Linux/unixODBC (#4), a Windows setup DLL, ODBC asynchronous execution
+(`SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`, `SQLCompleteAsync`), and
+remote/gRPC sidecars (future ADR).
+
+| Follow-up | Tracking |
+|---|---|
+| Read timeouts and `SQLCancel`/`SQLCancelHandle` | #1, ADR 0002 |
+| Sidecar reuse and idle shutdown | #22 |
+| Windows Job Object / Unix reaping | #22, ADR 0001 |
+| ODBC async execution | future ADR; out of scope in #1 |
+| Remote/gRPC transport | future ADR; not an `ipc.mode` |
+| Pull/unary fetch | Phase 2; ADR 0002 |
 
 ## Phase 0 specification
 
 ### Protocol additions
 
 One response shape: extend `OperationResponse` with an optional `RowSet` so
-execute and fetch replies reuse the ordered-dispatch contract (one request
-outstanding, response matched by `request_id`).
+execute and fetch replies reuse the ordered-dispatch contract (one data request
+outstanding, response matched by `request_id`); the only control exception is the
+`CancelRequest` frame defined in ADR 0002.
 
 ```proto
 message PrepareRequest   { uint64 connection_id = 1; uint64 statement_id = 2; string query = 3; }

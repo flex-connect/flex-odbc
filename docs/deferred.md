@@ -30,9 +30,31 @@ batch the user approves (roadmap D4).
 - **Java toolchain parity.** The local `JAVA_HOME` points at JDK 17 while the
   docs and CI use 21; the POM targets 17. Unrelated to this work.
 
+## IPC and concurrency (cross-cutting)
+
+- **No request has a deadline.** `Environment::request` holds the environment's
+  sidecar mutex across the whole send/receive round trip, so a hung sidecar also
+  blocks `free_stmt` and teardown. Timeouts, out-of-band cancellation, and the
+  reader/dispatcher design are tracked in #1 and ADR 0002.
+- **General multiplexing and per-connection parallelism are not implemented.**
+  The host serializes data requests per environment by choice; the Driver Manager
+  permits out-of-band `SQLCancel` and does not require the host mutex. The first
+  cancellation design is same-pipe and single-slot (ADR 0002, #1).
+- **Remote/gRPC sidecars are future work.** `ipc.mode=pipe` is the only accepted
+  transport. A socket or gRPC transport is not a mode switch: it exposes a local
+  endpoint, needs a per-spawn token and TLS/mTLS for remote use, and changes
+  process/lifecycle semantics (ADR 0002).
+- **ODBC asynchronous execution is out of scope.** `SQL_ATTR_ASYNC_ENABLE`,
+  `SQL_STILL_EXECUTING`, `SQLCompleteAsync`, and polling are not implemented; the
+  Driver Manager's per-handle rules are recorded in ADR 0002.
+- **Idle sidecar reuse/shutdown is tracked in #22.** Today `SQLFreeHandle(ENV)`
+  sends `free_env` and kills/reaps the child; there is no idle pool. The Windows
+  Job Object follow-up from ADR 0001 remains open.
+- **Fetch is pull/unary.** When implemented, the host asks for rows only from
+  `SQLFetch`; there is no server-initiated streaming.
+
 ## Statement surface (Phase 0+)
 
-- `free_stmt` has no timeout: a hung sidecar can block teardown (issue #1).
 - Typed and NULL cells: the fixture CSV format has no quoting and no NULL
   representation; comparison is textual with numeric/boolean normalization.
 - Fetch is defined in the protocol in Phase 0 but implemented in Phase 2;
