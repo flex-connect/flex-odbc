@@ -31,7 +31,7 @@ pub unsafe extern "system" fn SQLConnect(
 
         let read = |ptr: *mut SQLCHAR, length: SQLSMALLINT, what: &str| -> Option<String> {
             // SAFETY: the caller guarantees the pointer/length pair is valid.
-            match unsafe { read_string(ptr, length) } {
+            match unsafe { read_string(ptr, i32::from(length)) } {
                 Ok(value) => Some(value),
                 Err(error) => {
                     dbc.diags.set(
@@ -96,18 +96,18 @@ pub unsafe extern "system" fn SQLDriverConnect(
         dbc.diags.clear();
 
         // SAFETY: the caller guarantees the pointer/length pair is valid.
-        let connection_string = match unsafe { read_string(in_connection_string, string_length_1) }
-        {
-            Ok(value) => value,
-            Err(error) => {
-                dbc.diags.set(
-                    "HY090",
-                    0,
-                    format!("Invalid connection string length or buffer: {error}"),
-                );
-                return SQL_ERROR;
-            }
-        };
+        let connection_string =
+            match unsafe { read_string(in_connection_string, i32::from(string_length_1)) } {
+                Ok(value) => value,
+                Err(error) => {
+                    dbc.diags.set(
+                        "HY090",
+                        0,
+                        format!("Invalid connection string length or buffer: {error}"),
+                    );
+                    return SQL_ERROR;
+                }
+            };
 
         let return_code = connect(&dbc, &connection_string);
         if return_code != SQL_SUCCESS {
@@ -160,6 +160,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
         match env.request(request) {
             Ok(response::Body::Operation(operation)) if operation.success => {
                 dbc.connected.store(false, Ordering::Release);
+                handles::free_statements(dbc_id);
                 SQL_SUCCESS
             }
             Ok(response::Body::Operation(operation)) => {
@@ -167,6 +168,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                 // keep the host state in sync so a later connect is not 08002.
                 if operation.sql_state == "08003" {
                     dbc.connected.store(false, Ordering::Release);
+                    handles::free_statements(dbc_id);
                 }
                 handle_operation(&dbc.diags, operation)
             }
@@ -186,6 +188,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                 );
                 env.shutdown();
                 dbc.connected.store(false, Ordering::Release);
+                handles::free_statements(dbc_id);
                 SQL_ERROR
             }
         }

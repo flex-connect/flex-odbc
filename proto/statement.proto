@@ -3,34 +3,37 @@ syntax = "proto3";
 // Reverse-DNS package for flexconnect.dev / github.com/flex-connect/flex-odbc.
 package dev.flexconnect.odbc;
 
-import "result.proto";
-
 // Language-specific options
 option java_package = "dev.flexconnect.odbc.proto";
 option java_multiple_files = true;
 option csharp_namespace = "FlexConnect.Odbc.Proto";
 
-message ExecuteRequest {
-    string query = 1;
-    int32 max_rows = 2; // Batch size requested by the host
+message PrepareRequest {
+    uint64 connection_id = 1;
+    uint64 statement_id = 2;
+    string query = 3;
 }
 
-message ExecuteResponse {
-    bool success = 1;
-    RowSet initial_batch = 2;
+message ExecuteRequest {
+    uint64 connection_id = 1;
+    uint64 statement_id = 2;
+    uint32 max_rows = 3; // 0 means the sidecar's default batch size
+}
+
+message ExecDirectRequest {
+    uint64 connection_id = 1;
+    uint64 statement_id = 2;
+    string query = 3;
+    uint32 max_rows = 4; // 0 means the sidecar's default batch size
 }
 
 message FetchRequest {
-    int32 max_rows = 1;
+    uint64 connection_id = 1;
+    uint64 statement_id = 2;
+    uint32 max_rows = 3; // 0 means the sidecar's default batch size
 }
 
-// Releases a statement and any pending results it owns.
 message FreeStmtRequest {
     uint64 connection_id = 1;
     uint64 statement_id = 2;
-}
-
-// Emulates a streaming Fetch RPC over standard IPC pipe
-message FetchResponse {
-    RowSet batch = 1;
 }

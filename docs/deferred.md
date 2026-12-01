@@ -22,6 +22,45 @@ Spec-vs-capture conflicts are recorded the same way and escalated to the user
 before any behavior or capture changes. Never change a capture or driver
 behavior to resolve an item silently.
 
+## SQLExecDirect (Phase 0)
+
+### 2026-12-01 — OperationResponse cannot represent SQL_NO_DATA or success-with-info — open
+- Found by: coder, while implementing `SQLExecDirect` (Phase 0)
+- Observed: `OperationResponse` carries `success`, one SQLSTATE, and an optional
+  `RowSet`. A zero-row searched DML (reference `SQL_NO_DATA`) or a successful
+  call with an informational SQLSTATE (`SQL_SUCCESS_WITH_INFO`, for example
+  `01S02`) has no wire representation; `handle_operation` maps every
+  `success = false` reply to `SQL_ERROR`.
+- Expected: the [SQLExecDirect reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecdirect-function?view=sql-server-ver17)
+  lists `SQL_SUCCESS_WITH_INFO` and `SQL_NO_DATA` among its return values; the
+  capture catalog has no such scenario yet.
+- Needed: extend the response shape (a status enum or an explicit return code)
+  before `SQLExecute`, `SQLRowCount`, or searched-DML scenarios replay; settle
+  the mapping with the architect.
+
+### 2026-12-01 — C# OdbcBackend consumes a lookahead row to set has_more — open
+- Found by: reviewer, while reviewing `SQLExecDirect` (Phase 0)
+- Observed: the C# sample's `OdbcBackend.ExecDirect` explicit-batch path
+  (`maxRows` non-zero) calls `OdbcDataReader.Read()` once past the batch to set
+  `HasMore`; that row is consumed and cannot be delivered until Phase 2 cursor
+  state exists. The `maxRows == 0` default path now reads all rows and has no
+  lookahead.
+- Expected: `RowSet.has_more` reports that more rows exist without losing one;
+  Phase 2 adds sidecar cursor state keyed by `(connection_id, statement_id)`
+  that keeps the lookahead row.
+- Needed: add cursor state (or a buffered lookahead row) in Phase 2; only the
+  explicit-batch path in the C# sample is affected.
+
+### 2026-12-01 — C# OdbcBackend ExecDirect uses placeholder column metadata — open
+- Found by: reviewer, while reviewing `SQLExecDirect` (Phase 0)
+- Observed: the C# sample's `OdbcBackend.ExecDirect` fills `ColumnDesc` with
+  zero type/size/decimal digits and `nullable = true`, and encodes every value
+  as UTF-8 text. Nothing in Phase 0 consumes the metadata or cells.
+- Expected: Phase 1 `SQLDescribeCol`/`SQLColAttribute` and Phase 2
+  `SQLGetData` need real descriptors and typed values.
+- Needed: map the reader schema/type information into the protocol in
+  Phase 1-2; until then the sample is illustrative only.
+
 ## Function baselines (Phase 0a)
 
 - **Replay the captured scenarios against flex-odbc.** The JSON and matcher live

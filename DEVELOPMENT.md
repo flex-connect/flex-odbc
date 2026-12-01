@@ -71,20 +71,21 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 49 | One module, including private items |
-| Unit | `samples/rust-sample/src/main.rs` | 6 | Backend and envelope handling |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 51 | One module, including private items |
+| Unit | `samples/rust-sample/src/main.rs` | 8 | Backend and envelope handling |
 | Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `tests/conformance/tests/connection_lifecycle.rs` | 1 | Driver API → mock sidecar lifecycle |
 | SDK conformance | `tests/conformance/tests/statement_alloc.rs` | 1 | `SQLAllocHandle(STMT)` connected gate |
 | SDK conformance | `tests/conformance/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
+| SDK conformance | `tests/conformance/tests/statement_exec_direct.rs` | 1 | `SQLExecDirect`, diagnostics, and disconnect invalidation |
 | SDK conformance | `tests/conformance/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
 | SDK conformance | `tests/conformance/tests/function_replay.rs` | 2 | Captured function baselines replayed against the mock |
-| C# sample | `samples/csharp-sample/test/SidecarTests.cs` | 13 | Envelope dispatch, `OdbcBackend`, and `DemoBackend` |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 10 | Envelope dispatch and `DemoBackend` |
+| C# sample | `samples/csharp-sample/test/SidecarTests.cs` | 17 | Envelope dispatch, `OdbcBackend`, and `DemoBackend` |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 14 | Envelope dispatch and `DemoBackend` |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/diag.rs` (3),
-`odbc/ffi/` (15: common 2, diagnostics 2, env 2, strings 9), `odbc/handles/`
-(8: registry 8), `platform.rs` (7).
+`odbc/ffi/` (16: common 2, diagnostics 2, env 2, strings 10), `odbc/handles/`
+(9: registry 9), `platform.rs` (7).
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`
 write a temporary `driver.properties`, set `FLEX_ODBC_CONFIG`, provide the ODBC
@@ -114,6 +115,10 @@ the mock; the CLI runs it against any sidecar with `--replay`.
   best-effort `free_stmt` notification, a double free and a null handle return
   `SQL_INVALID_HANDLE`, and a sidecar `free_stmt` failure (`free-stmt-fail`) is
   ignored so the local free still returns success.
+- `statement_exec_direct` drives `SQLExecDirect` through the mock: success,
+  `HY009` for a null pointer, `HY090` for a bad length, an explicit
+  `TextLength`, a length above `i16::MAX`, invalid handles, `SQLDisconnect`
+  invalidation, and the `exec-fail` mock mode.
 - `scripts/test.ps1` builds `rust-sidecar.exe` first, then runs the harness CLI
   in library and DLL modes against it; the sample crate has no dependency on
   the harness. CI's `sample-conformance` job drives the compiled Rust, C#, and
@@ -202,9 +207,11 @@ with `--test-threads=1`.
 ### The mock sidecar
 
 `tests/mock-sidecar` is a test fixture, not a test. Its behaviour is selected
-with `MOCK_SIDECAR_MODE` (`ok`, `fail`, `close`, `garbage`, `bad-version`,
-`die-after-env`, `die-after-connect`), plus `MOCK_SIDECAR_REPORT` and
-`MOCK_SIDECAR_PIDFILE` for assertions. `garbage` answers with a well-formed
+with `MOCK_SIDECAR_MODE` (`ok`, `fail`, `exec-fail`, `close`, `garbage`,
+`bad-version`, `die-after-env`, `die-after-connect`, `free-stmt-fail`), plus
+`MOCK_SIDECAR_REPORT` and `MOCK_SIDECAR_PIDFILE` for assertions. `exec-fail`
+answers `exec_direct` with the `MOCK_SIDECAR_SQLSTATE`/`MOCK_SIDECAR_MESSAGE`
+record; `garbage` answers with a well-formed
 frame carrying invalid protobuf, so the host's decode path is exercised;
 `bad-version` completes the handshake with the wrong protocol version;
 `die-after-env`/`die-after-connect` exit after that operation's response to

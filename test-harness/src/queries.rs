@@ -407,10 +407,13 @@ pub fn compare_row_set(
         .rows
         .iter()
         .map(|row| {
-            row.columns
+            row.cells
                 .iter()
-                .map(|column| {
-                    String::from_utf8(column.clone())
+                .map(|cell| {
+                    if cell.null {
+                        return Err("a null cell has no expected-text representation".to_owned());
+                    }
+                    String::from_utf8(cell.value.clone())
                         .map_err(|error| format!("column is not UTF-8: {error}"))
                 })
                 .collect::<Result<Vec<_>, _>>()
@@ -476,14 +479,21 @@ fn cells_equal(actual: &str, expected: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flex_odbc_proto::Row;
+    use flex_odbc_proto::{Cell, Row};
 
     fn row_set(rows: &[&[&str]]) -> RowSet {
         RowSet {
             rows: rows
                 .iter()
                 .map(|row| Row {
-                    columns: row.iter().map(|cell| cell.as_bytes().to_vec()).collect(),
+                    cells: row
+                        .iter()
+                        .map(|cell| Cell {
+                            null: false,
+                            indicator: cell.len() as i64,
+                            value: cell.as_bytes().to_vec(),
+                        })
+                        .collect(),
                 })
                 .collect(),
             ..Default::default()

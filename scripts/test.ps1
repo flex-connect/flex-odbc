@@ -74,6 +74,7 @@ try {
             'SQLAllocConnect', 'SQLFreeConnect',
             'SQLSetEnvAttr',
             'SQLConnect', 'SQLDriverConnect', 'SQLDisconnect',
+            'SQLExecDirect',
             'SQLGetDiagRec', 'SQLGetDiagField'
         )
         $exports = (& $Dumpbin /nologo /exports $Dll) -join "`n"

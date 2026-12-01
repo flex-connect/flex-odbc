@@ -98,6 +98,25 @@ pub fn alloc_stmt(dbc_id: usize) -> Option<usize> {
     Some(id)
 }
 
+/// Drop every statement allocated under a connection.
+///
+/// `SQLDisconnect` invalidates live statement handles, so the tokens are
+/// removed from the registry rather than merely marked closed. The statements
+/// lock is released before the registry lock is taken.
+pub fn free_statements(dbc_id: usize) {
+    let Some(dbc) = get_dbc(dbc_id) else {
+        return;
+    };
+    let ids: Vec<usize> = {
+        let mut statements = lock(&dbc.statements);
+        statements.drain().collect()
+    };
+    let mut registry = registry();
+    for id in ids {
+        registry.remove(&id);
+    }
+}
+
 /// `SQLFreeHandle` semantics.
 ///
 /// Freeing a parent that still owns children returns `SQL_ERROR` with `HY010`
@@ -230,6 +249,21 @@ mod tests {
         let env = alloc_env();
         // A statement cannot be allocated from an environment.
         assert!(alloc_stmt(env).is_none());
+        assert_eq!(free(SQL_HANDLE_ENV, to_handle(env)), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn free_statements_invalidates_tokens_and_unblocks_the_parent() {
+        let env = alloc_env();
+        let dbc = alloc_dbc(env, 1).expect("dbc");
+        let stmt = alloc_stmt(dbc).expect("stmt");
+
+        free_statements(dbc);
+
+        assert!(get_stmt(stmt).is_none());
+        let connection = get_dbc(dbc).expect("dbc");
+        assert!(lock(&connection.statements).is_empty());
+        assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc)), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, to_handle(env)), SQL_SUCCESS);
     }
 

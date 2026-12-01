@@ -37,6 +37,7 @@ type DriverConnectFn = unsafe extern "system" fn(
     *mut i16,
     u16,
 ) -> SqlReturn;
+type ExecDirectFn = unsafe extern "system" fn(SqlHandle, *mut u8, i32) -> SqlReturn;
 
 const SQL_HANDLE_ENV: i16 = 1;
 const SQL_HANDLE_DBC: i16 = 2;
@@ -46,7 +47,7 @@ const SQL_SUCCESS: i16 = 0;
 const SQL_ERROR: i16 = -1;
 const SQL_INVALID_HANDLE: i16 = -2;
 
-const EXPORTED: [&str; 12] = [
+const EXPORTED: [&str; 13] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -57,6 +58,7 @@ const EXPORTED: [&str; 12] = [
     "SQLConnect",
     "SQLDriverConnect",
     "SQLDisconnect",
+    "SQLExecDirect",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -118,7 +120,7 @@ fn library() -> Library {
 }
 
 #[test]
-fn exports_all_twelve_entrypoints() {
+fn exports_all_thirteen_entrypoints() {
     let library = library();
 
     for name in EXPORTED {
@@ -169,6 +171,8 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
         unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
     let driver_connect: Symbol<'_, DriverConnectFn> =
         unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
 
     let mut env: SqlHandle = std::ptr::null_mut();
     let mut dbc: SqlHandle = std::ptr::null_mut();
@@ -254,6 +258,18 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
         );
         assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
         assert!(!stmt.is_null());
+
+        // SQLExecDirect succeeds for a live statement, and a null handle is
+        // rejected without touching the text buffer.
+        let mut statement_text = b"select 1\0".to_vec();
+        assert_eq!(
+            exec_direct(stmt, statement_text.as_mut_ptr(), -3),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            exec_direct(std::ptr::null_mut(), statement_text.as_mut_ptr(), -3),
+            SQL_INVALID_HANDLE
+        );
 
         // Wrong type is rejected rather than crashing.
         assert_eq!(free(SQL_HANDLE_ENV, stmt), SQL_INVALID_HANDLE);

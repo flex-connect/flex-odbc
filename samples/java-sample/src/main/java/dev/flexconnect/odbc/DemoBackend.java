@@ -1,6 +1,7 @@
 package dev.flexconnect.odbc;
 
 import dev.flexconnect.odbc.proto.OperationResponse;
+import dev.flexconnect.odbc.proto.RowSet;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -76,5 +77,14 @@ public final class DemoBackend implements SidecarBackend {
     @Override
     public OperationResponse freeStmt(long connectionId, long statementId) {
         return SidecarServer.success(connectionId);
+    }
+
+    @Override
+    public OperationResponse execDirect(
+        long connectionId, long statementId, String query, int maxRows) {
+        if (Boolean.TRUE.equals(connections.get(connectionId))) {
+            return SidecarServer.success(connectionId, RowSet.getDefaultInstance());
+        }
+        return SidecarServer.failure("08003", "connection not open");
     }
 }

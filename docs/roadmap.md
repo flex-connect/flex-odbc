@@ -8,19 +8,27 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 12 entrypoints, all environment/connection lifecycle,
-  connect, and diagnostics (`tests/abi/tests/exports.rs`, `scripts/test.ps1`).
+- The DLL exports 13 entrypoints: environment/connection lifecycle, connect,
+  `SQLExecDirect`, and diagnostics (`tests/abi/tests/exports.rs`,
+  `scripts/test.ps1`).
 - Statement handles are host-local tokens (`sdk/src/odbc/handles/`:
-  `alloc_stmt`, `free`, free-with-live-children checks).
-  `SQLAllocHandle(SQL_HANDLE_STMT)` enforces the connected gate with
+  `alloc_stmt`, `free`, free-with-live-children checks), and `SQLExecDirect` is
+  exported. `SQLAllocHandle(SQL_HANDLE_STMT)` enforces the connected gate with
   `SQL_ERROR`/`08003` both before the first connect and after `SQLDisconnect`.
   Both gate scenarios (`alloc_stmt_on_allocated_connection`,
-  `alloc_stmt_after_disconnect`) replay green.
-- The protocol v1 envelope carries the lifecycle entries `hello`, `alloc_env`,
-  `free_env`, `set_env_attr`, `alloc_connect`, `connect`, `disconnect`,
-  `free_connect`, plus `free_stmt = 22` (the first statement-scoped entry).
-  `ExecuteRequest`, `FetchRequest`, and `RowSet` are defined outside the
-  envelope and unused.
+  `alloc_stmt_after_disconnect`) replay green. `SQLDisconnect` invalidates a
+  connection's live statement handles (D1), so a subsequent statement call on
+  one returns `SQL_INVALID_HANDLE`.
+- The protocol v1 envelope carries `hello`, `alloc_env`, `free_env`,
+  `set_env_attr`, `alloc_connect`, `connect`, `disconnect`, `free_connect`, and
+  the Phase 0 statement entries `prepare = 18`, `execute = 19`,
+  `exec_direct = 20`, `fetch = 21`, and `free_stmt = 22`; the host sends
+  `exec_direct` and `free_stmt` today. The remaining statement entries are
+  answered `HY010` by sidecars until their entrypoints land.
+- The result shape is settled: `OperationResponse.row_set` carries
+  `RowSet`/`Row`/`Cell` (column metadata, NULL cells, and indicators), and
+  `exec_direct` stores the batch on the statement for Phase 1 metadata and
+  Phase 2 fetch.
 - `SQLFreeHandle(SQL_HANDLE_STMT)` sends a best-effort `free_stmt` before the
   local free; the reply and any IPC error are ignored. `SQLFreeStmt` stays
   unexported.

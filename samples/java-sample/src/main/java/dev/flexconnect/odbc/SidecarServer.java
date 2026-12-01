@@ -5,6 +5,7 @@ import dev.flexconnect.odbc.proto.HelloResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.proto.Response;
+import dev.flexconnect.odbc.proto.RowSet;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.IOException;
@@ -42,6 +43,14 @@ public final class SidecarServer {
         return OperationResponse.newBuilder()
             .setSuccess(true)
             .setConnectionId(connectionId)
+            .build();
+    }
+
+    static OperationResponse success(long connectionId, RowSet rowSet) {
+        return OperationResponse.newBuilder()
+            .setSuccess(true)
+            .setConnectionId(connectionId)
+            .setRowSet(rowSet)
             .build();
     }
 
@@ -101,6 +110,19 @@ public final class SidecarServer {
                     request.getFreeStmt().getConnectionId(),
                     request.getFreeStmt().getStatementId()));
                 return new Result(response.build(), false);
+            case EXEC_DIRECT:
+                response.setOperation(backend.execDirect(
+                    request.getExecDirect().getConnectionId(),
+                    request.getExecDirect().getStatementId(),
+                    request.getExecDirect().getQuery(),
+                    request.getExecDirect().getMaxRows()));
+                return new Result(response.build(), false);
+            case PREPARE:
+            case EXECUTE:
+            case FETCH:
+                return new Result(
+                    operation(request.getRequestId(), failure("HY010", "not implemented")),
+                    false);
             case BODY_NOT_SET:
             default:
                 return new Result(

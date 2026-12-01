@@ -19,6 +19,7 @@ mod connection;
 mod diagnostics;
 mod env;
 mod handles;
+mod statement;
 mod strings;
 
 pub use connection::{
@@ -27,3 +28,4 @@ pub use connection::{
 pub use diagnostics::{SQLGetDiagField, SQLGetDiagRec};
 pub use env::{SQLAllocEnv, SQLFreeEnv, SQLSetEnvAttr};
 pub use handles::{SQLAllocHandle, SQLFreeHandle};
+pub use statement::SQLExecDirect;
