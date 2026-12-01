@@ -108,9 +108,11 @@ process.
   in the active code page; use `platform::decode_ansi`/`encode_ansi` (`CP_ACP`)
   instead of assuming UTF-8.
 - stdout is the protocol stream; sidecars must log to stderr only.
-- The schema is `proto/driver.proto`. Every implementation generates its
-  bindings at build time and none are checked in: Rust via
-  `crates/flex-odbc-proto/build.rs`, C# via `Grpc.Tools`, Java via
+- The schema is the flat `proto/*.proto` set: `driver.proto` holds the
+  versioned envelope and the other files hold domain messages (env, connection,
+  statement, result, row), all in package `dev.flexconnect.odbc`. Every
+  implementation generates its bindings at build time and none are checked in:
+  Rust via `crates/flex-odbc-proto/build.rs`, C# via `Grpc.Tools`, Java via
   `protobuf-maven-plugin`.
 
 ## ODBC behavior
@@ -161,7 +163,7 @@ process.
 
 - `sdk/` — Rust driver crate (`flex_odbc.dll`)
 - `crates/flex-odbc-proto/` — prost-generated protocol types
-- `proto/driver.proto` — canonical contract
+- `proto/*.proto` — canonical contract (`driver.proto` envelope plus domain files)
 - `test-harness/` — reusable SDK + sidecar conformance harness (library + CLI)
 - `tools/sqlserver-baseline/` — console app that captures query and
   function-level baselines from the SQL Server driver
@@ -190,5 +192,6 @@ process.
   `test-harness/data/expected/function-baselines.json`. Both are produced by
   `tools/sqlserver-baseline`
   (`dotnet run --project tools\sqlserver-baseline -c Release -- all`). To add
-  an expectation, add a scenario to `Scenarios.cs` and re-capture; never
-  hand-edit the generated files.
+  an expectation, add a scenario to
+  `tools/sqlserver-baseline/Scenarios/<Domain>Scenarios.cs` and re-capture;
+  never hand-edit the generated files.

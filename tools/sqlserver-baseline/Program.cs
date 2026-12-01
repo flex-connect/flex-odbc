@@ -118,7 +118,7 @@ internal static class Program
             driver,
             connectionString);
 
-        List<ScenarioRecord> scenarios = Scenarios.All
+        List<ScenarioRecord> scenarios = Catalog.All
             .Where(scenario => options.Scenario is null
                 || string.Equals(scenario.Name, options.Scenario, StringComparison.Ordinal))
             .Select(scenario =>

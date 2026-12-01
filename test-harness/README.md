@@ -162,8 +162,8 @@ not provide Docker. The checked-in files are the baselines CI uses.
 The same tool calls the Windows Driver Manager and records the ODBC-visible
 outcome of each step in a scenario catalog: return code, SQLSTATE, native
 error, message, diagnostic records, and returned values. The catalog lives in
-`tools/sqlserver-baseline/Scenarios.cs`; `functions` writes
-`data/expected/function-baselines.json`.
+`tools/sqlserver-baseline/Scenarios/<Domain>Scenarios.cs`, and `Catalog.cs`
+fixes the order; `functions` writes `data/expected/function-baselines.json`.
 
 ```powershell
 dotnet run --project tools\sqlserver-baseline -c Release -- functions

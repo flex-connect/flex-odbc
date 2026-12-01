@@ -1,0 +1,13 @@
+syntax = "proto3";
+
+// Reverse-DNS package for flexconnect.dev / github.com/flex-connect/flex-odbc.
+package dev.flexconnect.odbc;
+
+// Language-specific options
+option java_package = "dev.flexconnect.odbc.proto";
+option java_multiple_files = true;
+option csharp_namespace = "FlexConnect.Odbc.Proto";
+
+message Row {
+    repeated bytes columns = 1; // Raw bytes for zero-copy parsing in the host
+}

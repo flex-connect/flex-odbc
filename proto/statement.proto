@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+// Reverse-DNS package for flexconnect.dev / github.com/flex-connect/flex-odbc.
+package dev.flexconnect.odbc;
+
+import "result.proto";
+
+// Language-specific options
+option java_package = "dev.flexconnect.odbc.proto";
+option java_multiple_files = true;
+option csharp_namespace = "FlexConnect.Odbc.Proto";
+
+message ExecuteRequest {
+    string query = 1;
+    int32 max_rows = 2; // Batch size requested by the host
+}
+
+message ExecuteResponse {
+    bool success = 1;
+    RowSet initial_batch = 2;
+}
+
+message FetchRequest {
+    int32 max_rows = 1;
+}
+
+// Emulates a streaming Fetch RPC over standard IPC pipe
+message FetchResponse {
+    RowSet batch = 1;
+}

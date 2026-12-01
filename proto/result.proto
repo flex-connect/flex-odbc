@@ -1,0 +1,19 @@
+syntax = "proto3";
+
+// Reverse-DNS package for flexconnect.dev / github.com/flex-connect/flex-odbc.
+package dev.flexconnect.odbc;
+
+import "row.proto";
+
+// Language-specific options
+option java_package = "dev.flexconnect.odbc.proto";
+option java_multiple_files = true;
+option csharp_namespace = "FlexConnect.Odbc.Proto";
+
+// Represents a batch of rows for the Zero-Copy & minimal context-switch intent
+message RowSet {
+    repeated Row rows = 1;
+    bool has_more = 2;
+    string sql_state = 3; // Standard ODBC SQLState for Error Mapping
+    string error_message = 4;
+}

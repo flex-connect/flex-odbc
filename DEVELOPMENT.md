@@ -9,7 +9,7 @@ contribution process see [CONTRIBUTING.md](./CONTRIBUTING.md).
 ```
 Cargo.toml                 workspace (resolver 3, edition 2024)
 rust-toolchain.toml        pinned stable toolchain
-proto/driver.proto         canonical sidecar contract
+proto/*.proto              canonical sidecar contract (driver.proto envelope + domain messages)
 sdk/                       the driver crate -> flex_odbc.dll
   src/lib.rs               module tree and 64-bit guard
   src/odbc/ffi/            C ABI entrypoints and their helpers
@@ -57,8 +57,8 @@ Rules that keep the boundary sound:
 2. Validate the handle through `handles::get_*`; on failure record a diagnostic
    on the handle (`dbc.diags.set(sql_state, native, message)`) and return
    `SQL_INVALID_HANDLE` or `SQL_ERROR`.
-3. If it needs the sidecar, add request/response messages to
-   `proto/driver.proto` and extend the dispatch table in
+3. If it needs the sidecar, add request/response messages to the matching
+   `proto/*.proto` domain file and extend the dispatch table in
    `sdk/src/ipc/mod.rs`; bindings regenerate on the next build.
 4. Add a unit test for pure logic; extend the conformance scenario when the
    call crosses the process boundary.
@@ -73,8 +73,9 @@ The test tiers are:
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 56 | One module, including private items |
 | Unit | `samples/rust-sample/src/main.rs` | 5 | Backend and envelope handling |
 | Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
-| SDK conformance | `tests/conformance/tests/mock-sidecar.rs` | 1 | Driver API → mock sidecar |
-| SDK conformance | `tests/conformance/tests/env-free-race.rs` | 1 | Connection allocation racing environment teardown |
+| SDK conformance | `tests/conformance/tests/connection_lifecycle.rs` | 1 | Driver API → mock sidecar lifecycle |
+| SDK conformance | `tests/conformance/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
+| SDK conformance | `tests/conformance/tests/lifecycle_teardown.rs` | 1 | Connection allocation racing environment teardown |
 | C# sample | `samples/csharp-sample/test/SidecarTests.cs` | 12 | Envelope dispatch, `OdbcBackend`, and `DemoBackend` |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 9 | Envelope dispatch and `DemoBackend` |
 
@@ -122,10 +123,11 @@ rows. It is a local development step, not part of CI.
 Function-level expectations follow the same rule. The same tool is an ODBC
 application that calls the Driver Manager and records return codes, SQLSTATEs,
 diagnostic records, and handle state for a cataloged call sequence. To add an
-expectation, add a scenario to `tools/sqlserver-baseline/Scenarios.cs` and
-re-capture; never hand-edit the generated JSON. The JSON is validated in CI by
-`cargo test -p flex-odbc-test-harness`. `docs/deferred.md` records known
-differences between the capture and the current host behavior.
+expectation, add a scenario to
+`tools/sqlserver-baseline/Scenarios/<Domain>Scenarios.cs` and re-capture; never
+hand-edit the generated JSON. `Catalog.cs` fixes the baseline order. The JSON is
+validated in CI by `cargo test -p flex-odbc-test-harness`. `docs/deferred.md`
+records known differences between the capture and the current host behavior.
 
 Baseline commands:
 
