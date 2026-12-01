@@ -2,7 +2,6 @@ package dev.flexconnect.odbc.controller;
 
 import dev.flexconnect.odbc.backend.SidecarBackend;
 import dev.flexconnect.odbc.proto.OperationResponse;
-import dev.flexconnect.odbc.view.ResponseFactory;
 
 /** Environment-level operations. */
 public final class EnvironmentHandler {
@@ -14,8 +13,7 @@ public final class EnvironmentHandler {
     }
 
     public static OperationResponse freeEnv(SidecarBackend backend) {
-        backend.freeEnv();
-        return ResponseFactory.success(0);
+        return backend.freeEnv();
     }
 
     public static OperationResponse setEnvAttr(

@@ -52,8 +52,10 @@ main / Program / Main  ->  server  ->  controller  ->  backend  ->  model
   handlers; owns version, missing-body, and close decisions.
 - `transport` — the 4-byte little-endian frame codec and its 64 MiB bound.
 - `server` — the read/decode/route/write loop.
-- the entry point (`main.rs`, `Program.cs`, `Main.java`) is the composition
-  root: backend selection, data load, stderr diagnostics, and exit code.
+- the entry point is the composition root: backend selection, data load, stderr
+  diagnostics, and exit code. For Rust that is `run` in `src/lib.rs` (the thin
+  `src/main.rs` only maps its result to an exit code); for C# and Java it is
+  `Program.cs` and `Main.java`.
 
 ## Layers
 
