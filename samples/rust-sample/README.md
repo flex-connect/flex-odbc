@@ -67,17 +67,35 @@ one, and runs `--replay --queries` against the Rust, C#, and Java samples.
 
 ## Extend it
 
-`Backend` in `src/main.rs` is the implementer surface; `CsvBackend` loads the
-fixture data and answers the sample queries:
+The crate is a library (`src/lib.rs`) plus a thin `src/main.rs`. The layers are:
 
-- `alloc_env` / `free_env` — load and release client libraries or other
-  environment state.
-- `set_env_attr` — apply `SQL_ATTR_ODBC_VERSION` and any future environment
-  attributes.
-- `alloc_connect` / `free_connect` — create and release connection objects.
-  `alloc_connect` returns the unique `connection_id`.
-- `connect` / `disconnect` — open and close the data source for a connection
-  object, mapping failures to `(sql_state, message)`.
+```
+main  ->  server  ->  controller  ->  backend  ->  model
+                                       |            |
+                                       +-> view ----+-> data
+```
+
+- `model` — fixture entities, result metadata, row values, cursor/page policy,
+  and normalized-query dispatch. No protobuf.
+- `data` — reads `customers.csv` and `orders.csv` from
+  `FLEX_ODBC_SAMPLE_DATA` and validates every row. No protobuf.
+- `view` — projects the model onto protobuf `Result`/`Page`/`Row`/`Cell` and
+  builds response envelopes.
+- `backend` — `Backend` in `src/backend/mod.rs` is the implementer surface;
+  `CsvBackend` in `src/backend/csv_backend.rs` loads the fixture data and
+  answers the sample queries:
+  - `alloc_env` / `free_env` — load and release client libraries or other
+    environment state.
+  - `set_env_attr` — apply `SQL_ATTR_ODBC_VERSION` and any future environment
+    attributes.
+  - `alloc_connect` / `free_connect` — create and release connection objects.
+    `alloc_connect` returns the unique `connection_id`.
+  - `connect` / `disconnect` — open and close the data source for a connection
+    object, mapping failures to `(sql_state, message)`.
+- `controller` — `RequestRouter` in `src/controller/mod.rs` routes the envelope
+  and delegates to the handlers.
+- `transport` — `FrameCodec` in `src/transport/frame.rs` owns the framing.
+- `server` — `src/server.rs` owns the read/decode/route/write loop.
 
 Every handler returns an `OperationResponse`; the host maps `success`,
 `sql_state`, and `error_message` to ODBC diagnostics.

@@ -60,10 +60,10 @@ Test tiers:
   `--queries` runs the execute/fetch/get-data tier against the expected CSVs.
   `scripts/test.ps1` builds the Rust, C#, and Java samples and runs the CLI
   against them. Samples are compiled first and never depend on the harness.
-- C# sample — `samples/csharp-sample/test`, xunit tests for the envelope
-  dispatcher and both backends
-- Java sample — `samples/java-sample/src/test`, JUnit tests for the envelope
-  dispatcher and `CsvBackend`
+- C# sample — `samples/csharp-sample/test`, xunit tests for the request router
+  and both backends
+- Java sample — `samples/java-sample/src/test/java/dev/flexconnect/odbc`, JUnit
+  tests for the request router and `CsvBackend`
 
 Rust is pinned by `rust-toolchain.toml` (1.100.1, with rustfmt and clippy). All
 three samples implement protocol v1; the C# sample requires .NET 10 (its
@@ -301,9 +301,15 @@ Guardrails:
   function-level baselines from the SQL Server driver
 - `tests/mock-sidecar/`, `tests/abi/`, `tests/conformance/` — SDK test double,
   ABI tests, and SDK conformance tests (mock only)
-- `samples/` — sidecar samples; each sample owns its source and tests
-  (`samples/csharp-sample/test` and `samples/java-sample/src/test` hold the C#
-  and Java unit tests; the harness CLI drives the compiled Rust sample)
+- `samples/` — sidecar samples; each sample owns its source and tests and shares
+  the layout `model` (protobuf-free domain), `data` (CSV loading), `view`
+  (protobuf projection and responses), `backend` (implementer surface),
+  `controller` (routing and handlers), `transport` (framing), and `server`
+  (loop). The Rust sample is a library (`src/lib.rs`) plus a thin `src/main.rs`;
+  `samples/csharp-sample/src/Program.cs` and the Java `Main` are the other
+  entry points. The C# and Java unit tests live in `samples/csharp-sample/test`
+  and `samples/java-sample/src/test`; the harness CLI drives the compiled Rust
+  sample.
 - `samples/rust-sample/`, `samples/csharp-sample/`, `samples/java-sample/`
 - `scripts/` — build, test, development environment setup
 - `config/driver.properties` — default configuration template

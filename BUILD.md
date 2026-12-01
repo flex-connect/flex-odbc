@@ -157,11 +157,20 @@ every file must be passed to codegen, not just `driver.proto`.
 ## Samples
 
 - `samples/rust-sample` — a working Rust sidecar and the best starting point.
-  It reads the fixture CSVs from `FLEX_ODBC_SAMPLE_DATA`.
+  It reads the fixture CSVs from `FLEX_ODBC_SAMPLE_DATA`. The crate is a library
+  (`src/lib.rs`) with a thin `src/main.rs`.
 - `samples/csharp-sample` — a working C# sidecar (requires .NET 10); the
   default backend is CSV-backed and `--odbc` selects `System.Data.Odbc`.
+  `src/Program.cs` is the entry point.
 - `samples/java-sample` — a working Java sidecar with a CSV-backed backend
-  (requires JDK 21 and Maven).
+  (requires JDK 21 and Maven). `dev.flexconnect.odbc.Main` is the shaded jar's
+  entry point.
+
+All three sample sources share one layout: `model` (protobuf-free domain and
+query evaluation), `data` (CSV loading), `view` (protobuf projection and
+response construction), `backend` (the implementer surface and CSV backend),
+`controller` (request routing and handlers), `transport` (framing), and
+`server` (the loop). Each language's entry point only wires these together.
 
 `mvn package` produces an executable `samples\java-sample\target\java-sidecar.jar`.
 Example `implementation.cmd` values:
