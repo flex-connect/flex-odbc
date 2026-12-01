@@ -1,0 +1,51 @@
+//! The sidecar implementer surface. The backend owns connection and cursor
+//! state and answers each protocol operation.
+
+mod csv_backend;
+
+use flex_odbc_proto::OperationResponse;
+
+use crate::view::ResponseFactory;
+
+pub use csv_backend::CsvBackend;
+
+/// The implementer surface. [`CsvBackend`] answers the fixture queries.
+pub trait Backend {
+    /// Initialize the environment (load client libraries, read configuration).
+    fn alloc_env(&mut self) -> OperationResponse {
+        ResponseFactory::success(0)
+    }
+
+    /// Release the environment.
+    fn free_env(&mut self) {}
+
+    /// Apply an environment attribute such as `SQL_ATTR_ODBC_VERSION`.
+    fn set_env_attr(&mut self, attribute: i32, value: i64) -> OperationResponse;
+
+    /// Create a connection object. The returned `connection_id` must be unique.
+    fn alloc_connect(&mut self) -> OperationResponse;
+
+    /// Open the data source for an allocated connection object.
+    fn connect(&mut self, connection_id: u64, connection_string: &str) -> OperationResponse;
+
+    /// Close the data source, keeping the connection object allocated.
+    fn disconnect(&mut self, connection_id: u64) -> OperationResponse;
+
+    /// Release a connection object.
+    fn free_connect(&mut self, connection_id: u64) -> OperationResponse;
+
+    /// Execute SQL text directly on a statement.
+    fn exec_direct(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        query: &str,
+        max_rows: u32,
+    ) -> OperationResponse;
+
+    /// Return the next page of rows for a statement's open cursor.
+    fn fetch(&mut self, connection_id: u64, statement_id: u64, max_rows: u32) -> OperationResponse;
+
+    /// Release a statement and any pending results it owns.
+    fn free_stmt(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse;
+}

@@ -1,0 +1,126 @@
+use crate::model::{ColumnSpec, ResultSchema};
+
+/// The fixture queries the sample answers, keyed by normalized SQL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueryKind {
+    Empty,
+    CustomerIds,
+    CustomerNames,
+    CustomerIdAndName,
+    NullableValue,
+    NoRows,
+    CustomerTypes,
+    OrderTypes,
+    CountryRevenue,
+}
+
+/// A matched query's kind and result descriptor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuerySpec {
+    pub kind: QueryKind,
+    pub schema: ResultSchema,
+}
+
+/// Maps a normalized SQL string to its query kind and result descriptor.
+pub struct QueryCatalog;
+
+impl QueryCatalog {
+    pub fn lookup(query: &str) -> Option<QuerySpec> {
+        let spec = match query {
+            "" | "select 1" => QuerySpec {
+                kind: QueryKind::Empty,
+                schema: ResultSchema::default(),
+            },
+            "select customer_id from customers order by customer_id" => QuerySpec {
+                kind: QueryKind::CustomerIds,
+                schema: customer_id_result(),
+            },
+            "select name from customers order by customer_id" => QuerySpec {
+                kind: QueryKind::CustomerNames,
+                schema: name_result(),
+            },
+            "select customer_id, name from customers order by customer_id" => QuerySpec {
+                kind: QueryKind::CustomerIdAndName,
+                schema: customer_id_name_result(),
+            },
+            "select cast(null as int) as nullable_value" => QuerySpec {
+                kind: QueryKind::NullableValue,
+                schema: nullable_result(),
+            },
+            "select customer_id from customers where 1 = 0" => QuerySpec {
+                kind: QueryKind::NoRows,
+                schema: customer_id_result(),
+            },
+            "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id" => {
+                QuerySpec {
+                    kind: QueryKind::CustomerTypes,
+                    schema: customer_types_result(),
+                }
+            }
+            "select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id" => {
+                QuerySpec {
+                    kind: QueryKind::OrderTypes,
+                    schema: order_types_result(),
+                }
+            }
+            "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country" => {
+                QuerySpec {
+                    kind: QueryKind::CountryRevenue,
+                    schema: country_revenue_result(),
+                }
+            }
+            _ => return None,
+        };
+        Some(spec)
+    }
+}
+
+fn customer_id_result() -> ResultSchema {
+    ResultSchema::new(vec![ColumnSpec::new("customer_id", 4, 10, 0, false)])
+}
+
+fn name_result() -> ResultSchema {
+    ResultSchema::new(vec![ColumnSpec::new("name", -9, 64, 0, false)])
+}
+
+fn customer_id_name_result() -> ResultSchema {
+    ResultSchema::new(vec![
+        ColumnSpec::new("customer_id", 4, 10, 0, false),
+        ColumnSpec::new("name", -9, 64, 0, false),
+    ])
+}
+
+fn nullable_result() -> ResultSchema {
+    ResultSchema::new(vec![ColumnSpec::new("nullable_value", 4, 10, 0, true)])
+}
+
+fn customer_types_result() -> ResultSchema {
+    ResultSchema::new(vec![
+        ColumnSpec::new("customer_id", 4, 10, 0, false),
+        ColumnSpec::new("name", -9, 64, 0, false),
+        ColumnSpec::new("country", 12, 2, 0, false),
+        ColumnSpec::new("created_at", 93, 23, 3, false),
+        ColumnSpec::new("credit_limit", 3, 10, 2, false),
+        ColumnSpec::new("active", -7, 1, 0, false),
+        ColumnSpec::new("rating", 8, 53, 0, false),
+    ])
+}
+
+fn order_types_result() -> ResultSchema {
+    ResultSchema::new(vec![
+        ColumnSpec::new("order_id", 4, 10, 0, false),
+        ColumnSpec::new("customer_id", 4, 10, 0, false),
+        ColumnSpec::new("revenue", 3, 10, 2, false),
+        ColumnSpec::new("order_ts", 93, 23, 3, false),
+        ColumnSpec::new("discount_rate", 8, 53, 0, false),
+        ColumnSpec::new("quantity", 4, 10, 0, false),
+        ColumnSpec::new("paid", -7, 1, 0, false),
+    ])
+}
+
+fn country_revenue_result() -> ResultSchema {
+    ResultSchema::new(vec![
+        ColumnSpec::new("country", 12, 2, 0, false),
+        ColumnSpec::new("revenue", 3, 10, 2, false),
+    ])
+}
