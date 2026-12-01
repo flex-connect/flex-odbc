@@ -52,8 +52,8 @@ one by one. Treat this as an architecture/infrastructure review first.
   replay yet are in `PENDING_REPLAY` with reasons, and every explicit entry
   is re-validated (a green entry is stale and must be removed). The
   environment review that led to this state is in the completion pass's
-  commit history (`12c27c7`..`fa68a1f`); the operative decisions live in
-  `docs/roadmap.md`.
+  commit history (the environment-completion commits just after the handoff
+  commit); the operative decisions live in `docs/roadmap.md`.
 - CI does not run SQL Server; the checked-in baselines are the CI oracle.
 - Issues #1 (timeouts/cancel) and #22 (idle sidecar) track deferred work.
 
