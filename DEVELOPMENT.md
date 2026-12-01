@@ -113,6 +113,18 @@ The C# and Java samples implement the same version-1 interface:
   the same behavior. `mvn package` produces the executable
   `target/java-sidecar.jar`.
 
+The expected result files under `test-harness/data/expected/` are SQL Server
+baselines: `scripts/sqlserver-baseline.ps1` loads the source CSVs into a Docker
+SQL Server database (`flex_odbc_test`), runs each case's `# query:` line through
+the installed SQL Server ODBC driver, and rewrites the rows. It is a local
+development step, not part of CI.
+
+Function-level expectations follow the same rule: run the call sequence (for
+example `SQLSetEnvAttr` with a valid, invalid, and too-late value) against the
+SQL Server driver and record the return code, SQLSTATE, and diagnostics before
+encoding them in the harness. The query generator exists today; function-level
+capture is a separate extension.
+
 Cross-implementation conformance uses the harness CLI (`test-harness`):
 `flex-odbc-test-harness` runs the lifecycle against every command in
 `FLEX_ODBC_CONFORMANCE_SIDECARS` (or repeated `--sidecar` arguments), either
