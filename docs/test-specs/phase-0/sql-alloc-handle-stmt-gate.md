@@ -41,7 +41,8 @@ From `test-harness/data/expected/function-baselines.json`, step ids in
 
 ## Replay plan
 
-- `DriverApi` methods needed: `try_alloc_stmt(dbc)`, `free_stmt(stmt, option)`.
+- `DriverApi` methods needed: `alloc_handle(SQL_HANDLE_STMT, dbc)`,
+  `free_stmt(stmt, option)`.
 - Replay test location: the `function_replay` coverage/test in
   `tests/conformance` drives the harness replay runner; per-function replay
   filters go through the harness CLI (`--replay`) or a focused conformance test.

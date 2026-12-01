@@ -172,73 +172,83 @@ pub struct Expectations {
 }
 
 /// The ODBC entrypoints the harness needs, independent of how they are reached.
+///
+/// Method names follow the ODBC entrypoint minus the `SQL` prefix. Helpers that
+/// are not entrypoints are named for what they do.
 pub trait DriverApi {
-    fn try_alloc_env(&self) -> (SQLRETURN, SQLHENV);
-    fn set_env_attr(&self, env: SQLHENV) -> SQLRETURN;
-    fn try_alloc_dbc(&self, env: SQLHENV) -> (SQLRETURN, SQLHDBC);
-    /// Statement allocation on a connection handle.
-    fn try_alloc_stmt(&self, dbc: SQLHDBC) -> (SQLRETURN, SQLHSTMT);
-    /// `SQLSetEnvAttr` with an arbitrary attribute and value, for replaying
-    /// captured attribute arguments.
-    fn set_env_attr_raw(&self, env: SQLHENV, attribute: SQLINTEGER, value: SQLLEN) -> SQLRETURN;
+    /// `SQLAllocHandle` (ODBC 3.0).
+    fn alloc_handle(&self, handle_type: SQLSMALLINT, input: SQLHANDLE) -> (SQLRETURN, SQLHANDLE);
+
+    /// `SQLAllocEnv` (ODBC 2.0): `SQLAllocHandle(SQL_HANDLE_ENV)`.
+    fn alloc_env(&self) -> (SQLRETURN, SQLHENV) {
+        let (return_code, env) = self.alloc_handle(SQL_HANDLE_ENV, std::ptr::null_mut());
+        (return_code, env)
+    }
+
+    /// `SQLAllocConnect` (ODBC 2.0): `SQLAllocHandle(SQL_HANDLE_DBC)`.
+    fn alloc_connect(&self, env: SQLHENV) -> (SQLRETURN, SQLHDBC) {
+        let (return_code, dbc) = self.alloc_handle(SQL_HANDLE_DBC, env);
+        (return_code, dbc)
+    }
+
+    /// `SQLAllocStmt` (ODBC 2.0): `SQLAllocHandle(SQL_HANDLE_STMT)`.
+    fn alloc_stmt(&self, dbc: SQLHDBC) -> (SQLRETURN, SQLHSTMT) {
+        let (return_code, stmt) = self.alloc_handle(SQL_HANDLE_STMT, dbc);
+        (return_code, stmt)
+    }
+
+    /// `SQLSetEnvAttr`.
+    fn set_env_attr(&self, env: SQLHENV, attribute: SQLINTEGER, value: SQLLEN) -> SQLRETURN;
+
+    /// `SQLDriverConnect`.
     fn driver_connect(
         &self,
         dbc: SQLHDBC,
         input: &mut [u8],
         out: &mut [u8],
     ) -> (SQLRETURN, SQLSMALLINT);
-    fn sql_connect(
+
+    /// `SQLConnect`. `user` and `auth` are null when not supplied.
+    fn connect(
         &self,
         dbc: SQLHDBC,
         server: &mut [u8],
-        user: &mut [u8],
-        auth: &mut [u8],
+        user: Option<&mut [u8]>,
+        auth: Option<&mut [u8]>,
     ) -> SQLRETURN;
-    fn sql_connect_empty_dsn(&self, dbc: SQLHDBC) -> SQLRETURN;
+
+    /// `SQLDisconnect`.
     fn disconnect(&self, dbc: SQLHDBC) -> SQLRETURN;
+
+    /// `SQLFreeHandle`.
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN;
+
+    /// The first diagnostic record as `SQLSTATE: message`.
     fn diagnostics(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String;
-    /// The SQLSTATE of diagnostic record `record` (1-based), without the
-    /// message. Returns `None` when the record does not exist.
-    fn diag_record_state(
+
+    /// `SQLGetDiagRec`: the return code and, when the record exists, its
+    /// SQLSTATE without the message.
+    fn get_diag_rec(
         &self,
         handle_type: SQLSMALLINT,
         handle: SQLHANDLE,
         record: SQLSMALLINT,
     ) -> (SQLRETURN, Option<String>);
-    /// The record-count diagnostic field (`SQL_DIAG_NUMBER`), for replaying
-    /// captured `SQLGetDiagField` steps.
-    fn diag_number(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> (SQLRETURN, i32);
-    fn diag_record_return(
-        &self,
-        handle_type: SQLSMALLINT,
-        handle: SQLHANDLE,
-        record: SQLSMALLINT,
-    ) -> SQLRETURN;
+
+    /// `SQLGetDiagField` for `SQL_DIAG_NUMBER`.
+    fn get_diag_field(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> (SQLRETURN, i32);
 }
 
 /// Uses the linked SDK library.
 pub struct LibraryDriver;
 
 impl DriverApi for LibraryDriver {
-    fn try_alloc_env(&self) -> (SQLRETURN, SQLHENV) {
-        try_alloc_env()
+    fn alloc_handle(&self, handle_type: SQLSMALLINT, input: SQLHANDLE) -> (SQLRETURN, SQLHANDLE) {
+        alloc_handle(handle_type, input)
     }
 
-    fn set_env_attr(&self, env: SQLHENV) -> SQLRETURN {
-        set_env_attr(env)
-    }
-
-    fn try_alloc_dbc(&self, env: SQLHENV) -> (SQLRETURN, SQLHDBC) {
-        try_alloc_dbc(env)
-    }
-
-    fn try_alloc_stmt(&self, dbc: SQLHDBC) -> (SQLRETURN, SQLHSTMT) {
-        try_alloc_stmt(dbc)
-    }
-
-    fn set_env_attr_raw(&self, env: SQLHENV, attribute: SQLINTEGER, value: SQLLEN) -> SQLRETURN {
-        set_env_attr_raw(env, attribute, value)
+    fn set_env_attr(&self, env: SQLHENV, attribute: SQLINTEGER, value: SQLLEN) -> SQLRETURN {
+        set_env_attr(env, attribute, value)
     }
 
     fn driver_connect(
@@ -250,18 +260,14 @@ impl DriverApi for LibraryDriver {
         driver_connect(dbc, input, out)
     }
 
-    fn sql_connect(
+    fn connect(
         &self,
         dbc: SQLHDBC,
         server: &mut [u8],
-        user: &mut [u8],
-        auth: &mut [u8],
+        user: Option<&mut [u8]>,
+        auth: Option<&mut [u8]>,
     ) -> SQLRETURN {
-        sql_connect(dbc, server, user, auth)
-    }
-
-    fn sql_connect_empty_dsn(&self, dbc: SQLHDBC) -> SQLRETURN {
-        sql_connect_empty_dsn(dbc)
+        connect(dbc, server, user, auth)
     }
 
     fn disconnect(&self, dbc: SQLHDBC) -> SQLRETURN {
@@ -276,26 +282,17 @@ impl DriverApi for LibraryDriver {
         diagnostics(handle_type, handle)
     }
 
-    fn diag_record_state(
+    fn get_diag_rec(
         &self,
         handle_type: SQLSMALLINT,
         handle: SQLHANDLE,
         record: SQLSMALLINT,
     ) -> (SQLRETURN, Option<String>) {
-        diag_record_state(handle_type, handle, record)
+        get_diag_rec(handle_type, handle, record)
     }
 
-    fn diag_number(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> (SQLRETURN, i32) {
-        diag_number(handle_type, handle)
-    }
-
-    fn diag_record_return(
-        &self,
-        handle_type: SQLSMALLINT,
-        handle: SQLHANDLE,
-        record: SQLSMALLINT,
-    ) -> SQLRETURN {
-        diag_record_return(handle_type, handle, record)
+    fn get_diag_field(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> (SQLRETURN, i32) {
+        get_diag_field(handle_type, handle)
     }
 }
 
@@ -350,7 +347,7 @@ pub struct DllDriver {
     free: FreeHandleFn,
     set_env_attr: SetEnvAttrFn,
     driver_connect: DriverConnectFn,
-    sql_connect: SqlConnectFn,
+    connect: SqlConnectFn,
     disconnect: DisconnectFn,
     get_diag_rec: GetDiagRecFn,
     get_diag_field: GetDiagFieldFn,
@@ -371,7 +368,7 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLSetEnvAttr: {error}"))?;
         let driver_connect = *unsafe { library.get::<DriverConnectFn>(b"SQLDriverConnect\0") }
             .map_err(|error| format!("missing SQLDriverConnect: {error}"))?;
-        let sql_connect = *unsafe { library.get::<SqlConnectFn>(b"SQLConnect\0") }
+        let connect = *unsafe { library.get::<SqlConnectFn>(b"SQLConnect\0") }
             .map_err(|error| format!("missing SQLConnect: {error}"))?;
         let disconnect = *unsafe { library.get::<DisconnectFn>(b"SQLDisconnect\0") }
             .map_err(|error| format!("missing SQLDisconnect: {error}"))?;
@@ -386,7 +383,7 @@ impl DllDriver {
             free,
             set_env_attr,
             driver_connect,
-            sql_connect,
+            connect,
             disconnect,
             get_diag_rec,
             get_diag_field,
@@ -395,40 +392,15 @@ impl DllDriver {
 }
 
 impl DriverApi for DllDriver {
-    fn try_alloc_env(&self) -> (SQLRETURN, SQLHENV) {
-        let mut env: SQLHENV = std::ptr::null_mut();
-        // SAFETY: the output pointer is valid; on failure the handle is null.
-        let return_code = unsafe { (self.alloc)(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env) };
-        (return_code, env)
+    fn alloc_handle(&self, handle_type: SQLSMALLINT, input: SQLHANDLE) -> (SQLRETURN, SQLHANDLE) {
+        let mut output: SQLHANDLE = std::ptr::null_mut();
+        // SAFETY: the input handle is valid for the handle type and the output
+        // pointer is valid.
+        let return_code = unsafe { (self.alloc)(handle_type, input, &mut output) };
+        (return_code, output)
     }
 
-    fn set_env_attr(&self, env: SQLHENV) -> SQLRETURN {
-        // SAFETY: the handle is live and ValuePtr is the integer value itself.
-        unsafe {
-            (self.set_env_attr)(
-                env,
-                SQL_ATTR_ODBC_VERSION,
-                SQL_OV_ODBC3 as isize as SQLPOINTER,
-                0,
-            )
-        }
-    }
-
-    fn try_alloc_dbc(&self, env: SQLHENV) -> (SQLRETURN, SQLHDBC) {
-        let mut dbc: SQLHDBC = std::ptr::null_mut();
-        // SAFETY: the environment handle is live and the output pointer is valid.
-        let return_code = unsafe { (self.alloc)(SQL_HANDLE_DBC, env, &mut dbc) };
-        (return_code, dbc)
-    }
-
-    fn try_alloc_stmt(&self, dbc: SQLHDBC) -> (SQLRETURN, SQLHSTMT) {
-        let mut stmt: SQLHSTMT = std::ptr::null_mut();
-        // SAFETY: the connection handle is live and the output pointer is valid.
-        let return_code = unsafe { (self.alloc)(SQL_HANDLE_STMT, dbc, &mut stmt) };
-        (return_code, stmt)
-    }
-
-    fn set_env_attr_raw(&self, env: SQLHENV, attribute: SQLINTEGER, value: SQLLEN) -> SQLRETURN {
+    fn set_env_attr(&self, env: SQLHENV, attribute: SQLINTEGER, value: SQLLEN) -> SQLRETURN {
         // SAFETY: the handle is live and ValuePtr is the integer value itself.
         unsafe { (self.set_env_attr)(env, attribute, value as SQLPOINTER, 0) }
     }
@@ -456,39 +428,26 @@ impl DriverApi for DllDriver {
         (return_code, out_len)
     }
 
-    fn sql_connect(
+    fn connect(
         &self,
         dbc: SQLHDBC,
         server: &mut [u8],
-        user: &mut [u8],
-        auth: &mut [u8],
+        user: Option<&mut [u8]>,
+        auth: Option<&mut [u8]>,
     ) -> SQLRETURN {
-        // SAFETY: all buffers are NUL-terminated.
+        let (user_ptr, user_len) = connect_argument(user);
+        let (auth_ptr, auth_len) = connect_argument(auth);
+        // SAFETY: the server buffer is NUL-terminated; user and auth are either
+        // NUL-terminated or null with length zero.
         unsafe {
-            (self.sql_connect)(
+            (self.connect)(
                 dbc,
                 server.as_mut_ptr(),
                 SQL_NTS_LEN,
-                user.as_mut_ptr(),
-                SQL_NTS_LEN,
-                auth.as_mut_ptr(),
-                SQL_NTS_LEN,
-            )
-        }
-    }
-
-    fn sql_connect_empty_dsn(&self, dbc: SQLHDBC) -> SQLRETURN {
-        let mut empty = b"\0".to_vec();
-        // SAFETY: the DSN is NUL-terminated; null user/auth are tolerated.
-        unsafe {
-            (self.sql_connect)(
-                dbc,
-                empty.as_mut_ptr(),
-                SQL_NTS_LEN,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null_mut(),
-                0,
+                user_ptr,
+                user_len,
+                auth_ptr,
+                auth_len,
             )
         }
     }
@@ -533,7 +492,7 @@ impl DriverApi for DllDriver {
         )
     }
 
-    fn diag_record_state(
+    fn get_diag_rec(
         &self,
         handle_type: SQLSMALLINT,
         handle: SQLHANDLE,
@@ -562,29 +521,7 @@ impl DriverApi for DllDriver {
         (return_code, sql_state)
     }
 
-    fn diag_record_return(
-        &self,
-        handle_type: SQLSMALLINT,
-        handle: SQLHANDLE,
-        record: SQLSMALLINT,
-    ) -> SQLRETURN {
-        // SAFETY: null output buffers are allowed here because the call fails or
-        // reports exhaustion before writing.
-        unsafe {
-            (self.get_diag_rec)(
-                handle_type,
-                handle,
-                record,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null_mut(),
-            )
-        }
-    }
-
-    fn diag_number(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> (SQLRETURN, i32) {
+    fn get_diag_field(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> (SQLRETURN, i32) {
         let mut count: SQLINTEGER = 0;
         let mut length: SQLSMALLINT = 0;
         // SAFETY: the buffer is sized for a SQLINTEGER diagnostic field.
@@ -670,15 +607,17 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
 // Library-level ODBC wrappers
 // -------------------------------------------------------------------------
 
-pub fn try_alloc_env() -> (SQLRETURN, SQLHENV) {
-    let mut env: SQLHENV = std::ptr::null_mut();
-    // SAFETY: the output pointer is valid; on failure the handle is null.
-    let return_code = unsafe { SQLAllocHandle(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env) };
-    (return_code, env)
+/// `SQLAllocHandle`.
+pub fn alloc_handle(handle_type: SQLSMALLINT, input: SQLHANDLE) -> (SQLRETURN, SQLHANDLE) {
+    let mut output: SQLHANDLE = std::ptr::null_mut();
+    // SAFETY: the input handle is valid for the handle type and the output
+    // pointer is valid.
+    let return_code = unsafe { SQLAllocHandle(handle_type, input, &mut output) };
+    (return_code, output)
 }
 
 pub fn alloc_env() -> SQLHENV {
-    let (return_code, env) = try_alloc_env();
+    let (return_code, env) = alloc_handle(SQL_HANDLE_ENV, std::ptr::null_mut());
     assert_eq!(
         return_code, SQL_SUCCESS,
         "SQLAllocHandle(ENV) failed; is the sidecar built and configured?"
@@ -687,48 +626,21 @@ pub fn alloc_env() -> SQLHENV {
     env
 }
 
-pub fn try_alloc_dbc(env: SQLHENV) -> (SQLRETURN, SQLHDBC) {
-    let mut dbc: SQLHDBC = std::ptr::null_mut();
-    // SAFETY: the environment handle is live and the output pointer is valid.
-    let return_code = unsafe { SQLAllocHandle(SQL_HANDLE_DBC, env, &mut dbc) };
-    (return_code, dbc)
-}
-
-pub fn alloc_dbc(env: SQLHENV) -> SQLHDBC {
-    let (return_code, dbc) = try_alloc_dbc(env);
+pub fn alloc_connect(env: SQLHENV) -> SQLHDBC {
+    let (return_code, dbc) = alloc_handle(SQL_HANDLE_DBC, env);
     assert_eq!(return_code, SQL_SUCCESS, "SQLAllocHandle(DBC) failed");
     assert!(!dbc.is_null());
     dbc
 }
 
-pub fn set_env_attr(env: SQLHENV) -> SQLRETURN {
-    // SAFETY: the handle is live and ValuePtr is the integer value itself.
-    unsafe {
-        SQLSetEnvAttr(
-            env,
-            SQL_ATTR_ODBC_VERSION,
-            SQL_OV_ODBC3 as isize as SQLPOINTER,
-            0,
-        )
-    }
-}
-
-/// `SQLSetEnvAttr` with an arbitrary attribute and value.
-pub fn set_env_attr_raw(env: SQLHENV, attribute: SQLINTEGER, value: SQLLEN) -> SQLRETURN {
+/// `SQLSetEnvAttr`.
+pub fn set_env_attr(env: SQLHENV, attribute: SQLINTEGER, value: SQLLEN) -> SQLRETURN {
     // SAFETY: the handle is live and ValuePtr is the integer value itself.
     unsafe { SQLSetEnvAttr(env, attribute, value as SQLPOINTER, 0) }
 }
 
-/// Statement allocation on a connection handle.
-pub fn try_alloc_stmt(dbc: SQLHDBC) -> (SQLRETURN, SQLHSTMT) {
-    let mut stmt: SQLHSTMT = std::ptr::null_mut();
-    // SAFETY: the connection handle is live and the output pointer is valid.
-    let return_code = unsafe { SQLAllocHandle(SQL_HANDLE_STMT, dbc, &mut stmt) };
-    (return_code, stmt)
-}
-
-/// The record-count diagnostic field.
-pub fn diag_number(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> (SQLRETURN, i32) {
+/// `SQLGetDiagField` for `SQL_DIAG_NUMBER`.
+pub fn get_diag_field(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> (SQLRETURN, i32) {
     let mut count: SQLINTEGER = 0;
     let mut length: SQLSMALLINT = 0;
     // SAFETY: the buffer is sized for a SQLINTEGER diagnostic field.
@@ -764,34 +676,34 @@ pub fn driver_connect(dbc: SQLHDBC, input: &mut [u8], out: &mut [u8]) -> (SQLRET
     (return_code, out_len)
 }
 
-pub fn sql_connect(dbc: SQLHDBC, server: &mut [u8], user: &mut [u8], auth: &mut [u8]) -> SQLRETURN {
-    // SAFETY: all buffers are NUL-terminated.
+/// `SQLConnect`. `user` and `auth` are null when not supplied.
+pub fn connect(
+    dbc: SQLHDBC,
+    server: &mut [u8],
+    user: Option<&mut [u8]>,
+    auth: Option<&mut [u8]>,
+) -> SQLRETURN {
+    let (user_ptr, user_len) = connect_argument(user);
+    let (auth_ptr, auth_len) = connect_argument(auth);
+    // SAFETY: the server buffer is NUL-terminated; user and auth are either
+    // NUL-terminated or null with length zero.
     unsafe {
         SQLConnect(
             dbc,
             server.as_mut_ptr(),
             SQL_NTS_LEN,
-            user.as_mut_ptr(),
-            SQL_NTS_LEN,
-            auth.as_mut_ptr(),
-            SQL_NTS_LEN,
+            user_ptr,
+            user_len,
+            auth_ptr,
+            auth_len,
         )
     }
 }
 
-pub fn sql_connect_empty_dsn(dbc: SQLHDBC) -> SQLRETURN {
-    let mut empty = b"\0".to_vec();
-    // SAFETY: the DSN is NUL-terminated; null user/auth are tolerated.
-    unsafe {
-        SQLConnect(
-            dbc,
-            empty.as_mut_ptr(),
-            SQL_NTS_LEN,
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null_mut(),
-            0,
-        )
+fn connect_argument(value: Option<&mut [u8]>) -> (*mut SQLCHAR, SQLSMALLINT) {
+    match value {
+        Some(bytes) => (bytes.as_mut_ptr(), SQL_NTS_LEN),
+        None => (std::ptr::null_mut(), 0),
     }
 }
 
@@ -863,9 +775,9 @@ pub fn diagnostics(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String {
     )
 }
 
-/// The SQLSTATE of diagnostic record `record` (1-based), without the message
-/// (library-level).
-pub fn diag_record_state(
+/// `SQLGetDiagRec`: the return code and, when the record exists, its SQLSTATE
+/// without the message (library-level).
+pub fn get_diag_rec(
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,
     record: SQLSMALLINT,
@@ -891,28 +803,6 @@ pub fn diag_record_state(
     let sql_state = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
         .then(|| String::from_utf8_lossy(&state[..5]).into_owned());
     (return_code, sql_state)
-}
-
-/// Diagnostic record count/return code probe (library-level).
-pub fn diag_record_return(
-    handle_type: SQLSMALLINT,
-    handle: SQLHANDLE,
-    record: SQLSMALLINT,
-) -> SQLRETURN {
-    // SAFETY: null output buffers are allowed here because the call fails or
-    // reports exhaustion before writing.
-    unsafe {
-        SQLGetDiagRec(
-            handle_type,
-            handle,
-            record,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null_mut(),
-        )
-    }
 }
 
 pub fn expect_success(return_code: SQLRETURN, what: &str) {
@@ -984,7 +874,7 @@ pub fn process_exited(_pid: u32) -> bool {
 /// frees everything. Sidecar-specific expectations (report file, pid file) are
 /// opt-in because the demo samples do not implement them.
 pub fn run_ok_path(driver: &dyn DriverApi, config: &SidecarConfig, expectations: Expectations) {
-    let (alloc_return, env) = driver.try_alloc_env();
+    let (alloc_return, env) = driver.alloc_env();
     assert_eq!(
         alloc_return, SQL_SUCCESS,
         "SQLAllocHandle(ENV) failed; is the sidecar built and configured?"
@@ -996,14 +886,14 @@ pub fn run_ok_path(driver: &dyn DriverApi, config: &SidecarConfig, expectations:
     };
 
     assert_eq!(
-        driver.set_env_attr(env),
+        driver.set_env_attr(env, SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC3 as SQLLEN),
         SQL_SUCCESS,
         "SQLSetEnvAttr failed"
     );
 
-    let (dbc1_return, dbc1) = driver.try_alloc_dbc(env);
+    let (dbc1_return, dbc1) = driver.alloc_connect(env);
     assert_eq!(dbc1_return, SQL_SUCCESS, "SQLAllocHandle(DBC 1) failed");
-    let (dbc2_return, dbc2) = driver.try_alloc_dbc(env);
+    let (dbc2_return, dbc2) = driver.alloc_connect(env);
     assert_eq!(dbc2_return, SQL_SUCCESS, "SQLAllocHandle(DBC 2) failed");
 
     let connection_string = b"DSN=mock;UID=user;PWD=secret;\0";
@@ -1117,7 +1007,7 @@ pub fn run_ok_path(driver: &dyn DriverApi, config: &SidecarConfig, expectations:
     let mut user = b"user\0".to_vec();
     let mut auth = b"secret\0".to_vec();
     expect_success(
-        driver.sql_connect(dbc2, &mut server, &mut user, &mut auth),
+        driver.connect(dbc2, &mut server, Some(&mut user), Some(&mut auth)),
         "SQLConnect",
     );
     expect_success(driver.disconnect(dbc2), "SQLDisconnect after SQLConnect");
@@ -1133,7 +1023,11 @@ pub fn run_ok_path(driver: &dyn DriverApi, config: &SidecarConfig, expectations:
         "08001",
         "empty connection string",
     );
-    assert_eq!(driver.sql_connect_empty_dsn(dbc2), SQL_ERROR);
+    let mut empty_server = b"\0".to_vec();
+    assert_eq!(
+        driver.connect(dbc2, &mut empty_server, None, None),
+        SQL_ERROR
+    );
     expect_sqlstate_with(driver, SQL_HANDLE_DBC, dbc2, "IM002", "empty DSN");
 
     // Freeing the last connection and then the environment reaps the child.
