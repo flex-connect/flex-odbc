@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SidecarServerTest {
     @Test
     void helloUsesProtocolVersionOne() {
-        DemoBackend backend = new DemoBackend();
+        CsvBackend backend = TestData.backend();
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(5)
@@ -34,7 +34,7 @@ class SidecarServerTest {
 
     @Test
     void rejectsWrongProtocolVersionAndCloses() {
-        DemoBackend backend = new DemoBackend();
+        CsvBackend backend = TestData.backend();
         Request request = Request.newBuilder()
             .setProtocolVersion(2)
             .setRequestId(6)
@@ -51,7 +51,7 @@ class SidecarServerTest {
 
     @Test
     void freeEnvClosesTheSidecar() {
-        DemoBackend backend = new DemoBackend();
+        CsvBackend backend = TestData.backend();
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(7)
@@ -66,7 +66,7 @@ class SidecarServerTest {
 
     @Test
     void dispatchesAllocEnv() {
-        DemoBackend backend = new DemoBackend();
+        CsvBackend backend = TestData.backend();
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(8)
@@ -81,7 +81,7 @@ class SidecarServerTest {
 
     @Test
     void dispatchesExecDirect() {
-        DemoBackend backend = new DemoBackend();
+        CsvBackend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         Request request = Request.newBuilder()
@@ -90,7 +90,7 @@ class SidecarServerTest {
             .setExecDirect(ExecDirectRequest.newBuilder()
                 .setConnectionId(connectionId)
                 .setStatementId(1)
-                .setQuery("select 1")
+                .setQuery("select customer_id from customers order by customer_id")
                 .setMaxRows(0))
             .build();
 
@@ -99,12 +99,13 @@ class SidecarServerTest {
         assertFalse(result.close());
         assertTrue(result.response().getOperation().getSuccess());
         assertEquals(1, result.response().getOperation().getResult().getColumnsCount());
-        assertEquals(6, result.response().getOperation().getPage().getRowsCount());
+        assertEquals(2, result.response().getOperation().getPage().getRowsCount());
+        assertTrue(result.response().getOperation().getPage().getHasMore());
     }
 
     @Test
     void dispatchesFetch() {
-        DemoBackend backend = new DemoBackend();
+        CsvBackend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         Request request = Request.newBuilder()
@@ -125,7 +126,7 @@ class SidecarServerTest {
 
     @Test
     void rejectsPrepareAsNotImplemented() {
-        DemoBackend backend = new DemoBackend();
+        CsvBackend backend = TestData.backend();
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(10)

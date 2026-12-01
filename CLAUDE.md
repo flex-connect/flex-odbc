@@ -56,18 +56,21 @@ Test tiers:
   `tests/mock-sidecar`
 - cross-implementation conformance — the `flex-odbc-test-harness` CLI in
   `test-harness/`, run with `--library` or `--dll <path>` against commands in
-  `FLEX_ODBC_CONFORMANCE_SIDECARS`; `scripts/test.ps1` builds the Rust sample
-  and runs the CLI against it. Samples are compiled first and never depend on
-  the harness.
+  `FLEX_ODBC_CONFORMANCE_SIDECARS`; `--replay` runs the function baselines and
+  `--queries` runs the execute/fetch/get-data tier against the expected CSVs.
+  `scripts/test.ps1` builds the Rust, C#, and Java samples and runs the CLI
+  against them. Samples are compiled first and never depend on the harness.
 - C# sample — `samples/csharp-sample/test`, xunit tests for the envelope
   dispatcher and both backends
 - Java sample — `samples/java-sample/src/test`, JUnit tests for the envelope
-  dispatcher and `DemoBackend`
+  dispatcher and `CsvBackend`
 
 Rust is pinned by `rust-toolchain.toml` (1.100.1, with rustfmt and clippy). All
 three samples implement protocol v1; the C# sample requires .NET 10 (its
-default is an in-memory backend; `--odbc` selects `OdbcBackend`), and the Java
+default backend is CSV-backed; `--odbc` selects `OdbcBackend`), and the Java
 sample requires JDK 21 + Maven and packages an executable `java-sidecar.jar`.
+The CSV samples require `FLEX_ODBC_SAMPLE_DATA` to name the fixture directory;
+the harness sets it for every sidecar it spawns.
 
 ## Architecture and invariants
 
@@ -136,6 +139,13 @@ process.
   implementation generates its bindings at build time and none are checked in:
   Rust via `crates/flex-odbc-proto/build.rs`, C# via `Grpc.Tools`, Java via
   `protobuf-maven-plugin`.
+- The three samples are CSV-backed: they read `customers.csv` and `orders.csv`
+  from the directory named by `FLEX_ODBC_SAMPLE_DATA` at startup and fail with
+  a stderr message and non-zero exit if it is unset, missing, or malformed.
+  `test-harness` sets the variable for every sidecar it spawns. The harness
+  `--queries` tier drives execute → fetch → `SQLGetData` for
+  `queries::query_cases()` and compares the rows with the expected CSVs; the
+  function replay (`--replay`) stays at 27/27 against the mock and the samples.
 
 ## ODBC behavior
 

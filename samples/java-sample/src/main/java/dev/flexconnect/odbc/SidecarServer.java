@@ -147,9 +147,17 @@ public final class SidecarServer {
     }
 
     public static void main(String[] args) throws IOException {
+        SidecarBackend backend;
+        try {
+            backend = CsvBackend.loadFromEnvironment();
+        } catch (RuntimeException ex) {
+            System.err.println("Java sidecar: " + ex.getMessage());
+            System.exit(1);
+            return;
+        }
+
         System.err.println("Java sidecar started. Waiting for commands...");
 
-        SidecarBackend backend = new DemoBackend();
         InputStream input = new BufferedInputStream(System.in);
         OutputStream output = new BufferedOutputStream(System.out);
 

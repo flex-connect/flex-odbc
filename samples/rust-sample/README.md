@@ -35,7 +35,11 @@ $env:FLEX_ODBC_CONFIG = "$PWD\config\driver.properties"
 ```
 
 The sidecar accepts any non-empty connection string and rejects strings
-containing `FAIL` so the error path can be exercised.
+containing `FAIL` so the error path can be exercised. It loads the fixture
+`customers.csv` and `orders.csv` from the directory named by
+`FLEX_ODBC_SAMPLE_DATA` at startup; an unset variable, missing file, or
+malformed CSV is a startup failure on stderr with a non-zero exit. The harness
+sets the variable to `test-harness/data` for every sidecar it spawns.
 
 ## Test
 
@@ -54,14 +58,17 @@ cargo build -p flex-odbc-rust-sample
 cargo run -p flex-odbc-test-harness -- --library --sidecar "target\debug\rust-sidecar.exe"
 cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
   --sidecar "target\debug\rust-sidecar.exe"
+cargo run -p flex-odbc-test-harness -- --library --replay --queries `
+  --sidecar "target\debug\rust-sidecar.exe"
 ```
 
-`scripts/test.ps1` runs both harness modes after building the sample.
+`scripts/test.ps1` builds all three samples, runs the lifecycle against this
+one, and runs `--replay --queries` against the Rust, C#, and Java samples.
 
 ## Extend it
 
-`Backend` in `src/main.rs` is the implementer surface; `DemoBackend` is a
-placeholder:
+`Backend` in `src/main.rs` is the implementer surface; `CsvBackend` loads the
+fixture data and answers the sample queries:
 
 - `alloc_env` / `free_env` — load and release client libraries or other
   environment state.

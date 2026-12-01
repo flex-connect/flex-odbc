@@ -182,3 +182,5 @@ jobs:
           ) -join "`n"
           cargo run -p flex-odbc-test-harness -- --library
           cargo run -p flex-odbc-test-harness -- --dll "$workspace\target\release\flex_odbc.dll"
+          cargo run -p flex-odbc-test-harness -- --library --replay --queries
+          cargo run -p flex-odbc-test-harness -- --dll "$workspace\target\release\flex_odbc.dll" --replay --queries

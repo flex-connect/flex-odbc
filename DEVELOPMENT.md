@@ -72,7 +72,7 @@ The test tiers are:
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 58 | One module, including private items |
-| Unit | `samples/rust-sample/src/main.rs` | 11 | Backend and envelope handling |
+| Unit | `samples/rust-sample/src/main.rs` | 15 | CSV backend and envelope handling |
 | Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `tests/conformance/tests/connection_lifecycle.rs` | 1 | Driver API → mock sidecar lifecycle |
 | SDK conformance | `tests/conformance/tests/statement_alloc.rs` | 1 | `SQLAllocHandle(STMT)` connected gate |
@@ -82,8 +82,8 @@ The test tiers are:
 | SDK conformance | `tests/conformance/tests/statement_get_data.rs` | 1 | `SQLGetData` values, indicators, and part reads |
 | SDK conformance | `tests/conformance/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
 | SDK conformance | `tests/conformance/tests/function_replay.rs` | 2 | Captured function baselines replayed against the mock |
-| C# sample | `samples/csharp-sample/test/SidecarTests.cs` | 21 | Envelope dispatch, `OdbcBackend`, and `DemoBackend` |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 18 | Envelope dispatch and `DemoBackend` |
+| C# sample | `samples/csharp-sample/test/SidecarTests.cs` | 26 | Envelope dispatch, `OdbcBackend`, and `CsvBackend` |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 22 | Envelope dispatch and `CsvBackend` |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/diag.rs` (3),
 `odbc/ffi/` (16: common 2, diagnostics 2, env 2, strings 10), `odbc/handles/`
@@ -105,6 +105,15 @@ and are asserted with the baseline matcher; scenarios that cannot replay yet
 are listed in `PENDING_REPLAY` with reasons (a known deviation, or an
 entrypoint that has not landed). `tests/conformance` runs the replay against
 the mock; the CLI runs it against any sidecar with `--replay`.
+
+The `--queries` tier (`test-harness/src/query_tier.rs`) drives
+execute → fetch → `SQLGetData` against the three `queries::query_cases()` and
+compares the accumulated text rows with the expected CSVs. It derives the
+column count from the expected rows (metadata functions do not exist yet),
+allocates a fresh environment per case, and reports PASS/FAIL per case. The
+harness sets `FLEX_ODBC_SAMPLE_DATA` for every spawned sidecar, so the
+CSV-backed samples read `test-harness/data/customers.csv` and `orders.csv`
+without manual environment setup.
 
 - The SDK conformance test (`tests/conformance`) runs that scenario against the
   mock with its report/pid assertions, then covers `fail`, `close`, `garbage`,
@@ -138,13 +147,15 @@ The C# and Java samples implement the same version-1 interface:
 
 - `samples/csharp-sample/src/SidecarServer.cs` holds `ISidecarBackend`, the
   envelope dispatcher (`SidecarServer`), and `OdbcBackend` (using
-  `System.Data.Odbc`). `DemoBackend` is the default in-memory implementation;
-  `--odbc` selects `OdbcBackend`. Its xunit tests cover dispatch/version
-  handling and both backends.
+  `System.Data.Odbc`); `CsvBackend` is the default. `--odbc` selects
+  `OdbcBackend`. Its xunit tests cover dispatch/version handling and both
+  backends.
 - `samples/java-sample/src/main/java/dev/flexconnect/odbc/SidecarServer.java`
-  holds the same pieces with an in-memory `DemoBackend`. Its JUnit tests cover
-  the same behavior. `mvn package` produces the executable
-  `target/java-sidecar.jar`.
+  holds the same pieces with a `CsvBackend`. Its JUnit tests cover the same
+  behavior. `mvn package` produces the executable `target/java-sidecar.jar`.
+- The Rust, C#, and Java CSV backends load the source `customers.csv` and
+  `orders.csv` from `FLEX_ODBC_SAMPLE_DATA` at startup and answer the fixture
+  queries with two-row pages; the expected files remain harness-only.
 
 The expected result files under `test-harness/data/expected/` are SQL Server
 baselines. The `tools/sqlserver-baseline` console app creates the
@@ -189,7 +200,7 @@ cargo test -p flex-odbc-abi-tests                              # ABI (build the 
 cargo test -p flex-odbc-test-harness -- --test-threads=1       # fixture + baseline schema tests
 dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj    # C# sample
 mvn -B -f samples\java-sample\pom.xml test                     # Java sample
-.\scripts\test.ps1                                             # Rust, sample conformance, exports
+.\scripts\test.ps1                                             # Rust, all samples, replay, queries, exports
 dotnet run --project tools\sqlserver-baseline -c Release -- all   # re-capture both baselines
 ```
 
@@ -202,17 +213,20 @@ $env:FLEX_ODBC_CONFORMANCE_SIDECARS = @(
   "dotnet samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll",
   "java -jar samples\java-sample\target\java-sidecar.jar"
 ) -join "`n"
-cargo run -p flex-odbc-test-harness -- --library
-cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll
+cargo run -p flex-odbc-test-harness -- --library --replay --queries
+cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll --replay --queries
 ```
 
+The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-harness/data` for every
+sidecar it spawns, so the CSV-backed samples need no manual environment.
 `cargo test` alone does not build the mock sidecar binary, and the ABI tests
 need `flex_odbc.dll` from a prior `cargo build`. `scripts/test.ps1` builds the
-Rust sample and runs the harness CLI against it in library and DLL modes.
+Rust, C#, and Java samples, runs the lifecycle in library and DLL modes against
+the Rust sample, and runs `--replay --queries` against all three.
 
 The conformance tests set process-global environment variables that spawned
-sidecars inherit (`FLEX_ODBC_CONFIG`, `MOCK_SIDECAR_*`), so run the workspace
-with `--test-threads=1`.
+sidecars inherit (`FLEX_ODBC_CONFIG`, `MOCK_SIDECAR_*`,
+`FLEX_ODBC_SAMPLE_DATA`), so run the workspace with `--test-threads=1`.
 
 ### The mock sidecar
 

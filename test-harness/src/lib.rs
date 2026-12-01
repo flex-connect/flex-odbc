@@ -22,6 +22,7 @@ use libloading::Library;
 
 pub mod functions;
 pub mod queries;
+pub mod query_tier;
 pub mod replay;
 
 pub use flex_odbc::odbc::ffi::*;
@@ -65,6 +66,9 @@ pub fn mock_sidecar_path() -> PathBuf {
 
 /// Environment variable holding newline-separated sidecar command lines.
 pub const SIDECAR_COMMANDS_ENV: &str = "FLEX_ODBC_CONFORMANCE_SIDECARS";
+
+/// Environment variable naming the directory the samples read source CSVs from.
+pub const SAMPLE_DATA_ENV: &str = "FLEX_ODBC_SAMPLE_DATA";
 
 /// Read the sidecar commands configured for this run.
 pub fn configured_sidecar_commands() -> Vec<String> {
@@ -117,6 +121,7 @@ impl SidecarConfig {
             std::env::set_var("FLEX_ODBC_CONFIG", &config);
             std::env::set_var("MOCK_SIDECAR_REPORT", &report);
             std::env::set_var("MOCK_SIDECAR_PIDFILE", &pidfile);
+            std::env::set_var(SAMPLE_DATA_ENV, queries::data_dir());
             std::env::remove_var("MOCK_SIDECAR_MODE");
             std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
             std::env::remove_var("MOCK_SIDECAR_MESSAGE");
@@ -161,6 +166,7 @@ impl Drop for SidecarConfig {
             std::env::remove_var("FLEX_ODBC_CONFIG");
             std::env::remove_var("MOCK_SIDECAR_REPORT");
             std::env::remove_var("MOCK_SIDECAR_PIDFILE");
+            std::env::remove_var(SAMPLE_DATA_ENV);
             std::env::remove_var("MOCK_SIDECAR_MODE");
             std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
             std::env::remove_var("MOCK_SIDECAR_MESSAGE");

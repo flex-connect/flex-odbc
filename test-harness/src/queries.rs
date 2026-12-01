@@ -1,14 +1,13 @@
 //! Query fixtures and expected-result validation.
 //!
 //! The CSVs under `test-harness/data` model two upstream collections
-//! (`customers` and `orders`). A sidecar may fetch them from a REST API, join
-//! them locally, and return a `Page`; the harness compares that result with
-//! the expected rows derived from these files. The samples and sidecars must
-//! not read the fixtures directly.
+//! (`customers` and `orders`). The samples load those **source** files from the
+//! directory named by `FLEX_ODBC_SAMPLE_DATA`; the harness only reads
+//! `data/expected/*.csv` and compares them with the rows the samples return.
+//! The `--queries` tier drives the execute -> fetch -> get-data path end to end.
 //!
 //! Each expected file starts with a `# query:` line; the CSV section below it
-//! is the expected result. The fixtures are not driven against implementations
-//! yet: the query tier will use `query_cases()` and `compare_page`.
+//! is the expected result.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

@@ -4,6 +4,34 @@ using Xunit;
 
 namespace FlexOdbc.Sidecar.CSharp.Tests
 {
+    internal static class FixtureData
+    {
+        public static string DataDirectory()
+        {
+            var directory = new DirectoryInfo(AppContext.BaseDirectory);
+            while (directory is not null)
+            {
+                string candidate = Path.Combine(
+                    directory.FullName,
+                    "test-harness",
+                    "data",
+                    "customers.csv");
+                if (File.Exists(candidate))
+                {
+                    return Path.GetDirectoryName(candidate)!;
+                }
+                directory = directory.Parent;
+            }
+            throw new DirectoryNotFoundException(
+                $"test-harness/data not found above {AppContext.BaseDirectory}");
+        }
+
+        public static CsvBackend Backend()
+        {
+            return CsvBackend.Load(DataDirectory());
+        }
+    }
+
     public class SidecarServerTests
     {
         [Fact]
@@ -81,7 +109,7 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         [Fact]
         public void DispatchesExecDirect()
         {
-            var backend = new DemoBackend();
+            CsvBackend backend = FixtureData.Backend();
             ulong connectionId = backend.AllocConnect().ConnectionId;
             Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
             var request = new Request
@@ -92,7 +120,7 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
                 {
                     ConnectionId = connectionId,
                     StatementId = 1,
-                    Query = "select 1",
+                    Query = "select customer_id from customers order by customer_id",
                     MaxRows = 0,
                 },
             };
@@ -102,13 +130,14 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             Assert.False(close);
             Assert.True(response.Operation.Success);
             Assert.Single(response.Operation.Result.Columns);
-            Assert.Equal(6, response.Operation.Page.Rows.Count);
+            Assert.Equal(2, response.Operation.Page.Rows.Count);
+            Assert.True(response.Operation.Page.HasMore);
         }
 
         [Fact]
         public void DispatchesFetch()
         {
-            var backend = new DemoBackend();
+            CsvBackend backend = FixtureData.Backend();
             ulong connectionId = backend.AllocConnect().ConnectionId;
             Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
             var request = new Request
@@ -133,7 +162,7 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         [Fact]
         public void RejectsPrepareAsNotImplemented()
         {
-            var backend = new DemoBackend();
+            CsvBackend backend = FixtureData.Backend();
             var request = new Request
             {
                 ProtocolVersion = 1,
@@ -155,7 +184,8 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
     }
 
     public class OdbcBackendTests
-    {        [Fact]
+    {
+        [Fact]
         public void AllocConnectReturnsUniqueIds()
         {
             using var backend = new OdbcBackend();
@@ -210,17 +240,21 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
     }
 
-    public class DemoBackendTests
+    public class CsvBackendTests
     {
+        private static (CsvBackend Backend, ulong ConnectionId) Connected()
+        {
+            CsvBackend backend = FixtureData.Backend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+            return (backend, connectionId);
+        }
+
         [Fact]
         public void AllocatesConnectsAndDisconnects()
         {
-            var backend = new DemoBackend();
-            OperationResponse allocated = backend.AllocConnect();
-            ulong connectionId = allocated.ConnectionId;
+            (CsvBackend backend, ulong connectionId) = Connected();
 
-            Assert.True(allocated.Success);
-            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
             Assert.True(backend.Disconnect(connectionId).Success);
             Assert.True(backend.FreeConnect(connectionId).Success);
         }
@@ -228,7 +262,7 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         [Fact]
         public void RejectsFailingConnectionString()
         {
-            var backend = new DemoBackend();
+            CsvBackend backend = FixtureData.Backend();
             ulong connectionId = backend.AllocConnect().ConnectionId;
 
             Assert.Equal("08001", backend.Connect(connectionId, "  ").SqlState);
@@ -236,21 +270,18 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
-        public void FreesAStatement()
+        public void RejectsUnknownConnections()
         {
-            var backend = new DemoBackend();
-            ulong connectionId = backend.AllocConnect().ConnectionId;
+            CsvBackend backend = FixtureData.Backend();
 
-            OperationResponse response = backend.FreeStmt(connectionId, 7);
-
-            Assert.True(response.Success);
-            Assert.Equal(connectionId, response.ConnectionId);
+            Assert.Equal("HY000", backend.Connect(99, "DSN=mock").SqlState);
+            Assert.Equal("08003", backend.Disconnect(99).SqlState);
         }
 
         [Fact]
         public void ValidatesEnvironmentAttributes()
         {
-            var backend = new DemoBackend();
+            CsvBackend backend = FixtureData.Backend();
 
             Assert.True(backend.SetEnvAttr(200, 3).Success);
             Assert.Equal("HY024", backend.SetEnvAttr(200, 99).SqlState);
@@ -258,11 +289,9 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
-        public void ExecDirectReturnsSixRows()
+        public void ExecDirectReturnsTheFirstPage()
         {
-            var backend = new DemoBackend();
-            ulong connectionId = backend.AllocConnect().ConnectionId;
-            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+            (CsvBackend backend, ulong connectionId) = Connected();
 
             OperationResponse response = backend.ExecDirect(
                 connectionId,
@@ -271,20 +300,34 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
                 0);
 
             Assert.True(response.Success);
-            Assert.Single(response.Result.Columns);
-            Assert.Equal(6, response.Page.Rows.Count);
-            Assert.False(response.Page.HasMore);
-            Assert.False(response.Page.Rows[0].Cells[0].Null);
+            Assert.Equal("customer_id", response.Result.Columns[0].Name);
+            Assert.Equal(2, response.Page.Rows.Count);
+            Assert.True(response.Page.HasMore);
             Assert.Equal("1", response.Page.Rows[0].Cells[0].Value.ToStringUtf8());
-            Assert.Equal(1, response.Page.Rows[0].Cells[0].Indicator);
+            Assert.Equal("2", response.Page.Rows[1].Cells[0].Value.ToStringUtf8());
+        }
+
+        [Fact]
+        public void PagesContinueUntilNoRowsRemain()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+            backend.ExecDirect(
+                connectionId,
+                1,
+                "select customer_id from customers order by customer_id",
+                0);
+
+            Assert.Equal(2, backend.Fetch(connectionId, 1, 0).Page.Rows.Count);
+            OperationResponse last = backend.Fetch(connectionId, 1, 0);
+            Assert.Equal(2, last.Page.Rows.Count);
+            Assert.False(last.Page.HasMore);
+            Assert.Empty(backend.Fetch(connectionId, 1, 0).Page.Rows);
         }
 
         [Fact]
         public void ExecDirectReturnsNoRowsForAnEmptyResultSet()
         {
-            var backend = new DemoBackend();
-            ulong connectionId = backend.AllocConnect().ConnectionId;
-            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+            (CsvBackend backend, ulong connectionId) = Connected();
 
             OperationResponse response = backend.ExecDirect(
                 connectionId,
@@ -300,9 +343,7 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         [Fact]
         public void FetchReturnsAnEmptyPage()
         {
-            var backend = new DemoBackend();
-            ulong connectionId = backend.AllocConnect().ConnectionId;
-            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+            (CsvBackend backend, ulong connectionId) = Connected();
 
             OperationResponse response = backend.Fetch(connectionId, 1, 0);
 
@@ -313,7 +354,7 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         [Fact]
         public void FetchRequiresAConnectedConnection()
         {
-            var backend = new DemoBackend();
+            CsvBackend backend = FixtureData.Backend();
             ulong connectionId = backend.AllocConnect().ConnectionId;
 
             Assert.Equal("08003", backend.Fetch(connectionId, 1, 0).SqlState);
@@ -323,11 +364,78 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         [Fact]
         public void ExecDirectRequiresAConnectedConnection()
         {
-            var backend = new DemoBackend();
+            CsvBackend backend = FixtureData.Backend();
             ulong connectionId = backend.AllocConnect().ConnectionId;
 
             Assert.Equal("08003", backend.ExecDirect(connectionId, 1, "select 1", 0).SqlState);
             Assert.Equal("08003", backend.ExecDirect(99, 1, "select 1", 0).SqlState);
+        }
+
+        [Fact]
+        public void RejectsUnknownQueries()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse response = backend.ExecDirect(
+                connectionId,
+                1,
+                "select * from nowhere",
+                0);
+
+            Assert.False(response.Success);
+            Assert.Equal("HY000", response.SqlState);
+        }
+
+        [Fact]
+        public void QueryCasesReturnTheExpectedShapes()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse customers = backend.ExecDirect(
+                connectionId,
+                1,
+                "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id",
+                0);
+            Assert.Equal(7, customers.Result.Columns.Count);
+            Assert.Equal("name", customers.Result.Columns[1].Name);
+            Assert.Equal(2, customers.Page.Rows.Count);
+            Assert.Equal("Alice", customers.Page.Rows[0].Cells[1].Value.ToStringUtf8());
+            Assert.Equal("5000.00", customers.Page.Rows[0].Cells[4].Value.ToStringUtf8());
+            Assert.Equal("true", customers.Page.Rows[0].Cells[5].Value.ToStringUtf8());
+
+            OperationResponse revenue = backend.ExecDirect(
+                connectionId,
+                2,
+                "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country",
+                0);
+            Assert.Equal("CA", revenue.Page.Rows[0].Cells[0].Value.ToStringUtf8());
+            Assert.Equal("50.25", revenue.Page.Rows[0].Cells[1].Value.ToStringUtf8());
+        }
+
+        [Fact]
+        public void FreesAStatementAndItsCursor()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+            Assert.True(backend.ExecDirect(
+                connectionId,
+                7,
+                "select customer_id from customers order by customer_id",
+                0).Success);
+
+            OperationResponse response = backend.FreeStmt(connectionId, 7);
+
+            Assert.True(response.Success);
+            Assert.Equal(connectionId, response.ConnectionId);
+            Assert.Empty(backend.Fetch(connectionId, 7, 0).Page.Rows);
+        }
+
+        [Fact]
+        public void LoadingAMissingDirectoryFails()
+        {
+            InvalidOperationException error = Assert.Throws<InvalidOperationException>(
+                () => CsvBackend.Load(Path.Combine(Path.GetTempPath(), "flex-odbc-missing-data")));
+
+            Assert.Contains("customers.csv", error.Message);
         }
     }
 }

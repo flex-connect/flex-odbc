@@ -49,7 +49,7 @@ behavior to resolve an item silently.
   Phase 2 adds sidecar cursor state keyed by `(connection_id, statement_id)`
   that keeps the lookahead row.
 - Needed: add cursor state (or a buffered lookahead row) in the C# sample
-  before the SQLGetData/query-conformance work; the Rust/Java demo backends
+  before the SQLGetData/query-conformance work; the Rust/Java CSV backends
   return their whole demo page and are not affected.
 
 ### 2026-12-01 — C# OdbcBackend ExecDirect uses placeholder column metadata — open
@@ -64,17 +64,19 @@ behavior to resolve an item silently.
 
 ## SQLGetData (Phase 2)
 
-### 2026-12-01 — Query tier and CSV backend are the next Phase 2 work — open
+### 2026-12-01 — Query tier and CSV backend are the next Phase 2 work — resolved
 - Found by: coder, while implementing `SQLGetData` (Phase 2)
 - Observed: `SQLGetData` now retrieves buffered cells, but the harness query
-  fixtures (`query_cases()`/`compare_page()`) are still not driven against
-  implementations, and no sample backend reads the fixture CSVs.
+  fixtures (`query_cases()`/`compare_page()`) were not driven against
+  implementations, and no sample backend read the fixture CSVs.
 - Expected: the query tier compares full result pages against
   `test-harness/data/expected/*.csv`, and a CSV-backed sample proves the
   execute/fetch/get-data path end to end.
-- Needed: implement the CSV backend and wire the query tier next;
-  `SQLBindCol`, other target types, `SQLCloseCursor`, and `SQLFreeStmt` remain
-  separate work.
+- Resolution: the Rust, C#, and Java samples now load `customers.csv` and
+  `orders.csv` from `FLEX_ODBC_SAMPLE_DATA`, and the harness `--queries` tier
+  drives `query_cases()` through execute → fetch → `SQLGetData` and compares
+  the rows with the expected CSVs. `SQLBindCol`, other target types,
+  `SQLCloseCursor`, and `SQLFreeStmt` remain separate work.
 
 ### 2026-12-01 — SQL Server reports source-byte indicators for NVARCHAR-to-SQL_C_CHAR partial reads — resolved
 - Found by: tester, while capturing `SQLGetData` (Phase 2)

@@ -3,7 +3,7 @@ use std::process::ExitCode;
 
 use flex_odbc_test_harness::{
     DriverMode, SIDECAR_COMMANDS_ENV, SidecarConfig, configured_sidecar_commands, functions,
-    replay, run_commands, target_dir,
+    queries, query_tier, replay, run_commands, target_dir,
 };
 
 fn main() -> ExitCode {
@@ -21,6 +21,7 @@ fn run() -> Result<bool, String> {
     let mut mode: Option<DriverMode> = None;
     let mut commands = Vec::new();
     let mut do_replay = false;
+    let mut do_queries = false;
     let mut args = std::env::args().skip(1);
 
     while let Some(argument) = args.next() {
@@ -35,6 +36,7 @@ fn run() -> Result<bool, String> {
                 commands.push(command);
             }
             "--replay" => do_replay = true,
+            "--queries" => do_queries = true,
             "-h" | "--help" => {
                 print_usage();
                 return Ok(true);
@@ -56,8 +58,15 @@ fn run() -> Result<bool, String> {
     let mode = mode.unwrap_or_else(default_mode);
     println!("mode: {mode:?}");
 
-    if do_replay {
-        return run_replay(&mode, &commands);
+    if do_replay || do_queries {
+        let mut passed = true;
+        if do_replay {
+            passed &= run_replay(&mode, &commands)?;
+        }
+        if do_queries {
+            passed &= run_queries(&mode, &commands)?;
+        }
+        return Ok(passed);
     }
 
     let results = run_commands(&mode, &commands);
@@ -110,6 +119,38 @@ fn run_replay(mode: &DriverMode, commands: &[String]) -> Result<bool, String> {
     Ok(all_passed)
 }
 
+/// Run the execute -> fetch -> get-data query tier against each sidecar.
+fn run_queries(mode: &DriverMode, commands: &[String]) -> Result<bool, String> {
+    let driver = mode
+        .driver()
+        .map_err(|error| format!("could not create the driver: {error}"))?;
+    let cases = queries::query_cases()?;
+
+    let mut all_passed = true;
+    for command in commands {
+        let _config = SidecarConfig::from_command(command);
+        println!("queries against: {command}");
+        let outcomes = query_tier::run_query_tier(driver.as_ref(), &cases);
+        let mut passed = 0;
+        let mut failed = 0;
+        for outcome in outcomes {
+            match outcome.result {
+                Ok(()) => {
+                    println!("PASS  {}", outcome.name);
+                    passed += 1;
+                }
+                Err(error) => {
+                    println!("FAIL  {}\n      {error}", outcome.name);
+                    failed += 1;
+                }
+            }
+        }
+        println!("      {passed} passed, {failed} failed");
+        all_passed &= failed == 0;
+    }
+    Ok(all_passed)
+}
+
 fn default_mode() -> DriverMode {
     if let Some(dll) = newest_driver_dll() {
         DriverMode::Dll(dll)
@@ -149,18 +190,20 @@ fn newest_driver_dll() -> Option<PathBuf> {
 }
 
 fn usage() -> &'static str {
-    "Usage: flex-odbc-test-harness [--library | --dll <path>] [--replay] [--sidecar <command>]...
+    "Usage: flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries] [--sidecar <command>]...
 
 Runs the SDK conformance lifecycle (connect, reconnect, disconnect, SQLConnect,
 non-ASCII, free) against each sidecar implementation. With --replay, runs the
 captured function-baseline scenarios (the flex/portable subset that is not in
-PENDING_REPLAY) instead of the fixed lifecycle.
+PENDING_REPLAY). With --queries, runs the execute/fetch/get-data query tier
+against the expected CSV results. Both flags may be combined.
 
   --library            Use the SDK library linked into this harness.
   --dll <path>         Load a built flex_odbc DLL (default: target/release/flex_odbc.dll
                        when present, otherwise --library).
   --replay             Replay the captured function baselines (see
                        test-harness/src/replay.rs for the policy and pending list).
+  --queries            Run the query tier (query_cases() vs the expected CSVs).
   --sidecar <command>  Sidecar command line; repeat for multiple implementations.
                        If omitted, reads newline-separated commands from
                        FLEX_ODBC_CONFORMANCE_SIDECARS.
