@@ -353,7 +353,8 @@ def ensure_docker():
     if not docker:
         print(
             "❌ Docker was not found after installation. Start Docker Desktop "
-            "(and sign out/reboot if prompted), then re-run with --with-sqlserver."
+            "(and sign out/reboot if prompted), then re-run setup-env.py "
+            "--with-sqlserver."
         )
     return docker
 
@@ -429,7 +430,7 @@ def install_dev_stack(with_sqlserver=False):
     install_maven_manual()
     sync_visual_studio_workloads()
 
-    # 3. Optional database container for the C# sample
+    # 3. Optional database container for the C# sample and SQL Server baselines
     if with_sqlserver:
         docker = ensure_docker()
         if docker:
@@ -440,18 +441,18 @@ def install_dev_stack(with_sqlserver=False):
     print("=" * 40)
     print("1. RESTART your terminal (to refresh PATH/JAVA_HOME/CARGO).")
     print(r"2. Build and test: .\scripts\test.ps1")
-    print(r"3. Optional SQL Server: py .\scripts\install-tools.py --with-sqlserver")
+    print(r"3. Optional SQL Server: py .\scripts\setup-env.py --with-sqlserver")
     print("=" * 40)
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Install the flex-odbc Windows development stack."
+        description="Set up the flex-odbc Windows development environment."
     )
     parser.add_argument(
         "--with-sqlserver",
         action="store_true",
-        help="Also start a SQL Server 2022 container (requires Docker Desktop).",
+        help="Also install Docker Desktop and start the SQL Server 2022 container.",
     )
     args = parser.parse_args()
 

@@ -40,11 +40,11 @@ We recommend referencing this repository as a submodule or external dependency r
 
 ### 1. Prerequisite: Environment Setup
 
-Install Rust (the version pinned in `rust-toolchain.toml`) and the MSVC build tools (Visual Studio 2022 Build Tools). The setup script can install the rest of the toolchain for the samples:
+Install Rust (the version pinned in `rust-toolchain.toml`) and the MSVC build tools (Visual Studio 2022 Build Tools). The setup script installs the rest of the driver and sample toolchain. Pass `--with-sqlserver` to also install Docker Desktop and start a SQL Server 2022 container; baseline capture additionally needs a SQL Server ODBC driver (for example ODBC Driver 18).
 
 ```powershell
-py .\scripts\install-tools.py                    # driver and sample toolchain
-py .\scripts\install-tools.py --with-sqlserver   # also start SQL Server 2022 in Docker
+py .\scripts\setup-env.py                    # driver and sample toolchain
+py .\scripts\setup-env.py --with-sqlserver   # also Docker Desktop + SQL Server 2022
 ```
 
 ### 2. Build the driver
