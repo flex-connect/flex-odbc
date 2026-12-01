@@ -1,3 +1,4 @@
+# name: order_types
 # query: select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id
 order_id,customer_id,revenue,order_ts,discount_rate,quantity,paid
 1001,1,120.50,2024-01-02T13:00:00Z,0.05,3,true

@@ -85,38 +85,45 @@ internal static class Program
                 QueryBaselines.Run(
                     databaseConnection,
                     Path.Combine(dataDir, "expected"),
-                    options.Case);
+                    options.Case,
+                    options.QueriesOut,
+                    ReadMetadata(options.Server, options.Database, driver, databaseConnection));
                 return;
             case Command.Functions:
-                Capture(options, driver, dataDir, databaseConnection);
+                Capture(
+                    options,
+                    dataDir,
+                    databaseConnection,
+                    ReadMetadata(options.Server, options.Database, driver, databaseConnection));
                 return;
             case Command.All:
+                CapturedWith capturedWith = ReadMetadata(
+                    options.Server,
+                    options.Database,
+                    driver,
+                    databaseConnection);
                 QueryBaselines.Run(
                     databaseConnection,
                     Path.Combine(dataDir, "expected"),
-                    options.Case);
-                Capture(options, driver, dataDir, databaseConnection);
+                    options.Case,
+                    options.QueriesOut,
+                    capturedWith);
+                Capture(options, dataDir, databaseConnection, capturedWith);
                 return;
         }
     }
 
     private static void Capture(
         Options options,
-        string driver,
         string dataDir,
-        string connectionString)
+        string connectionString,
+        CapturedWith capturedWith)
     {
         if (options.Scenario is not null && options.Out is null)
         {
             throw new InvalidOperationException(
                 "pass --out when capturing a single scenario; refusing to replace the checked-in baseline");
         }
-
-        CapturedWith capturedWith = ReadMetadata(
-            options.Server,
-            options.Database,
-            driver,
-            connectionString);
 
         List<ScenarioRecord> scenarios = Catalog.All
             .Where(scenario => options.Scenario is null

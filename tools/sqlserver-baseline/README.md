@@ -4,7 +4,7 @@ A .NET console app that owns the SQL Server side of the test baselines:
 
 - creates `flex_odbc_test` and loads `test-harness/data/customers.csv` and
   `orders.csv`,
-- rewrites the query result CSVs from SQL Server,
+- rewrites the query result CSVs and `query-baselines.json` from SQL Server,
 - captures function-level ODBC responses into `function-baselines.json`.
 
 Everything is generated from the installed SQL Server ODBC driver; nothing is
@@ -21,15 +21,18 @@ dotnet run --project tools\sqlserver-baseline -c Release -- all
 
 - `load` — create the database, recreate `dbo.customers`/`dbo.orders`, and load
   the source CSVs.
-- `queries` — load, then rewrite `test-harness/data/expected/*.csv` from each
-  case's `# query:` line.
+- `queries` — load, then rewrite `test-harness/data/expected/*.csv` and
+  `query-baselines.json` from each case's `# name:` / `# query:` lines. The
+  JSON is the machine oracle; the CSVs are human-readable views.
 - `functions` — load, then capture
   `test-harness/data/expected/function-baselines.json`.
 - `all` — load once, then run both captures.
 
 Options: `--container`, `--server`, `--database`, `--driver`, `--data-dir`,
-`--out`, `--image`, `--scenario`, `--case`, `--start-container`, `--no-load`.
-`queries` and `functions` load first; `--no-load` reuses existing data.
+`--out`, `--queries-out`, `--image`, `--scenario`, `--case`,
+`--start-container`, `--no-load`. `queries` and `functions` load first;
+`--no-load` reuses existing data. `--case` requires `--queries-out` so a
+single-case regeneration cannot replace the checked-in JSON.
 
 The SA password is read from `MSSQL_SA_PASSWORD`, `FLEX_ODBC_BASELINE_PASSWORD`,
 or the container's environment. It is never accepted on the command line and
@@ -103,6 +106,28 @@ A step may also carry `nativeError`, `message`, `diagnostics`, and `result`
 (scalar or metadata values such as a column count or `SQLDescribeCol` output).
 `match` names the fields the harness asserts; everything else is reference
 material, because SQL Server message text and native errors are not portable.
+
+The `queries` command writes `query-baselines.json`, the machine oracle the
+harness reads:
+
+```json
+{
+  "schemaVersion": 1,
+  "capturedWith": { "tool": "sqlserver-baseline/1", "driver": "..." },
+  "cases": [
+    {
+      "name": "country_revenue",
+      "sql": "select c.country, sum(o.revenue) as revenue ...",
+      "ordered": true,
+      "columns": ["country", "revenue"],
+      "rows": [["CA", "50.25"], ["DE", "300.00"]]
+    }
+  ]
+}
+```
+
+Rows use the same `FormatCell` text as the CSV views. Both artifacts come from
+one capture; never hand-edit either.
 
 ## Build
 
