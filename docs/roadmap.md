@@ -16,10 +16,14 @@ same commit that completes a phase.
   `SQL_ERROR`/`08003` both before the first connect and after `SQLDisconnect`.
   Both gate scenarios (`alloc_stmt_on_allocated_connection`,
   `alloc_stmt_after_disconnect`) replay green.
-- The protocol v1 envelope carries only `hello`, `alloc_env`, `free_env`,
-  `set_env_attr`, `alloc_connect`, `connect`, `disconnect`, `free_connect`.
+- The protocol v1 envelope carries the lifecycle entries `hello`, `alloc_env`,
+  `free_env`, `set_env_attr`, `alloc_connect`, `connect`, `disconnect`,
+  `free_connect`, plus `free_stmt = 22` (the first statement-scoped entry).
   `ExecuteRequest`, `FetchRequest`, and `RowSet` are defined outside the
   envelope and unused.
+- `SQLFreeHandle(SQL_HANDLE_STMT)` sends a best-effort `free_stmt` before the
+  local free; the reply and any IPC error are ignored. `SQLFreeStmt` stays
+  unexported.
 - Three sidecar samples implement v1 (Rust, C#, Java). `test-harness` provides
   a reusable library and the `flex-odbc-test-harness` CLI to run the connection
   lifecycle against any sidecar (linked library or built DLL), and `--replay`

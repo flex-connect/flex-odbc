@@ -19,6 +19,7 @@
 //! | `SQLConnect` / `SQLDriverConnect` | `ConnectRequest` | `OperationResponse` |
 //! | `SQLDisconnect` | `DisconnectRequest` | `OperationResponse` |
 //! | `SQLFreeConnect` | `FreeConnectRequest` | `OperationResponse` |
+//! | `SQLFreeHandle(STMT)` | `FreeStmtRequest` | `OperationResponse` |
 //! | `SQLFreeEnv` | `FreeEnvRequest` | `OperationResponse` |
 //!
 //! Dispatch is positional and ordered: one request is outstanding per

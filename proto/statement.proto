@@ -24,6 +24,12 @@ message FetchRequest {
     int32 max_rows = 1;
 }
 
+// Releases a statement and any pending results it owns.
+message FreeStmtRequest {
+    uint64 connection_id = 1;
+    uint64 statement_id = 2;
+}
+
 // Emulates a streaming Fetch RPC over standard IPC pipe
 message FetchResponse {
     RowSet batch = 1;

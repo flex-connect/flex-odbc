@@ -17,4 +17,6 @@ public interface SidecarBackend {
     OperationResponse disconnect(long connectionId);
 
     OperationResponse freeConnect(long connectionId);
+
+    OperationResponse freeStmt(long connectionId, long statementId);
 }

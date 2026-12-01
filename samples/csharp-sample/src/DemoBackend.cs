@@ -76,5 +76,10 @@ namespace FlexOdbc.Sidecar.CSharp
             connections.Remove(connectionId);
             return SidecarServer.Success(connectionId);
         }
+
+        public OperationResponse FreeStmt(ulong connectionId, ulong statementId)
+        {
+            return SidecarServer.Success(connectionId);
+        }
     }
 }

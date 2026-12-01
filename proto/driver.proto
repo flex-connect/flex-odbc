@@ -5,6 +5,7 @@ package dev.flexconnect.odbc;
 
 import "connection.proto";
 import "env.proto";
+import "statement.proto";
 
 // Language-specific options
 option java_package = "dev.flexconnect.odbc.proto";
@@ -27,6 +28,7 @@ message Request {
         ConnectRequest connect = 15;
         DisconnectRequest disconnect = 16;
         FreeConnectRequest free_connect = 17;
+        FreeStmtRequest free_stmt = 22;
     }
 }
 

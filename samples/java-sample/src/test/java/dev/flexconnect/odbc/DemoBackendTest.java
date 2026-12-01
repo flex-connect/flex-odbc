@@ -49,6 +49,17 @@ class DemoBackendTest {
     }
 
     @Test
+    void freesAStatement() {
+        DemoBackend backend = new DemoBackend();
+        long connectionId = backend.allocConnect().getConnectionId();
+
+        OperationResponse response = backend.freeStmt(connectionId, 7);
+
+        assertTrue(response.getSuccess());
+        assertEquals(connectionId, response.getConnectionId());
+    }
+
+    @Test
     void validatesEnvironmentAttributes() {
         DemoBackend backend = new DemoBackend();
 
