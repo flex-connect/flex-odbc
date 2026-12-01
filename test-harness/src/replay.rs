@@ -253,7 +253,7 @@ fn execute_step(
         "SQLSetEnvAttr" => {
             let attribute = arg_i64(step, "attribute")?;
             let value = arg_i64(step, "value")?;
-            let return_code = driver.set_env_attr_raw(state.env, attribute as i32, value as SQLLEN);
+            let return_code = driver.set_env_attr(state.env, attribute as i32, value as SQLLEN);
             Ok(outcome(
                 driver,
                 return_code,
@@ -285,12 +285,15 @@ fn execute_step(
         "SQLConnect" => {
             expect_arg(step, "handle", "dbc")?;
             let return_code = match arg_str(step, "dsn")? {
-                "empty" => driver.sql_connect_empty_dsn(state.dbc),
+                "empty" => {
+                    let mut server = b"\0".to_vec();
+                    driver.connect(state.dbc, &mut server, None, None)
+                }
                 "provided" => {
                     let mut server = b"replay\0".to_vec();
                     let mut user = b"user\0".to_vec();
                     let mut auth = b"secret\0".to_vec();
-                    driver.sql_connect(state.dbc, &mut server, &mut user, &mut auth)
+                    driver.connect(state.dbc, &mut server, Some(&mut user), Some(&mut auth))
                 }
                 other => return Err(format!("unknown dsn kind '{other}'")),
             };
@@ -329,7 +332,7 @@ fn execute_step(
             let record = record_number(step)?;
             // The capture records no diagnostics for this step, so the
             // outcome carries only the return code.
-            let return_code = driver.diag_record_return(handle_type, handle, record);
+            let (return_code, _) = driver.get_diag_rec(handle_type, handle, record);
             Ok(plain(return_code))
         }
         "SQLGetDiagField" => {
@@ -338,7 +341,7 @@ fn execute_step(
             let handle = state.handle_of_type(handle_type_name)?;
             match arg_str(step, "identifier")? {
                 "SQL_DIAG_NUMBER" => {
-                    let (return_code, count) = driver.diag_number(handle_type, handle);
+                    let (return_code, count) = driver.get_diag_field(handle_type, handle);
                     Ok(ActualOutcome {
                         return_code,
                         sql_state: None,
@@ -420,14 +423,14 @@ fn resolve_sql_state(
     pick: DiagnosticPick,
 ) -> Option<String> {
     match pick {
-        DiagnosticPick::First => driver.diag_record_state(handle_type, handle, 1).1,
+        DiagnosticPick::First => driver.get_diag_rec(handle_type, handle, 1).1,
         DiagnosticPick::Last => {
-            let (return_code, count) = driver.diag_number(handle_type, handle);
+            let (return_code, count) = driver.get_diag_field(handle_type, handle);
             if return_code != crate::SQL_SUCCESS || count < 1 || count > i16::MAX as i32 {
                 return None;
             }
             driver
-                .diag_record_state(handle_type, handle, count as SQLSMALLINT)
+                .get_diag_rec(handle_type, handle, count as SQLSMALLINT)
                 .1
         }
     }
@@ -441,13 +444,13 @@ fn alloc_handle(
 ) -> Result<ActualOutcome, String> {
     match arg_str(step, "handleType")? {
         "SQL_HANDLE_ENV" => {
-            let (return_code, env) = driver.try_alloc_env();
+            let (return_code, env) = driver.alloc_handle(SQL_HANDLE_ENV, std::ptr::null_mut());
             state.remember_env(env)?;
             Ok(plain(return_code))
         }
         "SQL_HANDLE_DBC" => {
             expect_arg(step, "input", "env")?;
-            let (return_code, dbc) = driver.try_alloc_dbc(state.env);
+            let (return_code, dbc) = driver.alloc_handle(SQL_HANDLE_DBC, state.env);
             state.remember_dbc(dbc)?;
             Ok(outcome(
                 driver,
@@ -459,7 +462,7 @@ fn alloc_handle(
         }
         "SQL_HANDLE_STMT" => {
             expect_arg(step, "input", "dbc")?;
-            let (return_code, stmt) = driver.try_alloc_stmt(state.dbc);
+            let (return_code, stmt) = driver.alloc_handle(SQL_HANDLE_STMT, state.dbc);
             state.remember_stmt(stmt)?;
             Ok(outcome(
                 driver,

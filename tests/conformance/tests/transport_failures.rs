@@ -9,7 +9,7 @@ fn transport_failures() {
     // --- Handshake failures: the environment cannot be allocated ------
     for mode in ["close", "garbage", "bad-version"] {
         config.set_mode(mode);
-        let (return_code, env) = try_alloc_env();
+        let (return_code, env) = alloc_handle(SQL_HANDLE_ENV, std::ptr::null_mut());
         assert_eq!(
             return_code, SQL_ERROR,
             "mode {mode}: SQLAllocHandle(ENV) should fail"
@@ -22,7 +22,7 @@ fn transport_failures() {
     config.set_mode("die-after-env");
     let env = alloc_env();
     let pid = config.read_pid();
-    let (allocated, dbc) = try_alloc_dbc(env);
+    let (allocated, dbc) = alloc_handle(SQL_HANDLE_DBC, env);
     assert_eq!(
         allocated, SQL_ERROR,
         "alloc_connect should fail after the sidecar exits"
@@ -44,7 +44,7 @@ fn transport_failures() {
     config.set_mode("die-after-connect");
     let env = alloc_env();
     let pid = config.read_pid();
-    let dbc = alloc_dbc(env);
+    let dbc = alloc_connect(env);
     let mut input = b"DSN=mock;\0".to_vec();
     let mut out = [0u8; 128];
     let (connected, _) = driver_connect(dbc, &mut input, &mut out);

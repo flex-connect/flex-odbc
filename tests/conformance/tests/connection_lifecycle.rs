@@ -20,7 +20,7 @@ fn connection_lifecycle() {
     config.set_mode("fail");
     let env = alloc_env();
     let pid = config.read_pid();
-    let dbc = alloc_dbc(env);
+    let dbc = alloc_connect(env);
 
     let mut input = b"DSN=mock;\0".to_vec();
     let mut out = [0u8; 128];
@@ -33,8 +33,8 @@ fn connection_lifecycle() {
     let text = diagnostics(SQL_HANDLE_DBC, dbc);
     assert!(text.starts_with("HY000:"), "unexpected diagnostics: {text}");
     assert!(text.contains("mock"), "unexpected message: {text}");
-    assert_eq!(diag_record_return(SQL_HANDLE_DBC, dbc, 2), SQL_NO_DATA);
-    assert_eq!(diag_record_return(SQL_HANDLE_DBC, dbc, 0), SQL_ERROR);
+    assert_eq!(get_diag_rec(SQL_HANDLE_DBC, dbc, 2).0, SQL_NO_DATA);
+    assert_eq!(get_diag_rec(SQL_HANDLE_DBC, dbc, 0).0, SQL_ERROR);
 
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC after failure");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV after failure");
@@ -42,8 +42,8 @@ fn connection_lifecycle() {
     config.clear_mode();
 
     // --- ODBC 2.x compatibility wrappers ------------------------------
-    let env = alloc_env_legacy();
-    let dbc = alloc_connect_legacy(env);
-    expect_success(free_connect_legacy(dbc), "SQLFreeConnect");
-    expect_success(free_env_legacy(env), "SQLFreeEnv");
+    let env = back_compat::alloc_env();
+    let dbc = back_compat::alloc_connect(env);
+    expect_success(back_compat::free_connect(dbc), "SQLFreeConnect");
+    expect_success(back_compat::free_env(env), "SQLFreeEnv");
 }
