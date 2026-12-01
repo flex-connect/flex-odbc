@@ -187,6 +187,28 @@ Roles: architect (the main session), tester (`odbc-tester`), coder
 (`odbc-coder`), reviewer (`odbc-reviewer`). The full sequence and handoff
 artifacts are in `docs/roadmap.md#orchestration-protocol`.
 
+### Agent sequencing and consultation
+
+- For one function, run the pipeline sequentially: tester → fixture commit →
+  coder → reviewer. Do not run the tester and coder in parallel for the same
+  function: the fixture is the coder's contract, the fixture commit must
+  precede implementation (D2), and both edit shared files and the same build
+  tree (D5).
+- Parallelism is allowed only for independent functions on architect-chosen
+  worktree isolation with disjoint shared files, or for read-only reviewer
+  fan-out. Same-tree `cargo`/`dotnet`/`mvn` runs, the harness's process-global
+  environment variables, and the SQL Server capture/test share make parallel
+  builds flaky.
+- Keep the tester resumable as a consultant. The coder routes questions about
+  a captured step or the spec through the architect, who resumes the tester and
+  relays the answer. The tester does not edit implementation; the coder does
+  not edit the spec or baseline, and never asks for an expectation to be
+  changed so code can pass.
+- Once implementation starts, the fixture commit is frozen. A genuine
+  capture/spec defect stops the work and is resolved by a new fixture
+  commit/re-capture before implementation continues; never hand-edit the
+  baseline.
+
 Guardrails:
 
 - Never hand-edit `function-baselines.json` or `data/expected/*.csv`; change a
