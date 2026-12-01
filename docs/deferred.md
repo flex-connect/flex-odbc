@@ -62,6 +62,26 @@ behavior to resolve an item silently.
 - Needed: map the reader schema/type information into the protocol in
   Phase 1-2; until then the sample is illustrative only.
 
+## SQLGetData (Phase 2)
+
+### 2026-12-01 — SQL Server reports source-byte indicators for NVARCHAR-to-SQL_C_CHAR partial reads — open
+- Found by: tester, while capturing `SQLGetData` (Phase 2)
+- Observed: in `get_data_truncation`, `select name` (NVARCHAR(64)) is read with
+  `SQL_C_CHAR`. `BufferLength` 3 returns `SQL_SUCCESS_WITH_INFO`/`01004` with
+  indicator 9 and text `"A"`; the follow-up `BufferLength` 64 call returns
+  `SQL_SUCCESS` with indicator 4 and text `"lice"`. In
+  `get_data_buffer_length_zero`, `BufferLength` 0 on the same column returns
+  `SQL_SUCCESS_WITH_INFO`/`01004` with indicator 10 and empty text. For
+  `"Alice"` the reference says the indicator is "the length of the data after
+  conversion and before truncation due to BufferLength" (5 as ANSI text), while
+  the capture reports 9/10 (and 4 on the final call).
+- Expected: [SQLGetData reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
+  "Retrieving Data with SQLGetData" step 7.
+- Needed: decide whether flex-odbc reproduces the SQL Server indicator values or
+  follows the reference. The fixture's `match` lists deliberately exclude
+  `result` for the truncation and zero-buffer steps, so replay does not pin the
+  indicator; decide before the host's SQLGetData indicator semantics are fixed.
+
 ## Function baselines (Phase 0a)
 
 - **Replay the captured scenarios against flex-odbc.** The JSON and matcher live
