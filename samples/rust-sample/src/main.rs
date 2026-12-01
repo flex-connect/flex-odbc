@@ -14,7 +14,8 @@ use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
 use flex_odbc_proto::{
-    ColumnDesc, HelloResponse, OperationResponse, Request, Response, Row, RowSet, request, response,
+    Column, HelloResponse, OperationResponse, Page, Request, Response, Result as ResultMeta, Row,
+    request, response,
 };
 use prost::Message;
 
@@ -88,16 +89,29 @@ pub trait Backend {
 }
 
 fn success(connection_id: u64) -> OperationResponse {
-    success_with_row_set(connection_id, None)
+    success_with(connection_id, None, None)
 }
 
-fn success_with_row_set(connection_id: u64, row_set: Option<RowSet>) -> OperationResponse {
+fn success_with_page(connection_id: u64, page: Page) -> OperationResponse {
+    success_with(connection_id, None, Some(page))
+}
+
+fn success_with_result(connection_id: u64, result: ResultMeta, page: Page) -> OperationResponse {
+    success_with(connection_id, Some(result), Some(page))
+}
+
+fn success_with(
+    connection_id: u64,
+    result: Option<ResultMeta>,
+    page: Option<Page>,
+) -> OperationResponse {
     OperationResponse {
         success: true,
         sql_state: String::new(),
         error_message: String::new(),
         connection_id,
-        row_set,
+        result,
+        page,
     }
 }
 
@@ -107,33 +121,31 @@ fn failure(sql_state: &str, message: &str) -> OperationResponse {
         sql_state: sql_state.to_owned(),
         error_message: message.to_owned(),
         connection_id: 0,
-        row_set: None,
+        result: None,
+        page: None,
     }
 }
 
-/// A demo result set: one column and six rows, or none for an empty query or
-/// the empty-result marker the fetch scenarios use.
-fn demo_columns() -> Vec<ColumnDesc> {
-    vec![ColumnDesc {
-        name: "customer_id".to_owned(),
-        type_code: 4,
-        column_size: 10,
-        decimal_digits: 0,
-        nullable: false,
-    }]
+/// The demo result metadata: one column.
+fn demo_result() -> ResultMeta {
+    ResultMeta {
+        columns: vec![Column {
+            name: "customer_id".to_owned(),
+            type_code: 4,
+            column_size: 10,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+    }
 }
 
-fn demo_row_set(query: &str) -> RowSet {
-    let columns = demo_columns();
+/// A demo page: six rows, or none for an empty query or the empty-result
+/// marker the fetch scenarios use.
+fn demo_page(query: &str) -> Page {
     if query.is_empty() || query.contains("where 1 = 0") {
-        return RowSet {
-            columns,
-            rows: Vec::new(),
-            has_more: false,
-        };
+        return Page::default();
     }
-    RowSet {
-        columns,
+    Page {
         rows: (0..DEMO_ROW_COUNT).map(|_| Row::default()).collect(),
         has_more: false,
     }
@@ -216,7 +228,7 @@ impl Backend for DemoBackend {
         _max_rows: u32,
     ) -> OperationResponse {
         match self.connections.get(&connection_id) {
-            Some(true) => success_with_row_set(connection_id, Some(demo_row_set(query))),
+            Some(true) => success_with_result(connection_id, demo_result(), demo_page(query)),
             _ => failure("08003", "connection not open"),
         }
     }
@@ -228,7 +240,7 @@ impl Backend for DemoBackend {
         _max_rows: u32,
     ) -> OperationResponse {
         match self.connections.get(&connection_id) {
-            Some(true) => success_with_row_set(connection_id, Some(RowSet::default())),
+            Some(true) => success_with_page(connection_id, Page::default()),
             _ => failure("08003", "connection not open"),
         }
     }
@@ -444,10 +456,11 @@ mod tests {
         let response = backend.exec_direct(id, 1, "select customer_id from customers", 0);
 
         assert!(response.success);
-        let row_set = response.row_set.expect("row set");
-        assert_eq!(row_set.columns.len(), 1);
-        assert_eq!(row_set.rows.len(), 6);
-        assert!(!row_set.has_more);
+        let result = response.result.expect("result");
+        let page = response.page.expect("page");
+        assert_eq!(result.columns.len(), 1);
+        assert_eq!(page.rows.len(), 6);
+        assert!(!page.has_more);
     }
 
     #[test]
@@ -460,11 +473,12 @@ mod tests {
             backend.exec_direct(id, 1, "select customer_id from customers where 1 = 0", 0);
 
         assert!(response.success);
-        assert!(response.row_set.expect("row set").rows.is_empty());
+        assert_eq!(response.result.expect("result").columns.len(), 1);
+        assert!(response.page.expect("page").rows.is_empty());
     }
 
     #[test]
-    fn fetch_returns_an_empty_batch_for_an_open_connection() {
+    fn fetch_returns_an_empty_page_for_an_open_connection() {
         let mut backend = DemoBackend::new();
         let id = backend.alloc_connect().connection_id;
         assert!(backend.connect(id, "DSN=mock").success);
@@ -472,7 +486,7 @@ mod tests {
         let response = backend.fetch(id, 1, 0);
 
         assert!(response.success);
-        assert!(response.row_set.expect("row set").rows.is_empty());
+        assert!(response.page.expect("page").rows.is_empty());
     }
 
     #[test]

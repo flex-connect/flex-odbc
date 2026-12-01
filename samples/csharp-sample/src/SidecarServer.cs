@@ -108,18 +108,34 @@ namespace FlexOdbc.Sidecar.CSharp
             return response;
         }
 
-        public static OperationResponse Success(ulong connectionId = 0, RowSet? rowSet = null)
+        public static OperationResponse Success(ulong connectionId = 0)
         {
-            var operation = new OperationResponse
+            return new OperationResponse
             {
                 Success = true,
                 ConnectionId = connectionId,
             };
-            if (rowSet is not null)
+        }
+
+        public static OperationResponse Success(ulong connectionId, Result result, Page page)
+        {
+            return new OperationResponse
             {
-                operation.RowSet = rowSet;
-            }
-            return operation;
+                Success = true,
+                ConnectionId = connectionId,
+                Result = result,
+                Page = page,
+            };
+        }
+
+        public static OperationResponse SuccessWithPage(ulong connectionId, Page page)
+        {
+            return new OperationResponse
+            {
+                Success = true,
+                ConnectionId = connectionId,
+                Page = page,
+            };
         }
 
         public static OperationResponse Failure(string sqlState, string message)
@@ -251,7 +267,7 @@ namespace FlexOdbc.Sidecar.CSharp
             }
             if (string.IsNullOrEmpty(query))
             {
-                return SidecarServer.Success(connectionId, new RowSet());
+                return SidecarServer.Success(connectionId, new Result(), new Page());
             }
 
             try
@@ -260,10 +276,10 @@ namespace FlexOdbc.Sidecar.CSharp
                 command.CommandText = query;
                 using OdbcDataReader reader = command.ExecuteReader();
 
-                var rowSet = new RowSet();
+                var result = new Result();
                 for (int i = 0; i < reader.FieldCount; i++)
                 {
-                    rowSet.Columns.Add(new ColumnDesc
+                    result.Columns.Add(new Column
                     {
                         Name = reader.GetName(i),
                         TypeCode = 0,
@@ -273,25 +289,26 @@ namespace FlexOdbc.Sidecar.CSharp
                     });
                 }
 
+                var page = new Page();
                 if (maxRows == 0)
                 {
                     while (reader.Read())
                     {
-                        rowSet.Rows.Add(ReadRow(reader));
+                        page.Rows.Add(ReadRow(reader));
                     }
                 }
                 else
                 {
-                    while (rowSet.Rows.Count < maxRows && reader.Read())
+                    while (page.Rows.Count < maxRows && reader.Read())
                     {
-                        rowSet.Rows.Add(ReadRow(reader));
+                        page.Rows.Add(ReadRow(reader));
                     }
-                    if (rowSet.Rows.Count >= maxRows && reader.Read())
+                    if (page.Rows.Count >= maxRows && reader.Read())
                     {
-                        rowSet.HasMore = true;
+                        page.HasMore = true;
                     }
                 }
-                return SidecarServer.Success(connectionId, rowSet);
+                return SidecarServer.Success(connectionId, result, page);
             }
             catch (OdbcException ex)
             {
@@ -312,8 +329,8 @@ namespace FlexOdbc.Sidecar.CSharp
                 return SidecarServer.Failure("08003", "connection not open");
             }
             // The ODBC backend has no cursor state yet; ExecDirect has already
-            // delivered the result batch.
-            return SidecarServer.Success(connectionId, new RowSet());
+            // delivered the result page.
+            return SidecarServer.SuccessWithPage(connectionId, new Page());
         }
 
         private static Row ReadRow(OdbcDataReader reader)

@@ -134,7 +134,8 @@ checked-in files are the baselines it validates and uses.
 ## Protobuf contract
 
 `proto/*.proto` is the contract: `driver.proto` holds the versioned envelope and
-the other files hold domain messages (env, connection, statement, result, row).
+the other files hold domain messages (env, connection, statement, result, page,
+row).
 Bindings are generated at build time and are never checked in:
 
 - Rust — `crates/flex-odbc-proto/build.rs`, using the vendored `protoc`.

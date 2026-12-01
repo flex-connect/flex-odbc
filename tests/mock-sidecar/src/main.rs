@@ -16,15 +16,16 @@
 //!   every `free_stmt` (as `free_stmt <connection_id> <statement_id>`)
 //! - `MOCK_SIDECAR_PIDFILE=<file>` — write this process id at startup
 //!
-//! `exec_direct` returns a one-column result set: six rows for a normal query
-//! and no rows for a query containing `where 1 = 0`. `fetch` returns the rest
-//! of that result set, or an empty batch when nothing remains.
+//! `exec_direct` returns a `Result` (one column) and a `Page`: six rows for a
+//! normal query and no rows for a query containing `where 1 = 0`. `fetch`
+//! returns the next `Page`, or an empty one when nothing remains.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 
 use flex_odbc_proto::{
-    ColumnDesc, HelloResponse, OperationResponse, Request, Response, Row, RowSet, request, response,
+    Column, HelloResponse, OperationResponse, Page, Request, Response, Result as ResultMeta, Row,
+    request, response,
 };
 use prost::Message;
 
@@ -55,37 +56,34 @@ impl Session {
     }
 }
 
-/// The result set the mock returns for a query: one column and either
-/// [`DEMO_ROW_COUNT`] rows or none for the empty-result marker.
-fn demo_columns() -> Vec<ColumnDesc> {
-    vec![ColumnDesc {
-        name: "customer_id".to_owned(),
-        type_code: 4,
-        column_size: 10,
-        decimal_digits: 0,
-        nullable: false,
-    }]
+/// The result metadata the mock returns: one column.
+fn demo_result() -> ResultMeta {
+    ResultMeta {
+        columns: vec![Column {
+            name: "customer_id".to_owned(),
+            type_code: 4,
+            column_size: 10,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+    }
 }
 
-fn demo_row_set(query: &str) -> RowSet {
-    let columns = demo_columns();
+fn demo_page(query: &str) -> Page {
     if query.contains("where 1 = 0") {
-        return RowSet {
-            columns,
+        return Page {
             rows: Vec::new(),
             has_more: false,
         };
     }
-    RowSet {
-        columns,
+    Page {
         rows: (0..DEMO_ROW_COUNT).map(|_| Row::default()).collect(),
         has_more: false,
     }
 }
 
-fn row_batch(count: usize, has_more: bool) -> RowSet {
-    RowSet {
-        columns: demo_columns(),
+fn row_batch(count: usize, has_more: bool) -> Page {
+    Page {
         rows: (0..count).map(|_| Row::default()).collect(),
         has_more,
     }
@@ -105,7 +103,7 @@ fn operation(
     sql_state: &str,
     error_message: &str,
     connection_id: u64,
-    row_set: Option<RowSet>,
+    page: Option<Page>,
 ) -> Response {
     response(
         request_id,
@@ -114,7 +112,28 @@ fn operation(
             sql_state: sql_state.to_owned(),
             error_message: error_message.to_owned(),
             connection_id,
-            row_set,
+            result: None,
+            page,
+        }),
+    )
+}
+
+/// A successful operation that carries column metadata and its first page.
+fn result_operation(
+    request_id: u64,
+    connection_id: u64,
+    result: ResultMeta,
+    page: Page,
+) -> Response {
+    response(
+        request_id,
+        response::Body::Operation(OperationResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            connection_id,
+            result: Some(result),
+            page: Some(page),
         }),
     )
 }
@@ -357,22 +376,18 @@ fn main() {
                         (exec.connection_id, exec.statement_id),
                         FETCH_BATCH_ROW_COUNT,
                     );
-                    operation(
+                    result_operation(
                         request_id,
-                        true,
-                        "",
-                        "",
                         exec.connection_id,
-                        Some(row_batch(1, true)),
+                        demo_result(),
+                        row_batch(1, true),
                     )
                 }
-                Some(true) => operation(
+                Some(true) => result_operation(
                     request_id,
-                    true,
-                    "",
-                    "",
                     exec.connection_id,
-                    Some(demo_row_set(&exec.query)),
+                    demo_result(),
+                    demo_page(&exec.query),
                 ),
             },
             request::Body::Prepare(prepare) => operation(

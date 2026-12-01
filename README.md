@@ -14,7 +14,7 @@ The host layer is written in Rust: safe handle management, bounded frame parsing
 
 * **Contract-First Design:** Defined by the flat `proto/*.proto` set (`driver.proto` envelope plus domain files). All communication is typed and validated.
 * **Polyglot Sidecar Support:** Write your data-fetching logic in the language of your choice (Rust, C#, Java, ...).
-* **Batched RowSet Contract:** `RowSet`/`Cell` messages carry column metadata, NULL cells, and indicators; `SQLExecDirect` fills the result, and `SQLFetch` advances a cursor over the buffered batch.
+* **Result + Page Contract:** `Result`/`Column` messages carry column metadata and `Page`/`Row`/`Cell` messages carry bounded batches with NULL cells and indicators; `SQLExecDirect` returns the first page and `SQLFetch` advances a cursor over it.
 * **Memory-Safe Host:** Opaque handle registry, bounded framing, and no unwinding across the ODBC C ABI.
 * **Cross-Platform Ready:** Windows (MSVC) today; the transport and platform layers are isolated for a Linux/unixODBC port.
 

@@ -90,7 +90,7 @@ namespace FlexOdbc.Sidecar.CSharp
         {
             if (connections.TryGetValue(connectionId, out bool connected) && connected)
             {
-                return SidecarServer.Success(connectionId, DemoRowSet(query));
+                return SidecarServer.Success(connectionId, DemoResult(), DemoPage(query));
             }
             return SidecarServer.Failure("08003", "connection not open");
         }
@@ -99,30 +99,36 @@ namespace FlexOdbc.Sidecar.CSharp
         {
             if (connections.TryGetValue(connectionId, out bool connected) && connected)
             {
-                return SidecarServer.Success(connectionId, new RowSet());
+                return SidecarServer.SuccessWithPage(connectionId, new Page());
             }
             return SidecarServer.Failure("08003", "connection not open");
         }
 
-        private static RowSet DemoRowSet(string query)
+        private static Result DemoResult()
         {
-            var rowSet = new RowSet();
-            rowSet.Columns.Add(new ColumnDesc
+            var result = new Result();
+            result.Columns.Add(new Column
             {
                 Name = "customer_id",
                 TypeCode = 4,
                 ColumnSize = 10,
                 Nullable = false,
             });
+            return result;
+        }
+
+        private static Page DemoPage(string query)
+        {
+            var page = new Page();
             if (string.IsNullOrEmpty(query) || query.Contains("where 1 = 0"))
             {
-                return rowSet;
+                return page;
             }
             for (int i = 0; i < 6; i++)
             {
-                rowSet.Rows.Add(new Row());
+                page.Rows.Add(new Row());
             }
-            return rowSet;
+            return page;
         }
     }
 }

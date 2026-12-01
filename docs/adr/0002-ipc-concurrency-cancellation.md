@@ -183,7 +183,7 @@ their hooks land; the host never sends them cancel frames.
 ### 6. Fetch stays pull/unary
 
 The host sends a `FetchRequest` only when the application calls `SQLFetch`. Each
-response carries one bounded `RowSet` with `has_more`. There is no prefetch, no
+response carries one bounded `Page` with `has_more`. There is no prefetch, no
 server-initiated streaming, and no background row push. This is the contract to
 preserve when execute/fetch land.
 

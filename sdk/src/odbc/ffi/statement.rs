@@ -70,12 +70,16 @@ pub unsafe extern "system" fn SQLExecDirect(
             connection_id: dbc.connection_id,
             statement_id: stmt_id as u64,
             query,
-            // Zero asks the sidecar for its default batch size.
-            max_rows: 0,
+            // The host drives bulk reads with a bounded page size.
+            max_rows: PAGE_SIZE,
         });
         match env.request(request) {
             Ok(response::Body::Operation(operation)) if operation.success => {
-                *handles::lock(&stmt.cursor) = operation.row_set.map(handles::Cursor::new);
+                let result = operation.result.unwrap_or_default();
+                let cursor = operation
+                    .page
+                    .map(|page| handles::Cursor::new(result, page));
+                *handles::lock(&stmt.cursor) = cursor;
                 SQL_SUCCESS
             }
             Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),

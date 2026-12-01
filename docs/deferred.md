@@ -26,10 +26,10 @@ behavior to resolve an item silently.
 
 ### 2026-12-01 — OperationResponse cannot represent SQL_NO_DATA or success-with-info — open
 - Found by: coder, while implementing `SQLExecDirect` (Phase 0)
-- Observed: `OperationResponse` carries `success`, one SQLSTATE, and an optional
-  `RowSet`. A zero-row searched DML (reference `SQL_NO_DATA`) or a successful
-  call with an informational SQLSTATE (`SQL_SUCCESS_WITH_INFO`, for example
-  `01S02`) has no wire representation; `handle_operation` maps every
+- Observed: `OperationResponse` carries `success`, one SQLSTATE, and optional
+  `Result`/`Page` payloads. A zero-row searched DML (reference `SQL_NO_DATA`) or
+  a successful call with an informational SQLSTATE (`SQL_SUCCESS_WITH_INFO`,
+  for example `01S02`) has no wire representation; `handle_operation` maps every
   `success = false` reply to `SQL_ERROR`.
 - Expected: the [SQLExecDirect reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecdirect-function?view=sql-server-ver17)
   lists `SQL_SUCCESS_WITH_INFO` and `SQL_NO_DATA` among its return values; the
@@ -40,20 +40,21 @@ behavior to resolve an item silently.
 
 ### 2026-12-01 — C# OdbcBackend consumes a lookahead row to set has_more — open
 - Found by: reviewer, while reviewing `SQLExecDirect` (Phase 0)
-- Observed: the C# sample's `OdbcBackend.ExecDirect` explicit-batch path
-  (`maxRows` non-zero) calls `OdbcDataReader.Read()` once past the batch to set
-  `HasMore`; that row is consumed and cannot be delivered until Phase 2 cursor
-  state exists. The `maxRows == 0` default path now reads all rows and has no
-  lookahead.
-- Expected: `RowSet.has_more` reports that more rows exist without losing one;
+- Observed: the C# sample's `OdbcBackend.ExecDirect` batch path calls
+  `OdbcDataReader.Read()` once past the batch to set `HasMore`; that row is
+  consumed and cannot be delivered until Phase 2 cursor state exists. The host
+  now always requests `PAGE_SIZE` (100), so this is the default path for result
+  sets larger than one page, and `OdbcBackend.Fetch` returns an empty page.
+- Expected: `Page.has_more` reports that more rows exist without losing one;
   Phase 2 adds sidecar cursor state keyed by `(connection_id, statement_id)`
   that keeps the lookahead row.
-- Needed: add cursor state (or a buffered lookahead row) in Phase 2; only the
-  explicit-batch path in the C# sample is affected.
+- Needed: add cursor state (or a buffered lookahead row) in the C# sample
+  before the SQLGetData/query-conformance work; the Rust/Java demo backends
+  return their whole demo page and are not affected.
 
 ### 2026-12-01 — C# OdbcBackend ExecDirect uses placeholder column metadata — open
 - Found by: reviewer, while reviewing `SQLExecDirect` (Phase 0)
-- Observed: the C# sample's `OdbcBackend.ExecDirect` fills `ColumnDesc` with
+- Observed: the C# sample's `OdbcBackend.ExecDirect` fills `Column` with
   zero type/size/decimal digits and `nullable = true`, and encodes every value
   as UTF-8 text. Nothing in Phase 0 consumes the metadata or cells.
 - Expected: Phase 1 `SQLDescribeCol`/`SQLColAttribute` and Phase 2
@@ -118,7 +119,7 @@ behavior to resolve an item silently.
 ### 2026-12-01 — SQLFetch advances the cursor but cannot return column data — open
 - Found by: coder, while implementing `SQLFetch` (Phase 2, early)
 - Observed: `SQLFetch` returns `SQL_SUCCESS`/`SQL_NO_DATA` and advances the
-  cursor over the `RowSet` buffered by `SQLExecDirect`, but no column value is
+  cursor over the `Page` buffered by `SQLExecDirect`, but no column value is
   exposed: there is no `SQLBindCol` binding and no `SQLGetData`.
 - Expected: the
   [SQLFetch reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetch-function?view=sql-server-ver17)
@@ -146,5 +147,5 @@ behavior to resolve an item silently.
 - Typed and NULL cells: the fixture CSV format has no quoting and no NULL
   representation; comparison is textual with numeric/boolean normalization.
 - Fetch is pull/unary: the host sends a fetch request only from `SQLFetch`
-  when the buffered batch reports `has_more`, with no server streaming or
+  when the buffered `Page` reports `has_more`, with no server streaming or
   prefetch.

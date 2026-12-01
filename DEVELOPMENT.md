@@ -215,10 +215,10 @@ with `--test-threads=1`.
 with `MOCK_SIDECAR_MODE` (`ok`, `fail`, `exec-fail`, `fetch-batches`, `close`,
 `garbage`, `bad-version`, `die-after-env`, `die-after-connect`,
 `free-stmt-fail`), plus `MOCK_SIDECAR_REPORT` and `MOCK_SIDECAR_PIDFILE` for
-assertions. `exec_direct` returns a one-column result set with six rows (none
-for a query containing `where 1 = 0`); `fetch` returns the rest of that result
-set or an empty batch. `fetch-batches` splits the six rows between the
-`exec_direct` batch and one `fetch` batch (`has_more = true` on the first).
+assertions. `exec_direct` returns a `Result` with one column and a `Page` with
+six rows (none for a query containing `where 1 = 0`); `fetch` returns the next
+`Page` or an empty one. `fetch-batches` splits the six rows between the
+`exec_direct` page and one `fetch` page (`has_more = true` on the first).
 `exec-fail` answers `exec_direct` with the
 `MOCK_SIDECAR_SQLSTATE`/`MOCK_SIDECAR_MESSAGE` record; `garbage` answers with a
 well-formed frame carrying invalid protobuf, so the host's decode path is
@@ -263,9 +263,11 @@ cargo clippy --workspace --all-targets -- -D warnings
   concurrently subject to the driver's thread-safety level. The per-environment
   serialization here is deliberate (one data request, ADR 0002).
 - Fetch is pull/unary: the host sends a fetch request only from `SQLFetch` when
-  the buffered batch reports `has_more`, with no server streaming or prefetch.
-  The cursor advances over the `RowSet` buffered by `SQLExecDirect`; no column
-  data is exposed until `SQLGetData`/`SQLBindCol` land.
+  the buffered `Page` reports `has_more`, with no server streaming or prefetch.
+  The cursor advances over the `Page` buffered by `SQLExecDirect`, keeping the
+  statement's `Result` metadata; no column data is exposed until
+  `SQLGetData`/`SQLBindCol` land. Bulk reads are host-driven: the host asks for
+  `PAGE_SIZE` (100) rows per page in `ExecDirectRequest`/`FetchRequest`.
 - There is no empty-frame disconnect; a zero-length frame is a protocol error.
   See `docs/adr/0001-sidecar-per-environment.md` and the table in
   `sdk/src/ipc/mod.rs`.

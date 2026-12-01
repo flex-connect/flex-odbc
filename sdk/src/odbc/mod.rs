@@ -52,3 +52,10 @@ pub const SQL_DRIVER_NOPROMPT: SQLUSMALLINT = 0;
 pub const SQL_DRIVER_COMPLETE: SQLUSMALLINT = 1;
 pub const SQL_DRIVER_PROMPT: SQLUSMALLINT = 2;
 pub const SQL_DRIVER_COMPLETE_REQUIRED: SQLUSMALLINT = 3;
+
+/// Maximum number of rows the host requests in one result `Page`.
+///
+/// Bulk reads are host-driven: the sidecar returns at most this many rows per
+/// page and reports `has_more`; `SQLFetch` requests the next page only when the
+/// cursor reaches the end of the buffered one.
+pub const PAGE_SIZE: u32 = 100;

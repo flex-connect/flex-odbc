@@ -78,9 +78,9 @@ class DemoBackendTest {
         OperationResponse response = backend.execDirect(connectionId, 1, "select 1", 0);
 
         assertTrue(response.getSuccess());
-        assertEquals(1, response.getRowSet().getColumnsCount());
-        assertEquals(6, response.getRowSet().getRowsCount());
-        assertFalse(response.getRowSet().getHasMore());
+        assertEquals(1, response.getResult().getColumnsCount());
+        assertEquals(6, response.getPage().getRowsCount());
+        assertFalse(response.getPage().getHasMore());
     }
 
     @Test
@@ -96,11 +96,12 @@ class DemoBackendTest {
             0);
 
         assertTrue(response.getSuccess());
-        assertTrue(response.getRowSet().getRowsList().isEmpty());
+        assertEquals(1, response.getResult().getColumnsCount());
+        assertTrue(response.getPage().getRowsList().isEmpty());
     }
 
     @Test
-    void fetchReturnsAnEmptyBatch() {
+    void fetchReturnsAnEmptyPage() {
         DemoBackend backend = new DemoBackend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
@@ -108,7 +109,7 @@ class DemoBackendTest {
         OperationResponse response = backend.fetch(connectionId, 1, 0);
 
         assertTrue(response.getSuccess());
-        assertTrue(response.getRowSet().getRowsList().isEmpty());
+        assertTrue(response.getPage().getRowsList().isEmpty());
     }
 
     @Test

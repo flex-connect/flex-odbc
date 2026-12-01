@@ -98,7 +98,8 @@ class SidecarServerTest {
 
         assertFalse(result.close());
         assertTrue(result.response().getOperation().getSuccess());
-        assertEquals(6, result.response().getOperation().getRowSet().getRowsCount());
+        assertEquals(1, result.response().getOperation().getResult().getColumnsCount());
+        assertEquals(6, result.response().getOperation().getPage().getRowsCount());
     }
 
     @Test
@@ -119,7 +120,7 @@ class SidecarServerTest {
 
         assertFalse(result.close());
         assertTrue(result.response().getOperation().getSuccess());
-        assertTrue(result.response().getOperation().getRowSet().getRowsList().isEmpty());
+        assertTrue(result.response().getOperation().getPage().getRowsList().isEmpty());
     }
 
     @Test
