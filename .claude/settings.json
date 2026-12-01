@@ -44,15 +44,10 @@
       "Bash(gh pr close:*)",
       "Bash(gh pr review:*)",
       "Bash(gh issue create:*)",
-      "PowerShell(git push:*)",
       "PowerShell(git merge:*)",
       "PowerShell(git rebase:*)",
       "PowerShell(git reset:*)",
       "PowerShell(git clean:*)",
-      "PowerShell(gh pr create:*)",
-      "PowerShell(gh pr merge:*)",
-      "PowerShell(gh pr close:*)",
-      "PowerShell(gh pr review:*)",
       "PowerShell(gh issue create:*)"
     ]
   }
