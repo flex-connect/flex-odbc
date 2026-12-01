@@ -31,8 +31,9 @@ dotnet run --project tools\sqlserver-baseline -c Release -- all
 Options: `--container`, `--server`, `--database`, `--driver`, `--data-dir`,
 `--out`, `--queries-out`, `--image`, `--scenario`, `--case`,
 `--start-container`, `--no-load`. `queries` and `functions` load first;
-`--no-load` reuses existing data. `--case` requires `--queries-out` so a
-single-case regeneration cannot replace the checked-in JSON.
+`--no-load` reuses existing data. `--case` requires `--queries-out` and refuses
+the checked-in JSON path; the single-case CSV view is written beside the scratch
+JSON, not into the checked-in expected directory.
 
 The SA password is read from `MSSQL_SA_PASSWORD`, `FLEX_ODBC_BASELINE_PASSWORD`,
 or the container's environment. It is never accepted on the command line and

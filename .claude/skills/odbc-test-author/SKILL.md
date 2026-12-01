@@ -28,10 +28,12 @@ resolve it silently.
 - Never hand-edit `function-baselines.json`, `query-baselines.json`, or the
   `data/expected/*.csv` rows.
 - Do not edit `sdk/`, `proto/`, `samples/`, or `scripts/`; those belong to the
-  coder. You may edit `tools/sqlserver-baseline/` only: the `Scenarios/`
-  domain files, and — when the architect's plan for the phase requires it —
-  the P/Invoke wrappers and context helpers in `Odbc32.cs`/
-  `ScenarioContext.cs` (for example a `SQLWCHAR` surface for Phase 5).
+  coder. You may edit `tools/sqlserver-baseline/` — the `Scenarios/` domain
+  files, and, when the architect's plan for the phase requires it, the P/Invoke
+  wrappers and context helpers in `Odbc32.cs`/`ScenarioContext.cs` (for example
+  a `SQLWCHAR` surface for Phase 5). Test fixtures are also yours: the
+  `REQUIRED_SCENARIOS` list, `docs/test-specs/`, and the query-case metadata in
+  `test-harness/data/expected/<case>.csv`.
 - Do not create a git worktree yourself; worktree isolation is chosen by the
   architect that spawns you (roadmap D5). Sequential work happens in the
   main tree.
@@ -143,6 +145,21 @@ knows which `PENDING_REPLAY` entries to move out when implementing.
    nor pending (see "Classifying scenarios for replay").
 
 8. Write `docs/test-specs/<phase>/<function>.md` using the template below.
+
+### Query cases
+
+Query cases are authored in `test-harness/data/expected/<case>.csv` with
+`# name:` and `# query:` metadata; the rows below the header are generated, so
+never hand-edit them. Regenerate the machine oracle and the CSV views with:
+
+```powershell
+dotnet run --project tools\sqlserver-baseline -c Release -- queries --no-load
+```
+
+To iterate on one case without touching the checked-in output, pass both
+`--case <file stem>` and `--queries-out <scratch path>`; the CSV view is written
+beside that JSON, and the checked-in JSON/CSVs are left alone. Then run the
+harness and conformance tests as in step 7.
 
 ## Test spec template
 

@@ -62,8 +62,9 @@ remains connection-level.
 `data/customers.csv` and `data/orders.csv` are the source data the CSV-backed
 samples load from `FLEX_ODBC_SAMPLE_DATA`. The SQL Server capture is the oracle:
 
-- `data/expected/query-baselines.json` — the machine-readable cases (`name`,
-  `sql`, `ordered`, `columns`, `rows`) returned by `queries::query_cases()`;
+- `data/expected/query-baselines.json` — the machine-readable cases. The JSON
+  keys are `name`, `sql`, `ordered`, `columns`, and `rows`;
+  `queries::query_cases()` surfaces `rows` as `QueryCase::expected`;
 - `data/expected/*.csv` — generated human-readable views of the same rows.
 
 The test layers read the JSON; they never parse CSV. The mock sidecar

@@ -122,7 +122,8 @@ internal sealed class Options
               --queries-out <path> Query baseline output (default <data-dir>/expected/query-baselines.json).
               --image <name>       SQL Server image for --start-container.
               --scenario <name>    Capture only this function scenario.
-              --case <name>        Rewrite only this expected CSV (file stem); requires --queries-out.
+              --case <name>        Regenerate only this case (file stem); requires --queries-out
+                                   and writes its CSV view beside that JSON.
               --start-container    Create or start the container if needed.
               --no-load            Skip the database load for queries/functions.
               -h, --help           Show this help.
