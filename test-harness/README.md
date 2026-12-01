@@ -180,6 +180,9 @@ asserted (`match`): return codes and portable SQLSTATEs are the contract;
 SQL Server message text and native errors are reference only. Never hand-edit
 the generated JSON — change the catalog and re-capture.
 
+The tester workflow is in `.claude/skills/odbc-test-author/SKILL.md`; the
+`odbc-tester` agent follows it.
+
 ### Status and comparison
 
 The query fixtures are **not driven against implementations yet**: the harness
