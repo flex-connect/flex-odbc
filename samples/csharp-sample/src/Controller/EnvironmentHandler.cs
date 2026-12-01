@@ -1,6 +1,5 @@
 using FlexConnect.Odbc.Proto;
 using FlexOdbc.Sidecar.CSharp.Backend;
-using FlexOdbc.Sidecar.CSharp.View;
 
 namespace FlexOdbc.Sidecar.CSharp.Controller
 {
@@ -14,8 +13,7 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
 
         public static OperationResponse FreeEnv(ISidecarBackend backend)
         {
-            backend.FreeEnv();
-            return ResponseFactory.Success();
+            return backend.FreeEnv();
         }
 
         public static OperationResponse SetEnvAttr(
