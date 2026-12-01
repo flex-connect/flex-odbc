@@ -1,0 +1,30 @@
+//! Protobuf-free domain model: fixture entities, result metadata, row values,
+//! cursor/page policy, and the normalized query dispatch.
+
+mod column_spec;
+mod customer;
+mod money;
+mod order;
+mod page_policy;
+mod query_catalog;
+mod query_evaluator;
+mod query_normalizer;
+mod query_selection;
+mod result_schema;
+mod row_cursor;
+mod sample_data;
+mod value;
+
+pub use column_spec::ColumnSpec;
+pub use customer::Customer;
+pub use money::Money;
+pub use order::Order;
+pub use page_policy::PagePolicy;
+pub use query_catalog::{QueryCatalog, QueryKind, QuerySpec};
+pub use query_evaluator::QueryEvaluator;
+pub use query_normalizer::QueryNormalizer;
+pub use query_selection::QuerySelection;
+pub use result_schema::ResultSchema;
+pub use row_cursor::RowCursor;
+pub use sample_data::SampleData;
+pub use value::{DataCell, DataPage, DataRow};

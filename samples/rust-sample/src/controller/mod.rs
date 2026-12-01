@@ -1,0 +1,116 @@
+//! Request routing and per-domain handlers. The router owns envelope-level
+//! decisions (version, missing body, close), and the handlers delegate each
+//! operation to the backend.
+
+mod connection_handler;
+mod environment_handler;
+mod statement_handler;
+
+use flex_odbc_proto::{Request, Response, request, response};
+
+use crate::PROTOCOL_VERSION;
+use crate::backend::Backend;
+use crate::view::ResponseFactory;
+
+use connection_handler::ConnectionHandler;
+use environment_handler::EnvironmentHandler;
+use statement_handler::StatementHandler;
+
+/// A routed response and whether the server should stop serving.
+#[derive(Debug)]
+pub struct RoutingResult {
+    pub response: Response,
+    pub close: bool,
+}
+
+/// Routes one request envelope to the backend.
+pub struct RequestRouter;
+
+impl RequestRouter {
+    pub fn route<B: Backend>(request: Request, backend: &mut B) -> RoutingResult {
+        let request_id = request.request_id;
+
+        if request.protocol_version != PROTOCOL_VERSION {
+            return RoutingResult {
+                response: ResponseFactory::response(
+                    request_id,
+                    response::Body::Operation(ResponseFactory::failure(
+                        "08001",
+                        "unsupported protocol version",
+                    )),
+                ),
+                close: true,
+            };
+        }
+
+        let Some(body) = request.body else {
+            return RoutingResult {
+                response: ResponseFactory::response(
+                    request_id,
+                    response::Body::Operation(ResponseFactory::failure(
+                        "08001",
+                        "request had no body",
+                    )),
+                ),
+                close: true,
+            };
+        };
+
+        let mut close = false;
+        let operation = match body {
+            request::Body::Hello(_) => {
+                return RoutingResult {
+                    response: ResponseFactory::response(
+                        request_id,
+                        response::Body::Hello(ResponseFactory::hello("rust-sidecar")),
+                    ),
+                    close: false,
+                };
+            }
+            request::Body::AllocEnv(_) => EnvironmentHandler::alloc_env(backend),
+            request::Body::FreeEnv(_) => {
+                close = true;
+                EnvironmentHandler::free_env(backend)
+            }
+            request::Body::SetEnvAttr(attribute) => {
+                EnvironmentHandler::set_env_attr(backend, attribute.attribute, attribute.value)
+            }
+            request::Body::AllocConnect(_) => ConnectionHandler::alloc_connect(backend),
+            request::Body::Connect(connect) => ConnectionHandler::connect(
+                backend,
+                connect.connection_id,
+                &connect.connection_string,
+            ),
+            request::Body::Disconnect(disconnect) => {
+                ConnectionHandler::disconnect(backend, disconnect.connection_id)
+            }
+            request::Body::FreeConnect(free) => {
+                ConnectionHandler::free_connect(backend, free.connection_id)
+            }
+            request::Body::ExecDirect(exec) => StatementHandler::exec_direct(
+                backend,
+                exec.connection_id,
+                exec.statement_id,
+                &exec.query,
+                exec.max_rows,
+            ),
+            request::Body::Fetch(fetch) => StatementHandler::fetch(
+                backend,
+                fetch.connection_id,
+                fetch.statement_id,
+                fetch.max_rows,
+            ),
+            request::Body::Prepare(_) | request::Body::Execute(_) => {
+                StatementHandler::unsupported()
+            }
+            request::Body::FreeStmt(free) => {
+                StatementHandler::free_stmt(backend, free.connection_id, free.statement_id)
+            }
+        };
+
+        RoutingResult {
+            response: ResponseFactory::response(request_id, response::Body::Operation(operation)),
+            close,
+        }
+    }
+}

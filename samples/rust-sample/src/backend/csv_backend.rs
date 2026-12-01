@@ -1,0 +1,311 @@
+use std::collections::HashMap;
+use std::path::Path;
+
+use flex_odbc_proto::OperationResponse;
+
+use crate::data::CsvDataSource;
+use crate::model::{QueryCatalog, QueryEvaluator, QueryNormalizer, RowCursor, SampleData};
+use crate::view::{ResponseFactory, ResultProjection};
+
+use super::Backend;
+
+const SQL_ATTR_ODBC_VERSION: i32 = 200;
+
+/// A CSV-backed backend with an in-memory connection table.
+#[derive(Debug)]
+pub struct CsvBackend {
+    next_connection_id: u64,
+    connections: HashMap<u64, bool>,
+    evaluator: QueryEvaluator,
+    cursors: HashMap<(u64, u64), RowCursor>,
+}
+
+impl CsvBackend {
+    /// Load the fixture data from `FLEX_ODBC_SAMPLE_DATA`.
+    pub fn load() -> Result<Self, String> {
+        Ok(Self::from_data(CsvDataSource::load()?))
+    }
+
+    /// Load the fixture data from an explicit directory (used by unit tests).
+    pub fn load_from(dir: &Path) -> Result<Self, String> {
+        Ok(Self::from_data(CsvDataSource::load_from(dir)?))
+    }
+
+    fn from_data(data: SampleData) -> Self {
+        Self {
+            next_connection_id: 1,
+            connections: HashMap::new(),
+            evaluator: QueryEvaluator::new(data),
+            cursors: HashMap::new(),
+        }
+    }
+}
+
+impl Backend for CsvBackend {
+    fn set_env_attr(&mut self, attribute: i32, value: i64) -> OperationResponse {
+        if attribute != SQL_ATTR_ODBC_VERSION {
+            return ResponseFactory::failure("HY092", "unsupported environment attribute");
+        }
+        if value != 2 && value != 3 {
+            return ResponseFactory::failure("HY024", "invalid SQL_ATTR_ODBC_VERSION value");
+        }
+        ResponseFactory::success(0)
+    }
+
+    fn alloc_connect(&mut self) -> OperationResponse {
+        let connection_id = self.next_connection_id;
+        self.next_connection_id += 1;
+        self.connections.insert(connection_id, false);
+        ResponseFactory::success(connection_id)
+    }
+
+    fn connect(&mut self, connection_id: u64, connection_string: &str) -> OperationResponse {
+        if !self.connections.contains_key(&connection_id) {
+            return ResponseFactory::failure("HY000", "unknown connection id");
+        }
+        if connection_string.trim().is_empty() {
+            return ResponseFactory::failure("08001", "the connection string is empty");
+        }
+        // Makes the failure path easy to exercise end to end.
+        if connection_string.contains("FAIL") {
+            return ResponseFactory::failure(
+                "28000",
+                "the CSV backend rejects connection strings containing FAIL",
+            );
+        }
+        self.connections.insert(connection_id, true);
+        ResponseFactory::success(connection_id)
+    }
+
+    fn disconnect(&mut self, connection_id: u64) -> OperationResponse {
+        match self.connections.get_mut(&connection_id) {
+            Some(connected) if *connected => {
+                *connected = false;
+                self.cursors
+                    .retain(|(cursor_connection, _), _| *cursor_connection != connection_id);
+                ResponseFactory::success(connection_id)
+            }
+            _ => ResponseFactory::failure("08003", "connection not open"),
+        }
+    }
+
+    fn free_connect(&mut self, connection_id: u64) -> OperationResponse {
+        self.connections.remove(&connection_id);
+        self.cursors
+            .retain(|(cursor_connection, _), _| *cursor_connection != connection_id);
+        ResponseFactory::success(connection_id)
+    }
+
+    fn exec_direct(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        query: &str,
+        max_rows: u32,
+    ) -> OperationResponse {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return ResponseFactory::failure("08003", "connection not open");
+        }
+        let normalized = QueryNormalizer::normalize(query);
+        let Some(spec) = QueryCatalog::lookup(&normalized) else {
+            return ResponseFactory::failure("HY000", "unknown query");
+        };
+        let selection = self.evaluator.evaluate(&spec);
+        let mut cursor = RowCursor::new(selection.rows);
+        let page = cursor.take_page(max_rows);
+        self.cursors.insert((connection_id, statement_id), cursor);
+        ResponseFactory::success_with_result(
+            connection_id,
+            ResultProjection::result(&selection.schema),
+            ResultProjection::page(&page),
+        )
+    }
+
+    fn fetch(&mut self, connection_id: u64, statement_id: u64, max_rows: u32) -> OperationResponse {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return ResponseFactory::failure("08003", "connection not open");
+        }
+        let page = self
+            .cursors
+            .get_mut(&(connection_id, statement_id))
+            .map(|cursor| cursor.take_page(max_rows))
+            .unwrap_or_default();
+        ResponseFactory::success_with_page(connection_id, ResultProjection::page(&page))
+    }
+
+    fn free_stmt(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse {
+        self.cursors.remove(&(connection_id, statement_id));
+        ResponseFactory::success(connection_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Backend, SQL_ATTR_ODBC_VERSION};
+    use crate::test_support::{backend, connected};
+
+    #[test]
+    fn allocates_connects_and_disconnects() {
+        let (mut backend, id) = connected();
+        assert!(backend.disconnect(id).success);
+        assert_eq!(backend.disconnect(id).sql_state, "08003");
+        assert!(backend.free_connect(id).success);
+    }
+
+    #[test]
+    fn rejects_empty_and_failing_connection_strings() {
+        let mut backend = backend();
+        let id = backend.alloc_connect().connection_id;
+        assert_eq!(backend.connect(id, "  ").sql_state, "08001");
+        assert_eq!(backend.connect(id, "DSN=FAIL").sql_state, "28000");
+    }
+
+    #[test]
+    fn rejects_unknown_connections() {
+        let mut backend = backend();
+        assert_eq!(backend.connect(99, "DSN=mock").sql_state, "HY000");
+        assert_eq!(backend.disconnect(99).sql_state, "08003");
+    }
+
+    #[test]
+    fn validates_environment_attributes() {
+        let mut backend = backend();
+        assert!(backend.set_env_attr(SQL_ATTR_ODBC_VERSION, 3).success);
+        assert_eq!(
+            backend.set_env_attr(SQL_ATTR_ODBC_VERSION, 99).sql_state,
+            "HY024"
+        );
+        assert_eq!(backend.set_env_attr(1234, 3).sql_state, "HY092");
+    }
+
+    #[test]
+    fn exec_direct_returns_the_first_page() {
+        let (mut backend, id) = connected();
+        let response = backend.exec_direct(
+            id,
+            1,
+            "select customer_id from customers order by customer_id",
+            0,
+        );
+
+        assert!(response.success);
+        let result = response.result.expect("result");
+        let page = response.page.expect("page");
+        assert_eq!(result.columns[0].name, "customer_id");
+        assert_eq!(page.rows.len(), 2);
+        assert!(page.has_more);
+        assert_eq!(page.rows[0].cells[0].value, b"1");
+        assert_eq!(page.rows[1].cells[0].value, b"2");
+    }
+
+    #[test]
+    fn pages_continue_until_no_rows_remain() {
+        let (mut backend, id) = connected();
+        let response = backend.exec_direct(
+            id,
+            1,
+            "select customer_id from customers order by customer_id",
+            0,
+        );
+        assert_eq!(response.page.expect("page").rows.len(), 2);
+
+        let second = backend.fetch(id, 1, 0);
+        assert_eq!(second.page.expect("page").rows.len(), 2);
+        let third = backend.fetch(id, 1, 0);
+        let third_page = third.page.expect("page");
+        assert_eq!(third_page.rows.len(), 2);
+        assert!(!third_page.has_more);
+        let empty = backend.fetch(id, 1, 0);
+        assert!(empty.page.expect("page").rows.is_empty());
+    }
+
+    #[test]
+    fn exec_direct_returns_no_rows_for_an_empty_result_set() {
+        let (mut backend, id) = connected();
+        let response =
+            backend.exec_direct(id, 1, "select customer_id from customers where 1 = 0", 0);
+        assert!(response.success);
+        assert_eq!(response.result.expect("result").columns.len(), 1);
+        assert!(response.page.expect("page").rows.is_empty());
+    }
+
+    #[test]
+    fn fetch_returns_an_empty_page_for_an_open_connection() {
+        let (mut backend, id) = connected();
+        let response = backend.fetch(id, 1, 0);
+        assert!(response.success);
+        assert!(response.page.expect("page").rows.is_empty());
+    }
+
+    #[test]
+    fn fetch_requires_a_connected_connection() {
+        let mut backend = backend();
+        let id = backend.alloc_connect().connection_id;
+        assert_eq!(backend.fetch(id, 1, 0).sql_state, "08003");
+        assert_eq!(backend.fetch(99, 1, 0).sql_state, "08003");
+    }
+
+    #[test]
+    fn exec_direct_requires_a_connected_connection() {
+        let mut backend = backend();
+        let id = backend.alloc_connect().connection_id;
+        assert_eq!(backend.exec_direct(id, 1, "select 1", 0).sql_state, "08003");
+        assert_eq!(backend.exec_direct(99, 1, "select 1", 0).sql_state, "08003");
+    }
+
+    #[test]
+    fn exec_direct_rejects_unknown_queries() {
+        let (mut backend, id) = connected();
+        let response = backend.exec_direct(id, 1, "select * from nowhere", 0);
+        assert!(!response.success);
+        assert_eq!(response.sql_state, "HY000");
+    }
+
+    #[test]
+    fn query_cases_return_the_expected_shapes() {
+        let (mut backend, id) = connected();
+
+        let customers = backend.exec_direct(
+            id,
+            1,
+            "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id",
+            0,
+        );
+        let result = customers.result.expect("result");
+        assert_eq!(result.columns.len(), 7);
+        assert_eq!(result.columns[1].name, "name");
+        let page = customers.page.expect("page");
+        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.rows[0].cells[1].value, b"Alice");
+        assert_eq!(page.rows[0].cells[4].value, b"5000.00");
+        assert_eq!(page.rows[0].cells[5].value, b"true");
+
+        let revenue = backend.exec_direct(
+            id,
+            2,
+            "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country",
+            0,
+        );
+        let page = revenue.page.expect("page");
+        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.rows[0].cells[0].value, b"CA");
+        assert_eq!(page.rows[0].cells[1].value, b"50.25");
+    }
+
+    #[test]
+    fn frees_a_statement_and_its_cursor() {
+        let (mut backend, id) = connected();
+        let response = backend.exec_direct(
+            id,
+            7,
+            "select customer_id from customers order by customer_id",
+            0,
+        );
+        assert!(response.success);
+
+        let response = backend.free_stmt(id, 7);
+        assert!(response.success);
+        assert_eq!(response.connection_id, id);
+        assert!(backend.fetch(id, 7, 0).page.expect("page").rows.is_empty());
+    }
+}
