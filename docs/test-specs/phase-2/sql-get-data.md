@@ -1,0 +1,254 @@
+# SQLGetData (Phase 2)
+
+This spec covers the ANSI `SQLGetData` slice with `TargetType = SQL_C_CHAR`
+only. It builds on the Result/Page wire and `SQLFetch` (branch
+`feature/result-page-wire`). `SQLBindCol`, the `SQL...W` entrypoints, other C
+target types, `SQLCloseCursor`, `SQLFreeStmt`, `SQLPrepare`, `SQLExecute`, and
+the CSV backend are out of scope and stay pending.
+
+The captured calls retrieve a single column of the current row into a character
+buffer. `SQLGetData` can be called in parts for variable-length data; the host
+must track a per-column read offset for the current row and must not return
+data until `SQLFetch` has positioned the cursor.
+
+## Reference
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17
+
+Key reference points used here:
+
+- `SQLGetData(StatementHandle, ColumnNumber, TargetType, TargetValuePtr,
+  BufferLength, StrLen_or_IndPtr)` returns `SQL_SUCCESS`,
+  `SQL_SUCCESS_WITH_INFO`, `SQL_NO_DATA`, `SQL_STILL_EXECUTING`, `SQL_ERROR`,
+  or `SQL_INVALID_HANDLE`.
+- Columns are numbered from 1; column 0 is the bookmark column and can be
+  specified only with bookmarks enabled. `07009` (invalid descriptor index)
+  covers column 0 with bookmarks off and a column number greater than the
+  number of columns in the result set.
+- `24000` (invalid cursor state; marked (DM)) is returned when `SQLGetData` is
+  called without first calling `SQLFetch`/`SQLFetchScroll` to position the
+  cursor on the row. `HY010` (function sequence error; marked (DM)) is a
+  different case: the statement is not in an executed state at all (no
+  `SQLExecDirect`/`SQLExecute`).
+- For NULL data the driver sets `*StrLen_or_IndPtr` to `SQL_NULL_DATA` and
+  returns `SQL_SUCCESS`; a null indicator pointer with NULL data is `22002`
+  (out of scope: the capture helper always supplies an indicator).
+- `BufferLength` less than 0 is `HY090`; `BufferLength` 0 is allowed. For
+  character data, a buffer too small to hold the null-termination character
+  returns `SQL_SUCCESS_WITH_INFO` / `01004` (string data, right truncated); a
+  numeric conversion that loses the whole part returns `22003` (numeric value
+  out of range).
+- Variable-length data can be read in parts. Each call returns the next part;
+  when all data for the column has been returned, the next call returns
+  `SQL_NO_DATA` (fixed-length data behaves the same: every call after the first
+  is `SQL_NO_DATA`). The final valid call returns `SQL_SUCCESS` and the
+  remaining length, never `SQL_NO_TOTAL` or zero.
+- Successive reads of the same column continue from the prior offset; reading a
+  different column invalidates the earlier offset. The offset resets when the
+  cursor moves to a new row.
+
+## Scenarios
+
+Existing (kept; used by this spec):
+
+- `get_data_by_column` (flex / portable) — executes
+  `select customer_id from customers order by customer_id`, fetches the first
+  row, and reads column 1 with `SQL_C_CHAR` and a 64-byte buffer.
+- `get_data_truncation` (flex / portable) — executes
+  `select name from customers order by customer_id`, fetches the first row,
+  reads column 1 with a 3-byte buffer (`01004`), then reads the same column
+  again with a 64-byte buffer.
+
+Added by this fixture commit, appended to the end of the `Fetch` domain list
+after `fetch_empty_result_set` (the catalog order stays insertion-only):
+
+- `get_data_before_fetch` (flex / portable) — execute a result set, then call
+  `SQLGetData` without `SQLFetch`. Captures `SQL_ERROR` / `24000`.
+- `get_data_null_value` (flex / portable) — execute
+  `select cast(null as int) as nullable_value`, fetch, then read column 1.
+  Captures `SQL_SUCCESS` with the `SQL_NULL_DATA` indicator.
+- `get_data_invalid_column` (flex / portable) — execute a one-column result
+  set, fetch, then call `SQLGetData` for column 0 and for column 2 (beyond the
+  result set). Both capture `SQL_ERROR` / `07009`.
+- `get_data_no_data_after_read` (flex / portable) — execute, fetch, read column
+  1 once (complete value), then read column 1 again in the same row. The second
+  call captures `SQL_NO_DATA`.
+- `get_data_buffer_length_zero` (flex / portable) — execute the name query,
+  fetch, then read column 1 with `BufferLength = 0`. Captures
+  `SQL_SUCCESS_WITH_INFO` / `01004`, not `HY090`.
+
+`ScenarioContext.GetData` needed no change: it already records the column,
+target type, buffer length, indicator, and value, and auto-numbers repeated
+calls (`get_data`, `get_data_2`, ...).
+
+## Expected outcomes
+
+From `test-harness/data/expected/function-baselines.json` (64 scenarios). Only
+assert steps are asserted. `indicator` and `text` are recorded for every
+`SQLGetData` step; only `get_data_null_value` matches `result`.
+
+| Scenario | Step id | SQL / call | Return | SQLSTATE | Match |
+|---|---|---|---|---|---|
+| `get_data_by_column` | `exec_direct` | `SQLExecDirect(stmt, "select customer_id from customers order by customer_id")` | `SQL_SUCCESS` | — | return |
+| `get_data_by_column` | `fetch` | `SQLFetch(stmt)` | `SQL_SUCCESS` | — | return |
+| `get_data_by_column` | `get_data` | `SQLGetData(stmt, 1, SQL_C_CHAR, 64)`; indicator 1, text `"1"` | `SQL_SUCCESS` | — | return |
+| `get_data_truncation` | `exec_direct` | `SQLExecDirect(stmt, "select name from customers order by customer_id")` | `SQL_SUCCESS` | — | return |
+| `get_data_truncation` | `fetch` | `SQLFetch(stmt)` | `SQL_SUCCESS` | — | return |
+| `get_data_truncation` | `get_data` | `SQLGetData(stmt, 1, SQL_C_CHAR, 3)`; indicator 9, text `"A"` | `SQL_SUCCESS_WITH_INFO` | `01004` | return, sql_state |
+| `get_data_truncation` | `get_data_2` | `SQLGetData(stmt, 1, SQL_C_CHAR, 64)`; indicator 4, text `"lice"` | `SQL_SUCCESS` | — | return |
+| `get_data_before_fetch` | `exec_direct` | `SQLExecDirect(stmt, "select customer_id from customers order by customer_id")` | `SQL_SUCCESS` | — | return |
+| `get_data_before_fetch` | `get_data` | `SQLGetData(stmt, 1, SQL_C_CHAR, 64)` | `SQL_ERROR` | `24000` | return, sql_state |
+| `get_data_null_value` | `exec_direct` | `SQLExecDirect(stmt, "select cast(null as int) as nullable_value")` | `SQL_SUCCESS` | — | return |
+| `get_data_null_value` | `fetch` | `SQLFetch(stmt)` | `SQL_SUCCESS` | — | return |
+| `get_data_null_value` | `get_data` | `SQLGetData(stmt, 1, SQL_C_CHAR, 64)`; indicator -1, text null | `SQL_SUCCESS` | — | return, result |
+| `get_data_invalid_column` | `exec_direct` | `SQLExecDirect(stmt, "select customer_id from customers order by customer_id")` | `SQL_SUCCESS` | — | return |
+| `get_data_invalid_column` | `fetch` | `SQLFetch(stmt)` | `SQL_SUCCESS` | — | return |
+| `get_data_invalid_column` | `get_data` | `SQLGetData(stmt, 0, SQL_C_CHAR, 64)` | `SQL_ERROR` | `07009` | return, sql_state |
+| `get_data_invalid_column` | `get_data_2` | `SQLGetData(stmt, 2, SQL_C_CHAR, 64)` | `SQL_ERROR` | `07009` | return, sql_state |
+| `get_data_no_data_after_read` | `exec_direct` | `SQLExecDirect(stmt, "select customer_id from customers order by customer_id")` | `SQL_SUCCESS` | — | return |
+| `get_data_no_data_after_read` | `fetch` | `SQLFetch(stmt)` | `SQL_SUCCESS` | — | return |
+| `get_data_no_data_after_read` | `get_data` | `SQLGetData(stmt, 1, SQL_C_CHAR, 64)`; indicator 1, text `"1"` | `SQL_SUCCESS` | — | return |
+| `get_data_no_data_after_read` | `get_data_2` | `SQLGetData(stmt, 1, SQL_C_CHAR, 64)` | `SQL_NO_DATA` | — | return, sql_state |
+| `get_data_buffer_length_zero` | `exec_direct` | `SQLExecDirect(stmt, "select name from customers order by customer_id")` | `SQL_SUCCESS` | — | return |
+| `get_data_buffer_length_zero` | `fetch` | `SQLFetch(stmt)` | `SQL_SUCCESS` | — | return |
+| `get_data_buffer_length_zero` | `get_data` | `SQLGetData(stmt, 1, SQL_C_CHAR, 0)`; indicator 10, text `""` | `SQL_SUCCESS_WITH_INFO` | `01004` | return, sql_state |
+
+Captured detail the coder needs:
+
+- `get_data_before_fetch` captures `24000`, not `HY010`: the statement was
+  executed, so the failure is the cursor-position rule (“called without first
+  calling SQLFetch”). The reference lists both states separately and agrees with
+  the capture. The message is the Driver Manager’s “Invalid cursor state”; it
+  is recorded but never matched.
+- `get_data_invalid_column`: column 0 captures `07009` with the Driver
+  Manager’s message; column 2 (the result has one column) captures `07009` with
+  the SQL Server driver’s message. Only the SQLSTATE is asserted.
+- `get_data_null_value` is the only new step that matches `result`; it asserts
+  `{indicator: -1, text: null}` (`SQL_NULL_DATA`).
+- `get_data_buffer_length_zero`: `BufferLength = 0` is legal (`HY090` is only
+  for negative lengths). On the NVARCHAR name column the driver returns
+  `01004`; the indicator is recorded (10) but not matched. During iteration the
+  same call on the INTEGER `customer_id` column returned `SQL_ERROR` / `22003`
+  (numeric value out of range) because the whole numeric value was lost; the
+  scenario deliberately pins the character-column truncation path.
+- `get_data_truncation` indicator 9 on the first partial read and
+  `get_data_buffer_length_zero` indicator 10 are SQL Server–specific
+  source-length values for the NVARCHAR-to-`SQL_C_CHAR` conversion; the
+  reference describes the converted length. The fixture leaves `result`
+  unmatched on these steps so replay does not pin the discrepancy. See
+  `docs/deferred.md` and “Conflicts / pending”.
+- Every scenario's `connect` setup step returns `SQL_SUCCESS_WITH_INFO` with
+  the SQL Server `01000` informational records; setup steps are skipped.
+
+## Mock sidecar data
+
+The mock currently returns six rows of `Row::default()` (no cells) for any
+query without `where 1 = 0` and always advertises the single `customer_id`
+column. SQLGetData replay needs the real cells, encoded per the protocol
+convention (UTF-8 `value` bytes, `indicator` = byte length, `null = true` for a
+NULL cell):
+
+| Query (exact) | Rows | Column metadata | Cells (row order) |
+|---|---|---|---|
+| `select customer_id from customers order by customer_id` | 6 | `customer_id`, `type_code` 4 (`SQL_INTEGER`), `column_size` 10, `decimal_digits` 0, `nullable` false | `"1"`, `"2"`, `"3"`, `"4"`, `"5"`, `"6"` (indicator 1 each) |
+| `select name from customers order by customer_id` | 6 | `name`, `type_code` -9 (`SQL_WVARCHAR`), `column_size` 64, `decimal_digits` 0, `nullable` false | `"Alice"`, `"Bob"`, `"Carol"`, `"Dan"`, `"Eve"`, `"Frank"` (indicators 5, 3, 5, 3, 3, 5) |
+| `select cast(null as int) as nullable_value` | 1 | `nullable_value`, `type_code` 4 (`SQL_INTEGER`), `column_size` 10, `decimal_digits` 0, `nullable` true | one cell `{null: true}` |
+| any query containing `where 1 = 0` | 0 | (unchanged) | — |
+
+The scenarios read only the first row of each result, but the remaining cells
+should be populated so the mock matches SQL Server and later scenarios do not
+need to change it. The `fetch-batches` mode and `where 1 = 0` empty-result
+behavior stay as they are. If only the first row is populated, the
+`get_data_*` scenarios still replay, but that is a mock shortcut, not the
+captured server behavior.
+
+Host behavior implied by the captures (for the coder's implementation and
+conformance test): `SQLGetData` requires a fetched current row (else `24000`),
+tracks a per-column offset for the row (reset by each `SQLFetch`), writes at
+most `BufferLength - 1` bytes plus a null terminator for `SQL_C_CHAR`, returns
+`01004` while data remains, and returns `SQL_NO_DATA` once the column is
+exhausted. A NULL cell returns `SQL_NULL_DATA` in the indicator.
+
+## Replay plan
+
+- `DriverApi` methods needed:
+  - `get_data(stmt, column, target_type, buffer, buffer_length)` — the new
+    mapping for capture call `SQLGetData`. The buffer is `buffer_length` bytes
+    (0 is legal) and the method also reports the indicator so the runner can
+    build `result`. The runner must populate `result` for
+    `get_data_null_value` (matched) and may report it for other steps.
+    `target_type` comes from the step's `targetType` arg (`SQL_C_CHAR` = 1),
+    `column` and `bufferLength` from the step args.
+  - Existing mappings already used by the green scenarios: `alloc_handle`,
+    `set_env_attr`, `driver_connect`, `exec_direct`, `fetch`.
+- Replay test location and scenario filter: the coverage test
+  `function_replay_against_the_mock` in
+  `tests/conformance/tests/function_replay.rs` drives
+  `replay::replay_document`; the harness CLI runs the whole replay with
+  `--replay`, and a focused conformance test can call
+  `replay::replay_scenario` for one scenario.
+- `PENDING_REPLAY` entries this spec adds or removes: **none**. The replay
+  runner has no mapping for `SQLGetData`, so all seven scenarios are
+  auto-pending; the golden set pin in `replayable_scenarios_are_the_expected_set`
+  is not edited by this fixture commit.
+- Assertions: `step_matches` over the steps above (only the fields named by
+  each step's `match` list; setup steps skipped).
+- Fixture-commit totals against the mock: **20 passed, 34 pending, 0 failed**
+  (54 policy-admitted scenarios = 20 replayable + 31 auto-pending + 3 explicit
+  `PENDING_REPLAY`).
+
+Per-scenario outcome after the coder maps `SQLGetData` and populates the mock:
+
+| Scenario | Classification | Fixture commit | After `SQLGetData` lands |
+|---|---|---|---|
+| `get_data_by_column` | flex / portable | auto-pending on `SQLGetData` | **green**; enters the golden set |
+| `get_data_truncation` | flex / portable | auto-pending on `SQLGetData` | **green**; enters the golden set |
+| `get_data_before_fetch` | flex / portable | auto-pending on `SQLGetData` | **green**; enters the golden set |
+| `get_data_null_value` | flex / portable | auto-pending on `SQLGetData` | **green**; enters the golden set |
+| `get_data_invalid_column` | flex / portable | auto-pending on `SQLGetData` | **green**; enters the golden set |
+| `get_data_no_data_after_read` | flex / portable | auto-pending on `SQLGetData` | **green**; enters the golden set |
+| `get_data_buffer_length_zero` | flex / portable | auto-pending on `SQLGetData` | **green**; enters the golden set |
+
+Post-implementation expectation: the golden set grows from **20 to 27** by
+adding exactly `get_data_before_fetch`, `get_data_buffer_length_zero`,
+`get_data_by_column`, `get_data_invalid_column`,
+`get_data_no_data_after_read`, `get_data_null_value`, and
+`get_data_truncation`. The run becomes **27 passed, 27 pending, 0 failed**.
+`SQLBindCol` is not needed for any of them. `free_stmt_close_with_open_cursor`
+and `close_cursor_then_fetch` stay pending on `SQLFreeStmt`/`SQLCloseCursor`;
+`fetch_before_execute` stays pending on `SQLPrepare`.
+
+If the mock cells or the host cursor state are wrong, the affected scenarios
+stay red and must go to `PENDING_REPLAY` with a deviation reason and a
+`docs/deferred.md` entry; do not add them to the golden list to make the suite
+pass.
+
+## Conflicts / pending
+
+- **`get_data_before_fetch` is `24000`, not `HY010`.** The task expectation was
+  `HY010`, but the capture returns `SQL_ERROR` / `24000` and the reference
+  documents exactly that for “called without first calling SQLFetch”. The
+  reference and capture agree, so there is no capture/reference conflict and no
+  deferred item; the host must reproduce `24000` for direct-FFI callers (the
+  DM's message is recorded but unmatched).
+- **NVARCHAR-to-`SQL_C_CHAR` indicator discrepancy.** The reference says the
+  indicator is the converted length before truncation (5 for `"Alice"`); the
+  SQL Server driver reports 9 on the buffer-3 partial read, 10 on the
+  zero-length read, and 4 on the final call. Recorded in `docs/deferred.md`
+  under “SQLGetData (Phase 2)”. The fixture leaves `result` unmatched on the
+  truncated/zero-buffer steps, so the coder can follow the reference without
+  failing replay; whether the host should mimic the SQL Server indicator is an
+  architect/user decision.
+- **Zero-buffer behavior depends on the source type.** The pinned scenario uses
+  the character column (`01004`); the same zero-length call on the integer
+  `customer_id` column captured `22003`, consistent with the reference's
+  numeric-loss rule. Only the character case is in the fixture.
+- **No SQLBindCol.** None of these scenarios binds a column; `SQLGetData`
+  reads unbound columns only. Binding and mixed bound/unbound columns are
+  deferred with `SQLBindCol`.
+- **Other terminal calls remain pending.** `SQLCloseCursor` and `SQLFreeStmt`
+  are still unmapped (`close_cursor_then_fetch`,
+  `free_stmt_close_with_open_cursor`), and `SQLPrepare` is unmapped
+  (`fetch_before_execute`); this slice does not depend on them.
+- **No timeout/cancel test.** Per-request deadlines and cancellation remain
+  deferred to #1 (ADR 0002).
