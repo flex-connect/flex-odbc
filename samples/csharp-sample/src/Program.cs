@@ -10,9 +10,20 @@ namespace FlexOdbc.Sidecar.CSharp
 
         private static int Main(string[] args)
         {
-            Console.Error.WriteLine("C# sidecar started. Waiting for commands...");
+            ISidecarBackend backend;
+            try
+            {
+                backend = args.Contains("--odbc")
+                    ? new OdbcBackend()
+                    : CsvBackend.LoadFromEnvironment();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"C# sidecar: {ex.Message}");
+                return 1;
+            }
 
-            ISidecarBackend backend = args.Contains("--odbc") ? new OdbcBackend() : new DemoBackend();
+            Console.Error.WriteLine("C# sidecar started. Waiting for commands...");
             try
             {
                 using var input = Console.OpenStandardInput();

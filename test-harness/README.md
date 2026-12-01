@@ -5,7 +5,7 @@ the SDK (the linked library or a built `flex_odbc.dll`) through the implemented
 ODBC lifecycle against any sidecar command line.
 
 ```
-cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--replay] [--sidecar <command>]...
+cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--replay] [--queries] [--sidecar <command>]...
 ```
 
 - `--library` — drive the SDK library linked into the harness.
@@ -14,8 +14,14 @@ cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--replay] [--
 - `--sidecar <command>` — repeat for multiple implementations. If omitted, the
   harness reads newline-separated command lines from
   `FLEX_ODBC_CONFORMANCE_SIDECARS`.
-- `--replay` — run the captured function-baseline scenarios instead of the fixed
-  lifecycle (see below).
+- `--replay` — run the captured function-baseline scenarios (see below).
+- `--queries` — run the execute → fetch → `SQLGetData` query tier and compare
+  the rows with `data/expected/*.csv`. `--replay` and `--queries` combine.
+
+The harness sets `FLEX_ODBC_SAMPLE_DATA` to its `data/` directory for every
+sidecar it spawns, so the CSV-backed samples read the source fixtures without
+manual environment setup. With neither `--replay` nor `--queries`, it runs the
+fixed connection lifecycle instead.
 
 The command is a full `implementation.cmd` line, so quoted paths and runtimes
 work:
@@ -216,21 +222,24 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
 ```
 
 When a function is implemented, its scenarios move out of `PENDING_REPLAY`
-into the replayed set in the same commit as the implementation.
+into the replayed set in the same commit as the implementation. The CSV-backed
+samples answer the same fixture queries, so `--replay` also runs against them;
+`--queries` adds the execute/fetch/get-data comparison.
 
 The tester workflow is in `.claude/skills/odbc-test-author/SKILL.md`; the
 `odbc-tester` agent follows it.
 
 ### Status and comparison
 
-The query fixtures are not driven against implementations yet: the CSV backend
-and query tier are the next Phase 2 work (#10). Function-level baselines are
-captured, schema-validated, and replayed: the connection/environment,
-`SQLExecDirect`, `SQLFetch`, `SQLGetData`, and free-handle scenarios replay
-green today, and the prepare/execute, `SQLFreeStmt`, metadata, and
-`SQLCloseCursor` scenarios are pending their entrypoints (see Replay above).
-`query_cases()`, `compare_page()`, and the baseline matcher are the prepared
-validation path.
+The query fixtures are driven through the `--queries` tier: it allocates an
+environment per case, executes each `query_cases()` SQL, fetches every row, reads
+each column with `SQLGetData`, and compares the text rows with the expected
+CSVs. Function-level baselines are captured, schema-validated, and replayed: the
+connection/environment, `SQLExecDirect`, `SQLFetch`, `SQLGetData`, and
+free-handle scenarios replay green today, and the prepare/execute,
+`SQLFreeStmt`, metadata, and `SQLCloseCursor` scenarios are pending their
+entrypoints (see Replay above). `query_cases()`, `compare_page()`, and the
+baseline matcher are the prepared validation path.
 
 ```rust
 use flex_odbc_test_harness::queries::{

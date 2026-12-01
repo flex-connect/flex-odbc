@@ -61,6 +61,12 @@ one by one. Treat this as an architecture/infrastructure review first.
   environment review that led to this state is in the completion pass's
   commit history (the environment-completion commits just after the handoff
   commit); the operative decisions live in `docs/roadmap.md`.
+- The query tier exists (`test-harness/src/query_tier.rs`, CLI `--queries`):
+  it drives execute → fetch → `SQLGetData` for the three `query_cases()` and
+  compares the rows with the expected CSVs. The Rust, C#, and Java samples are
+  CSV-backed and load `customers.csv`/`orders.csv` from
+  `FLEX_ODBC_SAMPLE_DATA`, which `SidecarConfig` sets for every spawned
+  sidecar.
 - CI does not run SQL Server; the checked-in baselines are the CI oracle.
 - Issues #1 (timeouts/cancel) and #22 (idle sidecar) track deferred work.
 
@@ -72,7 +78,10 @@ The environment review and completion pass are done. Verify rather than redo:
 2. `.\scripts\test.ps1` is green end to end.
 3. `cargo run -p flex-odbc-test-harness -- --library --replay --sidecar
    "<mock sidecar>"` reports 27 passed, 27 pending, 0 failed.
-4. The skill and the three agents load and match
+4. `cargo run -p flex-odbc-test-harness -- --library --queries --sidecar
+   "<sample command>"` reports 3 passed, 0 failed for the Rust, C#, and Java
+   samples.
+5. The skill and the three agents load and match
    `docs/roadmap.md#orchestration-protocol`.
 
 ## Output
@@ -98,7 +107,10 @@ and `SQLGetData` (ANSI, `SQL_C_CHAR`) have landed, per
 the user's request: it advances the cursor over the `Page` buffered by
 `SQLExecDirect` and sends `FetchRequest` only when that page reports
 `has_more`. `SQLGetData` reads unbound character columns from the buffered page
-with reference indicator semantics. The next Phase 2 work is the CSV backend
-and the query tier (`query_cases()`/`compare_page()`); `SQLBindCol`,
-`SQLCloseCursor`, `SQLFreeStmt`, `SQLPrepare`, and `SQLExecute` remain. Do not
-start the remaining functions until the user says so.
+with reference indicator semantics. The CSV backend and the query tier
+(`--queries`) landed: the samples read the fixture CSVs from
+`FLEX_ODBC_SAMPLE_DATA`, and the tier compares their execute/fetch/get-data
+rows with the expected CSVs. The next Phase 2 work is the metadata functions
+(`SQLNumResultCols`, `SQLDescribeCol`, `SQLRowCount`) and `SQLBindCol`;
+`SQLCloseCursor`, `SQLFreeStmt`, `SQLPrepare`, and `SQLExecute` also remain. Do
+not start the remaining functions until the user says so.

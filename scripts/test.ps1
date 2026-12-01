@@ -108,6 +108,40 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Harness (DLL) failed with exit code $LASTEXITCODE"
     }
+
+    # Build the other two samples for the function replay and query tiers.
+    Write-Host "Building the C# sample sidecar..." -ForegroundColor Cyan
+    dotnet build samples\csharp-sample\src\Sidecar.csproj -c Debug --nologo
+    if ($LASTEXITCODE -ne 0) {
+        throw "dotnet build (C# sample) failed with exit code $LASTEXITCODE"
+    }
+    Write-Host "Building the Java sample sidecar..." -ForegroundColor Cyan
+    mvn -B -q -f samples\java-sample\pom.xml package -DskipTests
+    if ($LASTEXITCODE -ne 0) {
+        throw "mvn package (Java sample) failed with exit code $LASTEXITCODE"
+    }
+
+    $CSharpSidecar = Join-Path $RepoRoot "samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll"
+    $JavaJar = Join-Path $RepoRoot "samples\java-sample\target\java-sidecar.jar"
+    $SampleCommands = @(
+        "`"$Sidecar`"",
+        "dotnet `"$CSharpSidecar`"",
+        "java -jar `"$JavaJar`""
+    )
+
+    Write-Host "Running the function replay and query tier against all samples..." -ForegroundColor Cyan
+    foreach ($Sample in $SampleCommands) {
+        cargo run -p flex-odbc-test-harness -- --library --replay --queries --sidecar $Sample
+        if ($LASTEXITCODE -ne 0) {
+            throw "Harness replay/query tier failed for $Sample"
+        }
+    }
+
+    Write-Host "Running the query tier through the DLL against the Rust sample..." -ForegroundColor Cyan
+    cargo run -p flex-odbc-test-harness -- --dll $Dll --queries --sidecar "`"$Sidecar`""
+    if ($LASTEXITCODE -ne 0) {
+        throw "Harness (DLL) query tier failed with exit code $LASTEXITCODE"
+    }
 } finally {
     Pop-Location
 }

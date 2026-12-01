@@ -84,6 +84,10 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
 - `--library` drives the SDK library linked into the harness instead of the DLL.
 - `--sidecar` is repeatable. If omitted, the harness reads newline-separated
   command lines from `FLEX_ODBC_CONFORMANCE_SIDECARS`.
+- `--replay` runs the captured function baselines; `--queries` runs the
+  execute/fetch/get-data tier against the expected CSVs. The harness supplies
+  `FLEX_ODBC_SAMPLE_DATA` (the `test-harness/data` directory) to every sidecar
+  it spawns, so the CSV-backed samples need no manual environment setup.
 - It covers the currently implemented lifecycle: environment and connection
   allocation, connect/disconnect, SQLSTATE diagnostics, reconnect, truncation,
   non-ASCII values, and free/reap. `--replay` also drives the captured
@@ -153,8 +157,10 @@ every file must be passed to codegen, not just `driver.proto`.
 ## Samples
 
 - `samples/rust-sample` — a working Rust sidecar and the best starting point.
-- `samples/csharp-sample` — a working C# sidecar (requires .NET 10).
-- `samples/java-sample` — a working Java sidecar with an in-memory demo backend
+  It reads the fixture CSVs from `FLEX_ODBC_SAMPLE_DATA`.
+- `samples/csharp-sample` — a working C# sidecar (requires .NET 10); the
+  default backend is CSV-backed and `--odbc` selects `System.Data.Odbc`.
+- `samples/java-sample` — a working Java sidecar with a CSV-backed backend
   (requires JDK 21 and Maven).
 
 `mvn package` produces an executable `samples\java-sample\target\java-sidecar.jar`.
@@ -163,15 +169,16 @@ Example `implementation.cmd` values:
 ```properties
 # Rust
 implementation.cmd=..\target\debug\rust-sidecar.exe
-# C# (in-memory demo backend; --odbc selects OdbcBackend, which needs a real DSN)
+# C# (CSV-backed backend; --odbc selects OdbcBackend, which needs a real DSN)
 implementation.cmd=dotnet ..\samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll
 # Java
 implementation.cmd=java -jar ..\samples\java-sample\target\java-sidecar.jar
 ```
 
-The C# sample defaults to the in-memory demo backend; `--odbc` selects
+The C# sample defaults to the CSV-backed backend; `--odbc` selects
 `OdbcBackend`, which opens the connection string through `System.Data.Odbc` and
-needs a real DSN.
+needs a real DSN. The CSV-backed samples require `FLEX_ODBC_SAMPLE_DATA` to name
+the fixture directory; the harness sets it for every sidecar it launches.
 
 ### Sample tests
 

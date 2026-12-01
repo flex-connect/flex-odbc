@@ -33,6 +33,12 @@ same commit that completes a phase.
   executed statement without a fetched row is `24000`; column numbers outside
   the result are `07009`. `SQLBindCol`, wide entrypoints, and other C target
   types remain pending; Phase 2 is not complete.
+- The real data path landed: the Rust, C#, and Java samples are CSV-backed,
+  load `customers.csv`/`orders.csv` from `FLEX_ODBC_SAMPLE_DATA`, page results
+  in two-row pages, and answer the fixture queries. The harness `--queries`
+  tier drives execute → fetch → `SQLGetData` for `query_cases()` and compares
+  the rows with the SQL Server expected CSVs; it derives the column count from
+  the expected rows until `SQLNumResultCols` exists.
 - The protocol v1 envelope carries `hello`, `alloc_env`, `free_env`,
   `set_env_attr`, `alloc_connect`, `connect`, `disconnect`, `free_connect`, and
   the Phase 0 statement entries `prepare = 18`, `execute = 19`,

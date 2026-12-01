@@ -1,0 +1,215 @@
+package dev.flexconnect.odbc;
+
+import dev.flexconnect.odbc.proto.OperationResponse;
+import dev.flexconnect.odbc.proto.Page;
+import org.junit.jupiter.api.Test;
+
+import java.nio.file.Path;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class CsvBackendTest {
+    private record Connected(CsvBackend backend, long connectionId) {}
+
+    private static Connected connected() {
+        CsvBackend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+        assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
+        return new Connected(backend, connectionId);
+    }
+
+    @Test
+    void allocatesConnectsAndDisconnects() {
+        Connected fixture = connected();
+
+        assertTrue(fixture.backend().disconnect(fixture.connectionId()).getSuccess());
+        assertTrue(fixture.backend().freeConnect(fixture.connectionId()).getSuccess());
+    }
+
+    @Test
+    void rejectsFailingConnectionString() {
+        CsvBackend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+
+        assertEquals("08001", backend.connect(connectionId, "  ").getSqlState());
+        assertEquals("28000", backend.connect(connectionId, "DSN=FAIL").getSqlState());
+    }
+
+    @Test
+    void rejectsUnknownConnections() {
+        CsvBackend backend = TestData.backend();
+
+        assertEquals("HY000", backend.connect(99, "DSN=mock").getSqlState());
+        assertEquals("08003", backend.disconnect(99).getSqlState());
+    }
+
+    @Test
+    void validatesEnvironmentAttributes() {
+        CsvBackend backend = TestData.backend();
+
+        assertTrue(backend.setEnvAttr(200, 3).getSuccess());
+        assertEquals("HY024", backend.setEnvAttr(200, 99).getSqlState());
+        assertEquals("HY092", backend.setEnvAttr(1234, 3).getSqlState());
+    }
+
+    @Test
+    void execDirectReturnsTheFirstPage() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select customer_id from customers order by customer_id",
+            0);
+
+        assertTrue(response.getSuccess());
+        assertEquals("customer_id", response.getResult().getColumns(0).getName());
+        assertEquals(2, response.getPage().getRowsCount());
+        assertTrue(response.getPage().getHasMore());
+        assertEquals("1", response.getPage().getRows(0).getCells(0).getValue().toStringUtf8());
+        assertEquals("2", response.getPage().getRows(1).getCells(0).getValue().toStringUtf8());
+    }
+
+    @Test
+    void pagesContinueUntilNoRowsRemain() {
+        Connected fixture = connected();
+        fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select customer_id from customers order by customer_id",
+            0);
+
+        assertEquals(2, fixture.backend().fetch(fixture.connectionId(), 1, 0)
+            .getPage().getRowsCount());
+        OperationResponse last = fixture.backend().fetch(fixture.connectionId(), 1, 0);
+        assertEquals(2, last.getPage().getRowsCount());
+        assertFalse(last.getPage().getHasMore());
+        assertTrue(fixture.backend().fetch(fixture.connectionId(), 1, 0)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
+    void execDirectReturnsNoRowsForAnEmptyResultSet() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select customer_id from customers where 1 = 0",
+            0);
+
+        assertTrue(response.getSuccess());
+        assertEquals(1, response.getResult().getColumnsCount());
+        assertTrue(response.getPage().getRowsList().isEmpty());
+    }
+
+    @Test
+    void fetchReturnsAnEmptyPage() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().fetch(fixture.connectionId(), 1, 0);
+
+        assertTrue(response.getSuccess());
+        assertTrue(response.getPage().getRowsList().isEmpty());
+    }
+
+    @Test
+    void fetchRequiresConnectedConnection() {
+        CsvBackend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+
+        assertEquals("08003", backend.fetch(connectionId, 1, 0).getSqlState());
+        assertEquals("08003", backend.fetch(99, 1, 0).getSqlState());
+    }
+
+    @Test
+    void execDirectRequiresConnectedConnection() {
+        CsvBackend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+
+        assertEquals("08003", backend.execDirect(connectionId, 1, "select 1", 0).getSqlState());
+        assertEquals("08003", backend.execDirect(99, 1, "select 1", 0).getSqlState());
+    }
+
+    @Test
+    void rejectsUnknownQueries() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select * from nowhere",
+            0);
+
+        assertFalse(response.getSuccess());
+        assertEquals("HY000", response.getSqlState());
+    }
+
+    @Test
+    void queryCasesReturnTheExpectedShapes() {
+        Connected fixture = connected();
+
+        OperationResponse customers = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id",
+            0);
+        assertEquals(7, customers.getResult().getColumnsCount());
+        assertEquals("name", customers.getResult().getColumns(1).getName());
+        assertEquals(2, customers.getPage().getRowsCount());
+        assertEquals("Alice", customers.getPage().getRows(0).getCells(1).getValue().toStringUtf8());
+        assertEquals("5000.00", customers.getPage().getRows(0).getCells(4).getValue().toStringUtf8());
+        assertEquals("true", customers.getPage().getRows(0).getCells(5).getValue().toStringUtf8());
+
+        OperationResponse revenue = fixture.backend().execDirect(
+            fixture.connectionId(),
+            2,
+            "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country",
+            0);
+        assertEquals("CA", revenue.getPage().getRows(0).getCells(0).getValue().toStringUtf8());
+        assertEquals("50.25", revenue.getPage().getRows(0).getCells(1).getValue().toStringUtf8());
+    }
+
+    @Test
+    void freesAStatementAndItsCursor() {
+        Connected fixture = connected();
+        assertTrue(fixture.backend().execDirect(
+            fixture.connectionId(),
+            7,
+            "select customer_id from customers order by customer_id",
+            0).getSuccess());
+
+        OperationResponse response = fixture.backend().freeStmt(fixture.connectionId(), 7);
+
+        assertTrue(response.getSuccess());
+        assertEquals(fixture.connectionId(), response.getConnectionId());
+        assertTrue(fixture.backend().fetch(fixture.connectionId(), 7, 0)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
+    void loadingMissingDirectoryFails() {
+        IllegalStateException error = assertThrows(
+            IllegalStateException.class,
+            () -> CsvBackend.load(Path.of("flex-odbc-missing-data")));
+
+        assertTrue(error.getMessage().contains("customers.csv"));
+    }
+
+    @Test
+    void pageDefaultsToTwoRows() {
+        Connected fixture = connected();
+        OperationResponse response = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select customer_id from customers order by customer_id",
+            1);
+        Page page = response.getPage();
+
+        assertEquals(1, page.getRowsCount());
+        assertTrue(page.getHasMore());
+    }
+}
