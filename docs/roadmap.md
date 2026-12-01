@@ -19,7 +19,10 @@ same commit that completes a phase.
   envelope and unused.
 - Three sidecar samples implement v1 (Rust, C#, Java). `test-harness` provides
   a reusable library and the `flex-odbc-test-harness` CLI to run the connection
-  lifecycle against any sidecar (linked library or built DLL).
+  lifecycle against any sidecar (linked library or built DLL), and `--replay`
+  to run the captured function baselines (`test-harness/src/replay.rs`):
+  flex/portable scenarios assert through the matcher, everything else is
+  pending with a reason, and `tests/conformance` replays against the mock.
 - No `SQLCancel`/`SQLCancelHandle`, request deadline, or ODBC asynchronous
   execution exists. One data request is outstanding per environment, and a hung
   sidecar blocks the caller (issue #1, ADR 0002).
@@ -283,6 +286,70 @@ scrollable fetch, and wide entrypoints.
      `deferred` items as `{title, body, rationale}`.
   3. **Reviewer** verifies code, tests, spec/capture agreement, wire neutrality,
      and the D3 gate. Read/test-only.
+
+### Agent briefs (spawn prompts)
+
+The architect spawns each agent with a brief like the ones below. Fill in the
+`<placeholders>`; do not paraphrase away the constraints. Agents never
+commit — the architect makes the fixture and implementation commits (D2) from
+the handoff reports.
+
+**Tester** (before implementation):
+
+```text
+Target: <function> (Phase <n>).
+Read .claude/agents/odbc-tester.md and follow
+.claude/skills/odbc-test-author/SKILL.md exactly.
+Reference: <ODBC reference URL(s) for the function>.
+Plan constraints: <the decisions that govern this function, e.g. D1/D8/D10>.
+Add scenarios to tools/sqlserver-baseline/Scenarios/<Domain>Scenarios.cs
+(append; Catalog order is fixed), capture with the baseline tool, update
+REQUIRED_SCENARIOS, classify every scenario per the skill's replay policy,
+and write docs/test-specs/<phase>/<function>.md.
+Do not implement driver behavior. Do not commit.
+Report the skill's handoff: files changed; commands and results; scenario
+names and JSON diff; spec path; per-scenario classification (golden list,
+PENDING_REPLAY entry, or auto-pending call); deferred/conflict items.
+```
+
+**Coder** (after the tester's report):
+
+```text
+Target: <function> (Phase <n>).
+Read .claude/agents/odbc-coder.md, the spec at
+docs/test-specs/<phase>/<function>.md, and the captured scenarios in
+test-harness/data/expected/function-baselines.json.
+Plan constraints: <same decisions, plus any spine files allowed in this
+commit per D2>.
+Implement per the spec: ffi/ under guard_with_handle, proto messages and
+dispatch, mock handler with failure modes, the three sample dispatchers,
+export lists, the DriverApi surface, and the replay runner mapping. Move the
+function's scenarios out of PENDING_REPLAY in the same change and update the
+golden lists; the staleness test names anything left behind.
+Run the D3 gate with PowerShell (--test-threads=1 for cargo test). Do not
+commit. Report files changed; commands and results; deferred items as
+{title, body, rationale}.
+```
+
+**Reviewer** (after the coder's report):
+
+```text
+Review the diff for <function> (Phase <n>): <commit range>.
+Read .claude/agents/odbc-reviewer.md.
+Verify: the fixture commit precedes the implementation commit; no baseline
+was hand-edited; replay assertions come from captured Step data and
+step_matches; PENDING_REPLAY is consistent (every entry still fails); wire
+neutrality if proto files moved; and the ODBC reference for disputed
+behavior.
+Run the D3 gate with PowerShell and the replay CLI
+(--library --replay --sidecar "<mock>"); expected: <passed> passed,
+<pending> pending, 0 failed.
+Report findings by severity with file:line and a minimal fix. Do not edit,
+commit, push, or merge.
+```
+
+The architect triages the reviewer's findings, applies or defers fixes
+(`docs/deferred.md`), and updates the ledger with the phase completion.
 - Test-first without a red `main`: commit the scenario, captured JSON,
   `REQUIRED_SCENARIOS`, and test spec first; that commit is green because it adds
   no replay assertion. Then commit the implementation and replay test. A PR may
