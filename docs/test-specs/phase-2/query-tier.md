@@ -1,11 +1,12 @@
 # Query tier and CSV backend (Phase 2)
 
-This spec defines a new cross-implementation tier: the harness `--queries` run
-plus a CSV-backed sample backend for the Rust, C#, and Java samples. It is
-**specification only**; the coder implements it. It is a separate tier from the
-function replay: the function golden set stays at 27 and `REQUIRED_SCENARIOS` is
-unchanged. The CSV expected files under `test-harness/data/expected/` are the
-oracle, so no new SQL Server capture is needed.
+This spec defines the cross-implementation query tier: the harness `--queries`
+run plus a CSV-backed sample backend for the Rust, C#, and Java samples. It is
+**implemented**. It is a separate tier from the function replay: the function
+golden set stays at 27 and `REQUIRED_SCENARIOS` is unchanged. The machine
+oracle is `test-harness/data/expected/query-baselines.json`, generated from the
+SQL Server capture; the `expected/*.csv` files are generated human-readable
+views.
 
 The tier proves the execute → fetch → get-data path end to end through the ODBC
 API, across language implementations, against real fixture data instead of the
@@ -252,9 +253,9 @@ For each sidecar command, with `SidecarConfig::from_command(command)` active
    2. Allocate a statement; `SQLExecDirect(stmt, case.sql, SQL_NTS)`. Accept
       `SQL_SUCCESS` or `SQL_SUCCESS_WITH_INFO`; otherwise fail the case with
       the SQLSTATE/message.
-   3. Derive the column count from the expected rows
-      (`case.expected.first().len()`); `SQLNumResultCols`/`SQLDescribeCol` are
-      not implemented and must not be used.
+   3. Use the captured column descriptor (`case.columns.len()`);
+      `SQLNumResultCols`/`SQLDescribeCol` are not implemented and must not be
+      used.
    4. Fetch loop: call `SQLFetch(stmt)` until `SQL_NO_DATA`. For each
       `SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO`, read every column
       `1..=columns` with `driver.get_data(stmt, column, SQL_C_CHAR, 256)`.
@@ -267,7 +268,8 @@ For each sidecar command, with `SidecarConfig::from_command(command)` active
       `case.expected.len()` rows arrive, fail immediately
       (“returned more rows than expected”) so a broken `has_more` cannot loop
       forever.
-   6. Compare with `queries::compare_rows(&actual, &case.expected, true)` and
+   6. Compare with
+      `queries::compare_rows(&actual, &case.expected, case.ordered)` and
       report `PASS <case>` or `FAIL <case>: <error>`.
    7. Free the statement, disconnect, and free the DBC and environment.
 3. Print `<n> passed, <m> failed` per sidecar; the process exits non-zero if
@@ -341,8 +343,8 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll --quer
   bound/unbound columns remain deferred.
 - Wide (`SQL...W`) entrypoints and non-`SQL_C_CHAR` target types.
 - Metadata assertions (`SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`,
-  `SQLRowCount`): Phase 1; the tier derives the column count from the expected
-  rows and does not compare type/size/nullability.
+  `SQLRowCount`): Phase 1; the tier derives the column count from the captured
+  column descriptor and does not compare type/size/nullability.
 - NULL results and fixture rows containing commas or quoting (the CSV format
   has neither).
 - Parameters, filtering, arbitrary SQL, and updates: unknown SQL is `HY000`.

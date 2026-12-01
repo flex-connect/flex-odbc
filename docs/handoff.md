@@ -36,7 +36,7 @@ one by one. Treat this as an architecture/infrastructure review first.
   `OperationResponse.result` carries `Result`/`Column` metadata and
   `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell` batch with
   `has_more`; the host asks for `PAGE_SIZE` (100) rows per page.
-- Conformance tests are `connection_lifecycle`, `statement_alloc`,
+- Conformance tests are `connection_lifecycle`, `query_tier`,
   `statement_free`, `statement_exec_direct`, `statement_fetch`,
   `statement_get_data`, `transport_failures`, and `function_replay` (baseline
   replay against the mock). Parent teardown relies on the Driver Manager; the

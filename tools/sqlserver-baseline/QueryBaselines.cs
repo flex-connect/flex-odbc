@@ -33,6 +33,20 @@ internal static class QueryBaselines
                 + "refusing to replace the checked-in baseline");
         }
 
+        string defaultJsonPath = Path.GetFullPath(
+            Path.Combine(expectedDirectory, "query-baselines.json"));
+        string fullPath = Path.GetFullPath(outputPath ?? defaultJsonPath);
+        if (onlyCase is not null
+            && fullPath.Equals(defaultJsonPath, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "pass a --queries-out path outside the checked-in expected directory "
+                + "when regenerating a single case; refusing to replace the checked-in baseline");
+        }
+        // A single-case run writes its CSV view beside the scratch JSON, not
+        // into the checked-in expected directory.
+        string? csvDirectory = onlyCase is null ? null : Path.GetDirectoryName(fullPath);
+
         using OdbcConnection connection = Sql.Open(connectionString);
         List<string> files = Directory.GetFiles(expectedDirectory, "*.csv")
             .OrderBy(path => path, StringComparer.Ordinal)
@@ -54,7 +68,10 @@ internal static class QueryBaselines
         List<QueryCaseRecord> cases = new();
         foreach (string file in files)
         {
-            cases.Add(Update(connection, file));
+            string csvPath = csvDirectory is null
+                ? file
+                : Path.Combine(csvDirectory, Path.GetFileName(file));
+            cases.Add(Update(connection, file, csvPath));
         }
 
         QueryBaselineDocument document = new()
@@ -63,8 +80,6 @@ internal static class QueryBaselines
             Cases = cases,
         };
         string json = JsonSerializer.Serialize(document, JsonOptions).Replace("\r\n", "\n");
-        string fullPath = Path.GetFullPath(
-            outputPath ?? Path.Combine(expectedDirectory, "query-baselines.json"));
         string? directory = Path.GetDirectoryName(fullPath);
         if (!string.IsNullOrEmpty(directory))
         {
@@ -76,7 +91,10 @@ internal static class QueryBaselines
         Console.WriteLine($"wrote {fullPath} ({cases.Count} cases)");
     }
 
-    private static QueryCaseRecord Update(OdbcConnection connection, string path)
+    private static QueryCaseRecord Update(
+        OdbcConnection connection,
+        string path,
+        string csvOutputPath)
     {
         string[] lines = File.ReadAllLines(path);
 
@@ -141,9 +159,14 @@ internal static class QueryBaselines
         List<string> output = lines.Take(metadataCount).ToList();
         output.Add(string.Join(",", header));
         output.AddRange(rows.Select(cells => string.Join(",", cells)));
+        string? csvDirectory = Path.GetDirectoryName(Path.GetFullPath(csvOutputPath));
+        if (!string.IsNullOrEmpty(csvDirectory))
+        {
+            Directory.CreateDirectory(csvDirectory);
+        }
         string text = string.Join("\n", output) + "\n";
-        File.WriteAllText(path, text, new UTF8Encoding(false));
-        Console.WriteLine($"regenerated {Path.GetFileName(path)}");
+        File.WriteAllText(csvOutputPath, text, new UTF8Encoding(false));
+        Console.WriteLine($"regenerated {Path.GetFileName(csvOutputPath)}");
 
         return new QueryCaseRecord
         {
