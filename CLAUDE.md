@@ -29,7 +29,7 @@ Run from the repository root (PowerShell):
   suite (which builds the Rust sample for its conformance test), and verifies
   the export table
 - `cargo build --release -p flex-odbc` → `target\release\flex_odbc.dll`
-- `.\scripts\build_sdk.ps1` — builds the DLL and sample sidecar and stages
+- `.\scripts\build-sdk.ps1` — builds the DLL and sample sidecar and stages
   `config\driver.properties` beside the DLL
 
 Always run workspace tests with `--test-threads=1`: the conformance and config
@@ -38,7 +38,7 @@ tests mutate process-global environment variables (`FLEX_ODBC_CONFIG`,
 
 Test tiers:
 
-- unit — `#[cfg(test)]` modules in `sdk/src/**`, plus `samples/rust_sample`'s
+- unit — `#[cfg(test)]` modules in `sdk/src/**`, plus `samples/rust-sample`'s
   backend tests
 - ABI — `tests/abi`, loads the built DLL with `libloading` and calls exports
   (environment allocation needs `FLEX_ODBC_CONFIG` pointing at the mock sidecar)
@@ -47,11 +47,11 @@ Test tiers:
 - cross-implementation conformance — the `flex-odbc-test-harness` CLI in
   `test-harness/`, run with `--library` or `--dll <path>` against commands in
   `FLEX_ODBC_CONFORMANCE_SIDECARS`
-- sample conformance — `samples/rust_sample/tests`, drives the API against the
+- sample conformance — `samples/rust-sample/tests`, drives the API against the
   sample binary
-- C# sample — `samples/csharp_sample/test`, xunit tests for the envelope
+- C# sample — `samples/csharp-sample/test`, xunit tests for the envelope
   dispatcher and both backends
-- Java sample — `samples/java_sample/src/test`, JUnit tests for the envelope
+- Java sample — `samples/java-sample/src/test`, JUnit tests for the envelope
   dispatcher and `DemoBackend`
 
 Rust is pinned by `rust-toolchain.toml` (1.100.1, with rustfmt and clippy). All
@@ -101,7 +101,7 @@ process.
 - stdout is the protocol stream; sidecars must log to stderr only.
 - The schema is `proto/driver.proto`. Rust types regenerate at build time
   (`crates/flex-odbc-proto/build.rs`); regenerate C#/Java with
-  `scripts/compile_proto.ps1` (requires `protoc`).
+  `scripts/compile-proto.ps1` (requires `protoc`).
 
 ## ODBC behavior
 
@@ -145,10 +145,10 @@ process.
 - `tests/mock-sidecar/`, `tests/abi/`, `tests/conformance/` — SDK test double,
   ABI tests, and SDK conformance tests (mock only)
 - `samples/` — sidecar samples; each sample owns its source and tests
-  (`samples/rust_sample/tests` has the SDK ↔ sample conformance test;
-  `samples/csharp_sample/test` and `samples/java_sample/src/test` hold the C#
+  (`samples/rust-sample/tests` has the SDK ↔ sample conformance test;
+  `samples/csharp-sample/test` and `samples/java-sample/src/test` hold the C#
   and Java sample tests)
-- `samples/rust_sample/`, `samples/csharp_sample/`, `samples/java_sample/`
+- `samples/rust-sample/`, `samples/csharp-sample/`, `samples/java-sample/`
 - `scripts/` — build, test, protobuf regeneration, dev toolchain installer
 - `config/driver.properties` — default configuration template
 

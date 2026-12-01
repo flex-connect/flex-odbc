@@ -30,7 +30,7 @@ or use the helper, which also builds the Rust sample sidecar and stages a
 configuration pointing at it beside the DLL:
 
 ```powershell
-.\scripts\build_sdk.ps1
+.\scripts\build-sdk.ps1
 ```
 
 The driver loads `FLEX_ODBC_CONFIG` when it is set (a configured but missing
@@ -61,7 +61,7 @@ cargo test --workspace -- --test-threads=1
 The SDK conformance tests (`tests/conformance`) write a temporary
 `driver.properties` pointing at the mock, select it with `FLEX_ODBC_CONFIG`, and
 drive connect/disconnect/diagnostics through the exported functions. The Rust
-sample's own conformance test (`samples/rust_sample/tests`) does the same
+sample's own conformance test (`samples/rust-sample/tests`) does the same
 against `rust-sidecar.exe`. See
 [DEVELOPMENT.md](./DEVELOPMENT.md#test-strategy) for what each test tier covers.
 
@@ -89,8 +89,8 @@ samples and runs both modes:
 ```powershell
 $env:FLEX_ODBC_CONFORMANCE_SIDECARS = @(
   "target\debug\rust-sidecar.exe",
-  "dotnet samples\csharp_sample\src\bin\Debug\net10.0\CSharpSidecar.dll",
-  "java -jar samples\java_sample\target\java-sidecar.jar"
+  "dotnet samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll",
+  "java -jar samples\java-sample\target\java-sidecar.jar"
 ) -join "`n"
 cargo run -p flex-odbc-test-harness -- --library
 cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll
@@ -103,26 +103,26 @@ build time by `crates/flex-odbc-proto/build.rs`. Regenerate the C# and Java
 sample sources with:
 
 ```powershell
-.\scripts\compile_proto.ps1   # requires protoc on PATH
+.\scripts\compile-proto.ps1   # requires protoc on PATH
 ```
 
 ## Samples
 
-- `samples/rust_sample` — a working Rust sidecar and the best starting point.
-- `samples/csharp_sample` — a working C# sidecar (requires .NET 10).
-- `samples/java_sample` — a working Java sidecar with an in-memory demo backend
+- `samples/rust-sample` — a working Rust sidecar and the best starting point.
+- `samples/csharp-sample` — a working C# sidecar (requires .NET 10).
+- `samples/java-sample` — a working Java sidecar with an in-memory demo backend
   (requires JDK 21 and Maven).
 
-`mvn package` produces an executable `samples\java_sample\target\java-sidecar.jar`.
+`mvn package` produces an executable `samples\java-sample\target\java-sidecar.jar`.
 Example `implementation.cmd` values:
 
 ```properties
 # Rust
 implementation.cmd=..\target\debug\rust-sidecar.exe
 # C# (in-memory demo backend; --odbc selects OdbcBackend, which needs a real DSN)
-implementation.cmd=dotnet ..\samples\csharp_sample\src\bin\Debug\net10.0\CSharpSidecar.dll
+implementation.cmd=dotnet ..\samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll
 # Java
-implementation.cmd=java -jar ..\samples\java_sample\target\java-sidecar.jar
+implementation.cmd=java -jar ..\samples\java-sample\target\java-sidecar.jar
 ```
 
 The C# sample defaults to the in-memory demo backend; `--odbc` selects
@@ -132,8 +132,8 @@ needs a real DSN.
 ### Sample tests
 
 ```powershell
-dotnet test samples\csharp_sample\test\Sidecar.Tests.csproj --nologo
-mvn -B -f samples\java_sample\pom.xml test
+dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj --nologo
+mvn -B -f samples\java-sample\pom.xml test
 ```
 
 ## Registering the driver

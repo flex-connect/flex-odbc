@@ -11,7 +11,7 @@
     <properties>
         <maven.compiler.source>17</maven.compiler.source>
         <maven.compiler.target>17</maven.compiler.target>
-        <!-- Must match the gencode version emitted by scripts/compile_proto.ps1. -->
+        <!-- Must match the gencode version emitted by scripts/compile-proto.ps1. -->
         <protobuf.version>4.34.1</protobuf.version>
     </properties>
 

@@ -96,10 +96,10 @@ jobs:
         with:
           dotnet-version: 10.0.x
           cache: true
-          cache-dependency-path: samples/csharp_sample/**/*.csproj
+          cache-dependency-path: samples/csharp-sample/**/*.csproj
 
       - name: Test C# sample
-        run: dotnet test samples/csharp_sample/test/Sidecar.Tests.csproj --nologo
+        run: dotnet test samples/csharp-sample/test/Sidecar.Tests.csproj --nologo
 
   java-sample:
     runs-on: ubuntu-latest
@@ -114,7 +114,7 @@ jobs:
           cache: maven
 
       - name: Test Java sample
-        run: mvn -B -f samples/java_sample/pom.xml verify
+        run: mvn -B -f samples/java-sample/pom.xml verify
 
   sample-conformance:
     runs-on: windows-latest
@@ -143,7 +143,7 @@ jobs:
         with:
           dotnet-version: 10.0.x
           cache: true
-          cache-dependency-path: samples/csharp_sample/**/*.csproj
+          cache-dependency-path: samples/csharp-sample/**/*.csproj
 
       - name: Install Java
         uses: actions/setup-java@v4
@@ -160,8 +160,8 @@ jobs:
           cargo build --release -p flex-odbc
           cargo build -p flex-odbc-mock-sidecar
           cargo build -p flex-odbc-rust-sample
-          dotnet build samples/csharp_sample/src/Sidecar.csproj -c Release --nologo
-          mvn -B -q -f samples/java_sample/pom.xml package -DskipTests
+          dotnet build samples/csharp-sample/src/Sidecar.csproj -c Release --nologo
+          mvn -B -q -f samples/java-sample/pom.xml package -DskipTests
 
       - name: Cross-implementation conformance
         shell: pwsh
@@ -171,8 +171,8 @@ jobs:
           $workspace = "${{ github.workspace }}"
           $env:FLEX_ODBC_CONFORMANCE_SIDECARS = @(
             "$workspace\target\debug\rust-sidecar.exe",
-            "dotnet `"$workspace\samples\csharp_sample\src\bin\Release\net10.0\CSharpSidecar.dll`"",
-            "java -jar `"$workspace\samples\java_sample\target\java-sidecar.jar`""
+            "dotnet `"$workspace\samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll`"",
+            "java -jar `"$workspace\samples\java-sample\target\java-sidecar.jar`""
           ) -join "`n"
           cargo run -p flex-odbc-test-harness -- --library
           cargo run -p flex-odbc-test-harness -- --dll "$workspace\target\release\flex_odbc.dll"
