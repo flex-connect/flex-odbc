@@ -50,14 +50,16 @@ def run_command(cmd, info_msg=None, cwd=None):
 
 def is_winget_success(result):
     """
-    Returns True if winget succeeded OR if it returned 'No upgrade found'.
-    Winget return code 0x8a15003f (-1978335169) means already up to date.
+    Returns True if winget succeeded or reported the package as already
+    present/up to date. Those outcomes use non-zero exit codes:
+    0x8a15003f (no upgrade found), 0x8a15002b (update not applicable), and
+    0x8a150061 (package already installed).
     """
     if not result:
         return False
 
-    NO_UPGRADE_CODE = -1978335169
-    if result.returncode == 0 or result.returncode == NO_UPGRADE_CODE:
+    SUCCESS_CODES = (-1978335169, -1978335189, -1978335135)
+    if result.returncode == 0 or result.returncode in SUCCESS_CODES:
         return True
 
     output = (result.stdout + result.stderr).lower()
@@ -70,6 +72,7 @@ def is_winget_success(result):
 
 
 def install_or_update_app(name, tool_id):
+    """Install or update one winget package; return False only if it is absent."""
     # 1. Check if tool is installed
     check_cmd = run_command(f"winget list --id {tool_id} --exact", f"Checking {name}")
 
@@ -79,21 +82,29 @@ def install_or_update_app(name, tool_id):
             f"winget install --id {tool_id} --source winget --exact --silent --accept-package-agreements --accept-source-agreements",
             f"Installing {name}",
         )
-        if install_res.returncode == 0:
+        # Winget reports "already installed" and "no available upgrade" with
+        # non-zero codes, and some installers surface 3010/1641 when a reboot
+        # is required after a successful install.
+        if is_winget_success(install_res) or install_res.returncode in (3010, 1641):
             print(f"✅ {name} installed successfully.")
-        else:
-            print(f"❌ Failed to install {name}. Output: {install_res.stdout.strip()}")
-    else:
-        # 3. Found -> Try Upgrade
-        upgrade_res = run_command(
-            f"winget upgrade --id {tool_id} --source winget --exact --silent --accept-package-agreements",
-            f"Checking for updates to {name}",
+            return True
+        details = (install_res.stderr or install_res.stdout or "").strip()
+        print(
+            f"❌ Failed to install {name} (exit {install_res.returncode}): {details}"
         )
+        return False
 
-        if is_winget_success(upgrade_res):
-            print(f"✅ {name} is up to date.")
-        else:
-            print(f"⚠️  {name} upgrade check encountered a notice.")
+    # 3. Found -> Try Upgrade; presence is what the setup needs.
+    upgrade_res = run_command(
+        f"winget upgrade --id {tool_id} --source winget --exact --silent --accept-package-agreements",
+        f"Checking for updates to {name}",
+    )
+
+    if is_winget_success(upgrade_res):
+        print(f"✅ {name} is up to date.")
+    else:
+        print(f"⚠️  {name} upgrade check encountered a notice.")
+    return True
 
 
 def latest_maven_version():
@@ -166,7 +177,7 @@ def install_maven_manual():
     if existing:
         add_to_user_path(os.path.dirname(existing))
         print(f"✅ Maven is already available at {existing}.")
-        return
+        return True
 
     version = latest_maven_version()
     url = f"{MAVEN_DOWNLOAD_PAGE}{version}/binaries/apache-maven-{version}-bin.zip"
@@ -200,7 +211,7 @@ def install_maven_manual():
     except (OSError, RuntimeError, zipfile.BadZipFile) as error:
         print(f"❌ Maven installation failed: {error}")
         print(f"   Download URL: {url}")
-        return
+        return False
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
@@ -211,6 +222,7 @@ def install_maven_manual():
         filter(None, [os.environ.get("PATH", ""), maven_bin])
     )
     print(f"✅ Maven {version} installed at {MAVEN_INSTALL_DIR}.")
+    return True
 
 
 def rustup_executable():
@@ -343,19 +355,40 @@ def find_docker():
     return candidate if os.path.exists(candidate) else None
 
 
+def docker_daemon_ready(docker):
+    """Return True only when the Docker engine answers, not just the CLI."""
+    try:
+        probe = subprocess.run(
+            [docker, "info"], capture_output=True, text=True, timeout=30
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return probe.returncode == 0
+
+
 def ensure_docker():
     docker = find_docker()
-    if docker:
-        return docker
+    if not docker:
+        install_or_update_app("Docker Desktop", "Docker.DockerDesktop")
+        docker = find_docker()
 
-    install_or_update_app("Docker Desktop", "Docker.DockerDesktop")
-    docker = find_docker()
     if not docker:
         print(
             "❌ Docker was not found after installation. Start Docker Desktop "
             "(and sign out/reboot if prompted), then re-run setup-env.py "
             "--with-sqlserver."
         )
+        return None
+
+    if not docker_daemon_ready(docker):
+        print(
+            "❌ The Docker engine is not reachable. If Docker Desktop is "
+            "installed, start it and wait for it to finish starting; if it is "
+            "not installed, install Docker Desktop. Then re-run "
+            "setup-env.py --with-sqlserver."
+        )
+        return None
+
     return docker
 
 
@@ -389,7 +422,7 @@ def deploy_sql_server(docker, container_name="sql_server_dev"):
 
     if result.returncode != 0:
         print(f"❌ Docker run failed: {result.stderr.strip()}")
-        return
+        return False
 
     print("⏳ Waiting 15 seconds for SQL Engine to initialize...")
     time.sleep(15)
@@ -403,15 +436,19 @@ def deploy_sql_server(docker, container_name="sql_server_dev"):
 
     if status == "running":
         print("✅ SQL Server is running on localhost:1433.")
-    else:
-        print(f"❌ Container is not running (status: {status!r}). Checking logs...")
-        logs = subprocess.run(
-            [docker, "logs", container_name], capture_output=True, text=True
-        )
-        print(f"--- LOG TAIL ---\n{logs.stdout[-500:]}")
+        return True
+
+    print(f"❌ Container is not running (status: {status!r}). Checking logs...")
+    logs = subprocess.run(
+        [docker, "logs", container_name], capture_output=True, text=True
+    )
+    print(f"--- LOG TAIL ---\n{logs.stdout[-500:]}")
+    return False
 
 
 def install_dev_stack(with_sqlserver=False):
+    failures = []
+
     # 1. Standard Winget tools
     tools = {
         "Visual Studio 2022": "Microsoft.VisualStudio.2022.Community",
@@ -423,26 +460,37 @@ def install_dev_stack(with_sqlserver=False):
     }
 
     for name, tool_id in tools.items():
-        install_or_update_app(name, tool_id)
+        if not install_or_update_app(name, tool_id):
+            failures.append(name)
 
     # 2. Toolchain pieces managed outside winget
     install_rust_toolchain()
-    install_maven_manual()
+    if not install_maven_manual():
+        failures.append("Maven")
     sync_visual_studio_workloads()
 
     # 3. Optional database container for the C# sample and SQL Server baselines
     if with_sqlserver:
         docker = ensure_docker()
-        if docker:
-            deploy_sql_server(docker)
+        if not docker or not deploy_sql_server(docker):
+            failures.append("Docker Desktop / SQL Server")
 
     print("\n" + "=" * 40)
+    if failures:
+        print("❌ SETUP INCOMPLETE")
+        print("=" * 40)
+        print("Not ready: " + ", ".join(failures))
+        print("Fix the errors above, then re-run setup-env.py.")
+        print("=" * 40)
+        return False
+
     print("✅ FULL STACK SETUP COMPLETE!")
     print("=" * 40)
     print("1. RESTART your terminal (to refresh PATH/JAVA_HOME/CARGO).")
     print(r"2. Build and test: .\scripts\test.ps1")
     print(r"3. Optional SQL Server: py .\scripts\setup-env.py --with-sqlserver")
     print("=" * 40)
+    return True
 
 
 def main():
@@ -471,8 +519,7 @@ def main():
             "machine-wide packages."
         )
 
-    install_dev_stack(args.with_sqlserver)
-    return 0
+    return 0 if install_dev_stack(args.with_sqlserver) else 1
 
 
 if __name__ == "__main__":
