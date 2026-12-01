@@ -1,0 +1,323 @@
+//! Diagnostic entrypoints.
+
+use crate::odbc::diag::{DiagSink, SQL_STATE_LEN};
+use crate::odbc::handles::{self, HandleObject};
+use crate::odbc::*;
+use crate::platform::encode_ansi;
+
+use super::common::guard_with_handle;
+use super::strings::write_bytes;
+
+const SQL_DIAG_RETURNCODE: SQLSMALLINT = 1;
+const SQL_DIAG_NUMBER: SQLSMALLINT = 2;
+const SQL_DIAG_SQLSTATE: SQLSMALLINT = 4;
+const SQL_DIAG_NATIVE: SQLSMALLINT = 5;
+const SQL_DIAG_MESSAGE_TEXT: SQLSMALLINT = 6;
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLGetDiagRec(
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+    rec_number: SQLSMALLINT,
+    sql_state: *mut SQLCHAR,
+    native_error: *mut SQLINTEGER,
+    message_text: *mut SQLCHAR,
+    buffer_length: SQLSMALLINT,
+    text_length: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(handle_type, handle, || {
+        let Some(return_code) = with_diags(handle_type, handle, |diags| {
+            let records = diags.records();
+            if rec_number < 1 {
+                return SQL_ERROR;
+            }
+            let Some(record) = records.get((rec_number - 1) as usize) else {
+                return SQL_NO_DATA;
+            };
+
+            if !sql_state.is_null() {
+                // SAFETY: ODBC requires a 6-byte buffer here: five SQLSTATE
+                // characters plus a NUL terminator.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        record.sql_state.as_ptr(),
+                        sql_state,
+                        SQL_STATE_LEN,
+                    );
+                    *sql_state.add(SQL_STATE_LEN) = 0;
+                }
+            }
+            if !native_error.is_null() {
+                // SAFETY: checked non-null above.
+                unsafe { *native_error = record.native_error };
+            }
+            // SAFETY: the caller owns the message buffer.
+            unsafe {
+                let message = encode_ansi(&record.message);
+                write_bytes(message_text, buffer_length, &message, text_length)
+            }
+        }) else {
+            return SQL_INVALID_HANDLE;
+        };
+        return_code
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLGetDiagField(
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+    rec_number: SQLSMALLINT,
+    diag_identifier: SQLSMALLINT,
+    diag_info: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(handle_type, handle, || {
+        let Some(return_code) = with_diags(handle_type, handle, |diags| {
+            let records = diags.records();
+
+            // SAFETY: `diag_info` is interpreted according to the requested
+            // diagnostic field; the Driver Manager guarantees a matching type
+            // and buffer size.
+            unsafe {
+                match diag_identifier {
+                    SQL_DIAG_NUMBER => {
+                        let Some(count) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                            return SQL_ERROR;
+                        };
+                        *count = i32::try_from(records.len()).unwrap_or(i32::MAX);
+                        SQL_SUCCESS
+                    }
+                    SQL_DIAG_RETURNCODE => {
+                        let Some(return_code) = diag_info.cast::<SQLRETURN>().as_mut() else {
+                            return SQL_ERROR;
+                        };
+                        *return_code = if records.is_empty() {
+                            SQL_SUCCESS
+                        } else {
+                            SQL_ERROR
+                        };
+                        SQL_SUCCESS
+                    }
+                    _ => {
+                        if rec_number < 1 {
+                            return SQL_ERROR;
+                        }
+                        let Some(record) = records.get((rec_number - 1) as usize) else {
+                            return SQL_NO_DATA;
+                        };
+                        match diag_identifier {
+                            SQL_DIAG_SQLSTATE => {
+                                if buffer_length < 0 {
+                                    return SQL_ERROR;
+                                }
+                                if !string_length.is_null() {
+                                    *string_length = SQL_STATE_LEN as SQLSMALLINT;
+                                }
+                                let capacity = buffer_length as usize;
+                                if capacity == 0 {
+                                    return SQL_SUCCESS;
+                                }
+                                if diag_info.is_null() {
+                                    return SQL_ERROR;
+                                }
+                                // One byte is reserved for the NUL terminator.
+                                let copied = SQL_STATE_LEN.min(capacity - 1);
+                                if copied > 0 {
+                                    std::ptr::copy_nonoverlapping(
+                                        record.sql_state.as_ptr(),
+                                        diag_info.cast::<SQLCHAR>(),
+                                        copied,
+                                    );
+                                }
+                                *diag_info.cast::<SQLCHAR>().add(copied) = 0;
+                                if copied < SQL_STATE_LEN {
+                                    SQL_SUCCESS_WITH_INFO
+                                } else {
+                                    SQL_SUCCESS
+                                }
+                            }
+                            SQL_DIAG_NATIVE => {
+                                let Some(native) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                                    return SQL_ERROR;
+                                };
+                                *native = record.native_error;
+                                SQL_SUCCESS
+                            }
+                            SQL_DIAG_MESSAGE_TEXT => {
+                                let message = encode_ansi(&record.message);
+                                write_bytes(
+                                    diag_info.cast::<SQLCHAR>(),
+                                    buffer_length,
+                                    &message,
+                                    string_length,
+                                )
+                            }
+                            _ => SQL_ERROR,
+                        }
+                    }
+                }
+            }
+        }) else {
+            return SQL_INVALID_HANDLE;
+        };
+        return_code
+    })
+}
+
+fn with_diags<T>(
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+    use_sink: impl FnOnce(&DiagSink) -> T,
+) -> Option<T> {
+    let id = handles::from_handle(handle)?;
+    let object: HandleObject = handles::get(id)?;
+    match (handle_type, object) {
+        (SQL_HANDLE_ENV, HandleObject::Env(env)) => Some(use_sink(&env.diags)),
+        (SQL_HANDLE_DBC, HandleObject::Dbc(dbc)) => Some(use_sink(&dbc.diags)),
+        (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)) => Some(use_sink(&stmt.diags)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diag_rec_rejects_record_zero() {
+        let env = handles::alloc_env();
+        // SAFETY: the handle is valid; null output pointers are allowed here
+        // because the call fails before they are used.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagRec(
+                    SQL_HANDLE_ENV,
+                    handles::to_handle(env),
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_ERROR
+            );
+        }
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn diag_field_reads_number_state_and_message() {
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env);
+        let env_object = handles::get_env(env).expect("env");
+        env_object.diags.set("28000", 7, "login failed");
+
+        let mut number: SQLINTEGER = 0;
+        // SAFETY: buffers are sized for each call and the handle is valid.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    0,
+                    SQL_DIAG_NUMBER,
+                    (&mut number as *mut SQLINTEGER).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+        }
+        assert_eq!(number, 1);
+
+        let mut state = [0xFFu8; 6];
+        let mut length: SQLSMALLINT = 0;
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    1,
+                    SQL_DIAG_SQLSTATE,
+                    state.as_mut_ptr().cast(),
+                    state.len() as SQLSMALLINT,
+                    &mut length,
+                ),
+                SQL_SUCCESS
+            );
+        }
+        assert_eq!(&state[..5], b"28000");
+        assert_eq!(state[5], 0);
+        assert_eq!(length, 5);
+
+        // Five bytes leave no room for the terminator, so the last SQLSTATE
+        // character is truncated and the call reports it.
+        let mut small = [0xFFu8; 5];
+        let mut length: SQLSMALLINT = 0;
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    1,
+                    SQL_DIAG_SQLSTATE,
+                    small.as_mut_ptr().cast(),
+                    small.len() as SQLSMALLINT,
+                    &mut length,
+                ),
+                SQL_SUCCESS_WITH_INFO
+            );
+        }
+        assert_eq!(&small[..4], b"2800");
+        assert_eq!(small[4], 0);
+        assert_eq!(length, 5);
+
+        // A negative buffer length is invalid.
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    1,
+                    SQL_DIAG_SQLSTATE,
+                    state.as_mut_ptr().cast(),
+                    -1,
+                    &mut length,
+                ),
+                SQL_ERROR
+            );
+        }
+
+        let mut message = [0u8; 8];
+        let mut length: SQLSMALLINT = 0;
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handle,
+                    1,
+                    SQL_DIAG_MESSAGE_TEXT,
+                    message.as_mut_ptr().cast(),
+                    message.len() as SQLSMALLINT,
+                    &mut length,
+                ),
+                SQL_SUCCESS_WITH_INFO
+            );
+        }
+        assert_eq!(length, "login failed".len() as SQLSMALLINT);
+        assert_eq!(&message[..7], b"login f");
+        assert_eq!(message[7], 0);
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+}

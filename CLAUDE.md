@@ -61,7 +61,7 @@ sample requires JDK 21 + Maven and packages an executable `java-sidecar.jar`.
 
 ## Architecture and invariants
 
-Layers: `sdk/src/odbc/ffi.rs` (C ABI) → `sdk/src/odbc/handles.rs` (registry) →
+Layers: `sdk/src/odbc/ffi/` (C ABI) → `sdk/src/odbc/handles/` (registry) →
 `sdk/src/sidecar.rs` (process) → `sdk/src/ipc/` (framing/transport) → child
 process.
 
@@ -116,7 +116,7 @@ process.
   `rec < 1` is `SQL_ERROR`), SQLSTATE is 5 bytes, truncation returns
   `SQL_SUCCESS_WITH_INFO` (with `01004` where a diagnostic is expected), and
   negative buffer lengths are `SQL_ERROR`.
-- To add an entrypoint: implement it in `ffi.rs` under `guard_with_handle`,
+- To add an entrypoint: implement it in `ffi/` under `guard_with_handle`,
   validate the handle, add proto messages and dispatch if it crosses the
   process boundary, then update `tests/abi`'s `EXPORTED`, `scripts/test.ps1`,
   and the docs.

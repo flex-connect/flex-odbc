@@ -10,7 +10,7 @@ same commit that completes a phase.
 
 - The DLL exports 12 entrypoints, all environment/connection lifecycle,
   connect, and diagnostics (`tests/abi/tests/exports.rs`, `scripts/test.ps1`).
-- Statement handles exist internally (`sdk/src/odbc/handles.rs`: `alloc_stmt`,
+- Statement handles exist internally (`sdk/src/odbc/handles/`: `alloc_stmt`,
   `free_stmt`, free-with-live-children checks) but no statement entrypoint is
   exported. `SQLAllocHandle(SQL_HANDLE_STMT)` already works locally.
 - The protocol v1 envelope carries only `hello`, `alloc_env`, `free_env`,
@@ -31,7 +31,7 @@ on its first statement-scoped request and keys cursor state by
 they are scoped to their connection in every message.
 
 **D2 — one PR per phase.** Shared files (`proto/driver.proto`, the dispatch
-`match`, `ffi.rs`, the export lists in `tests/abi` and `scripts/test.ps1`, and
+`match`, `ffi/`, the export lists in `tests/abi` and `scripts/test.ps1`, and
 the three sample dispatchers) change once per PR instead of colliding across
 functions. Implementation is sequential within a phase; review fans out.
 
@@ -48,7 +48,7 @@ requires `--test-threads=1` and mutates process-global `FLEX_ODBC_CONFIG` /
 
 ## Definition of done per entrypoint
 
-1. Export in `sdk/src/odbc/ffi.rs` under `guard_with_handle`, with handle
+1. Export in `sdk/src/odbc/ffi/` under `guard_with_handle`, with handle
    validation, `SAFETY` comments, and diagnostics.
 2. Proto messages, `Request`/`Response` oneof entries, and Rust dispatch.
 3. Mock sidecar handler plus failure modes.

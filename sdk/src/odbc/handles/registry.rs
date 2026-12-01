@@ -1,211 +1,18 @@
-//! Handle registry.
-//!
-//! Handles are opaque, non-zero integer tokens cast to `SQLHANDLE`; they are
-//! never dereferenced. An unknown or stale token misses the registry and yields
-//! `SQL_INVALID_HANDLE`.
-//!
-//! Token IDs increase monotonically and are never reused, so a stale handle can
-//! never alias a freshly allocated object.
+//! Registry of live handles and allocation/teardown entry points.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use flex_odbc_proto::{request, response};
-
-use crate::error::IpcError;
-use crate::odbc::diag::DiagSink;
 use crate::odbc::{
     SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_INVALID_HANDLE, SQL_SUCCESS,
-    SQLHANDLE, SQLINTEGER, SQLRETURN,
+    SQLHANDLE, SQLRETURN,
 };
-use crate::sidecar::Sidecar;
 
-/// Lock a mutex, recovering from poisoning instead of panicking across the FFI
-/// boundary.
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Lifecycle state of a parent handle.
-///
-/// `Open` accepts new children, `Closing` has teardown reserved, and `Closed`
-/// has completed teardown. Statement execution states (prepared, executing,
-/// cursor open) are a separate axis and will be modeled with the statement
-/// surface.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum State {
-    Open,
-    Closing,
-    Closed,
-}
-
-/// Why teardown could not be reserved.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CloseError {
-    /// Children are still allocated under the handle.
-    ChildrenAllocated,
-    /// Teardown has already been reserved.
-    AlreadyClosing,
-    /// The handle has already been closed.
-    AlreadyClosed,
-}
-
-/// Lifecycle state and child handles of a parent handle.
-///
-/// The lock serializes child allocation against teardown, so once teardown is
-/// reserved no new child can attach.
-pub struct Lifecycle {
-    inner: Mutex<LifecycleInner>,
-}
-
-struct LifecycleInner {
-    state: State,
-    children: HashSet<usize>,
-}
-
-impl Lifecycle {
-    fn new() -> Self {
-        Self {
-            inner: Mutex::new(LifecycleInner {
-                state: State::Open,
-                children: HashSet::new(),
-            }),
-        }
-    }
-
-    /// Attach a child unless teardown has been reserved.
-    pub fn attach(&self, id: usize) -> bool {
-        let mut inner = lock(&self.inner);
-        if inner.state != State::Open {
-            return false;
-        }
-        inner.children.insert(id);
-        true
-    }
-
-    /// Detach a child after it has been freed.
-    pub fn detach(&self, id: usize) {
-        lock(&self.inner).children.remove(&id);
-    }
-
-    /// Reserve teardown: `Open` with no children becomes `Closing`.
-    pub fn begin_close(&self) -> Result<(), CloseError> {
-        let mut inner = lock(&self.inner);
-        match inner.state {
-            State::Open if !inner.children.is_empty() => Err(CloseError::ChildrenAllocated),
-            State::Open => {
-                inner.state = State::Closing;
-                Ok(())
-            }
-            State::Closing => Err(CloseError::AlreadyClosing),
-            State::Closed => Err(CloseError::AlreadyClosed),
-        }
-    }
-
-    /// Complete teardown.
-    pub fn finish_close(&self) {
-        let mut inner = lock(&self.inner);
-        if inner.state == State::Closing {
-            inner.state = State::Closed;
-        }
-    }
-
-    /// Whether any child is still allocated.
-    pub fn is_empty(&self) -> bool {
-        lock(&self.inner).children.is_empty()
-    }
-
-    /// Current state. Used by tests.
-    #[cfg(test)]
-    pub fn state(&self) -> State {
-        lock(&self.inner).state
-    }
-}
-
-pub struct Environment {
-    pub odbc_version: Mutex<SQLINTEGER>,
-    /// Connections allocated under this environment.
-    pub lifecycle: Lifecycle,
-    /// The sidecar process for this environment, spawned at allocation.
-    pub sidecar: Mutex<Option<Sidecar>>,
-    pub diags: DiagSink,
-    next_request_id: AtomicU64,
-}
-
-impl Environment {
-    fn new() -> Self {
-        Self {
-            odbc_version: Mutex::new(crate::odbc::SQL_OV_ODBC3),
-            lifecycle: Lifecycle::new(),
-            sidecar: Mutex::new(None),
-            diags: DiagSink::new(),
-            next_request_id: AtomicU64::new(0),
-        }
-    }
-
-    /// Continue request numbering after the handshake used ids 0 and 1.
-    pub fn set_next_request_id(&self, value: u64) {
-        self.next_request_id.store(value, Ordering::Relaxed);
-    }
-
-    /// Send one request to this environment's sidecar.
-    ///
-    /// The sidecar is shared by every connection under the environment, so the
-    /// guard is held for the whole round-trip and calls serialize.
-    pub fn request(&self, body: request::Body) -> Result<response::Body, IpcError> {
-        let mut guard = lock(&self.sidecar);
-        let sidecar = guard.as_mut().ok_or(IpcError::Closed)?;
-        // Allocate the id under the lock so wire order matches id order.
-        let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
-        sidecar.request(request_id, body)
-    }
-
-    /// Terminate the sidecar, if present. Idempotent.
-    pub fn shutdown(&self) {
-        if let Some(mut sidecar) = lock(&self.sidecar).take() {
-            sidecar.shutdown();
-        }
-    }
-}
-
-pub struct Connection {
-    pub env: usize,
-    /// Identifier assigned by the sidecar for this connection object.
-    pub connection_id: u64,
-    /// Statements allocated under this connection.
-    pub lifecycle: Lifecycle,
-    pub connected: AtomicBool,
-    pub diags: DiagSink,
-}
-
-impl Connection {
-    fn new(env: usize, connection_id: u64) -> Self {
-        Self {
-            env,
-            connection_id,
-            lifecycle: Lifecycle::new(),
-            connected: AtomicBool::new(false),
-            diags: DiagSink::new(),
-        }
-    }
-}
-
-pub struct Statement {
-    pub connection: usize,
-    pub diags: DiagSink,
-}
-
-impl Statement {
-    fn new(connection: usize) -> Self {
-        Self {
-            connection,
-            diags: DiagSink::new(),
-        }
-    }
-}
+use super::connection::Connection;
+use super::environment::Environment;
+use super::lifecycle::CloseError;
+use super::statement::Statement;
 
 #[derive(Clone)]
 pub enum HandleObject {
@@ -371,6 +178,10 @@ pub fn live_handles() -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use crate::odbc::handles::{CloseError, State};
+
     use super::*;
 
     #[test]
