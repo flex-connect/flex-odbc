@@ -37,10 +37,11 @@ statement-scoped request and keys cursor state by
 `(connection_id, statement_id)`. Statement ids may repeat across processes;
 they are scoped to their connection in every message.
 
-**D2 — one PR per phase.** Shared files (`proto/driver.proto`, the dispatch
-`match`, `ffi/`, the export lists in `tests/abi` and `scripts/test.ps1`, and
-the three sample dispatchers) change once per PR instead of colliding across
-functions. Implementation is sequential within a phase; review fans out.
+**D2 — one PR per phase.** Shared files (`proto/*.proto`, the dispatch `match`,
+`ffi/`, the export lists in `tests/abi` and `scripts/test.ps1`,
+`tools/sqlserver-baseline/Scenarios/`, and the three sample dispatchers) change
+once per PR instead of colliding across functions. Implementation is sequential
+within a phase; review fans out.
 
 **D3 — every phase is gated** by `cargo fmt --all -- --check`, `cargo clippy
 --workspace --all-targets -- -D warnings`, and `.\scripts\test.ps1`, plus the

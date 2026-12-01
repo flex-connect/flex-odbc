@@ -1,0 +1,19 @@
+namespace SqlServerBaseline;
+
+internal static class Catalog
+{
+    // This order is the checked-in JSON's scenario order. Add new scenarios at
+    // the end of their domain list and add the list here deliberately; do not
+    // reorder existing groups without re-capturing the baseline.
+    internal static IReadOnlyList<ScenarioDefinition> All { get; } =
+    [
+        .. Scenarios.EnvironmentAttributes,
+        .. Scenarios.ConnectionLifecycle,
+        .. Scenarios.EnvironmentTeardown,
+        .. Scenarios.ConnectionTeardown,
+        .. Scenarios.EnvironmentDiagnostics,
+        .. Scenarios.Statement,
+        .. Scenarios.Metadata,
+        .. Scenarios.Fetch,
+    ];
+}

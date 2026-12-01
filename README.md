@@ -12,7 +12,7 @@ The host layer is written in Rust: safe handle management, bounded frame parsing
 
 ## ✨ Key Features
 
-* **Contract-First Design:** Defined by a single `proto/driver.proto` file. All communication is typed and validated.
+* **Contract-First Design:** Defined by the flat `proto/*.proto` set (`driver.proto` envelope plus domain files). All communication is typed and validated.
 * **Polyglot Sidecar Support:** Write your data-fetching logic in the language of your choice (Rust, C#, Java, ...).
 * **Batched RowSet Contract:** `RowSet` messages are designed for low-overhead batching; the host-side execute/fetch entrypoints are a tracked follow-up.
 * **Memory-Safe Host:** Opaque handle registry, bounded framing, and no unwinding across the ODBC C ABI.

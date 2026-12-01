@@ -53,6 +53,9 @@ jobs:
       - name: Unit tests (host)
         run: cargo test -p flex-odbc --lib -- --test-threads=1
 
+      - name: Proto contract tests
+        run: cargo test -p flex-odbc-proto -- --test-threads=1
+
       - name: ABI tests
         run: cargo test -p flex-odbc-abi-tests -- --test-threads=1
 

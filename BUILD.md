@@ -132,8 +132,9 @@ checked-in files are the baselines it validates and uses.
 
 ## Protobuf contract
 
-`proto/driver.proto` is the single source of truth. Bindings are generated at
-build time and are never checked in:
+`proto/*.proto` is the contract: `driver.proto` holds the versioned envelope and
+the other files hold domain messages (env, connection, statement, result, row).
+Bindings are generated at build time and are never checked in:
 
 - Rust — `crates/flex-odbc-proto/build.rs`, using the vendored `protoc`.
 - C# — `samples/csharp-sample/src/Sidecar.csproj`, using `Grpc.Tools`, which
@@ -142,7 +143,9 @@ build time and are never checked in:
   downloads a matching `protoc`.
 
 To build your own sidecar, add the same `Protobuf` item or Maven plugin to your
-project and point it at `proto/driver.proto`.
+project and include `proto/*.proto` (for C#, a glob such as
+`<Protobuf Include="...\proto\*.proto" ProtoRoot="...\proto" GrpcServices="None" />`);
+every file must be passed to codegen, not just `driver.proto`.
 
 ## Samples
 

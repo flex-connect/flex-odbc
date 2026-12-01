@@ -1,0 +1,144 @@
+namespace SqlServerBaseline;
+
+internal static partial class Scenarios
+{
+    internal static IReadOnlyList<ScenarioDefinition> Statement { get; } =
+    [
+        new("invalid_handle_prepare", 0, "flex", "dm", context =>
+        {
+            context.Prepare(IntPtr.Zero, "select 1");
+        }),
+        new("invalid_handle_free", 0, "flex", "dm", context =>
+        {
+            context.FreeHandle(Odbc.SQL_HANDLE_STMT, IntPtr.Zero);
+        }),
+        new("invalid_handle_get_diag", 0, "flex", "dm", context =>
+        {
+            context.GetDiagRecord(Odbc.SQL_HANDLE_STMT, IntPtr.Zero, 1);
+        }),
+        new("alloc_stmt_on_allocated_connection", 0, "flex", "portable", context =>
+        {
+            (_, IntPtr dbc) = Setup(context, connect: false);
+            context.AllocStmt(dbc, "assert");
+        }),
+        new("alloc_stmt_with_null_output", 0, "flex", "dm", context =>
+        {
+            (_, IntPtr dbc) = Setup(context, connect: false);
+            context.AllocStmtNullOutput(dbc);
+        }),
+        new("prepare_on_disconnected_connection", 0, "flex", "portable", context =>
+        {
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            context.Disconnect(dbc, "setup", ["return"]);
+            context.Prepare(stmt, SelectCustomerIds, match: ["return"]);
+        }),
+        new("prepare_execute_valid_select", 0, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, SelectCustomerIds);
+            context.Execute(stmt, match: ["return"]);
+        }),
+        new("prepare_empty_string", 0, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, string.Empty, match: ["return", "sql_state"]);
+        }),
+        new("prepare_null_string", 0, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, null, nullPointer: true, match: ["return", "sql_state"]);
+        }),
+        new("prepare_invalid_sql", 0, "capture-only", "server", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, InvalidSql);
+        }),
+        new("execute_prepared_invalid_sql", 0, "capture-only", "server", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, InvalidSql);
+            context.Execute(stmt, match: ["return", "sql_state"]);
+        }),
+        new("execute_before_prepare", 0, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Execute(stmt, match: ["return", "sql_state"]);
+        }),
+        new("exec_direct_valid_select", 0, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomers);
+        }),
+        new("exec_direct_invalid_sql", 0, "capture-only", "server", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, InvalidSql, match: ["return", "sql_state"]);
+        }),
+        new("exec_direct_before_connect", 0, "flex", "portable", context =>
+        {
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            context.Disconnect(dbc, "setup", ["return"]);
+            context.ExecDirect(stmt, SelectCustomers, match: ["return"]);
+        }),
+        new("execute_after_exec_direct", 0, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomers);
+            context.Execute(stmt, match: ["return", "sql_state"]);
+        }),
+        new("double_execute_after_prepare", 0, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, SelectCustomerIds);
+            context.Execute(stmt, match: ["return"]);
+            context.Execute(stmt, match: ["return", "sql_state"]);
+        }),
+        new("free_stmt_close_with_open_cursor", 0, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.FreeStmt(stmt, Odbc.SQL_CLOSE);
+        }),
+        new("free_stmt_close_without_cursor", 0, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.FreeStmt(stmt, Odbc.SQL_CLOSE);
+        }),
+        new("free_stmt_drop_then_use", 0, "flex", "dm", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.FreeStmt(stmt, Odbc.SQL_DROP);
+            context.Execute(stmt);
+        }),
+        new("free_stmt_unbind", 0, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FreeStmt(stmt, Odbc.SQL_UNBIND);
+        }),
+        new("free_stmt_reset_params", 0, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.FreeStmt(stmt, Odbc.SQL_RESET_PARAMS);
+        }),
+        new("free_stmt_invalid_option", 0, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.FreeStmt(stmt, 99, ["return", "sql_state"]);
+        }),
+        new("free_handle_stmt_double_free", 0, "flex", "dm", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.FreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
+            context.FreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
+        }),
+        new("disconnect_with_live_statement", 0, "flex", "portable", context =>
+        {
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, SelectCustomerIds);
+            context.Disconnect(dbc);
+            context.Execute(stmt, match: ["return", "sql_state"]);
+        }),
+    ];
+}

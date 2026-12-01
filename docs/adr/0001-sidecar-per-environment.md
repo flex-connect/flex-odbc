@@ -223,3 +223,11 @@ Phases 1–3 are implemented; phase 4 remains a follow-up.
   (follow-up).
 - `tests/abi` allocation tests now need a configuration and mock sidecar, or must
   use the export-table test only.
+
+## Amendment (2026-12-01)
+
+The contract is now a flat set of domain files under `proto/`: `driver.proto`
+holds the envelope, and `env.proto`, `connection.proto`, `statement.proto`,
+`result.proto`, and `row.proto` hold domain messages. The package, message
+names, field numbers, and oneof tags are unchanged, so the version 1 envelope
+snippet above remains historical and wire-accurate.

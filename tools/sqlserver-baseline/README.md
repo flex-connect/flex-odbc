@@ -49,15 +49,18 @@ never written to the output.
 
 ## Scenario catalog
 
-`Scenarios.cs` is the only hand-authored expectation source. Each scenario
-declares its name, phase, replay policy (`flex` or `capture-only`), portability
-(`portable`, `dm`, or `server`), and an ordered sequence of calls. Each call
-records the ODBC response and the fields to assert later (`match`).
+`Scenarios/<Domain>Scenarios.cs` is the only hand-authored expectation source.
+Each scenario declares its name, phase, replay policy (`flex` or
+`capture-only`), portability (`portable`, `dm`, or `server`), and an ordered
+sequence of calls. Each call records the ODBC response and the fields to assert
+later (`match`). `Catalog.cs` concatenates the domain lists in the order the
+checked-in JSON uses.
 
-Add a scenario by adding an entry to `Scenarios.All`, then run the `functions`
-command.
-Also add the name to `REQUIRED_SCENARIOS` in `test-harness/src/functions.rs`.
-Never hand-edit the generated JSON.
+Add a scenario to the matching domain file
+(`EnvironmentScenarios.cs`, `ConnectionScenarios.cs`, `StatementScenarios.cs`,
+`MetadataScenarios.cs`, or `FetchScenarios.cs`), then run the `functions`
+command. Also add the name to `REQUIRED_SCENARIOS` in
+`test-harness/src/functions.rs`. Never hand-edit the generated JSON.
 
 ## Output schema
 

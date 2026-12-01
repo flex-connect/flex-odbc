@@ -1,7 +1,8 @@
 //! Generated protobuf types for the flex-odbc sidecar protocol.
 //!
-//! The `.proto` lives at `proto/driver.proto` in the repository root and is the
-//! single source of truth shared by the Rust host, the Rust mock sidecar, and the
-//! C#/Java samples.
+//! The contract is the flat set of `proto/*.proto` files in the repository root.
+//! `driver.proto` is the versioned envelope; the other files hold domain
+//! messages. All files share package `dev.flexconnect.odbc`, so prost generates
+//! a single module.
 
 include!(concat!(env!("OUT_DIR"), "/dev.flexconnect.odbc.rs"));
