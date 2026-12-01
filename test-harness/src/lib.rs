@@ -33,6 +33,10 @@ pub const SQL_NTS_LEN: SQLSMALLINT = -3;
 /// Diagnostic identifier for the record count (`SQLGetDiagField`).
 pub const SQL_DIAG_NUMBER: SQLSMALLINT = 2;
 
+/// Diagnostic message buffer size. Matches the baseline capture tool so replay
+/// observes the same truncation (`SQL_SUCCESS_WITH_INFO`) results.
+const DIAG_MESSAGE_LENGTH: usize = 1024;
+
 /// The workspace `target` directory.
 pub fn target_dir() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -465,7 +469,7 @@ impl DriverApi for DllDriver {
     fn diagnostics(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String {
         let mut state = [0u8; 6];
         let mut native_error: SQLINTEGER = 0;
-        let mut message = [0u8; 512];
+        let mut message = [0u8; DIAG_MESSAGE_LENGTH];
         let mut length: SQLSMALLINT = 0;
 
         // SAFETY: buffers are sized for the call.
@@ -500,7 +504,7 @@ impl DriverApi for DllDriver {
     ) -> (SQLRETURN, Option<String>) {
         let mut state = [0u8; 6];
         let mut native_error: SQLINTEGER = 0;
-        let mut message = [0u8; 512];
+        let mut message = [0u8; DIAG_MESSAGE_LENGTH];
         let mut length: SQLSMALLINT = 0;
 
         // SAFETY: buffers are sized for the call.
@@ -717,37 +721,47 @@ pub fn free_handle(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
     unsafe { SQLFreeHandle(handle_type, handle) }
 }
 
-pub fn alloc_env_legacy() -> SQLHENV {
-    let mut env: SQLHENV = std::ptr::null_mut();
-    // SAFETY: the output pointer is valid.
-    let return_code = unsafe { SQLAllocEnv(&mut env) };
-    assert_eq!(return_code, SQL_SUCCESS, "SQLAllocEnv failed");
-    env
-}
+/// ODBC 2.x entrypoints the driver retains for back-compat. The Driver Manager
+/// maps most 2.x calls to the 3.x entrypoints; these wrappers exercise the
+/// exports themselves.
+pub mod back_compat {
+    use super::{
+        SQL_SUCCESS, SQLAllocConnect, SQLAllocEnv, SQLFreeConnect, SQLFreeEnv, SQLHDBC, SQLHENV,
+        SQLRETURN,
+    };
 
-pub fn alloc_connect_legacy(env: SQLHENV) -> SQLHDBC {
-    let mut dbc: SQLHDBC = std::ptr::null_mut();
-    // SAFETY: the environment handle is live and the output pointer is valid.
-    let return_code = unsafe { SQLAllocConnect(env, &mut dbc) };
-    assert_eq!(return_code, SQL_SUCCESS, "SQLAllocConnect failed");
-    dbc
-}
+    pub fn alloc_env() -> SQLHENV {
+        let mut env: SQLHENV = std::ptr::null_mut();
+        // SAFETY: the output pointer is valid.
+        let return_code = unsafe { SQLAllocEnv(&mut env) };
+        assert_eq!(return_code, SQL_SUCCESS, "SQLAllocEnv failed");
+        env
+    }
 
-pub fn free_connect_legacy(dbc: SQLHDBC) -> SQLRETURN {
-    // SAFETY: the handle is live.
-    unsafe { SQLFreeConnect(dbc) }
-}
+    pub fn alloc_connect(env: SQLHENV) -> SQLHDBC {
+        let mut dbc: SQLHDBC = std::ptr::null_mut();
+        // SAFETY: the environment handle is live and the output pointer is valid.
+        let return_code = unsafe { SQLAllocConnect(env, &mut dbc) };
+        assert_eq!(return_code, SQL_SUCCESS, "SQLAllocConnect failed");
+        dbc
+    }
 
-pub fn free_env_legacy(env: SQLHENV) -> SQLRETURN {
-    // SAFETY: the handle is live.
-    unsafe { SQLFreeEnv(env) }
+    pub fn free_connect(dbc: SQLHDBC) -> SQLRETURN {
+        // SAFETY: the handle is live.
+        unsafe { SQLFreeConnect(dbc) }
+    }
+
+    pub fn free_env(env: SQLHENV) -> SQLRETURN {
+        // SAFETY: the handle is live.
+        unsafe { SQLFreeEnv(env) }
+    }
 }
 
 /// First diagnostic record as `SQLSTATE: message` (library-level).
 pub fn diagnostics(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String {
     let mut state = [0u8; 6];
     let mut native_error: SQLINTEGER = 0;
-    let mut message = [0u8; 512];
+    let mut message = [0u8; DIAG_MESSAGE_LENGTH];
     let mut length: SQLSMALLINT = 0;
 
     // SAFETY: buffers are sized for the call.
@@ -784,7 +798,7 @@ pub fn get_diag_rec(
 ) -> (SQLRETURN, Option<String>) {
     let mut state = [0u8; 6];
     let mut native_error: SQLINTEGER = 0;
-    let mut message = [0u8; 512];
+    let mut message = [0u8; DIAG_MESSAGE_LENGTH];
     let mut length: SQLSMALLINT = 0;
 
     // SAFETY: buffers are sized for the call.

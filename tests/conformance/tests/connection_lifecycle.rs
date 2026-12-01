@@ -42,8 +42,8 @@ fn connection_lifecycle() {
     config.clear_mode();
 
     // --- ODBC 2.x compatibility wrappers ------------------------------
-    let env = alloc_env_legacy();
-    let dbc = alloc_connect_legacy(env);
-    expect_success(free_connect_legacy(dbc), "SQLFreeConnect");
-    expect_success(free_env_legacy(env), "SQLFreeEnv");
+    let env = back_compat::alloc_env();
+    let dbc = back_compat::alloc_connect(env);
+    expect_success(back_compat::free_connect(dbc), "SQLFreeConnect");
+    expect_success(back_compat::free_env(env), "SQLFreeEnv");
 }

@@ -15,7 +15,8 @@ You are the reviewer for flex-odbc.
 - Read the reference page for each reviewed function; it is the source of truth
   for behavior and naming. Report spec/capture conflicts.
 - Verify entrypoint wrappers follow ODBC names (minus the `SQL` prefix) and that
-  no deprecated 2.x entrypoint was added; the Driver Manager maps those.
+  no fully mapped 2.x allocation/free entrypoint was added. `SQLFreeStmt` is the
+  exception: only `SQL_DROP` is mapped, so it stays exported (roadmap D10).
 - Check wire neutrality when proto files move or change.
 - Run `cargo fmt --check`, `cargo clippy -D warnings`, and the relevant tests
   with PowerShell (Git Bash breaks cargo builds on Windows: its `link` is
