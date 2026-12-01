@@ -43,15 +43,23 @@ statement-scoped request and keys cursor state by
 `(connection_id, statement_id)`. Statement ids may repeat across processes;
 they are scoped to their connection in every message.
 
-**D2 — one PR per phase, one commit pair per function.** Shared files
+**D2 — one PR per function, one commit pair per function.** Shared files
 (`proto/*.proto`, the dispatch `match`, `ffi/`, the export lists in `tests/abi`
 and `scripts/test.ps1`, `tools/sqlserver-baseline/`, and the three sample
 dispatchers) change once per PR instead of colliding across functions. Within
-the phase PR: the tester's fixture commit (scenarios, captured JSON,
+the function PR: the tester's fixture commit (scenarios, captured JSON,
 `REQUIRED_SCENARIOS`, test spec — green, adds no replay assertion) precedes
 every implementation commit, there is one implementation commit per function,
 and shared spine files change only in the first implementation commit.
-Implementation is sequential within a phase; review fans out.
+D18 makes the function the branch/PR boundary; implementation is sequential
+within a phase and review fans out.
+
+**D18 — one ODBC function per branch and PR.** Each function gets its own
+branch and PR; a second function is never bundled into a function branch/PR. If
+work on the function reveals a minor defect in an already-implemented function,
+land a separate fix PR first and base the new function PR on it. A major defect
+is recorded in `docs/deferred.md`, filed as a GitHub issue in the next approved
+batch (D4), and deferred rather than blocking the function.
 
 **D3 — every phase is gated** by `cargo fmt --all -- --check`, `cargo clippy
 --workspace --all-targets -- -D warnings`, and `.\scripts\test.ps1`, plus the

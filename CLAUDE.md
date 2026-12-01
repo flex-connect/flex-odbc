@@ -183,9 +183,12 @@ Guardrails:
 
 - Never hand-edit `function-baselines.json` or `data/expected/*.csv`; change a
   scenario under `tools/sqlserver-baseline/Scenarios/` and re-capture.
-- One PR per phase with one commit pair per function; the tester's fixture
-  commit precedes every implementation commit, and shared files change once per
-  PR (D2).
+- One ODBC function per branch and PR (D18), with one commit pair per function;
+  the tester's fixture commit precedes the implementation commit, and shared
+  files change once per PR (D2). If work on the function reveals a minor bug in
+  an already-implemented function, land a separate fix PR first and base the
+  new function PR on it; record a major bug in `docs/deferred.md`, queue it as
+  a GitHub issue, and defer it (D4).
 - Worktree isolation is an architect decision made at spawn time; sequential
   agents share the main tree (D5).
 - The architect never pushes, opens, or merges a PR without the user's explicit
