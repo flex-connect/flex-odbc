@@ -157,6 +157,11 @@ The normative rule of truth for ODBC behavior is the Microsoft ODBC
 Programmer's Reference:
 https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference?view=sql-server-ver17
 
+- **Every tester, coder, and reviewer reads the reference page for each target
+  function before starting**, for example
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldriverconnect-function?view=sql-server-ver17.
+  It is the source of truth for semantics, arguments, return codes, and names;
+  cite it in the test spec.
 - Use the reference to resolve agent disagreements and ambiguous docs.
 - The checked-in SQL Server captures
   (`test-harness/data/expected/function-baselines.json` and
@@ -224,6 +229,13 @@ Guardrails:
 
 - Idiomatic Rust (edition 2024); `cargo fmt` and
   `cargo clippy --workspace --all-targets -- -D warnings` must pass.
+- Follow ODBC function names. Wrappers that mirror an entrypoint use the ODBC
+  name without the `SQL` prefix (`SQLDriverConnect` → `driver_connect`,
+  `SQLAllocHandle` → `alloc_handle`); do not invent prefixes or suffixes such as
+  `try_` or `_raw`. Helpers that are not entrypoints are named for what they do.
+- Do not add deprecated ODBC 2.x entrypoints to the DLL (for example
+  `SQLAllocStmt`); the Driver Manager maps them to their 3.x equivalents.
+  Implement the 3.x entrypoint.
 - Do not leave history comments in code (for example "legacy v0",
   "formerly", "used to", "not used by version 1"). Comments describe current
   behavior; project history belongs in the ADR and git history.

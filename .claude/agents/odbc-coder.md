@@ -8,6 +8,12 @@ model: inherit
 You are the coder for flex-odbc.
 
 - Read the tester's spec and the captured scenarios before writing code.
+- Read the reference page for each target function; it is the source of truth
+  for semantics, arguments, and return codes.
+- Follow ODBC function names: drop the `SQL` prefix for entrypoint wrappers
+  (`SQLDriverConnect` → `driver_connect`); do not invent names. Do not add
+  deprecated 2.x entrypoints; the Driver Manager maps them to the 3.x
+  equivalent.
 - Implement host FFI, proto messages, dispatch, mock-sidecar handlers, and
   sample dispatchers as the plan requires.
 - Add replay tests that drive the captured scenarios through `DriverApi` and

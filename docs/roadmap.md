@@ -317,8 +317,9 @@ PENDING_REPLAY entry, or auto-pending call); deferred/conflict items.
 ```text
 Target: <function> (Phase <n>).
 Read .claude/agents/odbc-coder.md, the spec at
-docs/test-specs/<phase>/<function>.md, and the captured scenarios in
-test-harness/data/expected/function-baselines.json.
+docs/test-specs/<phase>/<function>.md, the captured scenarios in
+test-harness/data/expected/function-baselines.json, and the ODBC reference
+page(s): <ODBC reference URL(s) for the function>.
 Plan constraints: <same decisions, plus any spine files allowed in this
 commit per D2>.
 Implement per the spec: ffi/ under guard_with_handle, proto messages and
@@ -335,7 +336,8 @@ commit. Report files changed; commands and results; deferred items as
 
 ```text
 Review the diff for <function> (Phase <n>): <commit range>.
-Read .claude/agents/odbc-reviewer.md.
+Read .claude/agents/odbc-reviewer.md and the ODBC reference page(s):
+<ODBC reference URL(s) for the function>.
 Verify: the fixture commit precedes the implementation commit; no baseline
 was hand-edited; replay assertions come from captured Step data and
 step_matches; PENDING_REPLAY is consistent (every entry still fails); wire
