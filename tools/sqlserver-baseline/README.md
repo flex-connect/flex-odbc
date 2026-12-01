@@ -62,6 +62,9 @@ Add a scenario to the matching domain file
 command. Also add the name to `REQUIRED_SCENARIOS` in
 `test-harness/src/functions.rs`. Never hand-edit the generated JSON.
 
+The tester workflow is in `.claude/skills/odbc-test-author/SKILL.md`; the
+`odbc-tester` agent follows it.
+
 ## Output schema
 
 ```json

@@ -29,6 +29,9 @@ We welcome contributions from the community! Please follow these guidelines when
 - Test: `cargo build -p flex-odbc-mock-sidecar`, then
   `cargo test --workspace -- --test-threads=1`.
 - Add tests for new behaviour; [DEVELOPMENT.md](./DEVELOPMENT.md#test-strategy) explains which tier a test belongs to.
+- For a new ODBC entrypoint, follow the test-first workflow in
+  [CLAUDE.md](./CLAUDE.md#specification-precedence-and-test-first-workflow): the
+  tester captures SQL Server scenarios and writes the spec before implementation.
 
 ## License
 By contributing to this project, you agree that your contributions will be licensed under the Apache License 2.0.

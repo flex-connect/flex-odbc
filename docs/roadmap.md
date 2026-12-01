@@ -98,6 +98,13 @@ application calls `SQLFetch`; no server streaming or prefetch (ADR 0002).
 async (`SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`, `SQLCompleteAsync`) and
 sidecar idle reuse/shutdown are future work (#1, #22).
 
+**D16 — tests and the scenario catalog are divided by domain; scripts are
+pipeline orchestration.** Protos are flat domain files with one shared package;
+conformance tests are flat files under `tests/conformance/tests/`; SQL Server
+scenarios live in `Scenarios/<Domain>Scenarios.cs` with `Catalog.All`
+reproducing the checked-in JSON order. `setup-env.py`, `build-sdk.ps1`, and
+`test.ps1` are pipeline stages and are not split by object.
+
 ## Definition of done per entrypoint
 
 1. Export in `sdk/src/odbc/ffi/` under `guard_with_handle`, with handle
@@ -116,6 +123,9 @@ sidecar idle reuse/shutdown are future work (#1, #22).
 10. Cross-process entrypoints inherit the per-request deadline and cancellation
     rules from ADR 0002; add a timeout test and, for long-running operations, a
     cancel test.
+11. Before implementation, the tester extends the domain scenario catalog,
+    captures SQL Server responses, and writes the test spec; the coder adds the
+    replay test and implementation.
 
 ## Phases
 
@@ -209,17 +219,32 @@ scrollable fetch, and wide entrypoints.
 
 ## Orchestration protocol
 
-- The **driver** owns the shared files in D2 and does all commits and PRs.
-- Per phase: settle the protocol shape → scaffold shared files in one commit →
-  implement entrypoints sequentially (one subagent per entrypoint or a bounded
-  batch) → fan out reviewers in parallel (correctness, ODBC/ABI spec, tests) →
-  apply fixes → run the D3 gate → commit → open the phase PR → stop for user
-  review.
-- Subagents return a structured report: files changed, commands run and their
-  results, and `deferred` items as `{title, body, rationale}`.
-- The driver may not push or open a PR without the user's explicit go for that
-  phase; it never merges.
+- The **architect** (the main session) owns the shared files in D2, settles the
+  protocol shape, sequences work, commits, and opens PRs.
+- Per function or phase, in order:
+  1. **Tester** reads the ODBC reference, adds scenarios to the domain file,
+     captures SQL Server responses, updates `REQUIRED_SCENARIOS`, and writes the
+     test spec. Handoff: scenario names, captured JSON path/diff, spec path,
+     commands and results.
+  2. **Coder** implements against the captured expectations and adds the replay
+     test and `DriverApi` surface. Handoff: files changed, commands and results,
+     `deferred` items as `{title, body, rationale}`.
+  3. **Reviewer** verifies code, tests, spec/capture agreement, wire neutrality,
+     and the D3 gate. Read/test-only.
+- Test-first without a red `main`: commit the scenario, captured JSON,
+  `REQUIRED_SCENARIOS`, and test spec first; that commit is green because it adds
+  no replay assertion. Then commit the implementation and replay test. A PR may
+  contain both commits, but the fixture commit must precede the implementation
+  commit. Do not merge red tests or commit an `#[ignore]` placeholder; when
+  replay depends on a later phase, record the pending assertion in the spec.
+- Subagents that build or test use worktree isolation (D5). Reviewers do not
+  edit.
+- The architect may not push or open a PR without the user's explicit go for
+  that phase; it never merges.
 - Update the ledger below on every phase completion, including deferred items.
+
+The domain structure and agent workflow refactor is not a roadmap phase and does
+not change the ledger.
 
 ## Ledger
 

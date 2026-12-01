@@ -140,6 +140,36 @@ process.
   process boundary, then update `tests/abi`'s `EXPORTED`, `scripts/test.ps1`,
   and the docs.
 
+## Specification precedence and test-first workflow
+
+The normative rule of truth for ODBC behavior is the Microsoft ODBC
+Programmer's Reference:
+https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference?view=sql-server-ver17
+
+- Use the reference to resolve agent disagreements and ambiguous docs.
+- The checked-in SQL Server captures
+  (`test-harness/data/expected/function-baselines.json` and
+  `test-harness/data/expected/*.csv`) are the concrete test oracle for observed
+  SQL Server and Driver Manager behavior.
+- If the reference and a capture conflict, do not change behavior or the
+  capture silently. Record the conflict in `docs/deferred.md` and escalate to
+  the user before changing behavior.
+- Tests come first: the tester adds scenarios and captures before the coder
+  implements. See `.claude/skills/odbc-test-author/SKILL.md`.
+
+Roles: architect (the main session), tester (`odbc-tester`), coder
+(`odbc-coder`), reviewer (`odbc-reviewer`). The full sequence and handoff
+artifacts are in `docs/roadmap.md#orchestration-protocol`.
+
+Guardrails:
+
+- Never hand-edit `function-baselines.json` or `data/expected/*.csv`; change a
+  scenario under `tools/sqlserver-baseline/Scenarios/` and re-capture.
+- One PR per phase or function; shared files change once per PR (D2).
+- Subagents that build or test use worktree isolation (D5).
+- The architect never pushes, opens, or merges a PR without the user's explicit
+  go for that phase.
+
 ## Configuration and lifecycle
 
 - Discovery: `FLEX_ODBC_CONFIG` (strict when set) → `<dll>\config\driver.properties`
