@@ -1,5 +1,6 @@
 //! Environment handle.
 
+use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -10,13 +11,12 @@ use crate::odbc::SQLINTEGER;
 use crate::odbc::diag::DiagSink;
 use crate::sidecar::Sidecar;
 
-use super::lifecycle::Lifecycle;
 use super::lock;
 
 pub struct Environment {
     pub odbc_version: Mutex<SQLINTEGER>,
     /// Connections allocated under this environment.
-    pub lifecycle: Lifecycle,
+    pub connections: Mutex<HashSet<usize>>,
     /// The sidecar process for this environment, spawned at allocation.
     pub sidecar: Mutex<Option<Sidecar>>,
     pub diags: DiagSink,
@@ -27,7 +27,7 @@ impl Environment {
     pub(super) fn new() -> Self {
         Self {
             odbc_version: Mutex::new(crate::odbc::SQL_OV_ODBC3),
-            lifecycle: Lifecycle::new(),
+            connections: Mutex::new(HashSet::new()),
             sidecar: Mutex::new(None),
             diags: DiagSink::new(),
             next_request_id: AtomicU64::new(0),

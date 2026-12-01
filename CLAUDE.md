@@ -12,6 +12,11 @@ Rust, C#, Java, or any language — over length-prefixed protobuf on
 stdin/stdout. The goals are language-agnostic driver development, memory-safe
 FFI, opaque handles, and bounded IPC.
 
+The conformance target is **ODBC 3.5** (the Microsoft ODBC 3.5 Programmer's
+Reference). `SQL_ATTR_ODBC_VERSION` still accepts only `SQL_OV_ODBC2` and
+`SQL_OV_ODBC3` because ODBC defines no 3.5 attribute value; 3.5 is the
+conformance target, not an environment attribute value.
+
 ## Supported platform
 
 64-bit Windows (MSVC) only today; 32-bit is rejected at compile time. Linux and
@@ -73,10 +78,11 @@ process.
   parent with live children returns `SQL_ERROR`/`HY010`.
 - The environment owns the sidecar process; a connection holds the
   sidecar-assigned `connection_id` and a connected flag.
-- Parent handles (`Environment`, `Connection`) share a `Lifecycle` guard:
-  `begin_close` reserves teardown and rejects new children, so a live
-  environment never points at a stopped sidecar and a live connection never
-  gains a statement after `free_connect`.
+- Parent handles track children in `Environment.connections` and
+  `Connection.statements`; freeing a parent with live children is
+  `SQL_ERROR`/`HY010`. Concurrent child allocation against a parent free is
+  expected to be gated by the Driver Manager; direct-FFI callers must not race a
+  parent free until the future transport close marker lands.
 - Never hold the registry lock while taking an object lock or doing I/O.
 - The DLL must not import the ODBC Driver Manager (`odbc32`) — it is a driver.
 - Keep `unsafe` at the FFI boundary with a `SAFETY` comment. Prefer borrowing,
