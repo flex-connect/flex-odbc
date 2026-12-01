@@ -294,12 +294,14 @@ scrollable fetch, and wide entrypoints.
   captures are reference-only: the Driver Manager screens those calls before
   the driver sees them. The `origin` field is advisory only — its capture
   heuristic mislabels Driver-Manager diagnostics as `driver`. Any
-  flex/portable scenario that cannot replay yet is listed in the harness's
-  `PENDING_REPLAY` table with a reason (a known capture/host deviation, or an
-  entrypoint that does not exist yet); the replay coverage test fails if a
-  flex/portable scenario is neither replayed nor pending. When a function is
-  implemented, its scenarios move from `PENDING_REPLAY` into the replayed set
-  in the implementation commit.
+  flex/portable scenario that cannot replay yet is pending with a reason:
+  either an explicit entry in the harness's `PENDING_REPLAY` table (a known
+  capture/host deviation) or an automatic pending on a call the runner cannot
+  execute yet (the entrypoint has not landed). The coverage tests fail if a
+  flex/portable scenario is neither replayed nor pending, and the conformance
+  suite replays every explicit `PENDING_REPLAY` entry and requires it to
+  still fail — a green entry is stale and must be removed in the same commit
+  as the implementation or deviation fix that made it green.
 - Worktree isolation is an architect decision at spawn time (D5); sequential
   agents share the main tree. Reviewers do not edit.
 - The architect may not push or open a PR without the user's explicit go for

@@ -604,6 +604,12 @@ internal sealed class ScenarioContext
             step.SqlState = selected.SqlState;
             step.NativeError = selected.NativeError;
             step.Message = selected.Message;
+            // Tell the replay runner which record the asserted state came
+            // from: multi-record captures (connect emits informational
+            // records before the truncation state) select the last one.
+            step.Args["diagnostic"] = diagnosticSelection == DiagnosticSelection.Last
+                ? "last"
+                : "first";
         }
         customize?.Invoke(step);
         steps.Add(step);

@@ -40,3 +40,30 @@ fn function_replay_against_the_mock() {
         "every flex/portable scenario replays; PENDING_REPLAY can be pruned"
     );
 }
+
+/// Every explicit `PENDING_REPLAY` entry must still be red. When its scenario
+/// goes green against the mock — because the deviation was resolved or the
+/// awaited entrypoint landed — the entry is stale and this test names it, so
+/// a forgotten removal cannot silently skip a scenario forever.
+#[test]
+fn explicit_pending_entries_still_fail_replay() {
+    let _config = SidecarConfig::new(&mock_sidecar_path());
+
+    let document =
+        functions::load(&functions::baselines_path()).expect("the checked-in baselines load");
+
+    for (name, reason) in replay::PENDING_REPLAY {
+        let scenario = document
+            .scenarios
+            .iter()
+            .find(|scenario| scenario.name == *name)
+            .unwrap_or_else(|| panic!("PENDING_REPLAY entry '{name}' is not in the catalog"));
+        let replayed = replay::replay_scenario(&LibraryDriver, scenario);
+        assert!(
+            replayed.is_err(),
+            "'{name}' now replays green against the mock; its PENDING_REPLAY entry \
+             ({reason}) is stale — remove the entry so the scenario joins the \
+             replayed set"
+        );
+    }
+}

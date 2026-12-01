@@ -197,12 +197,14 @@ against the driver and asserts them with the baseline matcher:
   run. `dm` captures are reference-only (the Driver Manager screens those
   calls before the driver), and `capture-only` scenarios assert server
   behavior.
-- **Pending:** a flex/portable scenario that cannot replay yet is listed in
-  `PENDING_REPLAY` with a reason (a known capture/host deviation from
-  `docs/deferred.md`, or the Phase 0 pilot gate), or contains a call the
-  runner does not map yet (statement/metadata/fetch entrypoints). Classification
-  tests fail if a scenario is neither replayed nor pending, so the set is
-  always explicit.
+- **Pending:** a flex/portable scenario that cannot replay yet is pending with
+  a reason: an explicit `PENDING_REPLAY` entry (a known capture/host deviation
+  from `docs/deferred.md`, or the Phase 0 pilot gate) or an automatic pending
+  on a call the runner does not map yet (statement/metadata/fetch
+  entrypoints). Classification tests fail if a scenario is neither replayed
+  nor pending, so the set is always explicit — and the conformance suite
+  replays every explicit entry and requires it to still fail, so an entry
+  cannot outlive the fix that made its scenario green.
 - The harness CLI runs it with `--replay`; the SDK conformance suite runs it
   against the mock in `tests/conformance/tests/function_replay.rs`.
 

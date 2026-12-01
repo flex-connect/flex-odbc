@@ -74,7 +74,8 @@
           "role": "assert",
           "args": {
             "attribute": 1234,
-            "value": 3
+            "value": 3,
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -122,7 +123,8 @@
           "role": "assert",
           "args": {
             "attribute": 200,
-            "value": 99
+            "value": 99,
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -200,7 +202,8 @@
           "role": "assert",
           "args": {
             "attribute": 200,
-            "value": 3
+            "value": 3,
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -280,7 +283,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "empty",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -360,7 +364,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -392,7 +397,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -472,7 +478,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 8
+            "outputLength": 8,
+            "diagnostic": "last"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -559,7 +566,8 @@
           "call": "SQLDisconnect",
           "role": "assert",
           "args": {
-            "handle": "dbc"
+            "handle": "dbc",
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -637,7 +645,8 @@
           "role": "assert",
           "args": {
             "handle": "dbc",
-            "dsn": "empty"
+            "dsn": "empty",
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -715,7 +724,8 @@
           "role": "assert",
           "args": {
             "handleType": "SQL_HANDLE_ENV",
-            "handle": "env"
+            "handle": "env",
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -795,7 +805,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -840,7 +851,8 @@
           "role": "assert",
           "args": {
             "handleType": "SQL_HANDLE_DBC",
-            "handle": "dbc"
+            "handle": "dbc",
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -888,7 +900,8 @@
           "role": "assert",
           "args": {
             "attribute": 1234,
-            "value": 3
+            "value": 3,
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -1118,7 +1131,8 @@
           "role": "assert",
           "args": {
             "handleType": "SQL_HANDLE_STMT",
-            "input": "dbc"
+            "input": "dbc",
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -1197,7 +1211,8 @@
           "args": {
             "handleType": "SQL_HANDLE_STMT",
             "input": "dbc",
-            "output": "null"
+            "output": "null",
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -1277,7 +1292,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -1405,7 +1421,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -1533,7 +1550,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -1648,7 +1666,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -1693,7 +1712,8 @@
           "role": "assert",
           "args": {
             "handle": "stmt",
-            "sql": null
+            "sql": null,
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -1773,7 +1793,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -1887,7 +1908,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -1946,7 +1968,8 @@
           "call": "SQLExecute",
           "role": "assert",
           "args": {
-            "handle": "stmt"
+            "handle": "stmt",
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -2031,7 +2054,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -2075,7 +2099,8 @@
           "call": "SQLExecute",
           "role": "assert",
           "args": {
-            "handle": "stmt"
+            "handle": "stmt",
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -2155,7 +2180,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -2269,7 +2295,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -2314,7 +2341,8 @@
           "role": "assert",
           "args": {
             "handle": "stmt",
-            "sql": "select * from missing_table"
+            "sql": "select * from missing_table",
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -2394,7 +2422,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -2522,7 +2551,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -2581,7 +2611,8 @@
           "call": "SQLExecute",
           "role": "assert",
           "args": {
-            "handle": "stmt"
+            "handle": "stmt",
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -2661,7 +2692,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -2734,7 +2766,8 @@
           "call": "SQLExecute",
           "role": "assert",
           "args": {
-            "handle": "stmt"
+            "handle": "stmt",
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -2814,7 +2847,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -2957,7 +2991,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -3071,7 +3106,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -3200,7 +3236,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -3329,7 +3366,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -3443,7 +3481,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -3488,7 +3527,8 @@
           "role": "assert",
           "args": {
             "handle": "stmt",
-            "option": "option(99)"
+            "option": "option(99)",
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -3568,7 +3608,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -3697,7 +3738,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -3841,7 +3883,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -3972,7 +4015,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -4103,7 +4147,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -4240,7 +4285,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -4377,7 +4423,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -4514,7 +4561,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -4651,7 +4699,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -4788,7 +4837,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -4919,7 +4969,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -5131,7 +5182,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -5190,7 +5242,8 @@
           "call": "SQLFetch",
           "role": "assert",
           "args": {
-            "handle": "stmt"
+            "handle": "stmt",
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,
@@ -5269,7 +5322,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -5418,7 +5472,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -5494,7 +5549,8 @@
             "handle": "stmt",
             "column": 1,
             "targetType": "SQL_C_CHAR",
-            "bufferLength": 3
+            "bufferLength": 3,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -5599,7 +5655,8 @@
             "kind": "driver_connect",
             "dbc": "dbc",
             "input": "default",
-            "outputLength": 1024
+            "outputLength": 1024,
+            "diagnostic": "first"
           },
           "return": "SQL_SUCCESS_WITH_INFO",
           "returnCode": 1,
@@ -5686,7 +5743,8 @@
           "call": "SQLFetch",
           "role": "assert",
           "args": {
-            "handle": "stmt"
+            "handle": "stmt",
+            "diagnostic": "first"
           },
           "return": "SQL_ERROR",
           "returnCode": -1,

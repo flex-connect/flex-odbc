@@ -198,6 +198,14 @@ pub trait DriverApi {
     fn disconnect(&self, dbc: SQLHDBC) -> SQLRETURN;
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN;
     fn diagnostics(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String;
+    /// The SQLSTATE of diagnostic record `record` (1-based), without the
+    /// message. Returns `None` when the record does not exist.
+    fn diag_record_state(
+        &self,
+        handle_type: SQLSMALLINT,
+        handle: SQLHANDLE,
+        record: SQLSMALLINT,
+    ) -> (SQLRETURN, Option<String>);
     /// The record-count diagnostic field (`SQL_DIAG_NUMBER`), for replaying
     /// captured `SQLGetDiagField` steps.
     fn diag_number(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> (SQLRETURN, i32);
@@ -207,14 +215,6 @@ pub trait DriverApi {
         handle: SQLHANDLE,
         record: SQLSMALLINT,
     ) -> SQLRETURN;
-
-    /// The first diagnostic SQLSTATE of a handle, or `None` when the handle
-    /// carries no (well-formed) diagnostic.
-    fn diag_sql_state(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> Option<String> {
-        let text = self.diagnostics(handle_type, handle);
-        let state = text.split(':').next().unwrap_or_default();
-        (state.len() == 5).then(|| state.to_owned())
-    }
 }
 
 /// Uses the linked SDK library.
@@ -274,6 +274,15 @@ impl DriverApi for LibraryDriver {
 
     fn diagnostics(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String {
         diagnostics(handle_type, handle)
+    }
+
+    fn diag_record_state(
+        &self,
+        handle_type: SQLSMALLINT,
+        handle: SQLHANDLE,
+        record: SQLSMALLINT,
+    ) -> (SQLRETURN, Option<String>) {
+        diag_record_state(handle_type, handle, record)
     }
 
     fn diag_number(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> (SQLRETURN, i32) {
@@ -522,6 +531,35 @@ impl DriverApi for DllDriver {
             String::from_utf8_lossy(&state[..5]),
             String::from_utf8_lossy(&message[..length])
         )
+    }
+
+    fn diag_record_state(
+        &self,
+        handle_type: SQLSMALLINT,
+        handle: SQLHANDLE,
+        record: SQLSMALLINT,
+    ) -> (SQLRETURN, Option<String>) {
+        let mut state = [0u8; 6];
+        let mut native_error: SQLINTEGER = 0;
+        let mut message = [0u8; 512];
+        let mut length: SQLSMALLINT = 0;
+
+        // SAFETY: buffers are sized for the call.
+        let return_code = unsafe {
+            (self.get_diag_rec)(
+                handle_type,
+                handle,
+                record,
+                state.as_mut_ptr(),
+                &mut native_error,
+                message.as_mut_ptr(),
+                message.len() as SQLSMALLINT,
+                &mut length,
+            )
+        };
+        let sql_state = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+            .then(|| String::from_utf8_lossy(&state[..5]).into_owned());
+        (return_code, sql_state)
     }
 
     fn diag_record_return(
@@ -813,7 +851,9 @@ pub fn diagnostics(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String {
             &mut length,
         )
     };
-    if return_code != SQL_SUCCESS {
+    // SQL_SUCCESS_WITH_INFO still carries the record; only the message was
+    // truncated to the buffer.
+    if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
         return format!("no diagnostic record (SQLGetDiagRec returned {return_code})");
     }
     format!(
@@ -821,6 +861,36 @@ pub fn diagnostics(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String {
         String::from_utf8_lossy(&state[..5]),
         String::from_utf8_lossy(&message[..length as usize])
     )
+}
+
+/// The SQLSTATE of diagnostic record `record` (1-based), without the message
+/// (library-level).
+pub fn diag_record_state(
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+    record: SQLSMALLINT,
+) -> (SQLRETURN, Option<String>) {
+    let mut state = [0u8; 6];
+    let mut native_error: SQLINTEGER = 0;
+    let mut message = [0u8; 512];
+    let mut length: SQLSMALLINT = 0;
+
+    // SAFETY: buffers are sized for the call.
+    let return_code = unsafe {
+        SQLGetDiagRec(
+            handle_type,
+            handle,
+            record,
+            state.as_mut_ptr(),
+            &mut native_error,
+            message.as_mut_ptr(),
+            message.len() as SQLSMALLINT,
+            &mut length,
+        )
+    };
+    let sql_state = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+        .then(|| String::from_utf8_lossy(&state[..5]).into_owned());
+    (return_code, sql_state)
 }
 
 /// Diagnostic record count/return code probe (library-level).

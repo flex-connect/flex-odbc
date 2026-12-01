@@ -159,12 +159,15 @@ struct ReplayState {
 }
 
 impl ReplayState {
-    fn handle(&self, name: &str) -> SQLHANDLE {
+    fn handle(&self, name: &str) -> Result<SQLHANDLE, String> {
         match name {
-            "env" => self.env,
-            "dbc" => self.dbc,
-            "stmt" => self.stmt,
-            _ => std::ptr::null_mut(),
+            "env" => Ok(self.env),
+            "dbc" => Ok(self.dbc),
+            "stmt" => Ok(self.stmt),
+            // The capture names null and bogus handles in `dm` scenarios;
+            // both go to the driver, which returns SQL_INVALID_HANDLE.
+            "null" | "bogus" => Ok(std::ptr::null_mut()),
+            other => Err(format!("unknown handle name '{other}'")),
         }
     }
 
@@ -175,6 +178,38 @@ impl ReplayState {
             "SQL_HANDLE_STMT" => Ok(self.stmt),
             other => Err(format!("unknown handle type '{other}'")),
         }
+    }
+
+    fn remember_env(&mut self, env: SQLHENV) -> Result<(), String> {
+        if !self.env.is_null() {
+            return Err(self.second_allocation("env"));
+        }
+        self.env = env;
+        Ok(())
+    }
+
+    fn remember_dbc(&mut self, dbc: SQLHDBC) -> Result<(), String> {
+        if !self.dbc.is_null() {
+            return Err(self.second_allocation("dbc"));
+        }
+        self.dbc = dbc;
+        Ok(())
+    }
+
+    fn remember_stmt(&mut self, stmt: SQLHSTMT) -> Result<(), String> {
+        if !self.stmt.is_null() {
+            return Err(self.second_allocation("stmt"));
+        }
+        self.stmt = stmt;
+        Ok(())
+    }
+
+    fn second_allocation(&self, kind: &str) -> String {
+        format!(
+            "the scenario allocates a second {kind}; the replay runner supports \
+             one env, one dbc, and one stmt per scenario (what the capture \
+             catalog writes today)"
+        )
     }
 }
 
@@ -212,15 +247,23 @@ fn execute_step(
     state: &mut ReplayState,
     step: &Step,
 ) -> Result<ActualOutcome, String> {
+    let pick = diagnostic_pick(step)?;
     match step.call.as_str() {
-        "SQLAllocHandle" => alloc_handle(driver, state, step),
+        "SQLAllocHandle" => alloc_handle(driver, state, step, pick),
         "SQLSetEnvAttr" => {
             let attribute = arg_i64(step, "attribute")?;
             let value = arg_i64(step, "value")?;
             let return_code = driver.set_env_attr_raw(state.env, attribute as i32, value as SQLLEN);
-            Ok(outcome(driver, return_code, SQL_HANDLE_ENV, state.env))
+            Ok(outcome(
+                driver,
+                return_code,
+                SQL_HANDLE_ENV,
+                state.env,
+                pick,
+            ))
         }
         "SQLDriverConnect" => {
+            expect_arg(step, "dbc", "dbc")?;
             let mut input = match arg_str(step, "input")? {
                 "empty" => b"\0".to_vec(),
                 // The capture never records the connection string itself;
@@ -228,14 +271,19 @@ fn execute_step(
                 "default" | "given" => REPLAY_CONNECTION_STRING.to_vec(),
                 other => return Err(format!("unknown connect input kind '{other}'")),
             };
-            let output_length = arg_i64(step, "outputLength")?;
-            let output_length = usize::try_from(output_length)
-                .map_err(|_| format!("{}: bad outputLength", step.id))?;
+            let output_length = output_length(step)?;
             let mut output = vec![0u8; output_length];
             let (return_code, _) = driver.driver_connect(state.dbc, &mut input, &mut output);
-            Ok(outcome(driver, return_code, SQL_HANDLE_DBC, state.dbc))
+            Ok(outcome(
+                driver,
+                return_code,
+                SQL_HANDLE_DBC,
+                state.dbc,
+                pick,
+            ))
         }
         "SQLConnect" => {
+            expect_arg(step, "handle", "dbc")?;
             let return_code = match arg_str(step, "dsn")? {
                 "empty" => driver.sql_connect_empty_dsn(state.dbc),
                 "provided" => {
@@ -246,26 +294,39 @@ fn execute_step(
                 }
                 other => return Err(format!("unknown dsn kind '{other}'")),
             };
-            Ok(outcome(driver, return_code, SQL_HANDLE_DBC, state.dbc))
+            Ok(outcome(
+                driver,
+                return_code,
+                SQL_HANDLE_DBC,
+                state.dbc,
+                pick,
+            ))
         }
         "SQLDisconnect" => {
+            expect_arg(step, "handle", "dbc")?;
             let return_code = driver.disconnect(state.dbc);
-            Ok(outcome(driver, return_code, SQL_HANDLE_DBC, state.dbc))
+            Ok(outcome(
+                driver,
+                return_code,
+                SQL_HANDLE_DBC,
+                state.dbc,
+                pick,
+            ))
         }
         "SQLFreeHandle" => {
             let handle_type = handle_type_code(arg_str(step, "handleType")?)?;
-            let handle = state.handle(arg_str(step, "handle")?);
-            if handle.is_null() {
-                return Ok(plain(crate::SQL_INVALID_HANDLE));
-            }
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            // A null or bogus handle goes to the driver itself, which
+            // returns SQL_INVALID_HANDLE; the runner never fabricates an
+            // outcome.
             let return_code = driver.free_handle(handle_type, handle);
-            Ok(outcome(driver, return_code, handle_type, handle))
+            Ok(outcome(driver, return_code, handle_type, handle, pick))
         }
         "SQLGetDiagRec" => {
             let handle_type_name = arg_str(step, "handleType")?;
             let handle_type = handle_type_code(handle_type_name)?;
             let handle = state.handle_of_type(handle_type_name)?;
-            let record = arg_i64(step, "record")? as SQLSMALLINT;
+            let record = record_number(step)?;
             // The capture records no diagnostics for this step, so the
             // outcome carries only the return code.
             let return_code = driver.diag_record_return(handle_type, handle, record);
@@ -296,7 +357,8 @@ fn execute_step(
     }
 }
 
-/// `SQL_INVALID_HANDLE` for steps that free a null handle.
+/// An outcome with no derived diagnostic, for calls whose capture records
+/// none (env allocation, diagnostic probes).
 fn plain(return_code: i16) -> ActualOutcome {
     ActualOutcome {
         return_code,
@@ -312,9 +374,10 @@ fn outcome(
     return_code: SQLRETURN,
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,
+    pick: DiagnosticPick,
 ) -> ActualOutcome {
     let sql_state = if return_code != crate::SQL_SUCCESS {
-        driver.diag_sql_state(handle_type, handle)
+        resolve_sql_state(driver, handle_type, handle, pick)
     } else {
         None
     };
@@ -327,26 +390,84 @@ fn outcome(
     }
 }
 
+/// Which diagnostic record the capture asserted: the first (default), or the
+/// last (multi-record captures, like the connect informational records
+/// before a truncation state).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiagnosticPick {
+    First,
+    Last,
+}
+
+fn diagnostic_pick(step: &Step) -> Result<DiagnosticPick, String> {
+    match step.args.get("diagnostic") {
+        None | Some(serde_json::Value::Null) => Ok(DiagnosticPick::First),
+        Some(serde_json::Value::String(value)) if value == "first" => Ok(DiagnosticPick::First),
+        Some(serde_json::Value::String(value)) if value == "last" => Ok(DiagnosticPick::Last),
+        Some(other) => Err(format!(
+            "step '{}': unknown diagnostic selection {other:?}",
+            step.id
+        )),
+    }
+}
+
+/// The SQLSTATE of the record the capture selected: record 1 for `First`,
+/// the record-count record for `Last`.
+fn resolve_sql_state(
+    driver: &dyn DriverApi,
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+    pick: DiagnosticPick,
+) -> Option<String> {
+    match pick {
+        DiagnosticPick::First => driver.diag_record_state(handle_type, handle, 1).1,
+        DiagnosticPick::Last => {
+            let (return_code, count) = driver.diag_number(handle_type, handle);
+            if return_code != crate::SQL_SUCCESS || count < 1 || count > i16::MAX as i32 {
+                return None;
+            }
+            driver
+                .diag_record_state(handle_type, handle, count as SQLSMALLINT)
+                .1
+        }
+    }
+}
+
 fn alloc_handle(
     driver: &dyn DriverApi,
     state: &mut ReplayState,
     step: &Step,
+    pick: DiagnosticPick,
 ) -> Result<ActualOutcome, String> {
     match arg_str(step, "handleType")? {
         "SQL_HANDLE_ENV" => {
             let (return_code, env) = driver.try_alloc_env();
-            state.env = env;
+            state.remember_env(env)?;
             Ok(plain(return_code))
         }
         "SQL_HANDLE_DBC" => {
+            expect_arg(step, "input", "env")?;
             let (return_code, dbc) = driver.try_alloc_dbc(state.env);
-            state.dbc = dbc;
-            Ok(outcome(driver, return_code, SQL_HANDLE_ENV, state.env))
+            state.remember_dbc(dbc)?;
+            Ok(outcome(
+                driver,
+                return_code,
+                SQL_HANDLE_ENV,
+                state.env,
+                pick,
+            ))
         }
         "SQL_HANDLE_STMT" => {
+            expect_arg(step, "input", "dbc")?;
             let (return_code, stmt) = driver.try_alloc_stmt(state.dbc);
-            state.stmt = stmt;
-            Ok(outcome(driver, return_code, SQL_HANDLE_DBC, state.dbc))
+            state.remember_stmt(stmt)?;
+            Ok(outcome(
+                driver,
+                return_code,
+                SQL_HANDLE_DBC,
+                state.dbc,
+                pick,
+            ))
         }
         other => Err(format!("unsupported handle type '{other}'")),
     }
@@ -366,6 +487,48 @@ fn arg_str<'a>(step: &'a Step, key: &str) -> Result<&'a str, String> {
         .get(key)
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| format!("step '{}': missing string arg '{key}'", step.id))
+}
+
+/// Validate a recorded handle-name argument when the capture records one, so
+/// a capture/runner divergence over which handle a step targets fails loudly.
+fn expect_arg(step: &Step, key: &str, expected: &str) -> Result<(), String> {
+    match step.args.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(()),
+        Some(serde_json::Value::String(value)) if value == expected => Ok(()),
+        Some(other) => Err(format!(
+            "step '{}': arg '{key}' is {other:?}, expected '{expected}'",
+            step.id
+        )),
+    }
+}
+
+/// The connect output buffer length, bounded: a mangled baseline must fail
+/// with an error, not abort the harness on a huge allocation.
+fn output_length(step: &Step) -> Result<usize, String> {
+    const MAX_OUTPUT_LENGTH: i64 = 1024 * 1024;
+    let length = arg_i64(step, "outputLength")?;
+    if (1..=MAX_OUTPUT_LENGTH).contains(&length) {
+        Ok(length as usize)
+    } else {
+        Err(format!(
+            "step '{}': outputLength {length} is outside 1..={MAX_OUTPUT_LENGTH}",
+            step.id
+        ))
+    }
+}
+
+/// The diagnostic record number, range-checked so a mangled baseline cannot
+/// truncate silently.
+fn record_number(step: &Step) -> Result<SQLSMALLINT, String> {
+    let record = arg_i64(step, "record")?;
+    if (0..=i16::MAX as i64).contains(&record) {
+        Ok(record as SQLSMALLINT)
+    } else {
+        Err(format!(
+            "step '{}': record {record} is out of range",
+            step.id
+        ))
+    }
 }
 
 fn arg_i64(step: &Step, key: &str) -> Result<i64, String> {

@@ -75,6 +75,12 @@ Enforcement is mechanical, not assumed — the harness tests fail otherwise:
   - never make a deviation pass by deleting a `match` field — the match policy
     is part of the captured contract.
 
+Explicit `PENDING_REPLAY` entries are re-validated, not just listed: the
+conformance suite replays every entry and requires it to still fail. The
+moment an entry's scenario goes green (the awaited entrypoint landed, or the
+deviation was resolved), the staleness test names the entry and it must be
+removed in the same commit.
+
 State the outcome for every scenario in the spec's replay plan, so the coder
 knows which `PENDING_REPLAY` entries to move out when implementing.
 
