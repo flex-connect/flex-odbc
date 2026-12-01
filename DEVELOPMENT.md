@@ -27,7 +27,7 @@ tests/conformance/         SDK conformance against the mock sidecar
 samples/                   sidecar samples, each with its own source and tests
   csharp-sample/test/      C# sidecar unit tests
   java-sample/src/test/    Java sidecar unit tests
-scripts/                   build, test, protobuf regeneration, tool setup
+scripts/                   build, test, tool setup
 config/driver.properties   default sidecar configuration
 ```
 
@@ -58,8 +58,8 @@ Rules that keep the boundary sound:
    on the handle (`dbc.diags.set(sql_state, native, message)`) and return
    `SQL_INVALID_HANDLE` or `SQL_ERROR`.
 3. If it needs the sidecar, add request/response messages to
-   `proto/driver.proto`, regenerate, and extend the dispatch table in
-   `sdk/src/ipc/mod.rs`.
+   `proto/driver.proto` and extend the dispatch table in
+   `sdk/src/ipc/mod.rs`; bindings regenerate on the next build.
 4. Add a unit test for pure logic; extend the conformance scenario when the
    call crosses the process boundary.
 5. Confirm the symbol is exported (`dumpbin /exports`, or `scripts/test.ps1`).

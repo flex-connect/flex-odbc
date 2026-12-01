@@ -9,7 +9,13 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Google.Protobuf" Version="3.34.1" />
+    <PackageReference Include="Google.Protobuf" Version="3.36.2" />
+    <PackageReference Include="Grpc.Tools" Version="2.86.0" PrivateAssets="All" />
     <PackageReference Include="System.Data.Odbc" Version="10.0.15" />
+  </ItemGroup>
+
+  <!-- Bindings are generated from the repository contract at build time. -->
+  <ItemGroup>
+    <Protobuf Include="../../../proto/driver.proto" ProtoRoot="../../../proto" GrpcServices="None" />
   </ItemGroup>
 </Project>
