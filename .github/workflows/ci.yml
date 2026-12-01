@@ -101,6 +101,9 @@ jobs:
       - name: Test C# sample
         run: dotnet test samples/csharp-sample/test/Sidecar.Tests.csproj --nologo
 
+      - name: Build the SQL Server baseline tool
+        run: dotnet build tools/sqlserver-baseline/SqlServerBaseline.csproj -c Release --nologo
+
   java-sample:
     runs-on: ubuntu-latest
     steps:

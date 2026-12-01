@@ -96,6 +96,33 @@ cargo run -p flex-odbc-test-harness -- --library
 cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll
 ```
 
+## Capturing SQL Server baselines
+
+Expected query results and function-level responses are generated from SQL
+Server, never hand-written. The `tools/sqlserver-baseline` console app owns
+both captures. Prerequisites: Docker, a SQL Server ODBC driver (`ODBC Driver
+18/17` or the legacy `SQL Server` driver), and .NET SDK 10.
+
+```powershell
+# Create the database and load the fixture CSVs.
+dotnet run --project tools\sqlserver-baseline -c Release -- load
+
+# Rewrite test-harness/data/expected/*.csv from SQL Server.
+dotnet run --project tools\sqlserver-baseline -c Release -- queries
+
+# Write test-harness/data/expected/function-baselines.json.
+dotnet run --project tools\sqlserver-baseline -c Release -- functions
+
+# Both captures after one load.
+dotnet run --project tools\sqlserver-baseline -c Release -- all
+```
+
+The tool uses the `sql_server_dev` container by default (`--start-container`
+creates or starts it) and reads the SA password from `MSSQL_SA_PASSWORD` or the
+container's environment. `queries` and `functions` load the database first;
+pass `--no-load` to reuse existing data. CI does not run SQL Server; the
+checked-in files are the baselines it validates and uses.
+
 ## Protobuf contract
 
 `proto/driver.proto` is the single source of truth. Rust types are generated at

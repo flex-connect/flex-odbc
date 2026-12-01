@@ -1,0 +1,417 @@
+//! Function-level baselines captured from the SQL Server ODBC driver.
+//!
+//! `tools/sqlserver-baseline` (the `functions` command) runs the scenario
+//! catalog against the installed SQL Server driver and writes
+//! `data/expected/function-baselines.json`. This module validates the
+//! checked-in document in CI (which has no SQL Server) and provides the matcher
+//! used when replaying the scenarios against flex-odbc.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+/// The schema version this module understands.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Every symbolic `SQLRETURN` the capture tool may emit.
+pub const KNOWN_RETURNS: &[&str] = &[
+    "SQL_SUCCESS",
+    "SQL_SUCCESS_WITH_INFO",
+    "SQL_NO_DATA",
+    "SQL_ERROR",
+    "SQL_INVALID_HANDLE",
+];
+
+/// Scenarios the capture tool must produce. This is a completeness check on
+/// the catalog, not a copy of the expectations, which live only in the JSON.
+pub const REQUIRED_SCENARIOS: &[&str] = &[
+    "set_env_attr_valid_odbc3",
+    "set_env_attr_invalid_attribute",
+    "set_env_attr_invalid_value",
+    "set_env_attr_after_alloc_connect",
+    "connect_empty_connection_string",
+    "connect_reconnect",
+    "connect_truncated_output",
+    "disconnect_when_closed",
+    "sqlconnect_empty_dsn",
+    "free_env_with_live_dbc",
+    "free_dbc_with_live_stmt",
+    "diag_rec_iteration",
+    "invalid_handle_prepare",
+    "invalid_handle_free",
+    "invalid_handle_get_diag",
+    "alloc_stmt_on_allocated_connection",
+    "alloc_stmt_with_null_output",
+    "prepare_on_disconnected_connection",
+    "prepare_execute_valid_select",
+    "prepare_empty_string",
+    "prepare_null_string",
+    "prepare_invalid_sql",
+    "execute_prepared_invalid_sql",
+    "execute_before_prepare",
+    "exec_direct_valid_select",
+    "exec_direct_invalid_sql",
+    "exec_direct_before_connect",
+    "execute_after_exec_direct",
+    "double_execute_after_prepare",
+    "free_stmt_close_with_open_cursor",
+    "free_stmt_close_without_cursor",
+    "free_stmt_drop_then_use",
+    "free_stmt_unbind",
+    "free_stmt_reset_params",
+    "free_stmt_invalid_option",
+    "free_handle_stmt_double_free",
+    "disconnect_with_live_statement",
+    "num_result_cols_after_execute",
+    "num_result_cols_country_revenue",
+    "describe_col_identity",
+    "describe_col_name",
+    "describe_col_type",
+    "describe_col_size",
+    "describe_col_nullable",
+    "row_count_for_select",
+    "fetch_until_end",
+    "fetch_before_execute",
+    "get_data_by_column",
+    "get_data_truncation",
+    "close_cursor_then_fetch",
+];
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BaselineDocument {
+    pub schema_version: u32,
+    pub captured_with: CapturedWith,
+    pub scenarios: Vec<Scenario>,
+}
+
+/// The driver and server that produced the baselines. Never contains credentials.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapturedWith {
+    pub tool: String,
+    pub driver: String,
+    pub driver_version: String,
+    pub dbms_name: String,
+    pub dbms_version: String,
+    pub server: String,
+    pub database: String,
+    pub odbc_version: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scenario {
+    pub name: String,
+    pub phase: u32,
+    pub replay: String,
+    pub portability: String,
+    pub steps: Vec<Step>,
+}
+
+/// One ODBC call and the response SQL Server returned.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    pub id: String,
+    pub call: String,
+    pub role: String,
+    pub args: serde_json::Value,
+    #[serde(rename = "return")]
+    pub return_symbol: String,
+    pub return_code: i16,
+    pub sql_state: Option<String>,
+    pub native_error: Option<i32>,
+    pub message: Option<String>,
+    pub origin: String,
+    #[serde(rename = "match")]
+    pub match_fields: Vec<String>,
+    pub result: Option<serde_json::Value>,
+    pub diagnostics: Option<Vec<Diagnostic>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Diagnostic {
+    pub sql_state: String,
+    pub native_error: i32,
+    pub message: String,
+}
+
+/// The outcome of replaying one call through flex-odbc.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActualOutcome {
+    pub return_code: i16,
+    pub sql_state: Option<String>,
+    pub native_error: Option<i32>,
+    pub message: Option<String>,
+}
+
+/// Path to the checked-in function baselines.
+pub fn baselines_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("data/expected/function-baselines.json")
+}
+
+/// Read and deserialize a baseline document.
+pub fn load(path: &Path) -> Result<BaselineDocument, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Assert the fields named by the step's `match` policy.
+///
+/// Captured values that are not named (SQL Server message text, native errors,
+/// and driver-specific states) are advisory: they are recorded for reference,
+/// never compared.
+pub fn step_matches(step: &Step, actual: &ActualOutcome) -> Result<(), String> {
+    // Setup steps reproduce the state a scenario needs; their return codes
+    // belong to the SQL Server driver (for example, 5701/5703 warnings on
+    // connect) and are not portable. Assert only the scenario's own calls.
+    if step.role == "setup" {
+        return Ok(());
+    }
+
+    for field in &step.match_fields {
+        match field.as_str() {
+            "return" => {
+                if actual.return_code != step.return_code {
+                    return Err(format!(
+                        "{}: return {} (expected {} / {})",
+                        step.id, actual.return_code, step.return_code, step.return_symbol
+                    ));
+                }
+            }
+            "sql_state" => {
+                if actual.sql_state.as_deref() != step.sql_state.as_deref() {
+                    return Err(format!(
+                        "{}: SQLSTATE {:?} (expected {:?})",
+                        step.id, actual.sql_state, step.sql_state
+                    ));
+                }
+            }
+            "native_error" => {
+                if actual.native_error != step.native_error {
+                    return Err(format!(
+                        "{}: native error {:?} (expected {:?})",
+                        step.id, actual.native_error, step.native_error
+                    ));
+                }
+            }
+            "message" => {
+                if actual.message != step.message {
+                    return Err(format!(
+                        "{}: message {:?} (expected {:?})",
+                        step.id, actual.message, step.message
+                    ));
+                }
+            }
+            other => return Err(format!("{}: unknown match field '{other}'", step.id)),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    fn document() -> BaselineDocument {
+        load(&baselines_path()).expect("the checked-in function baselines load")
+    }
+
+    fn step(match_fields: &[&str]) -> Step {
+        Step {
+            id: "probe".to_owned(),
+            call: "SQLExecute".to_owned(),
+            role: "assert".to_owned(),
+            args: serde_json::Value::Null,
+            return_symbol: "SQL_ERROR".to_owned(),
+            return_code: -1,
+            sql_state: Some("HY010".to_owned()),
+            native_error: Some(0),
+            message: Some("expected".to_owned()),
+            origin: "driver".to_owned(),
+            match_fields: match_fields
+                .iter()
+                .map(|field| (*field).to_owned())
+                .collect(),
+            result: None,
+            diagnostics: None,
+        }
+    }
+
+    fn actual(sql_state: Option<&str>, message: Option<&str>) -> ActualOutcome {
+        ActualOutcome {
+            return_code: -1,
+            sql_state: sql_state.map(str::to_owned),
+            native_error: Some(0),
+            message: message.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn checked_in_function_baselines_parse() {
+        let document = document();
+        assert!(!document.scenarios.is_empty());
+        assert_eq!(document.schema_version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn captured_with_records_driver_and_dbms() {
+        let captured = document().captured_with;
+        assert!(!captured.driver.is_empty());
+        assert!(!captured.dbms_name.is_empty());
+        assert!(!captured.dbms_version.is_empty());
+        assert_eq!(captured.odbc_version, "SQL_OV_ODBC3");
+    }
+
+    #[test]
+    fn scenario_names_are_unique() {
+        let document = document();
+        let mut names = HashSet::new();
+        for scenario in &document.scenarios {
+            assert!(
+                names.insert(scenario.name.clone()),
+                "duplicate scenario '{}'",
+                scenario.name
+            );
+        }
+    }
+
+    #[test]
+    fn required_function_scenarios_are_present() {
+        let document = document();
+        let present: HashSet<&str> = document
+            .scenarios
+            .iter()
+            .map(|scenario| scenario.name.as_str())
+            .collect();
+        let missing: Vec<&str> = REQUIRED_SCENARIOS
+            .iter()
+            .copied()
+            .filter(|name| !present.contains(name))
+            .collect();
+        assert!(missing.is_empty(), "missing scenarios: {missing:?}");
+    }
+
+    #[test]
+    fn every_step_has_a_known_return_symbol() {
+        for scenario in &document().scenarios {
+            for step in &scenario.steps {
+                assert!(
+                    KNOWN_RETURNS.contains(&step.return_symbol.as_str()),
+                    "{} / {}: unknown return '{}'",
+                    scenario.name,
+                    step.id,
+                    step.return_symbol
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn matched_sql_states_are_well_formed() {
+        for scenario in &document().scenarios {
+            for step in &scenario.steps {
+                if !step.match_fields.iter().any(|field| field == "sql_state") {
+                    continue;
+                }
+                match &step.sql_state {
+                    Some(state) => assert_eq!(
+                        state.len(),
+                        5,
+                        "{} / {}: SQLSTATE '{state}' is not five characters",
+                        scenario.name,
+                        step.id
+                    ),
+                    None => assert_ne!(
+                        step.return_symbol, "SQL_ERROR",
+                        "{} / {}: a matched SQL_ERROR has no SQLSTATE",
+                        scenario.name, step.id
+                    ),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn steps_have_unique_ids_per_scenario() {
+        for scenario in &document().scenarios {
+            let mut ids = HashSet::new();
+            for step in &scenario.steps {
+                assert!(
+                    ids.insert(step.id.clone()),
+                    "{}: duplicate step id '{}'",
+                    scenario.name,
+                    step.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn captured_metadata_omits_credentials() {
+        let text = std::fs::read_to_string(baselines_path()).expect("baselines text");
+        let lowered = text.to_lowercase();
+        for needle in [
+            "password",
+            "pwd=",
+            "flex_odbc_baseline_password",
+            "mssql_sa_password",
+        ] {
+            assert!(
+                !lowered.contains(needle),
+                "function baselines contain credential marker '{needle}'"
+            );
+        }
+    }
+
+    #[test]
+    fn matcher_asserts_only_named_fields() {
+        let expected = step(&["return"]);
+        let matched = actual(Some("99999"), Some("different message"));
+        assert!(step_matches(&expected, &matched).is_ok());
+    }
+
+    #[test]
+    fn matcher_rejects_wrong_return() {
+        let expected = step(&["return"]);
+        let mut matched = actual(Some("HY010"), Some("expected"));
+        matched.return_code = 0;
+        assert!(step_matches(&expected, &matched).is_err());
+    }
+
+    #[test]
+    fn matcher_rejects_wrong_sqlstate() {
+        let expected = step(&["return", "sql_state"]);
+        let matched = actual(Some("24000"), Some("expected"));
+        let error = step_matches(&expected, &matched).expect_err("wrong state");
+        assert!(error.contains("SQLSTATE"), "unexpected error: {error}");
+    }
+
+    #[test]
+    fn matcher_ignores_unmatched_message() {
+        let expected = step(&["return", "sql_state"]);
+        let matched = actual(Some("HY010"), Some("a different message"));
+        assert!(step_matches(&expected, &matched).is_ok());
+    }
+
+    #[test]
+    fn matcher_skips_setup_steps() {
+        let mut expected = step(&["return"]);
+        expected.role = "setup".to_owned();
+        let mut matched = actual(Some("HY010"), Some("expected"));
+        matched.return_code = 0;
+        assert!(step_matches(&expected, &matched).is_ok());
+    }
+
+    #[test]
+    fn matcher_rejects_unknown_match_field() {
+        let expected = step(&["return", "not_a_field"]);
+        let matched = actual(Some("HY010"), Some("expected"));
+        assert!(step_matches(&expected, &matched).is_err());
+    }
+}

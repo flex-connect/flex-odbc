@@ -72,6 +72,9 @@ implemented lifecycle (environment/connection allocation, connect/disconnect,
 diagnostics, reconnect, truncation, non-ASCII, and free/reap) and will grow with
 the execute/fetch surface.
 
+Expected query results and function-level ODBC responses are captured from SQL
+Server, never hand-written; see [BUILD.md](./BUILD.md) for the baseline tool.
+
 ## 📚 Documentation
 
 - [BUILD.md](./BUILD.md) — prerequisites, building, testing, and protobuf regeneration.

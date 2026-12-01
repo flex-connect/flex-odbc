@@ -142,6 +142,8 @@ process.
 - `crates/flex-odbc-proto/` — prost-generated protocol types
 - `proto/driver.proto` — canonical contract
 - `test-harness/` — reusable SDK + sidecar conformance harness (library + CLI)
+- `tools/sqlserver-baseline/` — console app that captures query and
+  function-level baselines from the SQL Server driver
 - `tests/mock-sidecar/`, `tests/abi/`, `tests/conformance/` — SDK test double,
   ABI tests, and SDK conformance tests (mock only)
 - `samples/` — sidecar samples; each sample owns its source and tests
@@ -161,11 +163,11 @@ process.
 - Add tests for new behavior and update `BUILD.md`/`DEVELOPMENT.md` when
   behavior or commands change.
 - Test expectations are captured from the Microsoft SQL Server ODBC driver,
-  never guessed. This covers both query result sets
-  (`test-harness/data/expected/*.csv`, generated with
-  `scripts/sqlserver-baseline.ps1`) and function-level behavior: before
-  encoding an expected return code, SQLSTATE, diagnostic record, or handle
-  state for an entrypoint such as `SQLSetEnvAttr`, run the same call sequence
-  against SQL Server through its ODBC driver and record the response. Only
-  query result sets can be captured today; add function-level capture to the
-  baseline tooling rather than hand-writing expected values.
+  never guessed. Query result sets come from
+  `test-harness/data/expected/*.csv`; function-level return codes, SQLSTATEs,
+  diagnostics, and handle state come from
+  `test-harness/data/expected/function-baselines.json`. Both are produced by
+  `tools/sqlserver-baseline`
+  (`dotnet run --project tools\sqlserver-baseline -c Release -- all`). To add
+  an expectation, add a scenario to `Scenarios.cs` and re-capture; never
+  hand-edit the generated files.

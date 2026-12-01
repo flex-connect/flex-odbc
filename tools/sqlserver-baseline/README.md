@@ -1,0 +1,108 @@
+# SQL Server baseline capture
+
+A .NET console app that owns the SQL Server side of the test baselines:
+
+- creates `flex_odbc_test` and loads `test-harness/data/customers.csv` and
+  `orders.csv`,
+- rewrites the query result CSVs from SQL Server,
+- captures function-level ODBC responses into `function-baselines.json`.
+
+Everything is generated from the installed SQL Server ODBC driver; nothing is
+hand-written.
+
+## Commands
+
+```powershell
+dotnet run --project tools\sqlserver-baseline -c Release -- load
+dotnet run --project tools\sqlserver-baseline -c Release -- queries
+dotnet run --project tools\sqlserver-baseline -c Release -- functions
+dotnet run --project tools\sqlserver-baseline -c Release -- all
+```
+
+- `load` — create the database, recreate `dbo.customers`/`dbo.orders`, and load
+  the source CSVs.
+- `queries` — load, then rewrite `test-harness/data/expected/*.csv` from each
+  case's `# query:` line.
+- `functions` — load, then capture
+  `test-harness/data/expected/function-baselines.json`.
+- `all` — load once, then run both captures.
+
+Options: `--container`, `--server`, `--database`, `--driver`, `--data-dir`,
+`--out`, `--image`, `--scenario`, `--case`, `--start-container`, `--no-load`.
+`queries` and `functions` load first; `--no-load` reuses existing data.
+
+The SA password is read from `MSSQL_SA_PASSWORD`, `FLEX_ODBC_BASELINE_PASSWORD`,
+or the container's environment. It is never accepted on the command line and
+never written to the output.
+
+## Design
+
+- Query loading and result formatting use `System.Data.Odbc`.
+- Function capture calls `odbc32.dll` directly (the Windows Driver Manager), so
+  it records per-call return codes, SQLSTATEs, diagnostics, and handle state.
+- Driver detection reads the ODBC driver registry, preferring `ODBC Driver 18`,
+  then `17`, then the legacy `SQL Server` driver.
+- Container management shells out to `docker`; the password is passed through
+  the child environment, not argv.
+- Output is deterministic: catalog order, indented JSON, no timestamps, LF line
+  endings, and an atomic temp-file move.
+
+## Scenario catalog
+
+`Scenarios.cs` is the only hand-authored expectation source. Each scenario
+declares its name, phase, replay policy (`flex` or `capture-only`), portability
+(`portable`, `dm`, or `server`), and an ordered sequence of calls. Each call
+records the ODBC response and the fields to assert later (`match`).
+
+Add a scenario by adding an entry to `Scenarios.All`, then run the `functions`
+command.
+Also add the name to `REQUIRED_SCENARIOS` in `test-harness/src/functions.rs`.
+Never hand-edit the generated JSON.
+
+## Output schema
+
+```json
+{
+  "schemaVersion": 1,
+  "capturedWith": {
+    "tool": "sqlserver-baseline/1",
+    "driver": "SQL Server",
+    "driverVersion": "...",
+    "dbmsVersion": "..."
+  },
+  "scenarios": [
+    {
+      "name": "execute_before_prepare",
+      "phase": 0,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "execute",
+          "call": "SQLExecute",
+          "args": { "handle": "stmt" },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY010",
+          "origin": "driver",
+          "match": ["return", "sql_state"]
+        }
+      ]
+    }
+  ]
+}
+```
+
+A step may also carry `nativeError`, `message`, `diagnostics`, and `result`
+(scalar or metadata values such as a column count or `SQLDescribeCol` output).
+`match` names the fields the harness asserts; everything else is reference
+material, because SQL Server message text and native errors are not portable.
+
+## Build
+
+```powershell
+dotnet build tools\sqlserver-baseline\SqlServerBaseline.csproj -c Release --nologo
+```
+
+CI compiles the tool but does not run it: GitHub's Windows runners have no SQL
+Server. The checked-in CSVs and JSON are the CI baselines.

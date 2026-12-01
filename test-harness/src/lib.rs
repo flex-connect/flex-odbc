@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 
 use libloading::Library;
 
-pub mod fixtures;
+pub mod functions;
+pub mod queries;
 
 pub use flex_odbc::odbc::ffi::*;
 pub use flex_odbc::odbc::*;
