@@ -26,6 +26,8 @@
       "PowerShell(dotnet run:*)",
       "PowerShell(dotnet restore:*)",
       "PowerShell(mvn:*)",
+      "PowerShell(docker ps:*)",
+      "PowerShell(docker inspect:*)",
       "PowerShell(.\\scripts\\test.ps1:*)",
       "PowerShell(scripts\\test.ps1:*)",
       "PowerShell(.\\scripts\\build-sdk.ps1:*)",
