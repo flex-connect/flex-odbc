@@ -101,6 +101,31 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
 
             Assert.False(close);
             Assert.True(response.Operation.Success);
+            Assert.Equal(6, response.Operation.RowSet.Rows.Count);
+        }
+
+        [Fact]
+        public void DispatchesFetch()
+        {
+            var backend = new DemoBackend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+            var request = new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 11,
+                Fetch = new FetchRequest
+                {
+                    ConnectionId = connectionId,
+                    StatementId = 1,
+                    MaxRows = 0,
+                },
+            };
+
+            Response response = SidecarServer.Handle(request, backend, out bool close);
+
+            Assert.False(close);
+            Assert.True(response.Operation.Success);
             Assert.Empty(response.Operation.RowSet.Rows);
         }
 
@@ -232,7 +257,7 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
-        public void ExecDirectReturnsAnEmptyRowSet()
+        public void ExecDirectReturnsSixRows()
         {
             var backend = new DemoBackend();
             ulong connectionId = backend.AllocConnect().ConnectionId;
@@ -241,7 +266,49 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             OperationResponse response = backend.ExecDirect(connectionId, 1, "select 1", 0);
 
             Assert.True(response.Success);
+            Assert.Single(response.RowSet.Columns);
+            Assert.Equal(6, response.RowSet.Rows.Count);
+            Assert.False(response.RowSet.HasMore);
+        }
+
+        [Fact]
+        public void ExecDirectReturnsNoRowsForAnEmptyResultSet()
+        {
+            var backend = new DemoBackend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+
+            OperationResponse response = backend.ExecDirect(
+                connectionId,
+                1,
+                "select customer_id from customers where 1 = 0",
+                0);
+
+            Assert.True(response.Success);
             Assert.Empty(response.RowSet.Rows);
+        }
+
+        [Fact]
+        public void FetchReturnsAnEmptyBatch()
+        {
+            var backend = new DemoBackend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+
+            OperationResponse response = backend.Fetch(connectionId, 1, 0);
+
+            Assert.True(response.Success);
+            Assert.Empty(response.RowSet.Rows);
+        }
+
+        [Fact]
+        public void FetchRequiresAConnectedConnection()
+        {
+            var backend = new DemoBackend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+
+            Assert.Equal("08003", backend.Fetch(connectionId, 1, 0).SqlState);
+            Assert.Equal("08003", backend.Fetch(99, 1, 0).SqlState);
         }
 
         [Fact]

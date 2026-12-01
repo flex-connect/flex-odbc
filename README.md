@@ -14,7 +14,7 @@ The host layer is written in Rust: safe handle management, bounded frame parsing
 
 * **Contract-First Design:** Defined by the flat `proto/*.proto` set (`driver.proto` envelope plus domain files). All communication is typed and validated.
 * **Polyglot Sidecar Support:** Write your data-fetching logic in the language of your choice (Rust, C#, Java, ...).
-* **Batched RowSet Contract:** `RowSet`/`Cell` messages carry column metadata, NULL cells, and indicators; `SQLExecDirect` fills the result, and fetch is a tracked follow-up.
+* **Batched RowSet Contract:** `RowSet`/`Cell` messages carry column metadata, NULL cells, and indicators; `SQLExecDirect` fills the result, and `SQLFetch` advances a cursor over the buffered batch.
 * **Memory-Safe Host:** Opaque handle registry, bounded framing, and no unwinding across the ODBC C ABI.
 * **Cross-Platform Ready:** Windows (MSVC) today; the transport and platform layers are isolated for a Linux/unixODBC port.
 
@@ -74,9 +74,9 @@ Use `--library` to drive the SDK library linked into the harness instead of the
 DLL. `--sidecar` is repeatable; without it, the harness reads newline-separated
 commands from `FLEX_ODBC_CONFORMANCE_SIDECARS`. It currently covers the
 implemented lifecycle (environment/connection allocation, connect/disconnect,
-diagnostics, reconnect, truncation, non-ASCII, and free/reap) and will grow with
-the fetch surface. It does not yet cover hung sidecars, cancellation, or
-idle reuse (see #1 and #22).
+diagnostics, reconnect, truncation, non-ASCII, and free/reap); `--replay` also
+drives the captured `SQLExecDirect` and `SQLFetch` scenarios. It does not yet
+cover hung sidecars, cancellation, or idle reuse (see #1 and #22).
 
 Expected query results and function-level ODBC responses are captured from SQL
 Server, never hand-written; see [BUILD.md](./BUILD.md) for the baseline tool.

@@ -8,8 +8,8 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 13 entrypoints: environment/connection lifecycle, connect,
-  `SQLExecDirect`, and diagnostics (`tests/abi/tests/exports.rs`,
+- The DLL exports 14 entrypoints: environment/connection lifecycle, connect,
+  `SQLExecDirect`, `SQLFetch`, and diagnostics (`tests/abi/tests/exports.rs`,
   `scripts/test.ps1`).
 - Statement handles are host-local tokens (`sdk/src/odbc/handles/`:
   `alloc_stmt`, `free`, free-with-live-children checks), and `SQLExecDirect` is
@@ -19,12 +19,19 @@ same commit that completes a phase.
   `alloc_stmt_after_disconnect`) replay green. `SQLDisconnect` invalidates a
   connection's live statement handles (D1), so a subsequent statement call on
   one returns `SQL_INVALID_HANDLE`.
+- `SQLFetch` landed early in Phase 2 at the user's request, before
+  `SQLFreeStmt`, `SQLPrepare`, `SQLExecute`, and the Phase 1 metadata functions.
+  It advances a cursor over the batch `SQLExecDirect` buffered on the statement:
+  no open cursor is `SQL_ERROR`/`HY010`, a buffered row advances and returns
+  `SQL_SUCCESS`, and the end of the result set returns `SQL_NO_DATA` and stays
+  there. A `FetchRequest` is sent only when the batch reports `has_more`; no
+  column data is readable until `SQLGetData`/`SQLBindCol`.
 - The protocol v1 envelope carries `hello`, `alloc_env`, `free_env`,
   `set_env_attr`, `alloc_connect`, `connect`, `disconnect`, `free_connect`, and
   the Phase 0 statement entries `prepare = 18`, `execute = 19`,
   `exec_direct = 20`, `fetch = 21`, and `free_stmt = 22`; the host sends
-  `exec_direct` and `free_stmt` today. The remaining statement entries are
-  answered `HY010` by sidecars until their entrypoints land.
+  `exec_direct`, `fetch`, and `free_stmt` today. The remaining statement
+  entries are answered `HY010` by sidecars until their entrypoints land.
 - The result shape is settled: `OperationResponse.row_set` carries
   `RowSet`/`Row`/`Cell` (column metadata, NULL cells, and indicators), and
   `exec_direct` stores the batch on the statement for Phase 1 metadata and

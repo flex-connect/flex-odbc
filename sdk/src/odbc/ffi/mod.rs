@@ -18,6 +18,7 @@ mod common;
 mod connection;
 mod diagnostics;
 mod env;
+mod fetch;
 mod handles;
 mod statement;
 mod strings;
@@ -27,5 +28,6 @@ pub use connection::{
 };
 pub use diagnostics::{SQLGetDiagField, SQLGetDiagRec};
 pub use env::{SQLAllocEnv, SQLFreeEnv, SQLSetEnvAttr};
+pub use fetch::SQLFetch;
 pub use handles::{SQLAllocHandle, SQLFreeHandle};
 pub use statement::SQLExecDirect;

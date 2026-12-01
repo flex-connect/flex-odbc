@@ -5,26 +5,34 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|close|garbage|bad-version|die-after-env|die-after-connect|free-stmt-fail`
-//!   (default `ok`); `exec-fail` rejects every `exec_direct`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|close|garbage|bad-version|die-after-env|die-after-connect|free-stmt-fail|fetch-batches`
+//!   (default `ok`); `exec-fail` rejects every `exec_direct`, and
+//!   `fetch-batches` splits a result set across an `exec_direct` batch and a
+//!   `fetch` batch so the host's `FetchRequest` path is exercised
 //! - `MOCK_SIDECAR_SQLSTATE`, `MOCK_SIDECAR_MESSAGE` (failure record for
 //!   connect and exec_direct; an `exec_direct` query containing `FAIL` also
 //!   fails with the connection-failure defaults)
 //! - `MOCK_SIDECAR_REPORT=<file>` — append every connection string received and
 //!   every `free_stmt` (as `free_stmt <connection_id> <statement_id>`)
 //! - `MOCK_SIDECAR_PIDFILE=<file>` — write this process id at startup
+//!
+//! `exec_direct` returns a one-column result set: six rows for a normal query
+//! and no rows for a query containing `where 1 = 0`. `fetch` returns the rest
+//! of that result set, or an empty batch when nothing remains.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
 
 use flex_odbc_proto::{
-    HelloResponse, OperationResponse, Request, Response, RowSet, request, response,
+    ColumnDesc, HelloResponse, OperationResponse, Request, Response, Row, RowSet, request, response,
 };
 use prost::Message;
 
 const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 const PROTOCOL_VERSION: u32 = 1;
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
+const DEMO_ROW_COUNT: usize = 6;
+const FETCH_BATCH_ROW_COUNT: usize = 5;
 
 fn env_var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
@@ -33,6 +41,8 @@ fn env_var(name: &str) -> Option<String> {
 struct Session {
     next_connection_id: u64,
     connections: HashMap<u64, bool>,
+    /// Rows a `fetch-batches` execution still owes on its next `fetch`.
+    pending_fetch: HashMap<(u64, u64), usize>,
 }
 
 impl Session {
@@ -40,7 +50,44 @@ impl Session {
         Self {
             next_connection_id: 1,
             connections: HashMap::new(),
+            pending_fetch: HashMap::new(),
         }
+    }
+}
+
+/// The result set the mock returns for a query: one column and either
+/// [`DEMO_ROW_COUNT`] rows or none for the empty-result marker.
+fn demo_columns() -> Vec<ColumnDesc> {
+    vec![ColumnDesc {
+        name: "customer_id".to_owned(),
+        type_code: 4,
+        column_size: 10,
+        decimal_digits: 0,
+        nullable: false,
+    }]
+}
+
+fn demo_row_set(query: &str) -> RowSet {
+    let columns = demo_columns();
+    if query.contains("where 1 = 0") {
+        return RowSet {
+            columns,
+            rows: Vec::new(),
+            has_more: false,
+        };
+    }
+    RowSet {
+        columns,
+        rows: (0..DEMO_ROW_COUNT).map(|_| Row::default()).collect(),
+        has_more: false,
+    }
+}
+
+fn row_batch(count: usize, has_more: bool) -> RowSet {
+    RowSet {
+        columns: demo_columns(),
+        rows: (0..count).map(|_| Row::default()).collect(),
+        has_more,
     }
 }
 
@@ -255,6 +302,9 @@ fn main() {
             }
             request::Body::FreeConnect(free) => {
                 session.connections.remove(&free.connection_id);
+                session
+                    .pending_fetch
+                    .retain(|(connection_id, _), _| *connection_id != free.connection_id);
                 operation(request_id, true, "", "", free.connection_id, None)
             }
             request::Body::ExecDirect(exec) => match session.connections.get(&exec.connection_id) {
@@ -302,13 +352,27 @@ fn main() {
                         None,
                     )
                 }
+                Some(true) if mode == "fetch-batches" && !exec.query.contains("where 1 = 0") => {
+                    session.pending_fetch.insert(
+                        (exec.connection_id, exec.statement_id),
+                        FETCH_BATCH_ROW_COUNT,
+                    );
+                    operation(
+                        request_id,
+                        true,
+                        "",
+                        "",
+                        exec.connection_id,
+                        Some(row_batch(1, true)),
+                    )
+                }
                 Some(true) => operation(
                     request_id,
                     true,
                     "",
                     "",
                     exec.connection_id,
-                    Some(RowSet::default()),
+                    Some(demo_row_set(&exec.query)),
                 ),
             },
             request::Body::Prepare(prepare) => operation(
@@ -327,15 +391,42 @@ fn main() {
                 execute.connection_id,
                 None,
             ),
-            request::Body::Fetch(fetch) => operation(
-                request_id,
-                false,
-                "HY010",
-                "not implemented",
-                fetch.connection_id,
-                None,
-            ),
+            request::Body::Fetch(fetch) => match session.connections.get(&fetch.connection_id) {
+                None => operation(
+                    request_id,
+                    false,
+                    "HY000",
+                    "unknown connection id",
+                    fetch.connection_id,
+                    None,
+                ),
+                Some(false) => operation(
+                    request_id,
+                    false,
+                    "08003",
+                    "connection not open",
+                    fetch.connection_id,
+                    None,
+                ),
+                Some(true) => {
+                    let remaining = session
+                        .pending_fetch
+                        .remove(&(fetch.connection_id, fetch.statement_id))
+                        .unwrap_or(0);
+                    operation(
+                        request_id,
+                        true,
+                        "",
+                        "",
+                        fetch.connection_id,
+                        Some(row_batch(remaining, false)),
+                    )
+                }
+            },
             request::Body::FreeStmt(free) => {
+                session
+                    .pending_fetch
+                    .remove(&(free.connection_id, free.statement_id));
                 if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
                     let _ = std::fs::OpenOptions::new()
                         .create(true)

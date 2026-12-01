@@ -2,6 +2,7 @@ package dev.flexconnect.odbc;
 
 import dev.flexconnect.odbc.proto.AllocEnvRequest;
 import dev.flexconnect.odbc.proto.ExecDirectRequest;
+import dev.flexconnect.odbc.proto.FetchRequest;
 import dev.flexconnect.odbc.proto.FreeEnvRequest;
 import dev.flexconnect.odbc.proto.HelloRequest;
 import dev.flexconnect.odbc.proto.PrepareRequest;
@@ -90,6 +91,27 @@ class SidecarServerTest {
                 .setConnectionId(connectionId)
                 .setStatementId(1)
                 .setQuery("select 1")
+                .setMaxRows(0))
+            .build();
+
+        SidecarServer.Result result = SidecarServer.handle(request, backend);
+
+        assertFalse(result.close());
+        assertTrue(result.response().getOperation().getSuccess());
+        assertEquals(6, result.response().getOperation().getRowSet().getRowsCount());
+    }
+
+    @Test
+    void dispatchesFetch() {
+        DemoBackend backend = new DemoBackend();
+        long connectionId = backend.allocConnect().getConnectionId();
+        assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(11)
+            .setFetch(FetchRequest.newBuilder()
+                .setConnectionId(connectionId)
+                .setStatementId(1)
                 .setMaxRows(0))
             .build();
 

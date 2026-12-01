@@ -35,6 +35,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLDisconnect",
     "SQLFreeHandle",
     "SQLExecDirect",
+    "SQLFetch",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -109,7 +110,7 @@ pub fn classify_scenario(scenario: &Scenario) -> Result<ReplayStatus, String> {
         }
         if !SUPPORTED_CALLS.contains(&step.call.as_str()) {
             return Ok(ReplayStatus::Pending(format!(
-                "call '{}' has no replay mapping yet (statement/metadata/fetch entrypoints land in Phases 0-2)",
+                "call '{}' has no replay mapping yet (remaining statement, metadata, and close entrypoints land in later phases)",
                 step.call
             )));
         }
@@ -340,6 +341,17 @@ fn execute_step(
             };
             let length = exec_direct_length(step)?;
             let return_code = driver.exec_direct(state.stmt, text.as_deref_mut(), length);
+            Ok(outcome(
+                driver,
+                return_code,
+                SQL_HANDLE_STMT,
+                state.stmt,
+                pick,
+            ))
+        }
+        "SQLFetch" => {
+            expect_arg(step, "handle", "stmt")?;
+            let return_code = driver.fetch(state.stmt);
             Ok(outcome(
                 driver,
                 return_code,
@@ -674,9 +686,13 @@ mod tests {
                 "exec_direct_empty_string",
                 "exec_direct_explicit_length",
                 "exec_direct_valid_select",
+                "fetch_before_exec_direct",
+                "fetch_empty_result_set",
+                "fetch_until_end",
                 "free_dbc_with_live_stmt",
                 "free_env_with_live_dbc",
                 "free_handle_stmt",
+                "free_handle_stmt_with_open_cursor",
                 "set_env_attr_after_alloc_connect",
                 "set_env_attr_invalid_value",
                 "set_env_attr_valid_odbc3",

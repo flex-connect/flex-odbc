@@ -64,7 +64,7 @@ pub unsafe extern "system" fn SQLExecDirect(
             return SQL_ERROR;
         };
 
-        *handles::lock(&stmt.row_set) = None;
+        *handles::lock(&stmt.cursor) = None;
 
         let request = request::Body::ExecDirect(ExecDirectRequest {
             connection_id: dbc.connection_id,
@@ -75,7 +75,7 @@ pub unsafe extern "system" fn SQLExecDirect(
         });
         match env.request(request) {
             Ok(response::Body::Operation(operation)) if operation.success => {
-                *handles::lock(&stmt.row_set) = operation.row_set;
+                *handles::lock(&stmt.cursor) = operation.row_set.map(handles::Cursor::new);
                 SQL_SUCCESS
             }
             Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),

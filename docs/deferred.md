@@ -115,7 +115,36 @@ behavior to resolve an item silently.
 
 ## Statement surface (Phase 0+)
 
+### 2026-12-01 — SQLFetch advances the cursor but cannot return column data — open
+- Found by: coder, while implementing `SQLFetch` (Phase 2, early)
+- Observed: `SQLFetch` returns `SQL_SUCCESS`/`SQL_NO_DATA` and advances the
+  cursor over the `RowSet` buffered by `SQLExecDirect`, but no column value is
+  exposed: there is no `SQLBindCol` binding and no `SQLGetData`.
+- Expected: the
+  [SQLFetch reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetch-function?view=sql-server-ver17)
+  says fetch returns no data when no columns are bound but still moves the
+  cursor; column retrieval belongs to `SQLGetData`/`SQLBindCol`.
+- Needed: implement `SQLGetData` and `SQLBindCol` in Phase 2; then
+  `get_data_by_column` and `get_data_truncation` can leave the pending replay
+  set.
+
+### 2026-12-01 — SQLFetch conflates never-executed and executed-without-result — open
+- Found by: reviewer, while reviewing `SQLFetch` (Phase 2, early)
+- Observed: `sdk/src/odbc/ffi/fetch.rs` returns `SQL_ERROR`/`HY010` whenever
+  the statement has no cursor. The captured `fetch_before_exec_direct` proves
+  the never-executed case; there is no capture for a statement that executed
+  successfully but produced no result set.
+- Expected: the
+  [SQLFetch reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetch-function?view=sql-server-ver17)
+  returns `24000` (invalid cursor state) when the statement is in an executed
+  state but has no result set, and `HY010` when the statement was never
+  executed.
+- Needed: add a SQL Server scenario that executes a statement with no result
+  set and then fetches, confirm the SQLSTATE, and track the executed state on
+  the statement; defer until the capture exists.
+
 - Typed and NULL cells: the fixture CSV format has no quoting and no NULL
   representation; comparison is textual with numeric/boolean normalization.
-- Fetch is defined in the protocol in Phase 0 but implemented in Phase 2;
-  sidecars answer it with `HY010` until then.
+- Fetch is pull/unary: the host sends a fetch request only from `SQLFetch`
+  when the buffered batch reports `has_more`, with no server streaming or
+  prefetch.

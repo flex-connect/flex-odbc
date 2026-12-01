@@ -1,6 +1,8 @@
 package dev.flexconnect.odbc;
 
+import dev.flexconnect.odbc.proto.ColumnDesc;
 import dev.flexconnect.odbc.proto.OperationResponse;
+import dev.flexconnect.odbc.proto.Row;
 import dev.flexconnect.odbc.proto.RowSet;
 import java.util.HashMap;
 import java.util.Map;
@@ -8,6 +10,7 @@ import java.util.Map;
 /** A placeholder backend with an in-memory connection table. */
 public final class DemoBackend implements SidecarBackend {
     private static final int SQL_ATTR_ODBC_VERSION = 200;
+    private static final int DEMO_ROW_COUNT = 6;
 
     private final Map<Long, Boolean> connections = new HashMap<>();
     private long nextConnectionId = 1;
@@ -83,8 +86,32 @@ public final class DemoBackend implements SidecarBackend {
     public OperationResponse execDirect(
         long connectionId, long statementId, String query, int maxRows) {
         if (Boolean.TRUE.equals(connections.get(connectionId))) {
+            return SidecarServer.success(connectionId, demoRowSet(query));
+        }
+        return SidecarServer.failure("08003", "connection not open");
+    }
+
+    @Override
+    public OperationResponse fetch(long connectionId, long statementId, int maxRows) {
+        if (Boolean.TRUE.equals(connections.get(connectionId))) {
             return SidecarServer.success(connectionId, RowSet.getDefaultInstance());
         }
         return SidecarServer.failure("08003", "connection not open");
+    }
+
+    /** One column and six rows, or none for an empty query or the empty-result marker. */
+    private static RowSet demoRowSet(String query) {
+        RowSet.Builder rowSet = RowSet.newBuilder().addColumns(ColumnDesc.newBuilder()
+            .setName("customer_id")
+            .setTypeCode(4)
+            .setColumnSize(10)
+            .setNullable(false));
+        if (query == null || query.isEmpty() || query.contains("where 1 = 0")) {
+            return rowSet.build();
+        }
+        for (int i = 0; i < DEMO_ROW_COUNT; i++) {
+            rowSet.addRows(Row.getDefaultInstance());
+        }
+        return rowSet.build();
     }
 }

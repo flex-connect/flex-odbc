@@ -4,6 +4,7 @@ import dev.flexconnect.odbc.proto.OperationResponse;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -69,7 +70,7 @@ class DemoBackendTest {
     }
 
     @Test
-    void execDirectReturnsEmptyRowSet() {
+    void execDirectReturnsSixRows() {
         DemoBackend backend = new DemoBackend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
@@ -77,7 +78,46 @@ class DemoBackendTest {
         OperationResponse response = backend.execDirect(connectionId, 1, "select 1", 0);
 
         assertTrue(response.getSuccess());
+        assertEquals(1, response.getRowSet().getColumnsCount());
+        assertEquals(6, response.getRowSet().getRowsCount());
+        assertFalse(response.getRowSet().getHasMore());
+    }
+
+    @Test
+    void execDirectReturnsNoRowsForAnEmptyResultSet() {
+        DemoBackend backend = new DemoBackend();
+        long connectionId = backend.allocConnect().getConnectionId();
+        assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
+
+        OperationResponse response = backend.execDirect(
+            connectionId,
+            1,
+            "select customer_id from customers where 1 = 0",
+            0);
+
+        assertTrue(response.getSuccess());
         assertTrue(response.getRowSet().getRowsList().isEmpty());
+    }
+
+    @Test
+    void fetchReturnsAnEmptyBatch() {
+        DemoBackend backend = new DemoBackend();
+        long connectionId = backend.allocConnect().getConnectionId();
+        assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
+
+        OperationResponse response = backend.fetch(connectionId, 1, 0);
+
+        assertTrue(response.getSuccess());
+        assertTrue(response.getRowSet().getRowsList().isEmpty());
+    }
+
+    @Test
+    void fetchRequiresConnectedConnection() {
+        DemoBackend backend = new DemoBackend();
+        long connectionId = backend.allocConnect().getConnectionId();
+
+        assertEquals("08003", backend.fetch(connectionId, 1, 0).getSqlState());
+        assertEquals("08003", backend.fetch(99, 1, 0).getSqlState());
     }
 
     @Test
