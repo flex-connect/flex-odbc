@@ -151,7 +151,7 @@ process.
   (`samples/csharp-sample/test` and `samples/java-sample/src/test` hold the C#
   and Java unit tests; the harness CLI drives the compiled Rust sample)
 - `samples/rust-sample/`, `samples/csharp-sample/`, `samples/java-sample/`
-- `scripts/` — build, test, dev toolchain installer
+- `scripts/` — build, test, development environment setup
 - `config/driver.properties` — default configuration template
 
 ## Working conventions
