@@ -32,12 +32,12 @@ one by one. Treat this as an architecture/infrastructure review first.
   `env`, `connection`, `statement`, `result`, `row`); pinned-bytes wire tests
   exist. The envelope carries the lifecycle entries and the statement entries
   `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
-  `free_stmt = 22`; only `exec_direct` and `free_stmt` are sent today.
+  `free_stmt = 22`; only `exec_direct`, `fetch`, and `free_stmt` are sent today.
 - Conformance tests are `connection_lifecycle`, `statement_alloc`,
-  `statement_free`, `statement_exec_direct`, `transport_failures`, and
-  `function_replay` (baseline replay against the mock). Parent teardown relies
-  on the Driver Manager; the assumption and the future close marker are in
-  `docs/deferred.md`.
+  `statement_free`, `statement_exec_direct`, `statement_fetch`,
+  `transport_failures`, and `function_replay` (baseline replay against the
+  mock). Parent teardown relies on the Driver Manager; the assumption and the
+  future close marker are in `docs/deferred.md`.
 - Test-first workflow, spec precedence, and the ODBC 3.5 target are in
   `CLAUDE.md`; roadmap D16 and the tester → coder → reviewer orchestration are
   in `docs/roadmap.md`.
@@ -47,7 +47,7 @@ one by one. Treat this as an architecture/infrastructure review first.
   mvn commands through PowerShell. The PowerShell deny entries for `git push`
   and `gh pr` were removed; PowerShell `gh issue create` remains denied, as do
   the Bash deny rules and the git merge/rebase/reset/clean denies.
-- SQL Server baselines: 57 function scenarios in
+- SQL Server baselines: 59 function scenarios in
   `test-harness/data/expected/function-baselines.json` and three query
   fixtures; `tools/sqlserver-baseline` owns capture. Connect steps record
   input kind and output length (never the connection string).
@@ -68,7 +68,7 @@ The environment review and completion pass are done. Verify rather than redo:
 1. `git status -sb` and `git log --oneline -8`.
 2. `.\scripts\test.ps1` is green end to end.
 3. `cargo run -p flex-odbc-test-harness -- --library --replay --sidecar
-   "<mock sidecar>"` reports 16 passed, 31 pending, 0 failed.
+   "<mock sidecar>"` reports 20 passed, 29 pending, 0 failed.
 4. The skill and the three agents load and match
    `docs/roadmap.md#orchestration-protocol`.
 
@@ -85,9 +85,13 @@ The environment review and completion pass are done. Verify rather than redo:
 
 The `SQLAllocHandle(STMT)` connected-connection gate,
 `SQLFreeHandle(SQL_HANDLE_STMT)` (a best-effort `free_stmt` before the local
-free), and `SQLExecDirect` (including `SQLDisconnect` statement invalidation)
-have landed, per `docs/test-specs/phase-0/sql-alloc-handle-stmt-gate.md`,
-`docs/test-specs/phase-0/sql-free-handle-stmt.md`, and
-`docs/test-specs/phase-0/sql-exec-direct.md`. The next Phase 0 work is
-`SQLFreeStmt`, then `SQLPrepare` and `SQLExecute`; do not start it until the
-user says so.
+free), `SQLExecDirect` (including `SQLDisconnect` statement invalidation), and
+`SQLFetch` have landed, per `docs/test-specs/phase-0/sql-alloc-handle-stmt-gate.md`,
+`docs/test-specs/phase-0/sql-free-handle-stmt.md`,
+`docs/test-specs/phase-0/sql-exec-direct.md`, and
+`docs/test-specs/phase-2/sql-fetch.md`. `SQLFetch` landed early in Phase 2 at
+the user's request: it advances the cursor over the `RowSet` buffered by
+`SQLExecDirect` and sends `FetchRequest` only when that batch reports
+`has_more`; no column data is readable until `SQLGetData`/`SQLBindCol`. The next
+Phase 2 work is `SQLGetData`/`SQLBindCol`; `SQLFreeStmt`, `SQLPrepare`, and
+`SQLExecute` remain from Phase 0. Do not start them until the user says so.

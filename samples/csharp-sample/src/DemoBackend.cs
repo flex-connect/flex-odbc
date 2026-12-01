@@ -90,9 +90,39 @@ namespace FlexOdbc.Sidecar.CSharp
         {
             if (connections.TryGetValue(connectionId, out bool connected) && connected)
             {
+                return SidecarServer.Success(connectionId, DemoRowSet(query));
+            }
+            return SidecarServer.Failure("08003", "connection not open");
+        }
+
+        public OperationResponse Fetch(ulong connectionId, ulong statementId, uint maxRows)
+        {
+            if (connections.TryGetValue(connectionId, out bool connected) && connected)
+            {
                 return SidecarServer.Success(connectionId, new RowSet());
             }
             return SidecarServer.Failure("08003", "connection not open");
+        }
+
+        private static RowSet DemoRowSet(string query)
+        {
+            var rowSet = new RowSet();
+            rowSet.Columns.Add(new ColumnDesc
+            {
+                Name = "customer_id",
+                TypeCode = 4,
+                ColumnSize = 10,
+                Nullable = false,
+            });
+            if (string.IsNullOrEmpty(query) || query.Contains("where 1 = 0"))
+            {
+                return rowSet;
+            }
+            for (int i = 0; i < 6; i++)
+            {
+                rowSet.Rows.Add(new Row());
+            }
+            return rowSet;
         }
     }
 }

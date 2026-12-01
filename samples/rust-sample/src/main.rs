@@ -14,7 +14,7 @@ use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
 use flex_odbc_proto::{
-    HelloResponse, OperationResponse, Request, Response, RowSet, request, response,
+    ColumnDesc, HelloResponse, OperationResponse, Request, Response, Row, RowSet, request, response,
 };
 use prost::Message;
 
@@ -22,6 +22,7 @@ use prost::Message;
 const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 const PROTOCOL_VERSION: u32 = 1;
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
+const DEMO_ROW_COUNT: usize = 6;
 
 fn main() -> ExitCode {
     match run() {
@@ -79,6 +80,9 @@ pub trait Backend {
         max_rows: u32,
     ) -> OperationResponse;
 
+    /// Return the next batch of rows for a statement's open cursor.
+    fn fetch(&mut self, connection_id: u64, statement_id: u64, max_rows: u32) -> OperationResponse;
+
     /// Release a statement and any pending results it owns.
     fn free_stmt(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse;
 }
@@ -104,6 +108,34 @@ fn failure(sql_state: &str, message: &str) -> OperationResponse {
         error_message: message.to_owned(),
         connection_id: 0,
         row_set: None,
+    }
+}
+
+/// A demo result set: one column and six rows, or none for an empty query or
+/// the empty-result marker the fetch scenarios use.
+fn demo_columns() -> Vec<ColumnDesc> {
+    vec![ColumnDesc {
+        name: "customer_id".to_owned(),
+        type_code: 4,
+        column_size: 10,
+        decimal_digits: 0,
+        nullable: false,
+    }]
+}
+
+fn demo_row_set(query: &str) -> RowSet {
+    let columns = demo_columns();
+    if query.is_empty() || query.contains("where 1 = 0") {
+        return RowSet {
+            columns,
+            rows: Vec::new(),
+            has_more: false,
+        };
+    }
+    RowSet {
+        columns,
+        rows: (0..DEMO_ROW_COUNT).map(|_| Row::default()).collect(),
+        has_more: false,
     }
 }
 
@@ -180,7 +212,19 @@ impl Backend for DemoBackend {
         &mut self,
         connection_id: u64,
         _statement_id: u64,
-        _query: &str,
+        query: &str,
+        _max_rows: u32,
+    ) -> OperationResponse {
+        match self.connections.get(&connection_id) {
+            Some(true) => success_with_row_set(connection_id, Some(demo_row_set(query))),
+            _ => failure("08003", "connection not open"),
+        }
+    }
+
+    fn fetch(
+        &mut self,
+        connection_id: u64,
+        _statement_id: u64,
         _max_rows: u32,
     ) -> OperationResponse {
         match self.connections.get(&connection_id) {
@@ -290,12 +334,18 @@ fn serve<B: Backend, R: Read, W: Write>(
                     exec.max_rows,
                 )),
             ),
-            request::Body::Prepare(_) | request::Body::Execute(_) | request::Body::Fetch(_) => {
-                response(
-                    request_id,
-                    response::Body::Operation(failure("HY010", "not implemented")),
-                )
-            }
+            request::Body::Fetch(fetch) => response(
+                request_id,
+                response::Body::Operation(backend.fetch(
+                    fetch.connection_id,
+                    fetch.statement_id,
+                    fetch.max_rows,
+                )),
+            ),
+            request::Body::Prepare(_) | request::Body::Execute(_) => response(
+                request_id,
+                response::Body::Operation(failure("HY010", "not implemented")),
+            ),
             request::Body::FreeStmt(free) => response(
                 request_id,
                 response::Body::Operation(backend.free_stmt(free.connection_id, free.statement_id)),
@@ -386,17 +436,52 @@ mod tests {
     }
 
     #[test]
-    fn exec_direct_returns_an_empty_row_set() {
+    fn exec_direct_returns_six_rows() {
         let mut backend = DemoBackend::new();
         let id = backend.alloc_connect().connection_id;
         assert!(backend.connect(id, "DSN=mock").success);
 
-        let response = backend.exec_direct(id, 1, "select 1", 0);
+        let response = backend.exec_direct(id, 1, "select customer_id from customers", 0);
 
         assert!(response.success);
         let row_set = response.row_set.expect("row set");
-        assert!(row_set.columns.is_empty());
-        assert!(row_set.rows.is_empty());
+        assert_eq!(row_set.columns.len(), 1);
+        assert_eq!(row_set.rows.len(), 6);
+        assert!(!row_set.has_more);
+    }
+
+    #[test]
+    fn exec_direct_returns_no_rows_for_an_empty_result_set() {
+        let mut backend = DemoBackend::new();
+        let id = backend.alloc_connect().connection_id;
+        assert!(backend.connect(id, "DSN=mock").success);
+
+        let response =
+            backend.exec_direct(id, 1, "select customer_id from customers where 1 = 0", 0);
+
+        assert!(response.success);
+        assert!(response.row_set.expect("row set").rows.is_empty());
+    }
+
+    #[test]
+    fn fetch_returns_an_empty_batch_for_an_open_connection() {
+        let mut backend = DemoBackend::new();
+        let id = backend.alloc_connect().connection_id;
+        assert!(backend.connect(id, "DSN=mock").success);
+
+        let response = backend.fetch(id, 1, 0);
+
+        assert!(response.success);
+        assert!(response.row_set.expect("row set").rows.is_empty());
+    }
+
+    #[test]
+    fn fetch_requires_a_connected_connection() {
+        let mut backend = DemoBackend::new();
+        let id = backend.alloc_connect().connection_id;
+
+        assert_eq!(backend.fetch(id, 1, 0).sql_state, "08003");
+        assert_eq!(backend.fetch(99, 1, 0).sql_state, "08003");
     }
 
     #[test]

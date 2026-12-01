@@ -38,16 +38,18 @@ type DriverConnectFn = unsafe extern "system" fn(
     u16,
 ) -> SqlReturn;
 type ExecDirectFn = unsafe extern "system" fn(SqlHandle, *mut u8, i32) -> SqlReturn;
+type FetchFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 
 const SQL_HANDLE_ENV: i16 = 1;
 const SQL_HANDLE_DBC: i16 = 2;
 const SQL_HANDLE_STMT: i16 = 3;
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
 const SQL_SUCCESS: i16 = 0;
+const SQL_NO_DATA: i16 = 100;
 const SQL_ERROR: i16 = -1;
 const SQL_INVALID_HANDLE: i16 = -2;
 
-const EXPORTED: [&str; 13] = [
+const EXPORTED: [&str; 14] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -59,6 +61,7 @@ const EXPORTED: [&str; 13] = [
     "SQLDriverConnect",
     "SQLDisconnect",
     "SQLExecDirect",
+    "SQLFetch",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -120,7 +123,7 @@ fn library() -> Library {
 }
 
 #[test]
-fn exports_all_thirteen_entrypoints() {
+fn exports_all_fourteen_entrypoints() {
     let library = library();
 
     for name in EXPORTED {
@@ -173,6 +176,7 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
         unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
     let exec_direct: Symbol<'_, ExecDirectFn> =
         unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
 
     let mut env: SqlHandle = std::ptr::null_mut();
     let mut dbc: SqlHandle = std::ptr::null_mut();
@@ -259,6 +263,23 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
         assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
         assert!(!stmt.is_null());
 
+        // SQLFetch before any execution is a function-sequence error.
+        assert_eq!(fetch(stmt), SQL_ERROR);
+        assert_eq!(
+            get_diag_rec(
+                SQL_HANDLE_STMT,
+                stmt,
+                1,
+                state.as_mut_ptr(),
+                &mut native_error,
+                message.as_mut_ptr(),
+                message.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&state[..5], b"HY010");
+
         // SQLExecDirect succeeds for a live statement, and a null handle is
         // rejected without touching the text buffer.
         let mut statement_text = b"select 1\0".to_vec();
@@ -266,6 +287,14 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
             exec_direct(stmt, statement_text.as_mut_ptr(), -3),
             SQL_SUCCESS
         );
+
+        // The mock returns six rows; the seventh fetch reports the end.
+        for _ in 0..6 {
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+        }
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+
         assert_eq!(
             exec_direct(std::ptr::null_mut(), statement_text.as_mut_ptr(), -3),
             SQL_INVALID_HANDLE

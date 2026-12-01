@@ -71,21 +71,22 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 51 | One module, including private items |
-| Unit | `samples/rust-sample/src/main.rs` | 8 | Backend and envelope handling |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 56 | One module, including private items |
+| Unit | `samples/rust-sample/src/main.rs` | 11 | Backend and envelope handling |
 | Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `tests/conformance/tests/connection_lifecycle.rs` | 1 | Driver API → mock sidecar lifecycle |
 | SDK conformance | `tests/conformance/tests/statement_alloc.rs` | 1 | `SQLAllocHandle(STMT)` connected gate |
 | SDK conformance | `tests/conformance/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
 | SDK conformance | `tests/conformance/tests/statement_exec_direct.rs` | 1 | `SQLExecDirect`, diagnostics, and disconnect invalidation |
+| SDK conformance | `tests/conformance/tests/statement_fetch.rs` | 1 | `SQLFetch` cursor advancement and the `fetch` request |
 | SDK conformance | `tests/conformance/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
 | SDK conformance | `tests/conformance/tests/function_replay.rs` | 2 | Captured function baselines replayed against the mock |
-| C# sample | `samples/csharp-sample/test/SidecarTests.cs` | 17 | Envelope dispatch, `OdbcBackend`, and `DemoBackend` |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 14 | Envelope dispatch and `DemoBackend` |
+| C# sample | `samples/csharp-sample/test/SidecarTests.cs` | 21 | Envelope dispatch, `OdbcBackend`, and `DemoBackend` |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 18 | Envelope dispatch and `DemoBackend` |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/diag.rs` (3),
 `odbc/ffi/` (16: common 2, diagnostics 2, env 2, strings 10), `odbc/handles/`
-(9: registry 9), `platform.rs` (7).
+(14: registry 9, statement 5), `platform.rs` (7).
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`
 write a temporary `driver.properties`, set `FLEX_ODBC_CONFIG`, provide the ODBC
@@ -119,6 +120,10 @@ the mock; the CLI runs it against any sidecar with `--replay`.
   `HY009` for a null pointer, `HY090` for a bad length, an explicit
   `TextLength`, a length above `i16::MAX`, invalid handles, `SQLDisconnect`
   invalidation, and the `exec-fail` mock mode.
+- `statement_fetch` drives `SQLFetch`: `HY010` before execution, six successes
+  then `SQL_NO_DATA` for a normal result set, an immediate `SQL_NO_DATA` for an
+  empty result set, `SQL_INVALID_HANDLE` after `SQLDisconnect`, and the
+  `fetch-batches` mock mode that crosses the `FetchRequest` path.
 - `scripts/test.ps1` builds `rust-sidecar.exe` first, then runs the harness CLI
   in library and DLL modes against it; the sample crate has no dependency on
   the harness. CI's `sample-conformance` job drives the compiled Rust, C#, and
@@ -207,15 +212,19 @@ with `--test-threads=1`.
 ### The mock sidecar
 
 `tests/mock-sidecar` is a test fixture, not a test. Its behaviour is selected
-with `MOCK_SIDECAR_MODE` (`ok`, `fail`, `exec-fail`, `close`, `garbage`,
-`bad-version`, `die-after-env`, `die-after-connect`, `free-stmt-fail`), plus
-`MOCK_SIDECAR_REPORT` and `MOCK_SIDECAR_PIDFILE` for assertions. `exec-fail`
-answers `exec_direct` with the `MOCK_SIDECAR_SQLSTATE`/`MOCK_SIDECAR_MESSAGE`
-record; `garbage` answers with a well-formed
-frame carrying invalid protobuf, so the host's decode path is exercised;
-`bad-version` completes the handshake with the wrong protocol version;
-`die-after-env`/`die-after-connect` exit after that operation's response to
-exercise the mid-session `08001` paths.
+with `MOCK_SIDECAR_MODE` (`ok`, `fail`, `exec-fail`, `fetch-batches`, `close`,
+`garbage`, `bad-version`, `die-after-env`, `die-after-connect`,
+`free-stmt-fail`), plus `MOCK_SIDECAR_REPORT` and `MOCK_SIDECAR_PIDFILE` for
+assertions. `exec_direct` returns a one-column result set with six rows (none
+for a query containing `where 1 = 0`); `fetch` returns the rest of that result
+set or an empty batch. `fetch-batches` splits the six rows between the
+`exec_direct` batch and one `fetch` batch (`has_more = true` on the first).
+`exec-fail` answers `exec_direct` with the
+`MOCK_SIDECAR_SQLSTATE`/`MOCK_SIDECAR_MESSAGE` record; `garbage` answers with a
+well-formed frame carrying invalid protobuf, so the host's decode path is
+exercised; `bad-version` completes the handshake with the wrong protocol
+version; `die-after-env`/`die-after-connect` exit after that operation's
+response to exercise the mid-session `08001` paths.
 
 ### Not covered yet
 
@@ -253,8 +262,10 @@ cargo clippy --workspace --all-targets -- -D warnings
   out-of-band `SQLCancel`/`SQLCancelHandle`; different connection handles may run
   concurrently subject to the driver's thread-safety level. The per-environment
   serialization here is deliberate (one data request, ADR 0002).
-- Fetch remains pull/unary when implemented: the host sends a fetch request only
-  from `SQLFetch`, with no server streaming or prefetch.
+- Fetch is pull/unary: the host sends a fetch request only from `SQLFetch` when
+  the buffered batch reports `has_more`, with no server streaming or prefetch.
+  The cursor advances over the `RowSet` buffered by `SQLExecDirect`; no column
+  data is exposed until `SQLGetData`/`SQLBindCol` land.
 - There is no empty-frame disconnect; a zero-length frame is a protocol error.
   See `docs/adr/0001-sidecar-per-environment.md` and the table in
   `sdk/src/ipc/mod.rs`.

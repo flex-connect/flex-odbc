@@ -17,6 +17,7 @@ namespace FlexOdbc.Sidecar.CSharp
         OperationResponse FreeConnect(ulong connectionId);
         OperationResponse FreeStmt(ulong connectionId, ulong statementId);
         OperationResponse ExecDirect(ulong connectionId, ulong statementId, string query, uint maxRows);
+        OperationResponse Fetch(ulong connectionId, ulong statementId, uint maxRows);
     }
 
     /// <summary>Dispatches envelope requests to the backend.</summary>
@@ -88,9 +89,14 @@ namespace FlexOdbc.Sidecar.CSharp
                         request.ExecDirect.Query,
                         request.ExecDirect.MaxRows);
                     break;
+                case Request.BodyOneofCase.Fetch:
+                    response.Operation = backend.Fetch(
+                        request.Fetch.ConnectionId,
+                        request.Fetch.StatementId,
+                        request.Fetch.MaxRows);
+                    break;
                 case Request.BodyOneofCase.Prepare:
                 case Request.BodyOneofCase.Execute:
-                case Request.BodyOneofCase.Fetch:
                     response.Operation = Failure("HY010", "not implemented");
                     break;
                 default:
@@ -296,6 +302,18 @@ namespace FlexOdbc.Sidecar.CSharp
             {
                 return SidecarServer.Failure("HY000", ex.Message);
             }
+        }
+
+        public OperationResponse Fetch(ulong connectionId, ulong statementId, uint maxRows)
+        {
+            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+                || connection is null)
+            {
+                return SidecarServer.Failure("08003", "connection not open");
+            }
+            // The ODBC backend has no cursor state yet; ExecDirect has already
+            // delivered the result batch.
+            return SidecarServer.Success(connectionId, new RowSet());
         }
 
         private static Row ReadRow(OdbcDataReader reader)

@@ -117,9 +117,14 @@ public final class SidecarServer {
                     request.getExecDirect().getQuery(),
                     request.getExecDirect().getMaxRows()));
                 return new Result(response.build(), false);
+            case FETCH:
+                response.setOperation(backend.fetch(
+                    request.getFetch().getConnectionId(),
+                    request.getFetch().getStatementId(),
+                    request.getFetch().getMaxRows()));
+                return new Result(response.build(), false);
             case PREPARE:
             case EXECUTE:
-            case FETCH:
                 return new Result(
                     operation(request.getRequestId(), failure("HY010", "not implemented")),
                     false);

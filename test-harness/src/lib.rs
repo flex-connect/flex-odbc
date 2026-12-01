@@ -229,6 +229,9 @@ pub trait DriverApi {
     fn exec_direct(&self, stmt: SQLHSTMT, text: Option<&mut [u8]>, length: SQLINTEGER)
     -> SQLRETURN;
 
+    /// `SQLFetch`.
+    fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN;
+
     /// `SQLFreeHandle`.
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN;
 
@@ -292,6 +295,10 @@ impl DriverApi for LibraryDriver {
         exec_direct(stmt, text, length)
     }
 
+    fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN {
+        fetch(stmt)
+    }
+
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
         free_handle(handle_type, handle)
     }
@@ -339,6 +346,7 @@ type SqlConnectFn = unsafe extern "system" fn(
 ) -> SQLRETURN;
 type DisconnectFn = unsafe extern "system" fn(SQLHDBC) -> SQLRETURN;
 type ExecDirectFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLCHAR, SQLINTEGER) -> SQLRETURN;
+type FetchFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
 type GetDiagFieldFn = unsafe extern "system" fn(
     SQLSMALLINT,
     SQLHANDLE,
@@ -369,6 +377,7 @@ pub struct DllDriver {
     connect: SqlConnectFn,
     disconnect: DisconnectFn,
     exec_direct: ExecDirectFn,
+    fetch: FetchFn,
     get_diag_rec: GetDiagRecFn,
     get_diag_field: GetDiagFieldFn,
 }
@@ -394,6 +403,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLDisconnect: {error}"))?;
         let exec_direct = *unsafe { library.get::<ExecDirectFn>(b"SQLExecDirect\0") }
             .map_err(|error| format!("missing SQLExecDirect: {error}"))?;
+        let fetch = *unsafe { library.get::<FetchFn>(b"SQLFetch\0") }
+            .map_err(|error| format!("missing SQLFetch: {error}"))?;
         let get_diag_rec = *unsafe { library.get::<GetDiagRecFn>(b"SQLGetDiagRec\0") }
             .map_err(|error| format!("missing SQLGetDiagRec: {error}"))?;
         let get_diag_field = *unsafe { library.get::<GetDiagFieldFn>(b"SQLGetDiagField\0") }
@@ -408,6 +419,7 @@ impl DllDriver {
             connect,
             disconnect,
             exec_direct,
+            fetch,
             get_diag_rec,
             get_diag_field,
         })
@@ -490,6 +502,11 @@ impl DriverApi for DllDriver {
         // SAFETY: the statement handle is live and the text buffer (when
         // present) is readable for the supplied length or NUL-terminated.
         unsafe { (self.exec_direct)(stmt, pointer, length) }
+    }
+
+    fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN {
+        // SAFETY: the statement handle is live.
+        unsafe { (self.fetch)(stmt) }
     }
 
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
@@ -754,6 +771,12 @@ pub fn exec_direct(stmt: SQLHSTMT, text: Option<&mut [u8]>, length: SQLINTEGER) 
     // SAFETY: the statement handle is live and the text buffer (when present)
     // is readable for the supplied length or NUL-terminated.
     unsafe { SQLExecDirect(stmt, pointer, length) }
+}
+
+/// `SQLFetch`.
+pub fn fetch(stmt: SQLHSTMT) -> SQLRETURN {
+    // SAFETY: the statement handle is live.
+    unsafe { SQLFetch(stmt) }
 }
 
 pub fn free_handle(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {

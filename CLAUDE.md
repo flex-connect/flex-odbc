@@ -106,9 +106,9 @@ process.
 - The envelope carries `hello`, `alloc_env`, `free_env`, `set_env_attr`,
   `alloc_connect`, `connect`, `disconnect`, `free_connect`, and the statement
   entries `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
-  `free_stmt = 22`. The host sends `exec_direct` and `free_stmt` today; the
-  other statement entries are reserved and answered `HY010` until their
-  entrypoints land. `OperationResponse.row_set` carries `RowSet`/`Row`/`Cell`
+  `free_stmt = 22`. The host sends `exec_direct`, `fetch`, and `free_stmt`
+  today; the other statement entries are reserved and answered `HY010` until
+  their entrypoints land. `OperationResponse.row_set` carries `RowSet`/`Row`/`Cell`
   (column metadata, NULL cells, and indicators).
 - One sidecar process per ODBC environment. It is spawned during
   `SQLAllocHandle(ENV)`, the host runs a `hello` handshake and `alloc_env`, and
@@ -160,6 +160,16 @@ process.
   connection and statement ids before the local free; the reply and any IPC
   error are ignored. `SQLFreeStmt` is still unexported and its options are out
   of scope.
+- `SQLFetch` advances the cursor over the `RowSet` buffered by the last
+  successful execute. No open cursor (nothing executed, or a statement with no
+  result set) → `SQL_ERROR`/`HY010`; a buffered row → `SQL_SUCCESS`; the end of
+  the result set → `SQL_NO_DATA`, and further fetches stay `SQL_NO_DATA`.
+  `FetchRequest { connection_id, statement_id, max_rows: 0 }` is sent only when
+  the buffered batch reports `has_more`; a transport failure is `08S01` with the
+  sidecar shut down. Do not hold an object lock across the round trip. No
+  column data is readable until `SQLGetData`/`SQLBindCol`. `SQLFetch` landed
+  early in Phase 2, before `SQLFreeStmt`, `SQLPrepare`, `SQLExecute`, and the
+  Phase 1 metadata functions; Phase 2 is not complete.
 - `SQLSetEnvAttr`: only `SQL_ATTR_ODBC_VERSION` (ODBC 2/3), set before
   connections are allocated; unknown attribute → `HY092`, bad value → `HY024`,
   too late → `HY010`.
@@ -250,9 +260,8 @@ Guardrails:
   child. Do not leave zombies.
 - Known follow-ups (issues): read timeouts and cancellation (#1, ADR 0002),
   sidecar reuse/idle shutdown (#22), `ODBCINST.INI` configuration (#3),
-  Linux/unixODBC (#4), fetch (pull/unary), a Windows setup DLL, wide
-  (`SQL...W`) entrypoints, and ODBC asynchronous execution (future; out of
-  scope).
+  Linux/unixODBC (#4), a Windows setup DLL, wide (`SQL...W`) entrypoints, and
+  ODBC asynchronous execution (future; out of scope).
 
 ## Repository map
 

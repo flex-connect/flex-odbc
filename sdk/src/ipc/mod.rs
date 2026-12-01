@@ -20,6 +20,7 @@
 //! | `SQLDisconnect` | `DisconnectRequest` | `OperationResponse` |
 //! | `SQLFreeConnect` | `FreeConnectRequest` | `OperationResponse` |
 //! | `SQLExecDirect` | `ExecDirectRequest` | `OperationResponse` (with `row_set`) |
+//! | `SQLFetch` | `FetchRequest` | `OperationResponse` (with `row_set`) |
 //! | `SQLFreeHandle(STMT)` | `FreeStmtRequest` | `OperationResponse` |
 //! | `SQLFreeEnv` | `FreeEnvRequest` | `OperationResponse` |
 //!
