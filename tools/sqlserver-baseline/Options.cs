@@ -17,6 +17,7 @@ internal sealed class Options
     public string? Driver { get; private set; }
     public string? DataDir { get; private set; }
     public string? Out { get; private set; }
+    public string? QueriesOut { get; private set; }
     public bool StartContainer { get; private set; }
     public string Image { get; private set; } = "mcr.microsoft.com/mssql/server:2022-latest";
     public string? Scenario { get; private set; }
@@ -70,6 +71,9 @@ internal sealed class Options
                 case "--out":
                     options.Out = Next(args, ref index, argument);
                     break;
+                case "--queries-out":
+                    options.QueriesOut = Next(args, ref index, argument);
+                    break;
                 case "--image":
                     options.Image = Next(args, ref index, argument);
                     break;
@@ -104,9 +108,9 @@ internal sealed class Options
 
             Commands:
               load       Create the database, recreate the fixture schema, load the CSVs.
-              queries    Load, then rewrite test-harness/data/expected/*.csv.
+              queries    Load, then rewrite expected/*.csv and query-baselines.json.
               functions  Load, then capture function-baselines.json.
-              all        Load, then rewrite the query CSVs and capture functions.
+              all        Load, then capture the query and function baselines.
 
             Options:
               --container <name>   Docker container (default sql_server_dev).
@@ -115,9 +119,10 @@ internal sealed class Options
               --driver <name>      ODBC driver (default: auto-detect 18, 17, legacy).
               --data-dir <path>    Fixture directory (default <repo>/test-harness/data).
               --out <path>         Function baseline output (default <data-dir>/expected/function-baselines.json).
+              --queries-out <path> Query baseline output (default <data-dir>/expected/query-baselines.json).
               --image <name>       SQL Server image for --start-container.
               --scenario <name>    Capture only this function scenario.
-              --case <name>        Rewrite only this expected CSV (file stem).
+              --case <name>        Rewrite only this expected CSV (file stem); requires --queries-out.
               --start-container    Create or start the container if needed.
               --no-load            Skip the database load for queries/functions.
               -h, --help           Show this help.

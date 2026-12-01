@@ -55,3 +55,21 @@ internal sealed class DiagRecord
     public int NativeError { get; set; }
     public string Message { get; set; } = "";
 }
+
+/// <summary>Captured query cases and their expected result rows.</summary>
+internal sealed class QueryBaselineDocument
+{
+    public int SchemaVersion { get; set; } = 1;
+    public CapturedWith CapturedWith { get; set; } = new();
+    public List<QueryCaseRecord> Cases { get; set; } = new();
+}
+
+/// <summary>One query and the rows SQL Server returned for it.</summary>
+internal sealed class QueryCaseRecord
+{
+    public string Name { get; set; } = "";
+    public string Sql { get; set; } = "";
+    public bool Ordered { get; set; } = true;
+    public List<string> Columns { get; set; } = new();
+    public List<List<string>> Rows { get; set; } = new();
+}

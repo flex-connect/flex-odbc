@@ -1,0 +1,191 @@
+{
+  "schemaVersion": 1,
+  "capturedWith": {
+    "tool": "sqlserver-baseline/1",
+    "driver": "SQLSRV32.DLL",
+    "driverVersion": "10.00.26100",
+    "dbmsName": "Microsoft SQL Server",
+    "dbmsVersion": "16.00.4245",
+    "server": "localhost,1433",
+    "database": "flex_odbc_test",
+    "odbcVersion": "SQL_OV_ODBC3"
+  },
+  "cases": [
+    {
+      "name": "country_revenue",
+      "sql": "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country",
+      "ordered": true,
+      "columns": [
+        "country",
+        "revenue"
+      ],
+      "rows": [
+        [
+          "CA",
+          "50.25"
+        ],
+        [
+          "DE",
+          "300.00"
+        ],
+        [
+          "FR",
+          "100.00"
+        ],
+        [
+          "US",
+          "400.00"
+        ]
+      ]
+    },
+    {
+      "name": "customer_types",
+      "sql": "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id",
+      "ordered": true,
+      "columns": [
+        "customer_id",
+        "name",
+        "country",
+        "created_at",
+        "credit_limit",
+        "active",
+        "rating"
+      ],
+      "rows": [
+        [
+          "1",
+          "Alice",
+          "US",
+          "2023-01-15T10:30:00Z",
+          "5000.00",
+          "true",
+          "4.5"
+        ],
+        [
+          "2",
+          "Bob",
+          "US",
+          "2023-02-20T08:00:00Z",
+          "2500.50",
+          "true",
+          "3.8"
+        ],
+        [
+          "3",
+          "Carol",
+          "CA",
+          "2023-03-05T12:15:30Z",
+          "7500.00",
+          "false",
+          "4.9"
+        ],
+        [
+          "4",
+          "Dan",
+          "DE",
+          "2023-04-10T16:45:00Z",
+          "1000.00",
+          "true",
+          "2.5"
+        ],
+        [
+          "5",
+          "Eve",
+          "FR",
+          "2023-05-25T09:05:10Z",
+          "3000.75",
+          "true",
+          "4.2"
+        ],
+        [
+          "6",
+          "Frank",
+          "US",
+          "2023-06-30T23:59:59Z",
+          "0.00",
+          "false",
+          "1.0"
+        ]
+      ]
+    },
+    {
+      "name": "order_types",
+      "sql": "select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id",
+      "ordered": true,
+      "columns": [
+        "order_id",
+        "customer_id",
+        "revenue",
+        "order_ts",
+        "discount_rate",
+        "quantity",
+        "paid"
+      ],
+      "rows": [
+        [
+          "1001",
+          "1",
+          "120.50",
+          "2024-01-02T13:00:00Z",
+          "0.05",
+          "3",
+          "true"
+        ],
+        [
+          "1002",
+          "1",
+          "79.50",
+          "2024-01-03T14:30:00Z",
+          "0.0",
+          "1",
+          "true"
+        ],
+        [
+          "1003",
+          "2",
+          "200.00",
+          "2024-01-05T09:15:00Z",
+          "0.1",
+          "2",
+          "false"
+        ],
+        [
+          "1004",
+          "3",
+          "50.25",
+          "2024-01-07T18:45:00Z",
+          "0.025",
+          "5",
+          "true"
+        ],
+        [
+          "1005",
+          "4",
+          "300.00",
+          "2024-01-10T11:20:00Z",
+          "0.0",
+          "10",
+          "true"
+        ],
+        [
+          "1006",
+          "5",
+          "99.99",
+          "2024-01-12T20:00:00Z",
+          "0.15",
+          "1",
+          "false"
+        ],
+        [
+          "1007",
+          "5",
+          "0.01",
+          "2024-01-13T07:05:00Z",
+          "0.0",
+          "1",
+          "true"
+        ]
+      ]
+    }
+  ]
+}

@@ -1,6 +1,8 @@
 using System.Data.Odbc;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace SqlServerBaseline;
@@ -8,10 +10,29 @@ namespace SqlServerBaseline;
 internal static class QueryBaselines
 {
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
-    private static readonly Regex QueryPattern = new(@"^# query:\s*(.+)$", RegexOptions.Compiled);
-
-    internal static void Run(string connectionString, string expectedDirectory, string? onlyCase)
+    private static readonly Regex QueryPattern = new(@"^#\s*query:\s*(.+)$", RegexOptions.Compiled);
+    private static readonly Regex NamePattern = new(@"^#\s*name:\s*(.+)$", RegexOptions.Compiled);
+    private static readonly JsonSerializerOptions JsonOptions = new()
     {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    internal static void Run(
+        string connectionString,
+        string expectedDirectory,
+        string? onlyCase,
+        string? outputPath,
+        CapturedWith capturedWith)
+    {
+        if (onlyCase is not null && outputPath is null)
+        {
+            throw new InvalidOperationException(
+                "pass --queries-out when regenerating a single query case; "
+                + "refusing to replace the checked-in baseline");
+        }
+
         using OdbcConnection connection = Sql.Open(connectionString);
         List<string> files = Directory.GetFiles(expectedDirectory, "*.csv")
             .OrderBy(path => path, StringComparer.Ordinal)
@@ -30,51 +51,108 @@ internal static class QueryBaselines
             }
         }
 
+        List<QueryCaseRecord> cases = new();
         foreach (string file in files)
         {
-            Update(connection, file);
+            cases.Add(Update(connection, file));
         }
+
+        QueryBaselineDocument document = new()
+        {
+            CapturedWith = capturedWith,
+            Cases = cases,
+        };
+        string json = JsonSerializer.Serialize(document, JsonOptions).Replace("\r\n", "\n");
+        string fullPath = Path.GetFullPath(
+            outputPath ?? Path.Combine(expectedDirectory, "query-baselines.json"));
+        string? directory = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+        string temporary = fullPath + ".tmp";
+        File.WriteAllText(temporary, json + "\n", new UTF8Encoding(false));
+        File.Move(temporary, fullPath, overwrite: true);
+        Console.WriteLine($"wrote {fullPath} ({cases.Count} cases)");
     }
 
-    private static void Update(OdbcConnection connection, string path)
+    private static QueryCaseRecord Update(OdbcConnection connection, string path)
     {
         string[] lines = File.ReadAllLines(path);
-        Match match = QueryPattern.Match(lines.Length > 0 ? lines[0] : string.Empty);
-        if (!match.Success)
+
+        // Leading '# name:' / '# query:' metadata lines are authoring input and
+        // are preserved verbatim in the rewritten CSV.
+        string? name = null;
+        string? sql = null;
+        int metadataCount = 0;
+        for (; metadataCount < lines.Length; metadataCount++)
+        {
+            string line = lines[metadataCount];
+            if (!line.StartsWith('#'))
+            {
+                break;
+            }
+            Match nameMatch = NamePattern.Match(line);
+            if (nameMatch.Success)
+            {
+                name = nameMatch.Groups[1].Value.Trim();
+            }
+            Match queryMatch = QueryPattern.Match(line);
+            if (queryMatch.Success)
+            {
+                sql = queryMatch.Groups[1].Value.Trim();
+            }
+        }
+
+        if (string.IsNullOrEmpty(sql))
         {
             throw new InvalidOperationException(
-                $"{path}: first line must be '# query: <sql>'.");
+                $"{path}: leading metadata must include '# query: <sql>'.");
         }
+        name = string.IsNullOrEmpty(name)
+            ? Path.GetFileNameWithoutExtension(path)
+            : name;
 
         using OdbcCommand command = connection.CreateCommand();
-        command.CommandText = match.Groups[1].Value;
+        command.CommandText = sql;
         using OdbcDataReader reader = command.ExecuteReader();
 
-        List<string> output = [lines[0]];
-        string[] header = Enumerable.Range(0, reader.FieldCount)
+        List<string> header = Enumerable.Range(0, reader.FieldCount)
             .Select(reader.GetName)
-            .ToArray();
-        foreach (string name in header)
+            .ToList();
+        foreach (string columnName in header)
         {
-            Validate(path, "column name", name);
+            Validate(path, "column name", columnName);
         }
-        output.Add(string.Join(",", header));
 
+        List<List<string>> rows = new();
         while (reader.Read())
         {
-            string[] cells = Enumerable.Range(0, reader.FieldCount)
+            List<string> cells = Enumerable.Range(0, reader.FieldCount)
                 .Select(index => FormatCell(reader.GetValue(index), reader.GetFieldType(index)))
-                .ToArray();
+                .ToList();
             foreach (string cell in cells)
             {
                 Validate(path, "cell", cell);
             }
-            output.Add(string.Join(",", cells));
+            rows.Add(cells);
         }
 
+        List<string> output = lines.Take(metadataCount).ToList();
+        output.Add(string.Join(",", header));
+        output.AddRange(rows.Select(cells => string.Join(",", cells)));
         string text = string.Join("\n", output) + "\n";
         File.WriteAllText(path, text, new UTF8Encoding(false));
         Console.WriteLine($"regenerated {Path.GetFileName(path)}");
+
+        return new QueryCaseRecord
+        {
+            Name = name,
+            Sql = sql,
+            Ordered = true,
+            Columns = header,
+            Rows = rows,
+        };
     }
 
     private static string FormatCell(object? value, Type type)
