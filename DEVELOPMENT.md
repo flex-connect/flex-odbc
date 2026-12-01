@@ -72,7 +72,7 @@ The test tiers are:
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 58 | One module, including private items |
-| Unit | `samples/rust-sample/src/main.rs` | 15 | CSV backend and envelope handling |
+| Unit | `samples/rust-sample/src/main.rs` | 16 | CSV backend and envelope handling |
 | Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `tests/conformance/tests/connection_lifecycle.rs` | 1 | Driver API → mock sidecar lifecycle |
 | SDK conformance | `tests/conformance/tests/statement_alloc.rs` | 1 | `SQLAllocHandle(STMT)` connected gate |
@@ -82,8 +82,8 @@ The test tiers are:
 | SDK conformance | `tests/conformance/tests/statement_get_data.rs` | 1 | `SQLGetData` values, indicators, and part reads |
 | SDK conformance | `tests/conformance/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
 | SDK conformance | `tests/conformance/tests/function_replay.rs` | 2 | Captured function baselines replayed against the mock |
-| C# sample | `samples/csharp-sample/test/SidecarTests.cs` | 26 | Envelope dispatch, `OdbcBackend`, and `CsvBackend` |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 22 | Envelope dispatch and `CsvBackend` |
+| C# sample | `samples/csharp-sample/test/SidecarTests.cs` | 27 | Envelope dispatch, `OdbcBackend`, and `CsvBackend` |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 23 | Envelope dispatch and `CsvBackend` |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/diag.rs` (3),
 `odbc/ffi/` (16: common 2, diagnostics 2, env 2, strings 10), `odbc/handles/`

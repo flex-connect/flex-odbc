@@ -50,7 +50,7 @@ behavior to resolve an item silently.
   that keeps the lookahead row.
 - Needed: add cursor state (or a buffered lookahead row) in the C# sample
   before the SQLGetData/query-conformance work; the Rust/Java CSV backends
-  return their whole demo page and are not affected.
+  implement cursor state and are not affected.
 
 ### 2026-12-01 — C# OdbcBackend ExecDirect uses placeholder column metadata — open
 - Found by: reviewer, while reviewing `SQLExecDirect` (Phase 0)

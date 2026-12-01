@@ -3,6 +3,7 @@ using Google.Protobuf;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 
 namespace FlexOdbc.Sidecar.CSharp
 {
@@ -88,7 +89,7 @@ namespace FlexOdbc.Sidecar.CSharp
             {
                 return SidecarServer.Failure(
                     "28000",
-                    "the demo backend rejects connection strings containing FAIL");
+                    "the CSV backend rejects connection strings containing FAIL");
             }
             connections[connectionId] = true;
             return SidecarServer.Success(connectionId);
@@ -285,7 +286,7 @@ namespace FlexOdbc.Sidecar.CSharp
                 row.Cells.Add(new Cell
                 {
                     Null = false,
-                    Indicator = value.Length,
+                    Indicator = Encoding.UTF8.GetByteCount(value),
                     Value = ByteString.CopyFromUtf8(value),
                 });
             }
@@ -543,13 +544,15 @@ namespace FlexOdbc.Sidecar.CSharp
             bool validRanges = false;
             if (validShape)
             {
+                int year = Number(text, 0, 4);
                 int month = Number(text, 5, 2);
                 int day = Number(text, 8, 2);
                 int hour = Number(text, 11, 2);
                 int minute = Number(text, 14, 2);
                 int second = Number(text, 17, 2);
-                validRanges = month is >= 1 and <= 12
-                    && day is >= 1 and <= 31
+                bool validDate = day >= 1
+                    && day <= DaysInMonth(year, month);
+                validRanges = validDate
                     && hour <= 23
                     && minute <= 59
                     && second <= 59;
@@ -576,6 +579,22 @@ namespace FlexOdbc.Sidecar.CSharp
         private static int Number(string value, int start, int length)
         {
             return int.Parse(value.AsSpan(start, length), CultureInfo.InvariantCulture);
+        }
+
+        private static bool IsLeapYear(int year)
+        {
+            return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        }
+
+        private static int DaysInMonth(int year, int month)
+        {
+            return month switch
+            {
+                1 or 3 or 5 or 7 or 8 or 10 or 12 => 31,
+                4 or 6 or 9 or 11 => 30,
+                2 => IsLeapYear(year) ? 29 : 28,
+                _ => 0,
+            };
         }
 
         private static long ParseMoneyCents(string value)
