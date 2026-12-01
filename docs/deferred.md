@@ -1,0 +1,39 @@
+# Deferred work
+
+Items discovered while implementing a phase that are intentionally not fixed in
+that phase. The driver agent records them here; they become GitHub issues in a
+batch the user approves (roadmap D4).
+
+## Function baselines (Phase 0a)
+
+- **Replay the captured scenarios against flex-odbc.** The JSON and matcher live
+  in `test-harness/src/functions.rs`; replay starts with Phase 0, when
+  `DriverApi` gains statement calls.
+- **Reconcile captured deviations with the current connection surface.** The
+  SQL Server driver differs from the host in three captured places:
+  - `SQLDriverConnect` with an empty string: SQL Server returns `IM002`;
+    the host returns `08001`.
+  - `SQLSetEnvAttr` with an unknown attribute: SQL Server returns `HY011`;
+    the host returns `HY092`. (The too-late case, after a connection is
+    allocated, matches: both return `HY010`.)
+  - Statement allocation on a connection that is not connected: SQL Server
+    returns `SQL_ERROR`/`08003`; the host currently allocates locally.
+  Resolve each in the phase that touches it, using the captured scenario; do not
+  change behavior in the capture-only change.
+- **Server-specific scenarios are capture-only.** SQL syntax and object errors
+  (`42S02`), native errors, and message text depend on the SQL Server driver
+  version. `captured_with` records the driver and DBMS versions used to produce
+  the file; matched steps assert only the portable fields.
+- **Capture tool credentials.** The SA password is read from
+  `FLEX_ODBC_BASELINE_PASSWORD`/`MSSQL_SA_PASSWORD` and never written to the
+  JSON; the harness schema test rejects credential markers.
+- **Java toolchain parity.** The local `JAVA_HOME` points at JDK 17 while the
+  docs and CI use 21; the POM targets 17. Unrelated to this work.
+
+## Statement surface (Phase 0+)
+
+- `free_stmt` has no timeout: a hung sidecar can block teardown (issue #1).
+- Typed and NULL cells: the fixture CSV format has no quoting and no NULL
+  representation; comparison is textual with numeric/boolean normalization.
+- Fetch is defined in the protocol in Phase 0 but implemented in Phase 2;
+  sidecars answer it with `HY010` until then.

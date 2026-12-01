@@ -23,10 +23,14 @@ same commit that completes a phase.
 
 ## Decisions
 
-**D1 — statement handles stay host-local tokens.** ODBC allows allocating a
-statement on a connection that is not connected (only prepare/execute fail), so
-allocation must not require a sidecar round-trip. The sidecar learns a statement
-on its first statement-scoped request and keys cursor state by
+**D1 — statement handles are host-local tokens, but allocation requires a
+connected connection.** Captured SQL Server behavior
+(`alloc_stmt_on_allocated_connection`) returns `SQL_ERROR`/`08003` when a
+statement is allocated on a connection that is not connected, and
+`SQLDisconnect` invalidates live statement handles. Keep the token host-local
+(no sidecar round-trip), reject allocation while disconnected, and treat
+statements as closed by disconnect. The sidecar learns a statement on its first
+statement-scoped request and keys cursor state by
 `(connection_id, statement_id)`. Statement ids may repeat across processes;
 they are scoped to their connection in every message.
 
@@ -46,6 +50,26 @@ The driver files them as GitHub issues only in a batch the user approves.
 requires `--test-threads=1` and mutates process-global `FLEX_ODBC_CONFIG` /
 `MOCK_SIDECAR_*`; two agents in one tree also contend for `target/`.
 
+**D6 — SQL Server baseline capture lives in one .NET tool.** `tools/sqlserver-baseline`
+is a console app with `load`, `queries`, `functions`, and `all` commands. It
+loads the fixture schema, writes `test-harness/data/expected/*.csv`, and writes
+`test-harness/data/expected/function-baselines.json`. Inline PowerShell
+`Add-Type` was rejected as unreviewable, and separate scripts would duplicate
+the setup path; one tool owns the SQL Server side of both baselines.
+
+**D7 — `statement_id` is the host registry token**, scoped by `connection_id`.
+It is never sidecar-assigned.
+
+**D8 — `SQLExecDirect` has its own `ExecDirectRequest` body.** One round-trip;
+a later `SQLExecute` is a sequence error, matching the capture.
+
+**D9 — each baseline step has a `match` policy.** Return code and SQLSTATE are
+asserted where portable; SQL Server message text and native errors are recorded
+but never asserted. Server-specific scenarios are `capture-only`.
+
+**D10 — `SQLFreeStmt` options follow the capture.** CLOSE, UNBIND, and
+RESET_PARAMS succeed; an unknown option is `SQL_ERROR`/`HY092`.
+
 ## Definition of done per entrypoint
 
 1. Export in `sdk/src/odbc/ffi/` under `guard_with_handle`, with handle
@@ -58,12 +82,16 @@ requires `--test-threads=1` and mutates process-global `FLEX_ODBC_CONFIG` /
 7. Docs: README capability list, `DEVELOPMENT.md`, and the CLAUDE.md
    follow-up list where relevant.
 8. fmt, clippy, and `.\scripts\test.ps1` green.
+9. Expectations come from SQL Server: function-level codes and diagnostics from
+   `function-baselines.json`, result rows from `data/expected/*.csv`. Never
+   hand-write either; extend the capture catalog instead.
 
 ## Phases
 
 | Phase | Scope | Depends on | Main risk |
 |---|---|---|---|
-| 0 | Statement spine: statement identity in the envelope, `SQLAllocStmt`, `SQLFreeStmt` (drop), `SQLPrepare`, `SQLExecDirect`, `SQLExecute` happy path | — | protocol shape |
+| 0a | Baseline capture: `tools/sqlserver-baseline` (load/queries/functions/all), checked-in CSVs and JSON, Rust schema/matcher validation | — | scenario catalog completeness |
+| 0 | Statement spine: statement identity in the envelope, `SQLAllocStmt`, `SQLFreeStmt` (drop), `SQLPrepare`, `SQLExecDirect`, `SQLExecute` happy path | 0a | protocol shape |
 | 1 | Result metadata: `SQLNumResultCols`, `SQLDescribeCol`, `SQLRowCount`, `SQLColAttribute` | 0 | descriptor semantics |
 | 2 | Fetch path: `SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, `SQLFreeStmt` close/reset | 0, 1 | buffer/indicator handling |
 | 3 | Parameters: `SQLBindParameter`, `SQLDescribeParam`, `SQLNumParams` | 2 | type conversions |
@@ -86,10 +114,11 @@ execute and fetch replies reuse the ordered-dispatch contract (one request
 outstanding, response matched by `request_id`).
 
 ```proto
-message PrepareRequest  { uint64 connection_id = 1; uint64 statement_id = 2; string query = 3; }
-message ExecuteRequest  { uint64 connection_id = 1; uint64 statement_id = 2; int32 max_rows = 3; }
-message FetchRequest    { uint64 connection_id = 1; uint64 statement_id = 2; int32 max_rows = 3; }
-message FreeStmtRequest { uint64 connection_id = 1; uint64 statement_id = 2; }
+message PrepareRequest   { uint64 connection_id = 1; uint64 statement_id = 2; string query = 3; }
+message ExecuteRequest   { uint64 connection_id = 1; uint64 statement_id = 2; uint32 max_rows = 3; }
+message ExecDirectRequest{ uint64 connection_id = 1; uint64 statement_id = 2; string query = 3; uint32 max_rows = 4; }
+message FetchRequest     { uint64 connection_id = 1; uint64 statement_id = 2; uint32 max_rows = 3; }
+message FreeStmtRequest  { uint64 connection_id = 1; uint64 statement_id = 2; }
 
 message OperationResponse {
   bool success = 1;
@@ -100,28 +129,39 @@ message OperationResponse {
 }
 ```
 
+Envelope entries are `prepare = 18`, `execute = 19`, `exec_direct = 20`,
+`fetch = 21`, and `free_stmt = 22`. `fetch` is defined in Phase 0 so the wire
+contract changes once, but no Phase 0 entrypoint sends it; sidecars answer it
+with the captured `HY010` semantics until Phase 2.
+
 The existing `ExecuteRequest`/`FetchRequest`/`ExecuteResponse`/`FetchResponse`
 messages outside the envelope are replaced by the entries above; the three
 samples and the mock are updated in the same PR.
 
 ### Host behavior
 
-- `SQLAllocStmt(connection, &stmt)` → the existing local `alloc_stmt`.
-- `SQLPrepare(stmt, sql, len)` → `prepare` request; tracks a prepared flag and
-  reports sequence errors on a disconnected connection.
-- `SQLExecDirect(stmt, sql, len)` → `prepare` (or a combined exec-direct path)
-  then `execute`.
-- `SQLExecute(stmt)` → `execute`; returns the initial `RowSet` to an internal
-  buffer for Phase 2 fetch/drain.
-- `SQLFreeStmt(stmt, SQL_DROP)` → local free plus best-effort `free_stmt`;
-  other options return `HY092` until Phase 2.
-- `SQLFreeHandle(SQL_HANDLE_STMT)` → same best-effort `free_stmt` before the
+- `SQLAllocStmt` / `SQLAllocHandle(STMT)` is a host-local token, but it returns
+  `SQL_ERROR`/`08003` unless the connection is connected (captured).
+- `SQLPrepare(stmt, sql, len)` sends `prepare`; an empty or invalid statement
+  may still succeed at prepare and fail at execute (captured).
+- `SQLExecDirect(stmt, sql, len)` sends `exec_direct` in one round-trip; a later
+  `SQLExecute` is `HY010` (captured).
+- `SQLExecute(stmt)` requires a successful prepare; a second execute after
+  prepare is `24000`; execute before prepare is `HY010` (captured).
+- `SQLExecute` buffers the initial `RowSet` for Phase 2 fetch.
+- `SQLFreeStmt`: `SQL_DROP` releases the sidecar statement and frees the handle;
+  `SQL_CLOSE`, `SQL_UNBIND`, and `SQL_RESET_PARAMS` succeed; an unknown option is
+  `HY092` (captured).
+- `SQLFreeHandle(SQL_HANDLE_STMT)` sends a best-effort `free_stmt` before the
   local free.
+- `SQLDisconnect` invalidates live statement handles (captured); the sidecar
+  drops all statement state for that connection, and later statement calls are
+  `SQL_INVALID_HANDLE`.
 
 ### Out of scope for Phase 0
 
-Binding, descriptors, parameters, row count, close/reset semantics, scrollable
-fetch, and wide entrypoints.
+Binding, descriptors, parameters, row count (Phase 1), `SQLCloseCursor`,
+scrollable fetch, and wide entrypoints.
 
 ## Orchestration protocol
 
@@ -141,6 +181,7 @@ fetch, and wide entrypoints.
 
 | Phase | Status | Branch / PR | Deferred items |
 |---|---|---|---|
+| 0a | done | `feature/function-baselines` | replay in 0; deviations in `docs/deferred.md` |
 | 0 | planned | — | — |
 | 1 | planned | — | — |
 | 2 | planned | — | — |

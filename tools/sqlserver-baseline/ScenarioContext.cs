@@ -1,0 +1,854 @@
+using System.Runtime.InteropServices;
+
+namespace SqlServerBaseline;
+
+/// <summary>
+/// Runs a call sequence against one ODBC connection and records every
+/// ODBC-visible response (return code, SQLSTATE, native error, message, and
+/// diagnostic records) in catalog order.
+/// </summary>
+internal sealed class ScenarioContext
+{
+    private readonly string connectionString;
+    private readonly List<StepRecord> steps = new();
+    private readonly Dictionary<string, int> counters = new();
+    private readonly List<(IntPtr Handle, string Name)> names = new();
+    private IntPtr env;
+    private IntPtr dbc;
+    private IntPtr stmt;
+
+    internal ScenarioContext(string connectionString)
+    {
+        this.connectionString = connectionString;
+    }
+
+    internal IReadOnlyList<StepRecord> Steps => steps;
+
+    internal IntPtr AllocEnv()
+    {
+        IntPtr handle = IntPtr.Zero;
+        Run(
+            "alloc_env",
+            "SQLAllocHandle",
+            Args(("handleType", "SQL_HANDLE_ENV")),
+            "setup",
+            ["return"],
+            () =>
+            {
+                handle = AllocHandleOut(Odbc.SQL_HANDLE_ENV, IntPtr.Zero, out short code);
+                return code;
+            },
+            Odbc.SQL_HANDLE_ENV,
+            IntPtr.Zero);
+        env = handle;
+        Remember(handle, "env");
+        return handle;
+    }
+
+    internal short SetEnvAttr(
+        IntPtr environment,
+        int attribute,
+        long value,
+        string role = "assert",
+        string[]? match = null)
+    {
+        return Run(
+            "set_env_attr",
+            "SQLSetEnvAttr",
+            Args(("attribute", attribute), ("value", value)),
+            role,
+            match ?? ["return"],
+            () => Odbc.SQLSetEnvAttr(environment, attribute, new IntPtr(value), 0),
+            Odbc.SQL_HANDLE_ENV,
+            environment);
+    }
+
+    internal IntPtr AllocDbc(IntPtr environment, string role = "setup")
+    {
+        IntPtr handle = IntPtr.Zero;
+        Run(
+            "alloc_dbc",
+            "SQLAllocHandle",
+            Args(("handleType", "SQL_HANDLE_DBC"), ("input", "env")),
+            role,
+            ["return"],
+            () =>
+            {
+                handle = AllocHandleOut(Odbc.SQL_HANDLE_DBC, environment, out short code);
+                return code;
+            },
+            Odbc.SQL_HANDLE_ENV,
+            environment);
+        dbc = handle;
+        Remember(handle, "dbc");
+        return handle;
+    }
+
+    internal IntPtr AllocStmt(IntPtr connection, string role = "setup")
+    {
+        IntPtr handle = IntPtr.Zero;
+        Run(
+            "alloc_stmt",
+            "SQLAllocHandle",
+            Args(("handleType", "SQL_HANDLE_STMT"), ("input", "dbc")),
+            role,
+            ["return"],
+            () =>
+            {
+                handle = AllocHandleOut(Odbc.SQL_HANDLE_STMT, connection, out short code);
+                return code;
+            },
+            Odbc.SQL_HANDLE_DBC,
+            connection);
+        stmt = handle;
+        Remember(handle, "stmt");
+        return handle;
+    }
+
+    internal short AllocStmtNullOutput(IntPtr connection)
+    {
+        return Run(
+            "alloc_stmt_null_output",
+            "SQLAllocHandle",
+            Args(("handleType", "SQL_HANDLE_STMT"), ("input", "dbc"), ("output", "null")),
+            "assert",
+            ["return", "sql_state"],
+            () => Odbc.SQLAllocHandle(Odbc.SQL_HANDLE_STMT, connection, IntPtr.Zero),
+            Odbc.SQL_HANDLE_DBC,
+            connection);
+    }
+
+    internal short Connect(
+        IntPtr connection,
+        string? text = null,
+        short outputLength = 1024,
+        string role = "setup",
+        string[]? match = null,
+        DiagnosticSelection diagnosticSelection = DiagnosticSelection.First)
+    {
+        byte[] input = Ansi(text ?? connectionString);
+        IntPtr output = Marshal.AllocHGlobal(outputLength);
+        try
+        {
+            return Run(
+                "connect",
+                "SQLDriverConnect",
+                Args(("kind", "driver_connect"), ("dbc", "dbc")),
+                role,
+                match ?? ["return"],
+                () => Odbc.SQLDriverConnect(
+                    connection,
+                    IntPtr.Zero,
+                    input,
+                    Odbc.SQL_NTS,
+                    output,
+                    outputLength,
+                    out _,
+                    Odbc.SQL_DRIVER_NOPROMPT),
+                Odbc.SQL_HANDLE_DBC,
+                connection,
+                customize: null,
+                diagnosticSelection: diagnosticSelection);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(output);
+        }
+    }
+
+    internal short ConnectEmpty(IntPtr connection)
+    {
+        return Connect(connection, "", 1024, "assert", ["return", "sql_state"]);
+    }
+
+    internal short ConnectTruncated(IntPtr connection)
+    {
+        return Connect(
+            connection,
+            null,
+            8,
+            "assert",
+            ["return", "sql_state"],
+            DiagnosticSelection.Last);
+    }
+
+    internal short SqlConnect(IntPtr connection, string server)
+    {
+        byte[] serverName = Ansi(server);
+        return Run(
+            "sql_connect",
+            "SQLConnect",
+            Args(
+                ("handle", "dbc"),
+                ("dsn", server.Length == 0 ? "empty" : "provided")),
+            "assert",
+            ["return", "sql_state"],
+            () => Odbc.SQLConnect(
+                connection,
+                serverName,
+                Odbc.SQL_NTS,
+                null!,
+                0,
+                null!,
+                0),
+            Odbc.SQL_HANDLE_DBC,
+            connection);
+    }
+
+    internal short Disconnect(
+        IntPtr connection,
+        string role = "assert",
+        string[]? match = null)
+    {
+        return Run(
+            "disconnect",
+            "SQLDisconnect",
+            Args(("handle", "dbc")),
+            role,
+            match ?? ["return", "sql_state"],
+            () => Odbc.SQLDisconnect(connection),
+            Odbc.SQL_HANDLE_DBC,
+            connection);
+    }
+
+    internal short Prepare(
+        IntPtr statement,
+        string? sql,
+        bool nullPointer = false,
+        string role = "assert",
+        string[]? match = null)
+    {
+        byte[]? text = nullPointer ? null : Ansi(sql ?? string.Empty);
+        return Run(
+            "prepare",
+            "SQLPrepare",
+            Args(("handle", "stmt"), ("sql", nullPointer ? null : sql)),
+            role,
+            match ?? ["return"],
+            () => Odbc.SQLPrepare(statement, text!, Odbc.SQL_NTS),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+    }
+
+    internal short ExecDirect(
+        IntPtr statement,
+        string sql,
+        string role = "assert",
+        string[]? match = null)
+    {
+        byte[] text = Ansi(sql);
+        return Run(
+            "exec_direct",
+            "SQLExecDirect",
+            Args(("handle", "stmt"), ("sql", sql)),
+            role,
+            match ?? ["return"],
+            () => Odbc.SQLExecDirect(statement, text, Odbc.SQL_NTS),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+    }
+
+    internal short Execute(IntPtr statement, string role = "assert", string[]? match = null)
+    {
+        return Run(
+            "execute",
+            "SQLExecute",
+            Args(("handle", "stmt")),
+            role,
+            match ?? ["return", "sql_state"],
+            () => Odbc.SQLExecute(statement),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+    }
+
+    internal short FreeStmt(IntPtr statement, ushort option, string[]? match = null)
+    {
+        short rc = Run(
+            $"free_stmt_{OptionName(option)}",
+            "SQLFreeStmt",
+            Args(("handle", "stmt"), ("option", OptionName(option))),
+            "assert",
+            match ?? ["return"],
+            () => Odbc.SQLFreeStmt(statement, option),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+        if (option == Odbc.SQL_DROP && Succeeded(rc) && statement == stmt)
+        {
+            stmt = IntPtr.Zero;
+        }
+        return rc;
+    }
+
+    internal short FreeHandle(short handleType, IntPtr handle, string[]? match = null)
+    {
+        short rc = Run(
+            $"free_{HandleTypeSuffix(handleType)}_{NameOf(handle)}",
+            "SQLFreeHandle",
+            Args(("handleType", HandleTypeName(handleType)), ("handle", NameOf(handle))),
+            "assert",
+            match ?? ["return"],
+            () => Odbc.SQLFreeHandle(handleType, handle),
+            handleType,
+            handle);
+        if (Succeeded(rc))
+        {
+            if (handle == stmt)
+            {
+                stmt = IntPtr.Zero;
+            }
+            if (handle == dbc)
+            {
+                dbc = IntPtr.Zero;
+            }
+            if (handle == env)
+            {
+                env = IntPtr.Zero;
+            }
+        }
+        return rc;
+    }
+
+    internal short NumResultCols(IntPtr statement, out short columns)
+    {
+        short value = 0;
+        short rc = Run(
+            "num_result_cols",
+            "SQLNumResultCols",
+            Args(("handle", "stmt")),
+            "assert",
+            ["return"],
+            () =>
+            {
+                short code = Odbc.SQLNumResultCols(statement, out short count);
+                value = count;
+                return code;
+            },
+            Odbc.SQL_HANDLE_STMT,
+            statement,
+            step => step.Result = new Dictionary<string, object?>
+            {
+                ["columnCount"] = (int)value,
+            });
+        columns = value;
+        return rc;
+    }
+
+    internal short DescribeCol(IntPtr statement, ushort column, out DescribeColumn description)
+    {
+        byte[] name = new byte[256];
+        short nameLength = 0;
+        short dataType = 0;
+        short decimalDigits = 0;
+        short nullable = 0;
+        nuint columnSize = 0;
+        short rc = Run(
+            "describe_col",
+            "SQLDescribeCol",
+            Args(("handle", "stmt"), ("column", (int)column)),
+            "assert",
+            ["return"],
+            () => Odbc.SQLDescribeCol(
+                statement,
+                column,
+                name,
+                (short)name.Length,
+                out nameLength,
+                out dataType,
+                out columnSize,
+                out decimalDigits,
+                out nullable),
+            Odbc.SQL_HANDLE_STMT,
+            statement,
+            step => step.Result = new Dictionary<string, object?>
+            {
+                ["name"] = AnsiString(name, nameLength),
+                ["dataType"] = DataTypeName(dataType),
+                ["dataTypeCode"] = (int)dataType,
+                ["columnSize"] = (ulong)columnSize,
+                ["decimalDigits"] = (int)decimalDigits,
+                ["nullable"] = (int)nullable,
+            });
+        description = new DescribeColumn(
+            AnsiString(name, nameLength),
+            dataType,
+            DataTypeName(dataType),
+            (ulong)columnSize,
+            decimalDigits,
+            nullable);
+        return rc;
+    }
+
+    internal short RowCount(IntPtr statement, out long rows)
+    {
+        long value = 0;
+        short rc = Run(
+            "row_count",
+            "SQLRowCount",
+            Args(("handle", "stmt")),
+            "assert",
+            ["return"],
+            () =>
+            {
+                short code = Odbc.SQLRowCount(statement, out nint count);
+                value = (long)count;
+                return code;
+            },
+            Odbc.SQL_HANDLE_STMT,
+            statement,
+            step => step.Result = new Dictionary<string, object?>
+            {
+                ["rowCount"] = value,
+            });
+        rows = value;
+        return rc;
+    }
+
+    internal short Fetch(IntPtr statement, string? id = null)
+    {
+        return Run(
+            id ?? "fetch",
+            "SQLFetch",
+            Args(("handle", "stmt")),
+            "assert",
+            ["return"],
+            () => Odbc.SQLFetch(statement),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+    }
+
+    internal short CloseCursor(IntPtr statement, string[]? match = null)
+    {
+        return Run(
+            "close_cursor",
+            "SQLCloseCursor",
+            Args(("handle", "stmt")),
+            "assert",
+            match ?? ["return", "sql_state"],
+            () => Odbc.SQLCloseCursor(statement),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+    }
+
+    internal short GetData(
+        IntPtr statement,
+        ushort column,
+        short targetType,
+        int bufferLength,
+        string[]? match = null)
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(bufferLength);
+        try
+        {
+            nint indicator = 0;
+            return Run(
+                "get_data",
+                "SQLGetData",
+                Args(
+                    ("handle", "stmt"),
+                    ("column", (int)column),
+                    ("targetType", TargetTypeName(targetType)),
+                    ("bufferLength", bufferLength)),
+                "assert",
+                match ?? ["return", "sql_state"],
+                () => Odbc.SQLGetData(
+                    statement,
+                    column,
+                    targetType,
+                    buffer,
+                    bufferLength,
+                    out indicator),
+                Odbc.SQL_HANDLE_STMT,
+                statement,
+                step => step.Result = new Dictionary<string, object?>
+                {
+                    ["indicator"] = (long)indicator,
+                    ["text"] = ReadText(buffer, bufferLength, (long)indicator),
+                });
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    internal short GetDiagRecord(short handleType, IntPtr handle, short record)
+    {
+        byte[] state = new byte[6];
+        byte[] message = new byte[1024];
+        short textLength = 0;
+        int nativeError = 0;
+        return Run(
+            $"diag_rec_{record}",
+            "SQLGetDiagRec",
+            Args(("handleType", HandleTypeName(handleType)), ("record", (int)record)),
+            "assert",
+            ["return"],
+            () => Odbc.SQLGetDiagRec(
+                handleType,
+                handle,
+                record,
+                state,
+                out nativeError,
+                message,
+                (short)message.Length,
+                out textLength),
+            handleType,
+            IntPtr.Zero,
+            step => step.Result = new Dictionary<string, object?>
+            {
+                ["sqlState"] = AnsiString(state, 5),
+                ["nativeError"] = nativeError,
+                ["message"] = AnsiString(message, textLength),
+            });
+    }
+
+    internal short GetDiagNumber(short handleType, IntPtr handle, out int number)
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(sizeof(int));
+        try
+        {
+            short stringLength = 0;
+            short rc = Run(
+                "diag_number",
+                "SQLGetDiagField",
+                Args(("handleType", HandleTypeName(handleType)), ("identifier", "SQL_DIAG_NUMBER")),
+                "assert",
+                ["return"],
+                () => Odbc.SQLGetDiagField(
+                    handleType,
+                    handle,
+                    0,
+                    Odbc.SQL_DIAG_NUMBER,
+                    buffer,
+                    sizeof(int),
+                    out stringLength),
+                handleType,
+                IntPtr.Zero,
+                step => step.Result = new Dictionary<string, object?>
+                {
+                    ["count"] = Marshal.ReadInt32(buffer),
+                });
+            number = Marshal.ReadInt32(buffer);
+            return rc;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    /// <summary>Release anything the scenario did not free, without recording steps.</summary>
+    internal void Cleanup()
+    {
+        if (stmt != IntPtr.Zero)
+        {
+            Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
+            stmt = IntPtr.Zero;
+        }
+        if (dbc != IntPtr.Zero)
+        {
+            Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_DBC, dbc);
+            dbc = IntPtr.Zero;
+        }
+        if (env != IntPtr.Zero)
+        {
+            Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_ENV, env);
+            env = IntPtr.Zero;
+        }
+    }
+
+    private short Run(
+        string id,
+        string call,
+        Dictionary<string, object?> args,
+        string role,
+        string[] match,
+        Func<short> action,
+        short diagType,
+        IntPtr diagHandle,
+        Action<StepRecord>? customize = null,
+        DiagnosticSelection diagnosticSelection = DiagnosticSelection.First)
+    {
+        string uniqueId = NextId(id);
+        short rc = action();
+        List<DiagRecord>? diagnostics = null;
+        if (diagHandle != IntPtr.Zero && rc != Odbc.SQL_SUCCESS)
+        {
+            diagnostics = CaptureDiagnostics(diagType, diagHandle);
+        }
+
+        StepRecord step = new()
+        {
+            Id = uniqueId,
+            Call = call,
+            Role = role,
+            Args = args,
+            Return = ReturnSymbol(rc),
+            ReturnCode = rc,
+            Origin = Origin(rc, diagHandle, diagnostics),
+            Match = [.. match],
+        };
+        if (diagnostics is { Count: > 0 })
+        {
+            step.Diagnostics = diagnostics;
+            DiagRecord selected = diagnosticSelection == DiagnosticSelection.Last
+                ? diagnostics[^1]
+                : diagnostics[0];
+            step.SqlState = selected.SqlState;
+            step.NativeError = selected.NativeError;
+            step.Message = selected.Message;
+        }
+        customize?.Invoke(step);
+        steps.Add(step);
+        return rc;
+    }
+
+    private string NextId(string baseName)
+    {
+        counters.TryGetValue(baseName, out int count);
+        counters[baseName] = count + 1;
+        return count == 0 ? baseName : $"{baseName}_{count + 1}";
+    }
+
+    private void Remember(IntPtr handle, string name)
+    {
+        if (handle != IntPtr.Zero)
+        {
+            names.Add((handle, name));
+        }
+    }
+
+    private string NameOf(IntPtr handle)
+    {
+        if (handle == IntPtr.Zero)
+        {
+            return "null";
+        }
+        foreach ((IntPtr known, string name) in names)
+        {
+            if (known == handle)
+            {
+                return name;
+            }
+        }
+        return "bogus";
+    }
+
+    private static IntPtr AllocHandleOut(short handleType, IntPtr input, out short rc)
+    {
+        IntPtr output = Marshal.AllocHGlobal(IntPtr.Size);
+        try
+        {
+            rc = Odbc.SQLAllocHandle(handleType, input, output);
+            return Marshal.ReadIntPtr(output);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(output);
+        }
+    }
+
+    private static List<DiagRecord> CaptureDiagnostics(short handleType, IntPtr handle)
+    {
+        List<DiagRecord> records = new();
+        for (short record = 1; record <= 10; record++)
+        {
+            byte[] state = new byte[6];
+            byte[] message = new byte[1024];
+            short textLength = 0;
+            int nativeError = 0;
+            short rc = Odbc.SQLGetDiagRec(
+                handleType,
+                handle,
+                record,
+                state,
+                out nativeError,
+                message,
+                (short)message.Length,
+                out textLength);
+            if (rc == Odbc.SQL_NO_DATA)
+            {
+                break;
+            }
+            if (rc != Odbc.SQL_SUCCESS && rc != Odbc.SQL_SUCCESS_WITH_INFO)
+            {
+                break;
+            }
+            records.Add(new DiagRecord
+            {
+                SqlState = AnsiString(state, 5),
+                NativeError = nativeError,
+                Message = AnsiString(message, textLength),
+            });
+        }
+        return records;
+    }
+
+    private static string Origin(short rc, IntPtr diagHandle, List<DiagRecord>? diagnostics)
+    {
+        if (rc == Odbc.SQL_INVALID_HANDLE)
+        {
+            return "dm";
+        }
+        if (diagHandle == IntPtr.Zero && !Succeeded(rc) && rc != Odbc.SQL_NO_DATA)
+        {
+            return "dm";
+        }
+        if (diagnostics is not null && diagnostics.Exists(IsServerState))
+        {
+            return "server";
+        }
+        return "driver";
+    }
+
+    private static bool IsServerState(DiagRecord record)
+    {
+        return record.SqlState.Length >= 2
+            && (record.SqlState.StartsWith("42", StringComparison.Ordinal)
+                || record.SqlState.StartsWith("S0", StringComparison.Ordinal));
+    }
+
+    private static bool Succeeded(short rc)
+    {
+        return rc == Odbc.SQL_SUCCESS || rc == Odbc.SQL_SUCCESS_WITH_INFO;
+    }
+
+    private static string ReturnSymbol(short rc)
+    {
+        return rc switch
+        {
+            Odbc.SQL_SUCCESS => "SQL_SUCCESS",
+            Odbc.SQL_SUCCESS_WITH_INFO => "SQL_SUCCESS_WITH_INFO",
+            Odbc.SQL_NO_DATA => "SQL_NO_DATA",
+            Odbc.SQL_ERROR => "SQL_ERROR",
+            Odbc.SQL_INVALID_HANDLE => "SQL_INVALID_HANDLE",
+            _ => $"SQLRETURN({rc})",
+        };
+    }
+
+    private static Dictionary<string, object?> Args(params (string Key, object? Value)[] pairs)
+    {
+        Dictionary<string, object?> args = new();
+        foreach ((string key, object? value) in pairs)
+        {
+            args[key] = value;
+        }
+        return args;
+    }
+
+    private static byte[] Ansi(string value)
+    {
+        return AnsiCodePage.Encode(value);
+    }
+
+    private static string AnsiString(byte[] buffer, int length)
+    {
+        return AnsiCodePage.Decode(buffer, length);
+    }
+
+    private static string? ReadText(IntPtr buffer, int bufferLength, long indicator)
+    {
+        if (indicator == Odbc.SQL_NULL_DATA)
+        {
+            return null;
+        }
+        int available = indicator < 0
+            ? bufferLength
+            : (int)Math.Min(indicator, bufferLength);
+        if (available <= 0)
+        {
+            return string.Empty;
+        }
+        byte[] bytes = new byte[available];
+        Marshal.Copy(buffer, bytes, 0, available);
+        return AnsiString(bytes, available);
+    }
+
+    private static string HandleTypeName(short handleType)
+    {
+        return handleType switch
+        {
+            Odbc.SQL_HANDLE_ENV => "SQL_HANDLE_ENV",
+            Odbc.SQL_HANDLE_DBC => "SQL_HANDLE_DBC",
+            Odbc.SQL_HANDLE_STMT => "SQL_HANDLE_STMT",
+            _ => $"SQL_HANDLE({handleType})",
+        };
+    }
+
+    private static string HandleTypeSuffix(short handleType)
+    {
+        return handleType switch
+        {
+            Odbc.SQL_HANDLE_ENV => "env",
+            Odbc.SQL_HANDLE_DBC => "dbc",
+            Odbc.SQL_HANDLE_STMT => "stmt",
+            _ => "handle",
+        };
+    }
+
+    private static string OptionName(ushort option)
+    {
+        return option switch
+        {
+            Odbc.SQL_CLOSE => "SQL_CLOSE",
+            Odbc.SQL_DROP => "SQL_DROP",
+            Odbc.SQL_UNBIND => "SQL_UNBIND",
+            Odbc.SQL_RESET_PARAMS => "SQL_RESET_PARAMS",
+            _ => $"option({option})",
+        };
+    }
+
+    private static string TargetTypeName(short targetType)
+    {
+        return targetType switch
+        {
+            Odbc.SQL_C_CHAR => "SQL_C_CHAR",
+            _ => $"SQL_C({targetType})",
+        };
+    }
+
+    private static string DataTypeName(short dataType)
+    {
+        return dataType switch
+        {
+            1 => "SQL_CHAR",
+            2 => "SQL_NUMERIC",
+            3 => "SQL_DECIMAL",
+            4 => "SQL_INTEGER",
+            5 => "SQL_SMALLINT",
+            6 => "SQL_FLOAT",
+            7 => "SQL_REAL",
+            8 => "SQL_DOUBLE",
+            12 => "SQL_VARCHAR",
+            91 => "SQL_TYPE_DATE",
+            92 => "SQL_TYPE_TIME",
+            93 => "SQL_TYPE_TIMESTAMP",
+            -2 => "SQL_BINARY",
+            -3 => "SQL_VARBINARY",
+            -4 => "SQL_LONGVARBINARY",
+            -5 => "SQL_BIGINT",
+            -6 => "SQL_TINYINT",
+            -7 => "SQL_BIT",
+            -8 => "SQL_WCHAR",
+            -9 => "SQL_WVARCHAR",
+            -10 => "SQL_WLONGVARCHAR",
+            -11 => "SQL_GUID",
+            _ => $"SQL_TYPE({dataType})",
+        };
+    }
+}
+
+internal sealed record DescribeColumn(
+    string Name,
+    short DataType,
+    string DataTypeName,
+    ulong ColumnSize,
+    short DecimalDigits,
+    short Nullable);
+
+/// <summary>Which diagnostic record carries the state a step asserts.</summary>
+internal enum DiagnosticSelection
+{
+    First,
+    Last,
+}

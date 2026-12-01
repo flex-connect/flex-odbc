@@ -19,6 +19,8 @@ flex-odbc = { path = "../sdk" }
 flex-odbc-proto = { path = "../crates/flex-odbc-proto" }
 libloading.workspace = true
 tempfile.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

@@ -1,0 +1,57 @@
+namespace SqlServerBaseline;
+
+/// <summary>One captured baseline file. Written by the capture tool and read by the test harness.</summary>
+internal sealed class BaselineDocument
+{
+    public int SchemaVersion { get; set; } = 1;
+    public CapturedWith CapturedWith { get; set; } = new();
+    public List<ScenarioRecord> Scenarios { get; set; } = new();
+}
+
+/// <summary>Describes the environment that produced the baselines. Never contains credentials.</summary>
+internal sealed class CapturedWith
+{
+    public string Tool { get; set; } = "sqlserver-baseline/1";
+    public string Driver { get; set; } = "";
+    public string DriverVersion { get; set; } = "";
+    public string DbmsName { get; set; } = "";
+    public string DbmsVersion { get; set; } = "";
+    public string Server { get; set; } = "";
+    public string Database { get; set; } = "";
+    public string OdbcVersion { get; set; } = "SQL_OV_ODBC3";
+}
+
+/// <summary>An ordered call sequence and the responses SQL Server returned for it.</summary>
+internal sealed class ScenarioRecord
+{
+    public string Name { get; set; } = "";
+    public int Phase { get; set; }
+    public string Replay { get; set; } = "flex";
+    public string Portability { get; set; } = "portable";
+    public List<StepRecord> Steps { get; set; } = new();
+}
+
+/// <summary>One call in a scenario, with the ODBC-visible outcome.</summary>
+internal sealed class StepRecord
+{
+    public string Id { get; set; } = "";
+    public string Call { get; set; } = "";
+    public string Role { get; set; } = "assert";
+    public Dictionary<string, object?> Args { get; set; } = new();
+    public string Return { get; set; } = "";
+    public int ReturnCode { get; set; }
+    public string? SqlState { get; set; }
+    public int? NativeError { get; set; }
+    public string? Message { get; set; }
+    public string Origin { get; set; } = "driver";
+    public List<string> Match { get; set; } = new();
+    public Dictionary<string, object?>? Result { get; set; }
+    public List<DiagRecord>? Diagnostics { get; set; }
+}
+
+internal sealed class DiagRecord
+{
+    public string SqlState { get; set; } = "";
+    public int NativeError { get; set; }
+    public string Message { get; set; } = "";
+}

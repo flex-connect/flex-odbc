@@ -20,6 +20,7 @@ sdk/                       the driver crate -> flex_odbc.dll
   src/platform.rs          Windows helpers (module path, command line)
 crates/flex-odbc-proto/    prost-generated protocol types
 test-harness/              reusable SDK + sidecar conformance harness (lib + CLI)
+tools/sqlserver-baseline/  captures query and function baselines from SQL Server
 tests/mock-sidecar/        protocol-speaking test double (binary, SDK tests)
 tests/abi/                 loads the built DLL and checks the C ABI (SDK)
 tests/conformance/         SDK conformance against the mock sidecar
@@ -113,16 +114,27 @@ The C# and Java samples implement the same version-1 interface:
   `target/java-sidecar.jar`.
 
 The expected result files under `test-harness/data/expected/` are SQL Server
-baselines: `scripts/sqlserver-baseline.ps1` loads the source CSVs into a Docker
-SQL Server database (`flex_odbc_test`), runs each case's `# query:` line through
-the installed SQL Server ODBC driver, and rewrites the rows. It is a local
-development step, not part of CI.
+baselines. The `tools/sqlserver-baseline` console app creates the
+`flex_odbc_test` database from the source CSVs, loads them, runs each case's
+`# query:` line through the installed SQL Server ODBC driver, and rewrites the
+rows. It is a local development step, not part of CI.
 
-Function-level expectations follow the same rule: run the call sequence (for
-example `SQLSetEnvAttr` with a valid, invalid, and too-late value) against the
-SQL Server driver and record the return code, SQLSTATE, and diagnostics before
-encoding them in the harness. The query generator exists today; function-level
-capture is a separate extension.
+Function-level expectations follow the same rule. The same tool is an ODBC
+application that calls the Driver Manager and records return codes, SQLSTATEs,
+diagnostic records, and handle state for a cataloged call sequence. To add an
+expectation, add a scenario to `tools/sqlserver-baseline/Scenarios.cs` and
+re-capture; never hand-edit the generated JSON. The JSON is validated in CI by
+`cargo test -p flex-odbc-test-harness`. `docs/deferred.md` records known
+differences between the capture and the current host behavior.
+
+Baseline commands:
+
+```powershell
+dotnet run --project tools\sqlserver-baseline -c Release -- load       # schema + rows
+dotnet run --project tools\sqlserver-baseline -c Release -- queries    # expected/*.csv
+dotnet run --project tools\sqlserver-baseline -c Release -- functions  # function-baselines.json
+dotnet run --project tools\sqlserver-baseline -c Release -- all        # one load, both captures
+```
 
 Cross-implementation conformance uses the harness CLI (`test-harness`):
 `flex-odbc-test-harness` runs the lifecycle against every command in
@@ -140,9 +152,11 @@ cargo build -p flex-odbc-mock-sidecar
 cargo test -p flex-odbc-conformance-tests -- --test-threads=1  # SDK -> mock
 cargo test -p flex-odbc-rust-sample -- --test-threads=1        # sample unit tests
 cargo test -p flex-odbc-abi-tests                              # ABI (build the DLL first)
+cargo test -p flex-odbc-test-harness -- --test-threads=1       # fixture + baseline schema tests
 dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj    # C# sample
 mvn -B -f samples\java-sample\pom.xml test                     # Java sample
 .\scripts\test.ps1                                             # Rust, sample conformance, exports
+dotnet run --project tools\sqlserver-baseline -c Release -- all   # re-capture both baselines
 ```
 
 Cross-implementation conformance needs the sidecar artifacts built and their
