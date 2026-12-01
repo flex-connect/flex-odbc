@@ -27,6 +27,16 @@ type GetDiagRecFn = unsafe extern "system" fn(
     i16,
     *mut i16,
 ) -> SqlReturn;
+type DriverConnectFn = unsafe extern "system" fn(
+    SqlHandle,
+    SqlHandle,
+    *mut u8,
+    i16,
+    *mut u8,
+    i16,
+    *mut i16,
+    u16,
+) -> SqlReturn;
 
 const SQL_HANDLE_ENV: i16 = 1;
 const SQL_HANDLE_DBC: i16 = 2;
@@ -157,6 +167,8 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
         unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
     let get_diag_rec: Symbol<'_, GetDiagRecFn> =
         unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
 
     let mut env: SqlHandle = std::ptr::null_mut();
     let mut dbc: SqlHandle = std::ptr::null_mut();
@@ -202,10 +214,46 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
 
         // Connection allocation goes through the sidecar.
         assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
-        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
-
-        assert!(!dbc.is_null() && !stmt.is_null());
+        assert!(!dbc.is_null());
         assert_ne!(env, dbc);
+
+        // A statement cannot be allocated on a connection that is not open.
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_ERROR);
+        assert!(stmt.is_null());
+        assert_eq!(
+            get_diag_rec(
+                SQL_HANDLE_DBC,
+                dbc,
+                1,
+                state.as_mut_ptr(),
+                &mut native_error,
+                message.as_mut_ptr(),
+                message.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&state[..5], b"08003");
+
+        // Once the connection is open, statement allocation succeeds.
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        assert!(!stmt.is_null());
 
         // Wrong type is rejected rather than crashing.
         assert_eq!(free(SQL_HANDLE_ENV, stmt), SQL_INVALID_HANDLE);

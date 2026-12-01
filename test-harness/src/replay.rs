@@ -77,14 +77,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "diag_rec_iteration",
         "known capture/host deviation: HY011 vs HY092 on the invalid attribute step (docs/deferred.md)",
     ),
-    (
-        "alloc_stmt_on_allocated_connection",
-        "awaits the D1 08003 gate (Phase 0 pilot; docs/test-specs/phase-0/)",
-    ),
-    (
-        "alloc_stmt_after_disconnect",
-        "awaits the D1 08003 gate (Phase 0 pilot; docs/test-specs/phase-0/)",
-    ),
 ];
 
 /// Whether the replay policy admits a scenario.
@@ -627,6 +619,8 @@ mod tests {
         assert_eq!(
             replayable,
             [
+                "alloc_stmt_after_disconnect",
+                "alloc_stmt_on_allocated_connection",
                 "connect_reconnect",
                 "connect_truncated_output",
                 "disconnect_when_closed",

@@ -139,6 +139,8 @@ process.
   configuration or handshake fails (details on stderr, since there is no handle
   yet); empty connection string → `08001`; reconnect while open → `08002`;
   disconnect when closed → `08003`; empty `SQLConnect` DSN → `IM002`.
+  `SQLAllocHandle(SQL_HANDLE_STMT)` requires an open connection
+  (`SQL_ERROR`/`08003` otherwise).
 - `SQLSetEnvAttr`: only `SQL_ATTR_ODBC_VERSION` (ODBC 2/3), set before
   connections are allocated; unknown attribute → `HY092`, bad value → `HY024`,
   too late → `HY010`.
