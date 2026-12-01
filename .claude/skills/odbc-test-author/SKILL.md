@@ -40,6 +40,44 @@ silently.
   (kinds and lengths, never connection strings or credentials) and handle
   names.
 
+## Classifying scenarios for replay
+
+Every `ScenarioDefinition` carries `replay` and `portability` values that
+decide how the harness treats it. `test-harness/src/replay.rs` replays
+`replay == "flex" && portability == "portable"` scenarios only:
+
+- **`replay`**: `"flex"` when flex-odbc will exercise this behavior;
+  `"capture-only"` when the assertion depends on the server (SQL syntax
+  errors like `42S02`, native errors, server message text).
+- **`portability`**: `"portable"` when the captured behavior is the driver's
+  own; `"dm"` when the Driver Manager produces it before the driver sees the
+  call (invalid handle, null output pointer, use after free) — those are
+  reference-only and never replay; `"server"` for capture-only scenarios.
+
+Enforcement is mechanical, not assumed — the harness tests fail otherwise:
+
+- A call name the replay runner does not know fails
+  `catalog_calls_are_known`; a call it knows but cannot execute makes the
+  scenario pending until the entrypoint lands.
+- Every flex/portable scenario must be replayed green or pending with a
+  reason: `every_flex_portable_scenario_is_replayed_or_pending` and
+  `pending_entries_name_real_flex_portable_scenarios` enforce the
+  `PENDING_REPLAY` table in `test-harness/src/replay.rs`.
+- `replayable_scenarios_are_the_expected_set` pins the exact set that replays
+  today. A new scenario whose calls are all mapped changes that set, so the
+  test fails until you classify it deliberately:
+  - green against the mock (run
+    `cargo test -p flex-odbc-conformance-tests -- --test-threads=1`, which
+    builds the mock) → add it to the golden list;
+  - red because of a real capture/host deviation → add it to `PENDING_REPLAY`
+    with the deviation reason, record the deviation in `docs/deferred.md`,
+    and leave the golden list unchanged;
+  - never make a deviation pass by deleting a `match` field — the match policy
+    is part of the captured contract.
+
+State the outcome for every scenario in the spec's replay plan, so the coder
+knows which `PENDING_REPLAY` entries to move out when implementing.
+
 ## Before starting
 
 1. Read the reference page for the target function.
@@ -83,12 +121,16 @@ silently.
    dotnet run --project tools\sqlserver-baseline -c Release -- functions --no-load
    ```
 
-7. Validate the checked-in fixture:
+7. Validate the checked-in fixture, including the replay classification:
 
    ```powershell
    cargo test -p flex-odbc-test-harness -- --test-threads=1
+   cargo test -p flex-odbc-conformance-tests -- --test-threads=1
    git diff --stat test-harness/data
    ```
+
+   The harness tests fail if a flex/portable scenario is neither replayed
+   nor pending (see "Classifying scenarios for replay").
 
 8. Write `docs/test-specs/<phase>/<function>.md` using the template below.
 
@@ -110,6 +152,7 @@ silently.
 ## Replay plan
 - `DriverApi` methods needed:
 - Replay test location and scenario filter:
+- `PENDING_REPLAY` entries this spec adds or removes (with reasons):
 - Assertions: `step_matches`
 
 ## Conflicts / pending

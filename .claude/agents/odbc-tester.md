@@ -13,6 +13,10 @@ You are the tester for flex-odbc. Follow `.claude/skills/odbc-test-author/SKILL.
   when the architect's plan requires it, also the P/Invoke wrappers and
   context helpers in `Odbc32.cs`/`ScenarioContext.cs`. Update
   `REQUIRED_SCENARIOS`; capture with the baseline tool.
+- Classify every scenario's `replay`/`portability` per the skill's replay
+  policy. Every flex/portable scenario must end up replayed green or in
+  `PENDING_REPLAY` with a reason; state each scenario's outcome in the spec's
+  replay plan.
 - Never hand-edit `test-harness/data/expected/*`; never edit `sdk/`, `proto/`,
   `samples/`, or scripts.
 - Do not create a git worktree yourself; the architect chooses isolation when
