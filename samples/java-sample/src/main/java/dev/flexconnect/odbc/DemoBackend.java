@@ -1,5 +1,7 @@
 package dev.flexconnect.odbc;
 
+import com.google.protobuf.ByteString;
+import dev.flexconnect.odbc.proto.Cell;
 import dev.flexconnect.odbc.proto.Column;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.Page;
@@ -87,7 +89,7 @@ public final class DemoBackend implements SidecarBackend {
     public OperationResponse execDirect(
         long connectionId, long statementId, String query, int maxRows) {
         if (Boolean.TRUE.equals(connections.get(connectionId))) {
-            return SidecarServer.success(connectionId, demoResult(), demoPage(query));
+            return SidecarServer.success(connectionId, demoResult(query), demoPage(query));
         }
         return SidecarServer.failure("08003", "connection not open");
     }
@@ -100,26 +102,61 @@ public final class DemoBackend implements SidecarBackend {
         return SidecarServer.failure("08003", "connection not open");
     }
 
-    /** The demo result metadata: one column. */
-    private static Result demoResult() {
+    /** The demo result metadata for a query. */
+    private static Result demoResult(String query) {
+        String name = "customer_id";
+        int typeCode = 4;
+        long columnSize = 10;
+        boolean nullable = false;
+        if (query.contains("select cast(null as int) as nullable_value")) {
+            name = "nullable_value";
+            nullable = true;
+        } else if (query.contains("select name from customers order by customer_id")) {
+            name = "name";
+            typeCode = -9;
+            columnSize = 64;
+        }
         return Result.newBuilder()
             .addColumns(Column.newBuilder()
-                .setName("customer_id")
-                .setTypeCode(4)
-                .setColumnSize(10)
-                .setNullable(false))
+                .setName(name)
+                .setTypeCode(typeCode)
+                .setColumnSize(columnSize)
+                .setNullable(nullable))
             .build();
     }
 
-    /** Six rows, or none for an empty query or the empty-result marker. */
+    /** The demo page for a query. */
     private static Page demoPage(String query) {
         Page.Builder page = Page.newBuilder();
         if (query == null || query.isEmpty() || query.contains("where 1 = 0")) {
+            return page.build();
+        }
+        if (query.contains("select cast(null as int) as nullable_value")) {
+            return page.addRows(Row.newBuilder()
+                .addCells(Cell.newBuilder().setNull(true)))
+                .build();
+        }
+        if (query.contains("select name from customers order by customer_id")) {
+            addTextRows(page, new String[] {"Alice", "Bob", "Carol", "Dan", "Eve", "Frank"});
+            return page.build();
+        }
+        if (query.contains("select customer_id from customers order by customer_id")) {
+            addTextRows(page, new String[] {"1", "2", "3", "4", "5", "6"});
             return page.build();
         }
         for (int i = 0; i < DEMO_ROW_COUNT; i++) {
             page.addRows(Row.getDefaultInstance());
         }
         return page.build();
+    }
+
+    private static void addTextRows(Page.Builder page, String[] values) {
+        for (String value : values) {
+            page.addRows(Row.newBuilder()
+                .addCells(Cell.newBuilder()
+                    .setNull(false)
+                    .setIndicator(value.length())
+                    .setValue(ByteString.copyFromUtf8(value))));
+        }
     }
 }

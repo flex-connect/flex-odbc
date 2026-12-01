@@ -53,6 +53,12 @@ pub const SQL_DRIVER_COMPLETE: SQLUSMALLINT = 1;
 pub const SQL_DRIVER_PROMPT: SQLUSMALLINT = 2;
 pub const SQL_DRIVER_COMPLETE_REQUIRED: SQLUSMALLINT = 3;
 
+/// C target type for character data (`SQLGetData`).
+pub const SQL_C_CHAR: SQLSMALLINT = 1;
+
+/// `StrLen_or_IndPtr` value for NULL data.
+pub const SQL_NULL_DATA: SQLLEN = -1;
+
 /// Maximum number of rows the host requests in one result `Page`.
 ///
 /// Bulk reads are host-driven: the sidecar returns at most this many rows per

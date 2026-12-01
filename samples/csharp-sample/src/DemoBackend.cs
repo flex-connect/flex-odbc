@@ -1,4 +1,5 @@
 using FlexConnect.Odbc.Proto;
+using Google.Protobuf;
 
 namespace FlexOdbc.Sidecar.CSharp
 {
@@ -90,7 +91,7 @@ namespace FlexOdbc.Sidecar.CSharp
         {
             if (connections.TryGetValue(connectionId, out bool connected) && connected)
             {
-                return SidecarServer.Success(connectionId, DemoResult(), DemoPage(query));
+                return SidecarServer.Success(connectionId, DemoResult(query), DemoPage(query));
             }
             return SidecarServer.Failure("08003", "connection not open");
         }
@@ -104,15 +105,31 @@ namespace FlexOdbc.Sidecar.CSharp
             return SidecarServer.Failure("08003", "connection not open");
         }
 
-        private static Result DemoResult()
+        private static Result DemoResult(string query)
         {
+            string name = "customer_id";
+            int typeCode = 4;
+            ulong columnSize = 10;
+            bool nullable = false;
+            if (query.Contains("select cast(null as int) as nullable_value"))
+            {
+                name = "nullable_value";
+                nullable = true;
+            }
+            else if (query.Contains("select name from customers order by customer_id"))
+            {
+                name = "name";
+                typeCode = -9;
+                columnSize = 64;
+            }
+
             var result = new Result();
             result.Columns.Add(new Column
             {
-                Name = "customer_id",
-                TypeCode = 4,
-                ColumnSize = 10,
-                Nullable = false,
+                Name = name,
+                TypeCode = typeCode,
+                ColumnSize = columnSize,
+                Nullable = nullable,
             });
             return result;
         }
@@ -124,11 +141,43 @@ namespace FlexOdbc.Sidecar.CSharp
             {
                 return page;
             }
+            if (query.Contains("select cast(null as int) as nullable_value"))
+            {
+                var row = new Row();
+                row.Cells.Add(new Cell { Null = true });
+                page.Rows.Add(row);
+                return page;
+            }
+            if (query.Contains("select name from customers order by customer_id"))
+            {
+                AddTextRows(page, new[] { "Alice", "Bob", "Carol", "Dan", "Eve", "Frank" });
+                return page;
+            }
+            if (query.Contains("select customer_id from customers order by customer_id"))
+            {
+                AddTextRows(page, new[] { "1", "2", "3", "4", "5", "6" });
+                return page;
+            }
             for (int i = 0; i < 6; i++)
             {
                 page.Rows.Add(new Row());
             }
             return page;
+        }
+
+        private static void AddTextRows(Page page, string[] values)
+        {
+            foreach (string value in values)
+            {
+                var row = new Row();
+                row.Cells.Add(new Cell
+                {
+                    Null = false,
+                    Indicator = value.Length,
+                    Value = ByteString.CopyFromUtf8(value),
+                });
+                page.Rows.Add(row);
+            }
         }
     }
 }

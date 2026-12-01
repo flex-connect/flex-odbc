@@ -171,10 +171,23 @@ process.
   further fetches stay `SQL_NO_DATA`. `FetchRequest { connection_id,
   statement_id, max_rows: PAGE_SIZE }` is sent only when the buffered page
   reports `has_more`; a transport failure is `08S01` with the
-  sidecar shut down. Do not hold an object lock across the round trip. No
-  column data is readable until `SQLGetData`/`SQLBindCol`. `SQLFetch` landed
-  early in Phase 2, before `SQLFreeStmt`, `SQLPrepare`, `SQLExecute`, and the
-  Phase 1 metadata functions; Phase 2 is not complete.
+  sidecar shut down. Do not hold an object lock across the round trip.
+  `SQLGetData` reads unbound columns; `SQLBindCol` is still pending. `SQLFetch`
+  landed early in Phase 2, before `SQLFreeStmt`, `SQLPrepare`, `SQLExecute`, and
+  the Phase 1 metadata functions; Phase 2 is not complete.
+- `SQLGetData` supports ANSI `SQL_C_CHAR` only and reads the buffered `Page`
+  without IPC. A never-executed/no-result statement is `HY010`; an executed
+  statement without a fetched row (nothing fetched, or the cursor ran past the
+  end) is `24000`; a column outside `1..=result.columns.len()` is `07009`; a
+  non-`SQL_C_CHAR` target is `HYC00`; a negative buffer length is `HY090`; a
+  null target with a positive length is `HY009`. NULL cells return
+  `SQL_NULL_DATA`. Part reads copy at most `BufferLength - 1` bytes plus a NUL,
+  advance a per-row/per-column offset, report the converted length available
+  before this call's truncation (the remaining length on a continuation), and
+  return `01004` while data remains; a consumed column returns `SQL_NO_DATA`.
+  The offset resets on `SQLFetch`, `SQLExecDirect`, and page replacement, and a
+  different column starts a new read. `SQLBindCol`, wide entrypoints, and other
+  C target types are out of scope.
 - `SQLSetEnvAttr`: only `SQL_ATTR_ODBC_VERSION` (ODBC 2/3), set before
   connections are allocated; unknown attribute → `HY092`, bad value → `HY024`,
   too late → `HY010`.

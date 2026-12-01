@@ -64,7 +64,19 @@ behavior to resolve an item silently.
 
 ## SQLGetData (Phase 2)
 
-### 2026-12-01 — SQL Server reports source-byte indicators for NVARCHAR-to-SQL_C_CHAR partial reads — open
+### 2026-12-01 — Query tier and CSV backend are the next Phase 2 work — open
+- Found by: coder, while implementing `SQLGetData` (Phase 2)
+- Observed: `SQLGetData` now retrieves buffered cells, but the harness query
+  fixtures (`query_cases()`/`compare_page()`) are still not driven against
+  implementations, and no sample backend reads the fixture CSVs.
+- Expected: the query tier compares full result pages against
+  `test-harness/data/expected/*.csv`, and a CSV-backed sample proves the
+  execute/fetch/get-data path end to end.
+- Needed: implement the CSV backend and wire the query tier next;
+  `SQLBindCol`, other target types, `SQLCloseCursor`, and `SQLFreeStmt` remain
+  separate work.
+
+### 2026-12-01 — SQL Server reports source-byte indicators for NVARCHAR-to-SQL_C_CHAR partial reads — resolved
 - Found by: tester, while capturing `SQLGetData` (Phase 2)
 - Observed: in `get_data_truncation`, `select name` (NVARCHAR(64)) is read with
   `SQL_C_CHAR`. `BufferLength` 3 returns `SQL_SUCCESS_WITH_INFO`/`01004` with
@@ -77,10 +89,34 @@ behavior to resolve an item silently.
   the capture reports 9/10 (and 4 on the final call).
 - Expected: [SQLGetData reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
   "Retrieving Data with SQLGetData" step 7.
-- Needed: decide whether flex-odbc reproduces the SQL Server indicator values or
-  follows the reference. The fixture's `match` lists deliberately exclude
-  `result` for the truncation and zero-buffer steps, so replay does not pin the
-  indicator; decide before the host's SQLGetData indicator semantics are fixed.
+- Decision (architect): follow the reference, not the SQL Server values. The
+  indicator is the converted length available before this call's truncation (5
+  for `"Alice"`) and the remaining length on a continuation (3). The fixture
+  leaves `result` unmatched on the truncation and zero-buffer steps, so replay
+  passes with reference semantics.
+- Needed: none; the host implements the reference semantics and the fixture
+  stays unchanged.
+
+### 2026-12-01 — Repeated SQLGetData on a NULL column returns SQL_NULL_DATA again — open
+- Found by: reviewer, while reviewing `SQLGetData` (Phase 2)
+- Observed: `sdk/src/odbc/ffi/get_data.rs` returns `SQL_SUCCESS`/
+  `SQL_NULL_DATA` on every call for a NULL cell; the reference says
+  `SQL_NO_DATA` once all data for the column has been returned. No capture
+  covers a repeated NULL read.
+- Expected: [SQLGetData reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
+  "Retrieving Data with SQLGetData", steps 1-2.
+- Needed: capture a second NULL read and consume the column on the NULL path;
+  defer until the capture exists.
+
+### 2026-12-01 — SQLGetData partial reads use CP_ACP byte offsets — open
+- Found by: reviewer, while reviewing `SQLGetData` (Phase 2)
+- Observed: read offsets index encoded CP_ACP bytes, so on a DBCS active code
+  page a buffer boundary can split a two-byte character across calls and
+  continue mid-character. The captures are ASCII.
+- Expected: `SQLGetData` should not split characters; truncation is
+  character-aware for character data.
+- Needed: add a non-ASCII capture or boundary-aware truncation before relying
+  on ANSI output beyond single-byte code pages.
 
 ## Function baselines (Phase 0a)
 
@@ -136,33 +172,32 @@ behavior to resolve an item silently.
 
 ## Statement surface (Phase 0+)
 
-### 2026-12-01 — SQLFetch advances the cursor but cannot return column data — open
+### 2026-12-01 — SQLFetch advances the cursor but cannot return column data — resolved
 - Found by: coder, while implementing `SQLFetch` (Phase 2, early)
 - Observed: `SQLFetch` returns `SQL_SUCCESS`/`SQL_NO_DATA` and advances the
-  cursor over the `Page` buffered by `SQLExecDirect`, but no column value is
-  exposed: there is no `SQLBindCol` binding and no `SQLGetData`.
+  cursor over the `Page` buffered by `SQLExecDirect`, but no column value was
+  exposed: there was no `SQLBindCol` binding and no `SQLGetData`.
 - Expected: the
   [SQLFetch reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetch-function?view=sql-server-ver17)
   says fetch returns no data when no columns are bound but still moves the
   cursor; column retrieval belongs to `SQLGetData`/`SQLBindCol`.
-- Needed: implement `SQLGetData` and `SQLBindCol` in Phase 2; then
-  `get_data_by_column` and `get_data_truncation` can leave the pending replay
-  set.
+- Resolution: ANSI `SQLGetData` with `SQL_C_CHAR` now returns an unbound
+  column's value, indicator, and part-read continuation. `SQLBindCol`, other C
+  target types, and wide entrypoints remain future work.
 
-### 2026-12-01 — SQLFetch conflates never-executed and executed-without-result — open
-- Found by: reviewer, while reviewing `SQLFetch` (Phase 2, early)
-- Observed: `sdk/src/odbc/ffi/fetch.rs` returns `SQL_ERROR`/`HY010` whenever
-  the statement has no cursor. The captured `fetch_before_exec_direct` proves
-  the never-executed case; there is no capture for a statement that executed
-  successfully but produced no result set.
-- Expected: the
-  [SQLFetch reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetch-function?view=sql-server-ver17)
-  returns `24000` (invalid cursor state) when the statement is in an executed
-  state but has no result set, and `HY010` when the statement was never
-  executed.
+### 2026-12-01 — SQLFetch/SQLGetData conflate never-executed and executed-without-result — open
+- Found by: reviewer, while reviewing `SQLFetch` and `SQLGetData` (Phase 2)
+- Observed: `sdk/src/odbc/ffi/fetch.rs` and `sdk/src/odbc/ffi/get_data.rs`
+  return `SQL_ERROR`/`HY010` whenever the statement has no cursor. The
+  captured `fetch_before_exec_direct` proves the never-executed case; there is
+  no capture for a statement that executed successfully but produced no result
+  set.
+- Expected: the ODBC references return `24000` (invalid cursor state) when the
+  statement is in an executed state but has no result set, and `HY010` when the
+  statement was never executed.
 - Needed: add a SQL Server scenario that executes a statement with no result
-  set and then fetches, confirm the SQLSTATE, and track the executed state on
-  the statement; defer until the capture exists.
+  set and then fetches/gets data, confirm the SQLSTATE, and track the executed
+  state on the statement for both functions; defer until the capture exists.
 
 - Typed and NULL cells: the fixture CSV format has no quoting and no NULL
   representation; comparison is textual with numeric/boolean normalization.

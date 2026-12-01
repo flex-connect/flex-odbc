@@ -38,9 +38,9 @@ one by one. Treat this as an architecture/infrastructure review first.
   `has_more`; the host asks for `PAGE_SIZE` (100) rows per page.
 - Conformance tests are `connection_lifecycle`, `statement_alloc`,
   `statement_free`, `statement_exec_direct`, `statement_fetch`,
-  `transport_failures`, and `function_replay` (baseline replay against the
-  mock). Parent teardown relies on the Driver Manager; the assumption and the
-  future close marker are in `docs/deferred.md`.
+  `statement_get_data`, `transport_failures`, and `function_replay` (baseline
+  replay against the mock). Parent teardown relies on the Driver Manager; the
+  assumption and the future close marker are in `docs/deferred.md`.
 - Test-first workflow, spec precedence, and the ODBC 3.5 target are in
   `CLAUDE.md`; roadmap D16 and the tester → coder → reviewer orchestration are
   in `docs/roadmap.md`.
@@ -50,7 +50,7 @@ one by one. Treat this as an architecture/infrastructure review first.
   mvn commands through PowerShell. The PowerShell deny entries for `git push`
   and `gh pr` were removed; PowerShell `gh issue create` remains denied, as do
   the Bash deny rules and the git merge/rebase/reset/clean denies.
-- SQL Server baselines: 59 function scenarios in
+- SQL Server baselines: 64 function scenarios in
   `test-harness/data/expected/function-baselines.json` and three query
   fixtures; `tools/sqlserver-baseline` owns capture. Connect steps record
   input kind and output length (never the connection string).
@@ -71,7 +71,7 @@ The environment review and completion pass are done. Verify rather than redo:
 1. `git status -sb` and `git log --oneline -8`.
 2. `.\scripts\test.ps1` is green end to end.
 3. `cargo run -p flex-odbc-test-harness -- --library --replay --sidecar
-   "<mock sidecar>"` reports 20 passed, 29 pending, 0 failed.
+   "<mock sidecar>"` reports 27 passed, 27 pending, 0 failed.
 4. The skill and the three agents load and match
    `docs/roadmap.md#orchestration-protocol`.
 
@@ -88,13 +88,17 @@ The environment review and completion pass are done. Verify rather than redo:
 
 The `SQLAllocHandle(STMT)` connected-connection gate,
 `SQLFreeHandle(SQL_HANDLE_STMT)` (a best-effort `free_stmt` before the local
-free), `SQLExecDirect` (including `SQLDisconnect` statement invalidation), and
-`SQLFetch` have landed, per `docs/test-specs/phase-0/sql-alloc-handle-stmt-gate.md`,
+free), `SQLExecDirect` (including `SQLDisconnect` statement invalidation), `SQLFetch`,
+and `SQLGetData` (ANSI, `SQL_C_CHAR`) have landed, per
+`docs/test-specs/phase-0/sql-alloc-handle-stmt-gate.md`,
 `docs/test-specs/phase-0/sql-free-handle-stmt.md`,
-`docs/test-specs/phase-0/sql-exec-direct.md`, and
-`docs/test-specs/phase-2/sql-fetch.md`. `SQLFetch` landed early in Phase 2 at
+`docs/test-specs/phase-0/sql-exec-direct.md`,
+`docs/test-specs/phase-2/sql-fetch.md`, and
+`docs/test-specs/phase-2/sql-get-data.md`. `SQLFetch` landed early in Phase 2 at
 the user's request: it advances the cursor over the `Page` buffered by
 `SQLExecDirect` and sends `FetchRequest` only when that page reports
-`has_more`; no column data is readable until `SQLGetData`/`SQLBindCol`. The next
-Phase 2 work is `SQLGetData`/`SQLBindCol`; `SQLFreeStmt`, `SQLPrepare`, and
-`SQLExecute` remain from Phase 0. Do not start them until the user says so.
+`has_more`. `SQLGetData` reads unbound character columns from the buffered page
+with reference indicator semantics. The next Phase 2 work is the CSV backend
+and the query tier (`query_cases()`/`compare_page()`); `SQLBindCol`,
+`SQLCloseCursor`, `SQLFreeStmt`, `SQLPrepare`, and `SQLExecute` remain. Do not
+start the remaining functions until the user says so.

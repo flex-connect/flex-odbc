@@ -232,6 +232,16 @@ pub trait DriverApi {
     /// `SQLFetch`.
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN;
 
+    /// `SQLGetData` for ANSI character data. Returns the return code, the
+    /// decoded text (`None` for `SQL_NULL_DATA`), and the indicator.
+    fn get_data(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        target_type: SQLSMALLINT,
+        buffer_length: SQLLEN,
+    ) -> (SQLRETURN, Option<String>, Option<SQLLEN>);
+
     /// `SQLFreeHandle`.
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN;
 
@@ -299,6 +309,16 @@ impl DriverApi for LibraryDriver {
         fetch(stmt)
     }
 
+    fn get_data(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        target_type: SQLSMALLINT,
+        buffer_length: SQLLEN,
+    ) -> (SQLRETURN, Option<String>, Option<SQLLEN>) {
+        get_data(stmt, column, target_type, buffer_length)
+    }
+
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
         free_handle(handle_type, handle)
     }
@@ -347,6 +367,14 @@ type SqlConnectFn = unsafe extern "system" fn(
 type DisconnectFn = unsafe extern "system" fn(SQLHDBC) -> SQLRETURN;
 type ExecDirectFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLCHAR, SQLINTEGER) -> SQLRETURN;
 type FetchFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
+type GetDataFn = unsafe extern "system" fn(
+    SQLHSTMT,
+    SQLUSMALLINT,
+    SQLSMALLINT,
+    SQLPOINTER,
+    SQLLEN,
+    *mut SQLLEN,
+) -> SQLRETURN;
 type GetDiagFieldFn = unsafe extern "system" fn(
     SQLSMALLINT,
     SQLHANDLE,
@@ -378,6 +406,7 @@ pub struct DllDriver {
     disconnect: DisconnectFn,
     exec_direct: ExecDirectFn,
     fetch: FetchFn,
+    get_data: GetDataFn,
     get_diag_rec: GetDiagRecFn,
     get_diag_field: GetDiagFieldFn,
 }
@@ -405,6 +434,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLExecDirect: {error}"))?;
         let fetch = *unsafe { library.get::<FetchFn>(b"SQLFetch\0") }
             .map_err(|error| format!("missing SQLFetch: {error}"))?;
+        let get_data = *unsafe { library.get::<GetDataFn>(b"SQLGetData\0") }
+            .map_err(|error| format!("missing SQLGetData: {error}"))?;
         let get_diag_rec = *unsafe { library.get::<GetDiagRecFn>(b"SQLGetDiagRec\0") }
             .map_err(|error| format!("missing SQLGetDiagRec: {error}"))?;
         let get_diag_field = *unsafe { library.get::<GetDiagFieldFn>(b"SQLGetDiagField\0") }
@@ -420,6 +451,7 @@ impl DllDriver {
             disconnect,
             exec_direct,
             fetch,
+            get_data,
             get_diag_rec,
             get_diag_field,
         })
@@ -507,6 +539,36 @@ impl DriverApi for DllDriver {
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN {
         // SAFETY: the statement handle is live.
         unsafe { (self.fetch)(stmt) }
+    }
+
+    fn get_data(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        target_type: SQLSMALLINT,
+        buffer_length: SQLLEN,
+    ) -> (SQLRETURN, Option<String>, Option<SQLLEN>) {
+        let length = usize::try_from(buffer_length).unwrap_or(0);
+        let mut buffer = vec![0u8; length];
+        let pointer = if buffer.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            buffer.as_mut_ptr().cast()
+        };
+        let mut indicator: SQLLEN = 0;
+        // SAFETY: the statement handle is live, the target buffer is writable
+        // for `buffer_length`, and the indicator pointer is valid.
+        let return_code = unsafe {
+            (self.get_data)(
+                stmt,
+                column,
+                target_type,
+                pointer,
+                buffer_length,
+                &mut indicator,
+            )
+        };
+        get_data_outcome(return_code, indicator, &buffer)
     }
 
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
@@ -777,6 +839,62 @@ pub fn exec_direct(stmt: SQLHSTMT, text: Option<&mut [u8]>, length: SQLINTEGER) 
 pub fn fetch(stmt: SQLHSTMT) -> SQLRETURN {
     // SAFETY: the statement handle is live.
     unsafe { SQLFetch(stmt) }
+}
+
+/// `SQLGetData` for ANSI character data.
+///
+/// Allocates a `buffer_length` byte buffer (a null pointer when zero), calls
+/// the entrypoint, and returns the decoded text and indicator. `SQL_NULL_DATA`
+/// yields `None` for the text.
+pub fn get_data(
+    stmt: SQLHSTMT,
+    column: SQLUSMALLINT,
+    target_type: SQLSMALLINT,
+    buffer_length: SQLLEN,
+) -> (SQLRETURN, Option<String>, Option<SQLLEN>) {
+    let length = usize::try_from(buffer_length).unwrap_or(0);
+    let mut buffer = vec![0u8; length];
+    let pointer = if buffer.is_empty() {
+        std::ptr::null_mut()
+    } else {
+        buffer.as_mut_ptr().cast()
+    };
+    let mut indicator: SQLLEN = 0;
+    // SAFETY: the statement handle is live, the target buffer is writable for
+    // `buffer_length`, and the indicator pointer is valid.
+    let return_code = unsafe {
+        SQLGetData(
+            stmt,
+            column,
+            target_type,
+            pointer,
+            buffer_length,
+            &mut indicator,
+        )
+    };
+    get_data_outcome(return_code, indicator, &buffer)
+}
+
+fn get_data_outcome(
+    return_code: SQLRETURN,
+    indicator: SQLLEN,
+    buffer: &[u8],
+) -> (SQLRETURN, Option<String>, Option<SQLLEN>) {
+    if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
+        return (return_code, None, Some(indicator));
+    }
+    if indicator == SQL_NULL_DATA {
+        return (return_code, None, Some(indicator));
+    }
+    let length = buffer
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(buffer.len());
+    (
+        return_code,
+        Some(decode_ansi(&buffer[..length])),
+        Some(indicator),
+    )
 }
 
 pub fn free_handle(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {

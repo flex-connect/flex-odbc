@@ -75,12 +75,19 @@ class DemoBackendTest {
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
 
-        OperationResponse response = backend.execDirect(connectionId, 1, "select 1", 0);
+        OperationResponse response = backend.execDirect(
+            connectionId,
+            1,
+            "select customer_id from customers order by customer_id",
+            0);
 
         assertTrue(response.getSuccess());
         assertEquals(1, response.getResult().getColumnsCount());
         assertEquals(6, response.getPage().getRowsCount());
         assertFalse(response.getPage().getHasMore());
+        assertFalse(response.getPage().getRows(0).getCells(0).getNull());
+        assertEquals("1", response.getPage().getRows(0).getCells(0).getValue().toStringUtf8());
+        assertEquals(1, response.getPage().getRows(0).getCells(0).getIndicator());
     }
 
     @Test
