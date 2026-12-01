@@ -264,12 +264,19 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             ulong connectionId = backend.AllocConnect().ConnectionId;
             Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
 
-            OperationResponse response = backend.ExecDirect(connectionId, 1, "select 1", 0);
+            OperationResponse response = backend.ExecDirect(
+                connectionId,
+                1,
+                "select customer_id from customers order by customer_id",
+                0);
 
             Assert.True(response.Success);
             Assert.Single(response.Result.Columns);
             Assert.Equal(6, response.Page.Rows.Count);
             Assert.False(response.Page.HasMore);
+            Assert.False(response.Page.Rows[0].Cells[0].Null);
+            Assert.Equal("1", response.Page.Rows[0].Cells[0].Value.ToStringUtf8());
+            Assert.Equal(1, response.Page.Rows[0].Cells[0].Indicator);
         }
 
         [Fact]

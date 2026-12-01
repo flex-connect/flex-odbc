@@ -8,8 +8,7 @@
 //!
 //! Each expected file starts with a `# query:` line; the CSV section below it
 //! is the expected result. The fixtures are not driven against implementations
-//! yet: the harness currently validates the connection lifecycle. Execute/fetch
-//! (#10) will use `query_cases()` and `compare_page`.
+//! yet: the query tier will use `query_cases()` and `compare_page`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

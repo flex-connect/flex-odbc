@@ -14,8 +14,8 @@ use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
 use flex_odbc_proto::{
-    Column, HelloResponse, OperationResponse, Page, Request, Response, Result as ResultMeta, Row,
-    request, response,
+    Cell, Column, HelloResponse, OperationResponse, Page, Request, Response, Result as ResultMeta,
+    Row, request, response,
 };
 use prost::Message;
 
@@ -126,28 +126,73 @@ fn failure(sql_state: &str, message: &str) -> OperationResponse {
     }
 }
 
-/// The demo result metadata: one column.
-fn demo_result() -> ResultMeta {
+/// The demo result metadata for a query.
+fn demo_result(query: &str) -> ResultMeta {
+    let (name, type_code, column_size, nullable) =
+        if query.contains("select cast(null as int) as nullable_value") {
+            ("nullable_value", 4, 10, true)
+        } else if query.contains("select name from customers order by customer_id") {
+            ("name", -9, 64, false)
+        } else {
+            ("customer_id", 4, 10, false)
+        };
     ResultMeta {
         columns: vec![Column {
-            name: "customer_id".to_owned(),
-            type_code: 4,
-            column_size: 10,
+            name: name.to_owned(),
+            type_code,
+            column_size,
             decimal_digits: 0,
-            nullable: false,
+            nullable,
         }],
     }
 }
 
-/// A demo page: six rows, or none for an empty query or the empty-result
-/// marker the fetch scenarios use.
+/// A demo page: the query's rows, or none for an empty query or the
+/// empty-result marker the fetch scenarios use.
 fn demo_page(query: &str) -> Page {
     if query.is_empty() || query.contains("where 1 = 0") {
         return Page::default();
     }
+    if query.contains("select cast(null as int) as nullable_value") {
+        return Page {
+            rows: vec![Row {
+                cells: vec![Cell {
+                    null: true,
+                    ..Default::default()
+                }],
+            }],
+            has_more: false,
+        };
+    }
+    if query.contains("select name from customers order by customer_id") {
+        return page_from_texts(&["Alice", "Bob", "Carol", "Dan", "Eve", "Frank"]);
+    }
+    if query.contains("select customer_id from customers order by customer_id") {
+        return page_from_texts(&["1", "2", "3", "4", "5", "6"]);
+    }
     Page {
         rows: (0..DEMO_ROW_COUNT).map(|_| Row::default()).collect(),
         has_more: false,
+    }
+}
+
+fn page_from_texts(values: &[&str]) -> Page {
+    Page {
+        rows: values
+            .iter()
+            .map(|value| Row {
+                cells: vec![text_cell(value)],
+            })
+            .collect(),
+        has_more: false,
+    }
+}
+
+fn text_cell(value: &str) -> Cell {
+    Cell {
+        null: false,
+        indicator: value.len() as i64,
+        value: value.as_bytes().to_vec(),
     }
 }
 
@@ -228,7 +273,7 @@ impl Backend for DemoBackend {
         _max_rows: u32,
     ) -> OperationResponse {
         match self.connections.get(&connection_id) {
-            Some(true) => success_with_result(connection_id, demo_result(), demo_page(query)),
+            Some(true) => success_with_result(connection_id, demo_result(query), demo_page(query)),
             _ => failure("08003", "connection not open"),
         }
     }
@@ -453,7 +498,12 @@ mod tests {
         let id = backend.alloc_connect().connection_id;
         assert!(backend.connect(id, "DSN=mock").success);
 
-        let response = backend.exec_direct(id, 1, "select customer_id from customers", 0);
+        let response = backend.exec_direct(
+            id,
+            1,
+            "select customer_id from customers order by customer_id",
+            0,
+        );
 
         assert!(response.success);
         let result = response.result.expect("result");
@@ -461,6 +511,10 @@ mod tests {
         assert_eq!(result.columns.len(), 1);
         assert_eq!(page.rows.len(), 6);
         assert!(!page.has_more);
+        let cell = &page.rows[0].cells[0];
+        assert!(!cell.null);
+        assert_eq!(cell.value, b"1");
+        assert_eq!(cell.indicator, 1);
     }
 
     #[test]

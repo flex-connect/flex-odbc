@@ -16,8 +16,9 @@
 
 use crate::functions::{ActualOutcome, BaselineDocument, Scenario, Step, step_matches};
 use crate::{
-    DriverApi, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQLHANDLE, SQLHDBC, SQLHENV,
-    SQLHSTMT, SQLINTEGER, SQLLEN, SQLRETURN, SQLSMALLINT,
+    DriverApi, SQL_C_CHAR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_SUCCESS,
+    SQL_SUCCESS_WITH_INFO, SQLHANDLE, SQLHDBC, SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLRETURN,
+    SQLSMALLINT, SQLUSMALLINT,
 };
 
 /// The connection string the replay uses for "default"/"given" connect steps.
@@ -36,6 +37,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLFreeHandle",
     "SQLExecDirect",
     "SQLFetch",
+    "SQLGetData",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -359,6 +361,51 @@ fn execute_step(
                 state.stmt,
                 pick,
             ))
+        }
+        "SQLGetData" => {
+            expect_arg(step, "handle", "stmt")?;
+            let column = arg_i64(step, "column")?;
+            let column = SQLUSMALLINT::try_from(column).map_err(|_| {
+                format!(
+                    "step '{}': column {column} is outside SQLUSMALLINT",
+                    step.id
+                )
+            })?;
+            let target_type = match arg_str(step, "targetType")? {
+                "SQL_C_CHAR" => SQL_C_CHAR,
+                other => {
+                    return Err(format!(
+                        "step '{}': unsupported target type '{other}'",
+                        step.id
+                    ));
+                }
+            };
+            let buffer_length = arg_i64(step, "bufferLength")?;
+            let buffer_length = SQLLEN::try_from(buffer_length).map_err(|_| {
+                format!(
+                    "step '{}': bufferLength {buffer_length} is outside SQLLEN",
+                    step.id
+                )
+            })?;
+            let (return_code, text, indicator) =
+                driver.get_data(state.stmt, column, target_type, buffer_length);
+            let result = if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
+                Some(serde_json::json!({ "indicator": indicator, "text": text }))
+            } else {
+                None
+            };
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_STMT, state.stmt, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
         }
         "SQLGetDiagRec" => {
             let handle_type_name = arg_str(step, "handleType")?;
@@ -693,6 +740,13 @@ mod tests {
                 "free_env_with_live_dbc",
                 "free_handle_stmt",
                 "free_handle_stmt_with_open_cursor",
+                "get_data_before_fetch",
+                "get_data_buffer_length_zero",
+                "get_data_by_column",
+                "get_data_invalid_column",
+                "get_data_no_data_after_read",
+                "get_data_null_value",
+                "get_data_truncation",
                 "set_env_attr_after_alloc_connect",
                 "set_env_attr_invalid_value",
                 "set_env_attr_valid_odbc3",

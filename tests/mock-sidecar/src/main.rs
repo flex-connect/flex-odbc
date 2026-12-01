@@ -24,8 +24,8 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 
 use flex_odbc_proto::{
-    Column, HelloResponse, OperationResponse, Page, Request, Response, Result as ResultMeta, Row,
-    request, response,
+    Cell, Column, HelloResponse, OperationResponse, Page, Request, Response, Result as ResultMeta,
+    Row, request, response,
 };
 use prost::Message;
 
@@ -33,7 +33,6 @@ const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 const PROTOCOL_VERSION: u32 = 1;
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
 const DEMO_ROW_COUNT: usize = 6;
-const FETCH_BATCH_ROW_COUNT: usize = 5;
 
 fn env_var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
@@ -43,7 +42,7 @@ struct Session {
     next_connection_id: u64,
     connections: HashMap<u64, bool>,
     /// Rows a `fetch-batches` execution still owes on its next `fetch`.
-    pending_fetch: HashMap<(u64, u64), usize>,
+    pending_fetch: HashMap<(u64, u64), Page>,
 }
 
 impl Session {
@@ -56,25 +55,48 @@ impl Session {
     }
 }
 
-/// The result metadata the mock returns: one column.
-fn demo_result() -> ResultMeta {
+/// The result metadata the mock returns for a query.
+fn demo_result(query: &str) -> ResultMeta {
+    let (name, type_code, column_size, nullable) =
+        if query.contains("select cast(null as int) as nullable_value") {
+            ("nullable_value", 4, 10, true)
+        } else if query.contains("select name from customers order by customer_id") {
+            ("name", -9, 64, false)
+        } else {
+            ("customer_id", 4, 10, false)
+        };
     ResultMeta {
         columns: vec![Column {
-            name: "customer_id".to_owned(),
-            type_code: 4,
-            column_size: 10,
+            name: name.to_owned(),
+            type_code,
+            column_size,
             decimal_digits: 0,
-            nullable: false,
+            nullable,
         }],
     }
 }
 
+/// The first page the mock returns for a query.
 fn demo_page(query: &str) -> Page {
     if query.contains("where 1 = 0") {
+        return Page::default();
+    }
+    if query.contains("select cast(null as int) as nullable_value") {
         return Page {
-            rows: Vec::new(),
+            rows: vec![Row {
+                cells: vec![Cell {
+                    null: true,
+                    ..Default::default()
+                }],
+            }],
             has_more: false,
         };
+    }
+    if query.contains("select name from customers order by customer_id") {
+        return page_from_texts(&["Alice", "Bob", "Carol", "Dan", "Eve", "Frank"]);
+    }
+    if query.contains("select customer_id from customers order by customer_id") {
+        return page_from_texts(&["1", "2", "3", "4", "5", "6"]);
     }
     Page {
         rows: (0..DEMO_ROW_COUNT).map(|_| Row::default()).collect(),
@@ -82,10 +104,23 @@ fn demo_page(query: &str) -> Page {
     }
 }
 
-fn row_batch(count: usize, has_more: bool) -> Page {
+fn page_from_texts(values: &[&str]) -> Page {
     Page {
-        rows: (0..count).map(|_| Row::default()).collect(),
-        has_more,
+        rows: values
+            .iter()
+            .map(|value| Row {
+                cells: vec![text_cell(value)],
+            })
+            .collect(),
+        has_more: false,
+    }
+}
+
+fn text_cell(value: &str) -> Cell {
+    Cell {
+        null: false,
+        indicator: value.len() as i64,
+        value: value.as_bytes().to_vec(),
     }
 }
 
@@ -372,21 +407,30 @@ fn main() {
                     )
                 }
                 Some(true) if mode == "fetch-batches" && !exec.query.contains("where 1 = 0") => {
-                    session.pending_fetch.insert(
-                        (exec.connection_id, exec.statement_id),
-                        FETCH_BATCH_ROW_COUNT,
-                    );
+                    let mut full = demo_page(&exec.query);
+                    let first = if full.rows.is_empty() {
+                        Page::default()
+                    } else {
+                        let first_row = full.rows.remove(0);
+                        session
+                            .pending_fetch
+                            .insert((exec.connection_id, exec.statement_id), full);
+                        Page {
+                            rows: vec![first_row],
+                            has_more: true,
+                        }
+                    };
                     result_operation(
                         request_id,
                         exec.connection_id,
-                        demo_result(),
-                        row_batch(1, true),
+                        demo_result(&exec.query),
+                        first,
                     )
                 }
                 Some(true) => result_operation(
                     request_id,
                     exec.connection_id,
-                    demo_result(),
+                    demo_result(&exec.query),
                     demo_page(&exec.query),
                 ),
             },
@@ -424,18 +468,11 @@ fn main() {
                     None,
                 ),
                 Some(true) => {
-                    let remaining = session
+                    let page = session
                         .pending_fetch
                         .remove(&(fetch.connection_id, fetch.statement_id))
-                        .unwrap_or(0);
-                    operation(
-                        request_id,
-                        true,
-                        "",
-                        "",
-                        fetch.connection_id,
-                        Some(row_batch(remaining, false)),
-                    )
+                        .unwrap_or_default();
+                    operation(request_id, true, "", "", fetch.connection_id, Some(page))
                 }
             },
             request::Body::FreeStmt(free) => {

@@ -71,7 +71,7 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 56 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 58 | One module, including private items |
 | Unit | `samples/rust-sample/src/main.rs` | 11 | Backend and envelope handling |
 | Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `tests/conformance/tests/connection_lifecycle.rs` | 1 | Driver API → mock sidecar lifecycle |
@@ -79,6 +79,7 @@ The test tiers are:
 | SDK conformance | `tests/conformance/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
 | SDK conformance | `tests/conformance/tests/statement_exec_direct.rs` | 1 | `SQLExecDirect`, diagnostics, and disconnect invalidation |
 | SDK conformance | `tests/conformance/tests/statement_fetch.rs` | 1 | `SQLFetch` cursor advancement and the `fetch` request |
+| SDK conformance | `tests/conformance/tests/statement_get_data.rs` | 1 | `SQLGetData` values, indicators, and part reads |
 | SDK conformance | `tests/conformance/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
 | SDK conformance | `tests/conformance/tests/function_replay.rs` | 2 | Captured function baselines replayed against the mock |
 | C# sample | `samples/csharp-sample/test/SidecarTests.cs` | 21 | Envelope dispatch, `OdbcBackend`, and `DemoBackend` |
@@ -86,7 +87,7 @@ The test tiers are:
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/diag.rs` (3),
 `odbc/ffi/` (16: common 2, diagnostics 2, env 2, strings 10), `odbc/handles/`
-(14: registry 9, statement 5), `platform.rs` (7).
+(16: registry 9, statement 7), `platform.rs` (7).
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`
 write a temporary `driver.properties`, set `FLEX_ODBC_CONFIG`, provide the ODBC
@@ -124,6 +125,10 @@ the mock; the CLI runs it against any sidecar with `--replay`.
   then `SQL_NO_DATA` for a normal result set, an immediate `SQL_NO_DATA` for an
   empty result set, `SQL_INVALID_HANDLE` after `SQLDisconnect`, and the
   `fetch-batches` mock mode that crosses the `FetchRequest` path.
+- `statement_get_data` drives `SQLGetData`: `HY010` before execution, `24000`
+  before fetch, column and target-type errors, full and part reads, NULL data,
+  a zero-length buffer, `SQL_NO_DATA` after a consumed column, and
+  `SQL_INVALID_HANDLE` after `SQLDisconnect`.
 - `scripts/test.ps1` builds `rust-sidecar.exe` first, then runs the harness CLI
   in library and DLL modes against it; the sample crate has no dependency on
   the harness. CI's `sample-conformance` job drives the compiled Rust, C#, and
@@ -216,9 +221,11 @@ with `MOCK_SIDECAR_MODE` (`ok`, `fail`, `exec-fail`, `fetch-batches`, `close`,
 `garbage`, `bad-version`, `die-after-env`, `die-after-connect`,
 `free-stmt-fail`), plus `MOCK_SIDECAR_REPORT` and `MOCK_SIDECAR_PIDFILE` for
 assertions. `exec_direct` returns a `Result` with one column and a `Page` with
-six rows (none for a query containing `where 1 = 0`); `fetch` returns the next
-`Page` or an empty one. `fetch-batches` splits the six rows between the
-`exec_direct` page and one `fetch` page (`has_more = true` on the first).
+six rows (none for a query containing `where 1 = 0`); the mock models the
+customer-id, name, and NULL query shapes with real UTF-8 cells, and `fetch`
+returns the next `Page` or an empty one. `fetch-batches` splits the rows
+between the `exec_direct` page and one `fetch` page (`has_more = true` on the
+first).
 `exec-fail` answers `exec_direct` with the
 `MOCK_SIDECAR_SQLSTATE`/`MOCK_SIDECAR_MESSAGE` record; `garbage` answers with a
 well-formed frame carrying invalid protobuf, so the host's decode path is
@@ -265,9 +272,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 - Fetch is pull/unary: the host sends a fetch request only from `SQLFetch` when
   the buffered `Page` reports `has_more`, with no server streaming or prefetch.
   The cursor advances over the `Page` buffered by `SQLExecDirect`, keeping the
-  statement's `Result` metadata; no column data is exposed until
-  `SQLGetData`/`SQLBindCol` land. Bulk reads are host-driven: the host asks for
-  `PAGE_SIZE` (100) rows per page in `ExecDirectRequest`/`FetchRequest`.
+  statement's `Result` metadata; `SQLGetData` reads unbound character columns
+  from that page, and no other column data is exposed until `SQLBindCol` lands.
+  Bulk reads are host-driven: the host asks for `PAGE_SIZE` (100) rows per page
+  in `ExecDirectRequest`/`FetchRequest`.
 - There is no empty-frame disconnect; a zero-length frame is a protocol error.
   See `docs/adr/0001-sidecar-per-environment.md` and the table in
   `sdk/src/ipc/mod.rs`.

@@ -8,9 +8,9 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 14 entrypoints: environment/connection lifecycle, connect,
-  `SQLExecDirect`, `SQLFetch`, and diagnostics (`tests/abi/tests/exports.rs`,
-  `scripts/test.ps1`).
+- The DLL exports 15 entrypoints: environment/connection lifecycle, connect,
+  `SQLExecDirect`, `SQLFetch`, `SQLGetData`, and diagnostics
+  (`tests/abi/tests/exports.rs`, `scripts/test.ps1`).
 - Statement handles are host-local tokens (`sdk/src/odbc/handles/`:
   `alloc_stmt`, `free`, free-with-live-children checks), and `SQLExecDirect` is
   exported. `SQLAllocHandle(SQL_HANDLE_STMT)` enforces the connected gate with
@@ -24,8 +24,15 @@ same commit that completes a phase.
   It advances a cursor over the `Page` that `SQLExecDirect` buffered on the
   statement: no open cursor is `SQL_ERROR`/`HY010`, a buffered row advances and
   returns `SQL_SUCCESS`, and the end of the result set returns `SQL_NO_DATA` and
-  stays there. A `FetchRequest` is sent only when the page reports `has_more`;
-  no column data is readable until `SQLGetData`/`SQLBindCol`.
+  stays there. A `FetchRequest` is sent only when the page reports `has_more`.
+- `SQLGetData` landed next (ANSI, `SQL_C_CHAR` only). It reads an unbound
+  column of the current fetched row from the buffered `Page`, tracks part-read
+  offsets for the row and column, returns `SQL_NULL_DATA` for NULL cells,
+  `01004` with the remaining length while data continues, and `SQL_NO_DATA`
+  once the column is consumed. A never-executed statement is `HY010`; an
+  executed statement without a fetched row is `24000`; column numbers outside
+  the result are `07009`. `SQLBindCol`, wide entrypoints, and other C target
+  types remain pending; Phase 2 is not complete.
 - The protocol v1 envelope carries `hello`, `alloc_env`, `free_env`,
   `set_env_attr`, `alloc_connect`, `connect`, `disconnect`, `free_connect`, and
   the Phase 0 statement entries `prepare = 18`, `execute = 19`,

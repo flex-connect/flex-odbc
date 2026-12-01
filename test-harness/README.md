@@ -47,8 +47,8 @@ let results = run_commands(
 `flex-odbc-test-harness` binary is the user-facing entry point.
 
 The harness drives the implemented statement surface through `--replay`
-(`SQLExecDirect` and `SQLFetch`); the fixed lifecycle scenario remains
-connection-level.
+(`SQLExecDirect`, `SQLFetch`, and `SQLGetData`); the fixed lifecycle scenario
+remains connection-level.
 
 ## Result fixtures
 
@@ -202,7 +202,7 @@ against the driver and asserts them with the baseline matcher:
   a reason: an explicit `PENDING_REPLAY` entry (a known capture/host deviation
   from `docs/deferred.md`, or the Phase 0 pilot gate) or an automatic pending
   on a call the runner does not map yet (the prepare/execute, metadata,
-  `SQLFreeStmt`, `SQLGetData`, and `SQLCloseCursor` entrypoints). Classification
+  `SQLFreeStmt`, and `SQLCloseCursor` entrypoints). Classification
   tests fail if a scenario is neither replayed nor pending, so the set is
   always explicit — and the conformance suite
   replays every explicit entry and requires it to still fail, so an entry
@@ -223,12 +223,11 @@ The tester workflow is in `.claude/skills/odbc-test-author/SKILL.md`; the
 
 ### Status and comparison
 
-The query fixtures are not driven against implementations yet: comparing
-result rows needs the metadata/column-data surface (`SQLNumResultCols`,
-`SQLDescribeCol`, `SQLGetData`/`SQLBindCol`; #10). Function-level baselines are
+The query fixtures are not driven against implementations yet: the CSV backend
+and query tier are the next Phase 2 work (#10). Function-level baselines are
 captured, schema-validated, and replayed: the connection/environment,
-`SQLExecDirect`, `SQLFetch`, and free-handle scenarios replay green today, and
-the prepare/execute, `SQLFreeStmt`, metadata, `SQLGetData`, and
+`SQLExecDirect`, `SQLFetch`, `SQLGetData`, and free-handle scenarios replay
+green today, and the prepare/execute, `SQLFreeStmt`, metadata, and
 `SQLCloseCursor` scenarios are pending their entrypoints (see Replay above).
 `query_cases()`, `compare_page()`, and the baseline matcher are the prepared
 validation path.
