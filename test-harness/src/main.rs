@@ -196,14 +196,14 @@ Runs the SDK conformance lifecycle (connect, reconnect, disconnect, SQLConnect,
 non-ASCII, free) against each sidecar implementation. With --replay, runs the
 captured function-baseline scenarios (the flex/portable subset that is not in
 PENDING_REPLAY). With --queries, runs the execute/fetch/get-data query tier
-against the expected CSV results. Both flags may be combined.
+against the captured query baselines. Both flags may be combined.
 
   --library            Use the SDK library linked into this harness.
   --dll <path>         Load a built flex_odbc DLL (default: target/release/flex_odbc.dll
                        when present, otherwise --library).
   --replay             Replay the captured function baselines (see
                        test-harness/src/replay.rs for the policy and pending list).
-  --queries            Run the query tier (query_cases() vs the expected CSVs).
+  --queries            Run the query tier (query_cases() vs query-baselines.json).
   --sidecar <command>  Sidecar command line; repeat for multiple implementations.
                        If omitted, reads newline-separated commands from
                        FLEX_ODBC_CONFORMANCE_SIDECARS.

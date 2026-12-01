@@ -1,5 +1,5 @@
 //! The `--queries` tier: drive execute -> fetch -> get-data against a sidecar
-//! and compare the accumulated rows with the expected CSV baselines.
+//! and compare the accumulated rows with the captured query baselines.
 
 use crate::queries::{QueryCase, compare_rows};
 use crate::{
@@ -17,7 +17,7 @@ const MAX_PARTS_PER_VALUE: usize = 1024;
 
 /// One query case's result.
 pub struct QueryOutcome {
-    pub name: &'static str,
+    pub name: String,
     pub result: Result<(), String>,
 }
 
@@ -26,7 +26,7 @@ pub fn run_query_tier(driver: &dyn DriverApi, cases: &[QueryCase]) -> Vec<QueryO
     cases
         .iter()
         .map(|case| QueryOutcome {
-            name: case.name,
+            name: case.name.clone(),
             result: run_case(driver, case),
         })
         .collect()
@@ -82,9 +82,9 @@ fn run_case(driver: &dyn DriverApi, case: &QueryCase) -> Result<(), String> {
             ));
         }
 
-        // SQLNumResultCols is not implemented; the expected rows supply the
-        // column count.
-        let columns = case.expected.first().map_or(0, Vec::len);
+        // SQLNumResultCols is not implemented; the captured column descriptor
+        // supplies the column count.
+        let columns = case.columns.len();
         let mut rows: Vec<Vec<String>> = Vec::new();
         loop {
             let return_code = driver.fetch(stmt);
@@ -112,7 +112,7 @@ fn run_case(driver: &dyn DriverApi, case: &QueryCase) -> Result<(), String> {
             }
         }
 
-        compare_rows(&rows, &case.expected, true)
+        compare_rows(&rows, &case.expected, case.ordered)
     })();
 
     if !stmt.is_null() {

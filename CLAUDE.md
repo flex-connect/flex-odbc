@@ -53,13 +53,16 @@ Test tiers:
 - ABI — `tests/abi`, loads the built DLL with `libloading` and calls exports
   (environment allocation needs `FLEX_ODBC_CONFIG` pointing at the mock sidecar)
 - SDK conformance — `tests/conformance`, drives the API against
-  `tests/mock-sidecar`
+  `tests/mock-sidecar`. The golden suites (`--replay` and `--queries`) run
+  here too: the mock returns hard-coded rows that mirror the captured query
+  baselines. Fault-injection and host-only tests stay in this layer.
 - cross-implementation conformance — the `flex-odbc-test-harness` CLI in
   `test-harness/`, run with `--library` or `--dll <path>` against commands in
-  `FLEX_ODBC_CONFORMANCE_SIDECARS`; `--replay` runs the function baselines and
-  `--queries` runs the execute/fetch/get-data tier against the expected CSVs.
-  `scripts/test.ps1` builds the Rust, C#, and Java samples and runs the CLI
-  against them. Samples are compiled first and never depend on the harness.
+  `FLEX_ODBC_CONFORMANCE_SIDECARS`; `--replay` runs the captured function
+  scenarios and `--queries` runs the captured query cases. These two suites
+  are the golden set and are run unchanged against the Rust, C#, and Java
+  samples. `scripts/test.ps1` builds the samples and runs the CLI against them.
+  Samples are compiled first and never depend on the harness.
 - C# sample — `samples/csharp-sample/test`, xunit tests for the request router
   and both backends
 - Java sample — `samples/java-sample/src/test/java/dev/flexconnect/odbc`, JUnit
@@ -144,8 +147,10 @@ process.
   a stderr message and non-zero exit if it is unset, missing, or malformed.
   `test-harness` sets the variable for every sidecar it spawns. The harness
   `--queries` tier drives execute → fetch → `SQLGetData` for
-  `queries::query_cases()` and compares the rows with the expected CSVs; the
-  function replay (`--replay`) stays at 27/27 against the mock and the samples.
+  `queries::query_cases()` and compares the rows with
+  `expected/query-baselines.json`. The function replay (`--replay`) and the
+  query tier are the golden suite: the same scenarios run against the mock in
+  `tests/conformance` and against the samples here.
 
 ## ODBC behavior
 
@@ -224,8 +229,10 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference
 - Use the reference to resolve agent disagreements and ambiguous docs.
 - The checked-in SQL Server captures
   (`test-harness/data/expected/function-baselines.json` and
-  `test-harness/data/expected/*.csv`) are the concrete test oracle for observed
-  SQL Server and Driver Manager behavior.
+  `test-harness/data/expected/query-baselines.json`) are the concrete test
+  oracle for observed SQL Server and Driver Manager behavior. The
+  `data/expected/*.csv` files are generated human-readable views; tests read the
+  JSON, never the CSVs.
 - If the reference and a capture conflict, do not change behavior or the
   capture silently. Record the conflict in `docs/deferred.md` and escalate to
   the user before changing behavior.
@@ -260,8 +267,10 @@ artifacts are in `docs/roadmap.md#orchestration-protocol`.
 
 Guardrails:
 
-- Never hand-edit `function-baselines.json` or `data/expected/*.csv`; change a
-  scenario under `tools/sqlserver-baseline/Scenarios/` and re-capture.
+- Never hand-edit `function-baselines.json`, `query-baselines.json`, or the
+  `data/expected/*.csv` rows; change a scenario under
+  `tools/sqlserver-baseline/Scenarios/` (or a query case's `# name:`/`# query:`
+  lines) and re-capture.
 - One ODBC function per branch and PR (D18), with one commit pair per function;
   the tester's fixture commit precedes the implementation commit, and shared
   files change once per PR (D2). If work on the function reveals a minor bug in
@@ -335,12 +344,16 @@ Guardrails:
 - Add tests for new behavior and update `BUILD.md`/`DEVELOPMENT.md` when
   behavior or commands change.
 - Test expectations are captured from the Microsoft SQL Server ODBC driver,
-  never guessed. Query result sets come from
-  `test-harness/data/expected/*.csv`; function-level return codes, SQLSTATEs,
-  diagnostics, and handle state come from
-  `test-harness/data/expected/function-baselines.json`. Both are produced by
-  `tools/sqlserver-baseline`
+  never guessed. The machine oracles are
+  `test-harness/data/expected/function-baselines.json` (function-level return
+  codes, SQLSTATEs, diagnostics, handle state) and
+  `test-harness/data/expected/query-baselines.json` (query SQL, columns, and
+  rows). The `expected/*.csv` files are generated human-readable views of the
+  query baselines; the test layers read the JSON, never CSV. All are produced
+  by `tools/sqlserver-baseline`
   (`dotnet run --project tools\sqlserver-baseline -c Release -- all`). To add
   an expectation, add a scenario to
-  `tools/sqlserver-baseline/Scenarios/<Domain>Scenarios.cs` and re-capture;
-  never hand-edit the generated files.
+  `tools/sqlserver-baseline/Scenarios/<Domain>Scenarios.cs` (or a query case
+  with `# name:` / `# query:` lines) and re-capture; never hand-edit the
+  generated JSON or CSV rows. The mock sidecar hard-codes rows mirroring the
+  query baselines; the SDK query tier fails if the two drift.

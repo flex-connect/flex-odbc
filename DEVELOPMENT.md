@@ -100,14 +100,14 @@ The test tiers are:
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 58 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 16 | CSV backend, data parsing, and envelope handling |
 | Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
-| SDK conformance | `tests/conformance/tests/connection_lifecycle.rs` | 1 | Driver API → mock sidecar lifecycle |
-| SDK conformance | `tests/conformance/tests/statement_alloc.rs` | 1 | `SQLAllocHandle(STMT)` connected gate |
+| SDK conformance | `tests/conformance/tests/connection_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `tests/conformance/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
-| SDK conformance | `tests/conformance/tests/statement_exec_direct.rs` | 1 | `SQLExecDirect`, diagnostics, and disconnect invalidation |
-| SDK conformance | `tests/conformance/tests/statement_fetch.rs` | 1 | `SQLFetch` cursor advancement and the `fetch` request |
-| SDK conformance | `tests/conformance/tests/statement_get_data.rs` | 1 | `SQLGetData` values, indicators, and part reads |
+| SDK conformance | `tests/conformance/tests/statement_exec_direct.rs` | 1 | Host input validation, sidecar errors, and disconnect invalidation |
+| SDK conformance | `tests/conformance/tests/statement_fetch.rs` | 1 | `fetch-batches` (`FetchRequest`) and disconnect invalidation |
+| SDK conformance | `tests/conformance/tests/statement_get_data.rs` | 1 | Host-defined indicator/text translation and validation |
 | SDK conformance | `tests/conformance/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
 | SDK conformance | `tests/conformance/tests/function_replay.rs` | 2 | Captured function baselines replayed against the mock |
+| SDK conformance | `tests/conformance/tests/query_tier.rs` | 1 | Captured query cases replayed against the mock |
 | C# sample | `samples/csharp-sample/test` | 27 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 23 | Envelope routing and `CsvBackend` |
 
@@ -133,37 +133,39 @@ entrypoint that has not landed). `tests/conformance` runs the replay against
 the mock; the CLI runs it against any sidecar with `--replay`.
 
 The `--queries` tier (`test-harness/src/query_tier.rs`) drives
-execute → fetch → `SQLGetData` against the three `queries::query_cases()` and
-compares the accumulated text rows with the expected CSVs. It derives the
-column count from the expected rows (metadata functions do not exist yet),
-allocates a fresh environment per case, and reports PASS/FAIL per case. The
-harness sets `FLEX_ODBC_SAMPLE_DATA` for every spawned sidecar, so the
-CSV-backed samples read `test-harness/data/customers.csv` and `orders.csv`
-without manual environment setup.
+execute → fetch → `SQLGetData` against `queries::query_cases()` and compares
+the accumulated text rows with `data/expected/query-baselines.json`. It derives
+the column count from the captured column descriptor (metadata functions do
+not exist yet), allocates a fresh environment per case, and reports PASS/FAIL
+per case. The harness sets `FLEX_ODBC_SAMPLE_DATA` for every spawned sidecar,
+so the CSV-backed samples read `test-harness/data/customers.csv` and
+`orders.csv` without manual environment setup. The same cases run in
+`tests/conformance` against the mock, whose hard-coded rows mirror the JSON;
+drift fails that test.
 
 - The SDK conformance test (`tests/conformance`) runs that scenario against the
   mock with its report/pid assertions, then covers `fail`, `close`, `garbage`,
   `bad-version`, `die-after-env`, `die-after-connect`, and the ODBC 2.x
   wrappers.
-- `statement_alloc` covers the `SQLAllocHandle(STMT)` connected gate before
-  connect and after disconnect, plus successful allocation on an open
-  connection.
 - `statement_free` covers `SQLFreeHandle(SQL_HANDLE_STMT)`: the mock records the
   best-effort `free_stmt` notification, a double free and a null handle return
   `SQL_INVALID_HANDLE`, and a sidecar `free_stmt` failure (`free-stmt-fail`) is
-  ignored so the local free still returns success.
-- `statement_exec_direct` drives `SQLExecDirect` through the mock: success,
-  `HY009` for a null pointer, `HY090` for a bad length, an explicit
-  `TextLength`, a length above `i16::MAX`, invalid handles, `SQLDisconnect`
-  invalidation, and the `exec-fail` mock mode.
-- `statement_fetch` drives `SQLFetch`: `HY010` before execution, six successes
-  then `SQL_NO_DATA` for a normal result set, an immediate `SQL_NO_DATA` for an
-  empty result set, `SQL_INVALID_HANDLE` after `SQLDisconnect`, and the
-  `fetch-batches` mock mode that crosses the `FetchRequest` path.
-- `statement_get_data` drives `SQLGetData`: `HY010` before execution, `24000`
-  before fetch, column and target-type errors, full and part reads, NULL data,
-  a zero-length buffer, `SQL_NO_DATA` after a consumed column, and
-  `SQL_INVALID_HANDLE` after `SQLDisconnect`.
+  ignored so the local free still returns success. The allocation gate itself
+  is replay-covered by `alloc_stmt_*`.
+- `statement_exec_direct` keeps host-only `SQLExecDirect` coverage: `HY009` for
+  a null pointer, `HY090` for a bad length, a length above `i16::MAX`, the
+  explicit-prefix `FAIL` marker, invalid handles, `SQLDisconnect`
+  invalidation, and the `exec-fail` and `die-after-connect` mock modes. The
+  captured `exec_direct_*` scenarios cover the rest.
+- `statement_fetch` keeps the mock-only `fetch-batches` mode that crosses the
+  `FetchRequest` path, plus `SQL_INVALID_HANDLE` after `SQLDisconnect`. The
+  captured `fetch_*` scenarios cover end-of-set, before-execute, and empty
+  result sets.
+- `statement_get_data` keeps the host-defined output translation: full and
+  part reads, indicators, a zero-length buffer, target-type and length errors,
+  a null target, and `SQL_INVALID_HANDLE` after `SQLDisconnect`. Captured
+  `get_data_*` scenarios cover invalid columns, before-fetch, NULL values, and
+  consumed columns.
 - `scripts/test.ps1` builds `rust-sidecar.exe` first, then runs the harness CLI
   in library and DLL modes against it; the sample crate has no dependency on
   the harness. CI's `sample-conformance` job drives the compiled Rust, C#, and
@@ -191,13 +193,17 @@ layers as the Rust sample:
   `server`.
 - The Rust, C#, and Java CSV backends load the source `customers.csv` and
   `orders.csv` from `FLEX_ODBC_SAMPLE_DATA` at startup and answer the fixture
-  queries with two-row pages; the expected files remain harness-only.
+  queries with two-row pages. The expected JSON/CSV views are tooling-only;
+  the samples never read them.
 
-The expected result files under `test-harness/data/expected/` are SQL Server
-baselines. The `tools/sqlserver-baseline` console app creates the
-`flex_odbc_test` database from the source CSVs, loads them, runs each case's
-`# query:` line through the installed SQL Server ODBC driver, and rewrites the
-rows. It is a local development step, not part of CI.
+The query baselines under `test-harness/data/expected/` are SQL Server
+captures. `query-baselines.json` is the machine oracle the tests read;
+`expected/*.csv` are generated human-readable views. The
+`tools/sqlserver-baseline` console app creates the `flex_odbc_test` database
+from the source CSVs, loads them, runs each case's `# query:` line through the
+installed SQL Server ODBC driver, and rewrites both artifacts. It is a local
+development step, not part of CI. To add a case, create
+`expected/<case>.csv` with `# name:` and `# query:` lines and re-capture.
 
 Function-level expectations follow the same rule. The same tool is an ODBC
 application that calls the Driver Manager and records return codes, SQLSTATEs,
@@ -212,7 +218,7 @@ Baseline commands:
 
 ```powershell
 dotnet run --project tools\sqlserver-baseline -c Release -- load       # schema + rows
-dotnet run --project tools\sqlserver-baseline -c Release -- queries    # expected/*.csv
+dotnet run --project tools\sqlserver-baseline -c Release -- queries    # query-baselines.json + expected/*.csv
 dotnet run --project tools\sqlserver-baseline -c Release -- functions  # function-baselines.json
 dotnet run --project tools\sqlserver-baseline -c Release -- all        # one load, both captures
 ```
@@ -270,12 +276,13 @@ sidecars inherit (`FLEX_ODBC_CONFIG`, `MOCK_SIDECAR_*`,
 with `MOCK_SIDECAR_MODE` (`ok`, `fail`, `exec-fail`, `fetch-batches`, `close`,
 `garbage`, `bad-version`, `die-after-env`, `die-after-connect`,
 `free-stmt-fail`), plus `MOCK_SIDECAR_REPORT` and `MOCK_SIDECAR_PIDFILE` for
-assertions. `exec_direct` returns a `Result` with one column and a `Page` with
-six rows (none for a query containing `where 1 = 0`); the mock models the
-customer-id, name, and NULL query shapes with real UTF-8 cells, and `fetch`
-returns the next `Page` or an empty one. `fetch-batches` splits the rows
-between the `exec_direct` page and one `fetch` page (`has_more = true` on the
-first).
+assertions. `exec_direct` returns a `Result` and a `Page` with real UTF-8
+cells. The three golden query cases hard-code the rows captured in
+`data/expected/query-baselines.json`; `tests/conformance/tests/query_tier.rs`
+fails if they drift. The one-column customer-id, name, and NULL shapes answer
+the function-replay scenarios. `fetch` returns the next `Page` or an empty one,
+and `fetch-batches` splits the rows between the `exec_direct` page and one
+`fetch` page (`has_more = true` on the first).
 `exec-fail` answers `exec_direct` with the
 `MOCK_SIDECAR_SQLSTATE`/`MOCK_SIDECAR_MESSAGE` record; `garbage` answers with a
 well-formed frame carrying invalid protobuf, so the host's decode path is

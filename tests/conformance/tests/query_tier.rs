@@ -1,0 +1,38 @@
+//! SDK conformance: the golden query cases through the mock sidecar.
+//!
+//! This is the same suite the harness `--queries` tier runs against the real
+//! Rust/C#/Java samples. The mock serves the captured rows directly, so here it
+//! validates the SDK's execute -> fetch -> get-data translation.
+
+use flex_odbc_test_harness::*;
+
+#[test]
+fn golden_queries_against_the_mock() {
+    let _config = SidecarConfig::new(&mock_sidecar_path());
+
+    let cases = queries::query_cases().expect("query baselines load");
+    assert_eq!(cases.len(), 3, "unexpected golden query set");
+    assert!(
+        cases.iter().any(|case| case.name == "country_revenue"),
+        "the golden set is missing country_revenue"
+    );
+
+    let outcomes = query_tier::run_query_tier(&LibraryDriver, &cases);
+    assert_eq!(outcomes.len(), cases.len());
+
+    let failures: Vec<String> = outcomes
+        .iter()
+        .filter_map(|outcome| {
+            outcome
+                .result
+                .as_ref()
+                .err()
+                .map(|error| format!("{}: {error}", outcome.name))
+        })
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "query tier failures: {}",
+        failures.join("; ")
+    );
+}

@@ -37,8 +37,10 @@ same commit that completes a phase.
   load `customers.csv`/`orders.csv` from `FLEX_ODBC_SAMPLE_DATA`, page results
   in two-row pages, and answer the fixture queries. The harness `--queries`
   tier drives execute → fetch → `SQLGetData` for `query_cases()` and compares
-  the rows with the SQL Server expected CSVs; it derives the column count from
-  the expected rows until `SQLNumResultCols` exists.
+  the rows with the SQL Server-captured `query-baselines.json`; the expected
+  CSVs are generated human-readable views. It derives the column count from the
+  captured column descriptor until `SQLNumResultCols` exists. The same cases
+  run against the mock in `tests/conformance`.
 - The protocol v1 envelope carries `hello`, `alloc_env`, `free_env`,
   `set_env_attr`, `alloc_connect`, `connect`, `disconnect`, `free_connect`, and
   the Phase 0 statement entries `prepare = 18`, `execute = 19`,
@@ -111,7 +113,7 @@ verification of the committed tree is wanted.
 
 **D6 — SQL Server baseline capture lives in one .NET tool.** `tools/sqlserver-baseline`
 is a console app with `load`, `queries`, `functions`, and `all` commands. It
-loads the fixture schema, writes `test-harness/data/expected/*.csv`, and writes
+loads the fixture schema, writes `test-harness/data/expected/*.csv` and `query-baselines.json`, and writes
 `test-harness/data/expected/function-baselines.json`. Inline PowerShell
 `Add-Type` was rejected as unreviewable, and separate scripts would duplicate
 the setup path; one tool owns the SQL Server side of both baselines.
@@ -185,7 +187,7 @@ serialization (D11) is unrelated. `SQLAllocHandle(SQL_HANDLE_STMT)` returns
    follow-up list where relevant.
 8. fmt, clippy, and `.\scripts\test.ps1` green.
 9. Expectations come from SQL Server: function-level codes and diagnostics from
-   `function-baselines.json`, result rows from `data/expected/*.csv`. Never
+   `function-baselines.json`, result rows from `data/expected/query-baselines.json`. Never
    hand-write either; extend the capture catalog instead.
 10. Cross-process entrypoints record their timeout and cancellation status:
     until #1 lands the per-request deadline and cancellation (ADR 0002), the

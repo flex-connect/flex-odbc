@@ -1,398 +1,137 @@
-//! Query fixtures and expected-result validation.
+//! Query baselines and expected-result validation.
 //!
-//! The CSVs under `test-harness/data` model two upstream collections
-//! (`customers` and `orders`). The samples load those **source** files from the
-//! directory named by `FLEX_ODBC_SAMPLE_DATA`; the harness only reads
-//! `data/expected/*.csv` and compares them with the rows the samples return.
-//! The `--queries` tier drives the execute -> fetch -> get-data path end to end.
+//! `tools/sqlserver-baseline` captures three query cases and writes
+//! `data/expected/query-baselines.json` alongside the human-readable
+//! `data/expected/*.csv` views. This module loads the JSON oracle; it does not
+//! parse CSV. The samples read the **source** files (`data/customers.csv`,
+//! `data/orders.csv`) from `FLEX_ODBC_SAMPLE_DATA`, which is implementation
+//! data, not a test-layer concern.
 //!
-//! Each expected file starts with a `# query:` line; the CSV section below it
-//! is the expected result.
+//! The `--queries` tier drives execute -> fetch -> get-data end to end and
+//! compares the accumulated rows with the captured ones.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use flex_odbc_proto::Page;
+use serde::Deserialize;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Customer {
-    pub customer_id: u64,
-    pub name: String,
-    pub country: String,
-    /// ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
-    pub created_at: String,
-    pub credit_limit: f64,
-    pub active: bool,
-    pub rating: f64,
+use crate::functions::CapturedWith;
+
+/// The query-baseline schema this module understands.
+pub const QUERY_SCHEMA_VERSION: u32 = 1;
+
+/// A captured query baseline document.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryBaselineDocument {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub captured_with: Option<CapturedWith>,
+    pub cases: Vec<QueryCaseRecord>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Order {
-    pub order_id: u64,
-    pub customer_id: u64,
-    /// Revenue in cents, so sums are exact.
-    pub revenue_cents: i64,
-    /// ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`).
-    pub order_ts: String,
-    pub discount_rate: f64,
-    pub quantity: i64,
-    pub paid: bool,
+/// One query case as written by the capture tool.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryCaseRecord {
+    pub name: String,
+    pub sql: String,
+    #[serde(default = "ordered_by_default")]
+    pub ordered: bool,
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+}
+
+fn ordered_by_default() -> bool {
+    true
 }
 
 /// A query and its expected rows (cell values as text, in result order).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryCase {
-    pub name: &'static str,
+    pub name: String,
     pub sql: String,
+    pub ordered: bool,
+    pub columns: Vec<String>,
     pub expected: Vec<Vec<String>>,
 }
 
+/// The fixture directory that also holds the samples' source CSVs.
 pub fn data_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("data")
 }
 
-/// Read a comma-separated fixture.
-///
-/// Fields are split on commas and trimmed; quoting is not supported, so fixture
-/// values must not contain commas. Blank lines and lines starting with `#`
-/// (including `# query:`) are ignored.
-fn read_csv(file: &str, expected_header: &[&str]) -> Result<Vec<Vec<String>>, String> {
-    let path = data_dir().join(file);
+/// Path to the checked-in query baselines.
+pub fn query_baselines_path() -> PathBuf {
+    data_dir().join("expected").join("query-baselines.json")
+}
+
+/// Read and deserialize a query-baseline document.
+pub fn load(path: &Path) -> Result<QueryBaselineDocument, String> {
     let text =
-        std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-
-    let mut rows = Vec::new();
-    let mut header_seen = false;
-
-    for (index, line) in text.lines().enumerate() {
-        let line_number = index + 1;
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-
-        let fields: Vec<String> = line
-            .split(',')
-            .map(|field| field.trim().to_owned())
-            .collect();
-
-        if !header_seen {
-            let names: Vec<&str> = fields.iter().map(String::as_str).collect();
-            if names.as_slice() != expected_header {
-                return Err(format!(
-                    "{}:{}: unexpected header {names:?}; expected {expected_header:?}",
-                    path.display(),
-                    line_number
-                ));
-            }
-            header_seen = true;
-            continue;
-        }
-
-        if fields.len() != expected_header.len() {
-            return Err(format!(
-                "{}:{}: expected {} fields, got {}",
-                path.display(),
-                line_number,
-                expected_header.len(),
-                fields.len()
-            ));
-        }
-        rows.push(fields);
-    }
-
-    if !header_seen {
-        return Err(format!("{}: missing header", path.display()));
-    }
-    Ok(rows)
+        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// Read the reference query from the first `# query:` line of an expected file.
-fn read_query(file: &str) -> Result<String, String> {
-    let path = data_dir().join(file);
-    let text =
-        std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(query) = line.strip_prefix("# query:") {
-            let query = query.trim();
-            if !query.is_empty() {
-                return Ok(query.to_owned());
-            }
-        }
-    }
-    Err(format!("{}: missing a '# query:' line", path.display()))
-}
-
-fn parse_u64(value: &str, what: &str) -> Result<u64, String> {
-    value
-        .parse()
-        .map_err(|error| format!("invalid {what} {value:?}: {error}"))
-}
-
-fn parse_i64(value: &str, what: &str) -> Result<i64, String> {
-    value
-        .parse()
-        .map_err(|error| format!("invalid {what} {value:?}: {error}"))
-}
-
-fn parse_f64(value: &str, what: &str) -> Result<f64, String> {
-    let value = value.trim();
-    let parsed: f64 = value
-        .parse()
-        .map_err(|error| format!("invalid {what} {value:?}: {error}"))?;
-    if !parsed.is_finite() {
-        return Err(format!("invalid {what} {value:?}: not finite"));
-    }
-    Ok(parsed)
-}
-
-fn parse_bool_value(value: &str) -> Option<bool> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "true" | "1" => Some(true),
-        "false" | "0" => Some(false),
-        _ => None,
-    }
-}
-
-fn parse_bool_field(value: &str, what: &str) -> Result<bool, String> {
-    parse_bool_value(value)
-        .ok_or_else(|| format!("invalid {what} {value:?}; expected true or false"))
-}
-
-fn parse_timestamp(value: &str, what: &str) -> Result<String, String> {
-    let value = value.trim();
-    let bytes = value.as_bytes();
-    let digits = |range: std::ops::Range<usize>| {
-        bytes
-            .get(range)
-            .is_some_and(|part| part.iter().all(u8::is_ascii_digit))
-    };
-    let number = |start: usize, end: usize| {
-        bytes
-            .get(start..end)
-            .and_then(|part| std::str::from_utf8(part).ok())
-            .and_then(|part| part.parse::<u32>().ok())
-    };
-
-    let valid_shape = bytes.len() == 20
-        && bytes[4] == b'-'
-        && bytes[7] == b'-'
-        && bytes[10] == b'T'
-        && bytes[13] == b':'
-        && bytes[16] == b':'
-        && bytes[19] == b'Z'
-        && digits(0..4)
-        && digits(5..7)
-        && digits(8..10)
-        && digits(11..13)
-        && digits(14..16)
-        && digits(17..19);
-    let valid_ranges = number(5, 7).is_some_and(|month| (1..=12).contains(&month))
-        && number(8, 10).is_some_and(|day| (1..=31).contains(&day))
-        && number(11, 13).is_some_and(|hour| hour <= 23)
-        && number(14, 16).is_some_and(|minute| minute <= 59)
-        && number(17, 19).is_some_and(|second| second <= 59);
-
-    if valid_shape && valid_ranges {
-        Ok(value.to_owned())
-    } else {
-        Err(format!(
-            "invalid {what} {value:?}; expected YYYY-MM-DDTHH:MM:SSZ"
-        ))
-    }
-}
-
-fn parse_money_cents(value: &str) -> Result<i64, String> {
-    let value = value.trim();
-    let (sign, value) = match value.strip_prefix('-') {
-        Some(value) => (-1i64, value),
-        None => (1i64, value),
-    };
-    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
-    if fraction.len() > 2 {
-        return Err(format!("invalid money value {value:?}"));
-    }
-
-    let whole: i64 = if whole.is_empty() {
-        0
-    } else {
-        whole
-            .parse()
-            .map_err(|error| format!("invalid money value {value:?}: {error}"))?
-    };
-    let fraction = format!("{fraction:0<2}");
-    let fraction: i64 = fraction
-        .parse()
-        .map_err(|error| format!("invalid money value {value:?}: {error}"))?;
-
-    whole
-        .checked_mul(100)
-        .and_then(|cents| cents.checked_add(fraction))
-        .map(|cents| sign * cents)
-        .ok_or_else(|| format!("money value {value:?} is out of range"))
-}
-
-fn format_money_cents(cents: i64) -> String {
-    let sign = if cents < 0 { "-" } else { "" };
-    let cents = cents.unsigned_abs();
-    format!("{sign}{}.{:02}", cents / 100, cents % 100)
-}
-
-pub fn load_customers() -> Result<Vec<Customer>, String> {
-    read_csv(
-        "customers.csv",
-        &[
-            "customer_id",
-            "name",
-            "country",
-            "created_at",
-            "credit_limit",
-            "active",
-            "rating",
-        ],
-    )?
-    .into_iter()
-    .map(|fields| {
-        Ok(Customer {
-            customer_id: parse_u64(&fields[0], "customer_id")?,
-            name: fields[1].clone(),
-            country: fields[2].clone(),
-            created_at: parse_timestamp(&fields[3], "created_at")?,
-            credit_limit: parse_f64(&fields[4], "credit_limit")?,
-            active: parse_bool_field(&fields[5], "active")?,
-            rating: parse_f64(&fields[6], "rating")?,
-        })
-    })
-    .collect()
-}
-
-pub fn load_orders() -> Result<Vec<Order>, String> {
-    read_csv(
-        "orders.csv",
-        &[
-            "order_id",
-            "customer_id",
-            "revenue",
-            "order_ts",
-            "discount_rate",
-            "quantity",
-            "paid",
-        ],
-    )?
-    .into_iter()
-    .map(|fields| {
-        Ok(Order {
-            order_id: parse_u64(&fields[0], "order_id")?,
-            customer_id: parse_u64(&fields[1], "customer_id")?,
-            revenue_cents: parse_money_cents(&fields[2])?,
-            order_ts: parse_timestamp(&fields[3], "order_ts")?,
-            discount_rate: parse_f64(&fields[4], "discount_rate")?,
-            quantity: parse_i64(&fields[5], "quantity")?,
-            paid: parse_bool_field(&fields[6], "paid")?,
-        })
-    })
-    .collect()
-}
-
-/// Expected rows for the country/revenue query from `data/expected`.
-pub fn load_expected_country_revenue() -> Result<Vec<Vec<String>>, String> {
-    read_csv("expected/country-revenue.csv", &["country", "revenue"])
-}
-
-/// Expected rows for the typed customer query from `data/expected`.
-pub fn load_expected_customers() -> Result<Vec<Vec<String>>, String> {
-    read_csv(
-        "expected/customers.csv",
-        &[
-            "customer_id",
-            "name",
-            "country",
-            "created_at",
-            "credit_limit",
-            "active",
-            "rating",
-        ],
-    )
-}
-
-/// Expected rows for the typed order query from `data/expected`.
-pub fn load_expected_orders() -> Result<Vec<Vec<String>>, String> {
-    read_csv(
-        "expected/orders.csv",
-        &[
-            "order_id",
-            "customer_id",
-            "revenue",
-            "order_ts",
-            "discount_rate",
-            "quantity",
-            "paid",
-        ],
-    )
-}
-
-/// Compute the country/revenue result by joining the fixture CSVs.
-pub fn country_revenue() -> Result<Vec<(String, i64)>, String> {
-    let customers = load_customers()?;
-    let orders = load_orders()?;
-    let mut totals: BTreeMap<String, i64> = BTreeMap::new();
-
-    for order in &orders {
-        let Some(customer) = customers
-            .iter()
-            .find(|customer| customer.customer_id == order.customer_id)
-        else {
-            continue;
-        };
-        let total = totals.entry(customer.country.clone()).or_insert(0);
-        *total = total
-            .checked_add(order.revenue_cents)
-            .ok_or_else(|| "revenue overflow".to_owned())?;
-    }
-
-    Ok(totals.into_iter().collect())
-}
-
-/// Computed country/revenue rows in text form, for comparison with a `Page`.
-pub fn country_revenue_rows() -> Result<Vec<Vec<String>>, String> {
-    Ok(country_revenue()?
+/// Every golden query case.
+pub fn query_cases() -> Result<Vec<QueryCase>, String> {
+    let document = load(&query_baselines_path())?;
+    validate(&document)?;
+    Ok(document
+        .cases
         .into_iter()
-        .map(|(country, cents)| vec![country, format_money_cents(cents)])
+        .map(|case| QueryCase {
+            name: case.name,
+            sql: case.sql,
+            ordered: case.ordered,
+            columns: case.columns,
+            expected: case.rows,
+        })
         .collect())
 }
 
-pub fn country_revenue_case() -> Result<QueryCase, String> {
-    Ok(QueryCase {
-        name: "country_revenue",
-        sql: read_query("expected/country-revenue.csv")?,
-        expected: load_expected_country_revenue()?,
-    })
-}
+fn validate(document: &QueryBaselineDocument) -> Result<(), String> {
+    if document.schema_version != QUERY_SCHEMA_VERSION {
+        return Err(format!(
+            "{}: unsupported schemaVersion {}; expected {QUERY_SCHEMA_VERSION}",
+            query_baselines_path().display(),
+            document.schema_version
+        ));
+    }
+    if document.cases.is_empty() {
+        return Err(format!(
+            "{}: no query cases",
+            query_baselines_path().display()
+        ));
+    }
 
-pub fn customer_types_case() -> Result<QueryCase, String> {
-    Ok(QueryCase {
-        name: "customer_types",
-        sql: read_query("expected/customers.csv")?,
-        expected: load_expected_customers()?,
-    })
-}
-
-pub fn order_types_case() -> Result<QueryCase, String> {
-    Ok(QueryCase {
-        name: "order_types",
-        sql: read_query("expected/orders.csv")?,
-        expected: load_expected_orders()?,
-    })
-}
-
-/// Every reference query case, for driving a sidecar once execute/fetch lands.
-pub fn query_cases() -> Result<Vec<QueryCase>, String> {
-    Ok(vec![
-        country_revenue_case()?,
-        customer_types_case()?,
-        order_types_case()?,
-    ])
+    let mut names = BTreeSet::new();
+    for case in &document.cases {
+        if case.name.trim().is_empty() {
+            return Err("query baseline: a case has an empty name".to_owned());
+        }
+        if !names.insert(case.name.as_str()) {
+            return Err(format!("query baseline: duplicate case '{}'", case.name));
+        }
+        if case.sql.trim().is_empty() {
+            return Err(format!("query baseline '{}': empty sql", case.name));
+        }
+        if case.columns.is_empty() {
+            return Err(format!("query baseline '{}': no columns", case.name));
+        }
+        for (index, row) in case.rows.iter().enumerate() {
+            if row.len() != case.columns.len() {
+                return Err(format!(
+                    "query baseline '{}': row {index} has {} cells; expected {}",
+                    case.name,
+                    row.len(),
+                    case.columns.len()
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Compare the rows of a sidecar `Page` with expected text rows.
@@ -470,6 +209,14 @@ fn cells_equal(actual: &str, expected: &str) -> bool {
     actual == expected
 }
 
+fn parse_bool_value(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,100 +241,102 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fixtures_have_expected_shape() {
-        assert_eq!(load_customers().expect("customers").len(), 6);
-        assert_eq!(load_orders().expect("orders").len(), 7);
+    fn document(cases: Vec<QueryCaseRecord>) -> QueryBaselineDocument {
+        QueryBaselineDocument {
+            schema_version: QUERY_SCHEMA_VERSION,
+            captured_with: None,
+            cases,
+        }
     }
 
-    #[test]
-    fn parses_typed_customer_and_order_columns() {
-        let customers = load_customers().expect("customers");
-        let alice = &customers[0];
-        assert_eq!(alice.created_at, "2023-01-15T10:30:00Z");
-        assert!((alice.credit_limit - 5000.0).abs() < 1e-9);
-        assert!(alice.active);
-        assert!((alice.rating - 4.5).abs() < 1e-9);
-        assert!(!customers[2].active);
-
-        let orders = load_orders().expect("orders");
-        let first = &orders[0];
-        assert_eq!(first.order_ts, "2024-01-02T13:00:00Z");
-        assert!((first.discount_rate - 0.05).abs() < 1e-9);
-        assert_eq!(first.quantity, 3);
-        assert!(first.paid);
-        assert!(!orders[2].paid);
-    }
-
-    #[test]
-    fn query_cases_include_sql_from_expected_files() {
-        for case in query_cases().expect("cases") {
-            assert!(
-                !case.sql.trim().is_empty(),
-                "{} has no query line",
-                case.name
-            );
+    fn case(name: &str, columns: &[&str], rows: &[&[&str]]) -> QueryCaseRecord {
+        QueryCaseRecord {
+            name: name.to_owned(),
+            sql: format!("select * from {name}"),
+            ordered: true,
+            columns: columns.iter().map(|value| (*value).to_owned()).collect(),
+            rows: rows
+                .iter()
+                .map(|row| row.iter().map(|value| (*value).to_owned()).collect())
+                .collect(),
         }
     }
 
     #[test]
-    fn timestamp_validation_checks_ranges() {
-        assert!(parse_timestamp("2023-01-15T10:30:00Z", "ts").is_ok());
-        assert!(parse_timestamp("2023-13-15T10:30:00Z", "ts").is_err());
-        assert!(parse_timestamp("2023-01-32T10:30:00Z", "ts").is_err());
-        assert!(parse_timestamp("2023-01-15T24:30:00Z", "ts").is_err());
-        assert!(parse_timestamp("2023-01-15T10:60:00Z", "ts").is_err());
-        assert!(parse_timestamp("2023-01-15T10:30:60Z", "ts").is_err());
-    }
-
-    #[test]
-    fn expected_typed_rows_match_sources() {
-        let customers = load_customers().expect("customers");
-        let expected = load_expected_customers().expect("expected customers");
-        let rows: Vec<Vec<String>> = customers
-            .iter()
-            .map(|customer| {
-                vec![
-                    customer.customer_id.to_string(),
-                    customer.name.clone(),
-                    customer.country.clone(),
-                    customer.created_at.clone(),
-                    customer.credit_limit.to_string(),
-                    customer.active.to_string(),
-                    customer.rating.to_string(),
-                ]
-            })
-            .collect();
-        compare_rows(&rows, &expected, true).expect("expected customers should match the source");
-
-        let orders = load_orders().expect("orders");
-        let expected = load_expected_orders().expect("expected orders");
-        let rows: Vec<Vec<String>> = orders
-            .iter()
-            .map(|order| {
-                vec![
-                    order.order_id.to_string(),
-                    order.customer_id.to_string(),
-                    format_money_cents(order.revenue_cents),
-                    order.order_ts.clone(),
-                    order.discount_rate.to_string(),
-                    order.quantity.to_string(),
-                    order.paid.to_string(),
-                ]
-            })
-            .collect();
-        compare_rows(&rows, &expected, true).expect("expected orders should match the source");
-    }
-
-    #[test]
-    fn query_cases_cover_all_tables() {
-        let cases = query_cases().expect("cases");
+    fn checked_in_baselines_load_with_the_expected_cases() {
+        let cases = query_cases().expect("query baselines load");
         assert_eq!(cases.len(), 3);
-        assert_eq!(cases[0].expected.len(), 4);
-        assert_eq!(cases[1].name, "customer_types");
-        assert_eq!(cases[1].expected.len(), 6);
-        assert_eq!(cases[2].name, "order_types");
-        assert_eq!(cases[2].expected.len(), 7);
+
+        let by_name = |name: &str| {
+            cases
+                .iter()
+                .find(|case| case.name == name)
+                .unwrap_or_else(|| panic!("missing case '{name}'"))
+        };
+
+        let country = by_name("country_revenue");
+        assert_eq!(country.columns.len(), 2);
+        assert_eq!(country.expected.len(), 4);
+        assert!(country.sql.contains("group by c.country"));
+
+        let customers = by_name("customer_types");
+        assert_eq!(customers.columns.len(), 7);
+        assert_eq!(customers.expected.len(), 6);
+
+        let orders = by_name("order_types");
+        assert_eq!(orders.columns.len(), 7);
+        assert_eq!(orders.expected.len(), 7);
+
+        for case in &cases {
+            assert!(!case.sql.trim().is_empty(), "{} has no sql", case.name);
+            assert!(case.ordered, "{} should preserve capture order", case.name);
+        }
+    }
+
+    #[test]
+    fn every_checked_in_row_matches_its_column_count() {
+        for case in query_cases().expect("query baselines load") {
+            for (index, row) in case.expected.iter().enumerate() {
+                assert_eq!(row.len(), case.columns.len(), "{} row {index}", case.name);
+            }
+        }
+    }
+
+    #[test]
+    fn schema_version_is_checked() {
+        let mut document = document(vec![case("one", &["a"], &[&["1"]])]);
+        document.schema_version = QUERY_SCHEMA_VERSION + 1;
+        let error = validate(&document).expect_err("wrong version should fail");
+        assert!(error.contains("schemaVersion"), "{error}");
+    }
+
+    #[test]
+    fn duplicate_case_names_are_rejected() {
+        let document = document(vec![
+            case("one", &["a"], &[&["1"]]),
+            case("one", &["a"], &[&["2"]]),
+        ]);
+        let error = validate(&document).expect_err("duplicate names should fail");
+        assert!(error.contains("duplicate"), "{error}");
+    }
+
+    #[test]
+    fn ragged_rows_are_rejected() {
+        let document = document(vec![case("one", &["a", "b"], &[&["1"]])]);
+        let error = validate(&document).expect_err("ragged row should fail");
+        assert!(error.contains("row 0"), "{error}");
+    }
+
+    #[test]
+    fn source_fixtures_exist_for_the_samples() {
+        for name in ["customers.csv", "orders.csv"] {
+            let path = data_dir().join(name);
+            assert!(
+                path.is_file(),
+                "{} is missing; the samples load it from FLEX_ODBC_SAMPLE_DATA",
+                path.display()
+            );
+        }
     }
 
     #[test]
@@ -598,23 +347,12 @@ mod tests {
     }
 
     #[test]
-    fn computed_revenue_matches_expected_csv() {
-        let computed = country_revenue_rows().expect("computed");
-        let expected = load_expected_country_revenue().expect("expected");
-        assert_eq!(computed, expected);
-    }
-
-    #[test]
-    fn query_case_exposes_expected_rows() {
-        let case = country_revenue_case().expect("case");
-        assert_eq!(case.name, "country_revenue");
-        assert!(case.sql.contains("group by c.country"));
-        assert_eq!(case.expected.len(), 4);
-    }
-
-    #[test]
     fn compare_page_accepts_expected_rows() {
-        let case = country_revenue_case().expect("case");
+        let case = query_cases()
+            .expect("cases")
+            .into_iter()
+            .find(|case| case.name == "country_revenue")
+            .expect("country_revenue");
         let actual = page(&[
             &["CA", "50.25"],
             &["DE", "300.0"],
@@ -626,7 +364,11 @@ mod tests {
 
     #[test]
     fn compare_page_rejects_wrong_values() {
-        let case = country_revenue_case().expect("case");
+        let case = query_cases()
+            .expect("cases")
+            .into_iter()
+            .find(|case| case.name == "country_revenue")
+            .expect("country_revenue");
         let actual = page(&[
             &["CA", "50.25"],
             &["DE", "300.00"],
@@ -639,17 +381,14 @@ mod tests {
 
     #[test]
     fn unordered_comparison_ignores_row_order() {
-        let expected = country_revenue_case().expect("case").expected;
+        let expected = query_cases()
+            .expect("cases")
+            .into_iter()
+            .find(|case| case.name == "country_revenue")
+            .expect("country_revenue")
+            .expected;
         let mut actual = expected.clone();
         actual.reverse();
         compare_rows(&actual, &expected, false).expect("unordered rows should match");
-    }
-
-    #[test]
-    fn money_round_trip() {
-        assert_eq!(parse_money_cents("120.5").expect("parse"), 12050);
-        assert_eq!(parse_money_cents("-0.01").expect("parse"), -1);
-        assert_eq!(format_money_cents(100), "1.00");
-        assert_eq!(format_money_cents(-1), "-0.01");
     }
 }
