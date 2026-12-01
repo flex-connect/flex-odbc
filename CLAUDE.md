@@ -46,9 +46,9 @@ Test tiers:
   `tests/mock-sidecar`
 - cross-implementation conformance — the `flex-odbc-test-harness` CLI in
   `test-harness/`, run with `--library` or `--dll <path>` against commands in
-  `FLEX_ODBC_CONFORMANCE_SIDECARS`
-- sample conformance — `samples/rust-sample/tests`, drives the API against the
-  sample binary
+  `FLEX_ODBC_CONFORMANCE_SIDECARS`; `scripts/test.ps1` builds the Rust sample
+  and runs the CLI against it. Samples are compiled first and never depend on
+  the harness.
 - C# sample — `samples/csharp-sample/test`, xunit tests for the envelope
   dispatcher and both backends
 - Java sample — `samples/java-sample/src/test`, JUnit tests for the envelope
@@ -145,9 +145,8 @@ process.
 - `tests/mock-sidecar/`, `tests/abi/`, `tests/conformance/` — SDK test double,
   ABI tests, and SDK conformance tests (mock only)
 - `samples/` — sidecar samples; each sample owns its source and tests
-  (`samples/rust-sample/tests` has the SDK ↔ sample conformance test;
-  `samples/csharp-sample/test` and `samples/java-sample/src/test` hold the C#
-  and Java sample tests)
+  (`samples/csharp-sample/test` and `samples/java-sample/src/test` hold the C#
+  and Java unit tests; the harness CLI drives the compiled Rust sample)
 - `samples/rust-sample/`, `samples/csharp-sample/`, `samples/java-sample/`
 - `scripts/` — build, test, protobuf regeneration, dev toolchain installer
 - `config/driver.properties` — default configuration template

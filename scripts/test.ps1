@@ -83,6 +83,28 @@ try {
         }
         Write-Host "All $($expected.Count) ODBC exports are present in $Dll." -ForegroundColor Green
     }
+
+    # The sample is compiled first and driven as an external process: the
+    # sample crate must not depend on the harness.
+    Write-Host "Building the Rust sample sidecar..." -ForegroundColor Cyan
+    cargo build -p flex-odbc-rust-sample
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build -p flex-odbc-rust-sample failed with exit code $LASTEXITCODE"
+    }
+    $Sidecar = Join-Path $RepoRoot "target\debug\rust-sidecar.exe"
+    if (-not (Test-Path $Sidecar)) {
+        throw "rust-sidecar.exe was not produced by the build."
+    }
+
+    Write-Host "Running the harness against the Rust sample..." -ForegroundColor Cyan
+    cargo run -p flex-odbc-test-harness -- --library --sidecar "`"$Sidecar`""
+    if ($LASTEXITCODE -ne 0) {
+        throw "Harness (library) failed with exit code $LASTEXITCODE"
+    }
+    cargo run -p flex-odbc-test-harness -- --dll $Dll --sidecar "`"$Sidecar`""
+    if ($LASTEXITCODE -ne 0) {
+        throw "Harness (DLL) failed with exit code $LASTEXITCODE"
+    }
 } finally {
     Pop-Location
 }
