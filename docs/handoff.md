@@ -63,7 +63,8 @@ one by one. Treat this as an architecture/infrastructure review first.
   commit); the operative decisions live in `docs/roadmap.md`.
 - The query tier exists (`test-harness/src/query_tier.rs`, CLI `--queries`):
   it drives execute → fetch → `SQLGetData` for the three `query_cases()` and
-  compares the rows with the expected CSVs. The Rust, C#, and Java samples are
+  compares the rows with the captured `query-baselines.json`; the expected CSVs
+  are generated human-readable views. The Rust, C#, and Java samples are
   CSV-backed and load `customers.csv`/`orders.csv` from
   `FLEX_ODBC_SAMPLE_DATA`, which `SidecarConfig` sets for every spawned
   sidecar.
@@ -110,7 +111,7 @@ the user's request: it advances the cursor over the `Page` buffered by
 with reference indicator semantics. The CSV backend and the query tier
 (`--queries`) landed: the samples read the fixture CSVs from
 `FLEX_ODBC_SAMPLE_DATA`, and the tier compares their execute/fetch/get-data
-rows with the expected CSVs. The next Phase 2 work is the metadata functions
+rows with `query-baselines.json`. The next Phase 2 work is the metadata functions
 (`SQLNumResultCols`, `SQLDescribeCol`, `SQLRowCount`) and `SQLBindCol`;
 `SQLCloseCursor`, `SQLFreeStmt`, `SQLPrepare`, and `SQLExecute` also remain. Do
 not start the remaining functions until the user says so.

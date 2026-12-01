@@ -85,7 +85,7 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
 - `--sidecar` is repeatable. If omitted, the harness reads newline-separated
   command lines from `FLEX_ODBC_CONFORMANCE_SIDECARS`.
 - `--replay` runs the captured function baselines; `--queries` runs the
-  execute/fetch/get-data tier against the expected CSVs. The harness supplies
+  execute/fetch/get-data tier against `query-baselines.json`. The harness supplies
   `FLEX_ODBC_SAMPLE_DATA` (the `test-harness/data` directory) to every sidecar
   it spawns, so the CSV-backed samples need no manual environment setup.
 - It covers the currently implemented lifecycle: environment and connection
@@ -120,7 +120,7 @@ both captures. Prerequisites: Docker, a SQL Server ODBC driver (`ODBC Driver
 # Create the database and load the fixture CSVs.
 dotnet run --project tools\sqlserver-baseline -c Release -- load
 
-# Rewrite test-harness/data/expected/*.csv from SQL Server.
+# Rewrite test-harness/data/expected/*.csv and query-baselines.json from SQL Server.
 dotnet run --project tools\sqlserver-baseline -c Release -- queries
 
 # Write test-harness/data/expected/function-baselines.json.

@@ -16,13 +16,17 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference
 
 The checked-in SQL Server captures are the concrete test oracle:
 `test-harness/data/expected/function-baselines.json` and
-`test-harness/data/expected/*.csv`. If the reference and a capture conflict,
-record it in `docs/deferred.md` and escalate to the user; never resolve it
-silently.
+`test-harness/data/expected/query-baselines.json`. The `data/expected/*.csv`
+files are generated human-readable views of the query baselines; tests read the
+JSON, never the CSVs. A query case is authored in `expected/<case>.csv` with
+`# name:` and `# query:` metadata lines. If the reference and a capture
+conflict, record it in `docs/deferred.md` and escalate to the user; never
+resolve it silently.
 
 ## Non-negotiables
 
-- Never hand-edit `function-baselines.json` or `data/expected/*.csv`.
+- Never hand-edit `function-baselines.json`, `query-baselines.json`, or the
+  `data/expected/*.csv` rows.
 - Do not edit `sdk/`, `proto/`, `samples/`, or `scripts/`; those belong to the
   coder. You may edit `tools/sqlserver-baseline/` only: the `Scenarios/`
   domain files, and — when the architect's plan for the phase requires it —

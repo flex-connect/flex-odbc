@@ -1,4 +1,9 @@
 //! SDK conformance tests for environment and connection lifecycle.
+//!
+//! Single-connection return codes and SQLSTATEs are covered by the golden
+//! replay. This file owns what a SQL Server capture cannot express: multiple
+//! connections sharing one sidecar process, the mock report/pid evidence, fault
+//! injection, and the ODBC 2.x wrappers.
 
 use flex_odbc_test_harness::*;
 

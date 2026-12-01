@@ -1,4 +1,11 @@
-//! SDK conformance: `SQLExecDirect` through the mock sidecar.
+//! SDK conformance: host-only `SQLExecDirect` behavior.
+//!
+//! Return codes and SQLSTATEs for null text, empty text, explicit lengths, and
+//! calls before connect replay through the golden suite (`exec_direct_*`).
+//! This file keeps mock-only fault injection and host input validation that a
+//! SQL Server capture cannot express: zero/negative lengths, very long text,
+//! the explicit-prefix `FAIL` marker, invalid handles, sidecar error
+//! propagation, and transport failure.
 
 use flex_odbc_test_harness::*;
 
@@ -42,15 +49,9 @@ fn statement_exec_direct() {
     assert_eq!(exec_direct(stmt, Some(text.as_mut_slice()), -5), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY090", "negative text length");
 
-    // An explicit length executes only the covered prefix.
-    let mut longer = b"SELECT 1 -- ignored\0".to_vec();
-    assert_eq!(
-        exec_direct(stmt, Some(longer.as_mut_slice()), 8),
-        SQL_SUCCESS
-    );
-
     // The explicit length is carried to the sidecar: only "SELECT 1" is sent,
-    // so the FAIL marker beyond byte 8 is not seen.
+    // so the FAIL marker beyond byte 8 is not seen. (The plain prefix case is
+    // covered by `exec_direct_explicit_length`; the FAIL marker is mock-only.)
     let mut with_fail = b"SELECT 1 FAIL\0".to_vec();
     assert_eq!(
         exec_direct(stmt, Some(with_fail.as_mut_slice()), 8),
@@ -84,7 +85,9 @@ fn statement_exec_direct() {
         SQL_INVALID_HANDLE
     );
 
-    // SQLDisconnect invalidates the live statement; the parent can then be freed.
+    // SQLDisconnect invalidates the live statement; the parent can then be
+    // freed. Host-only: `disconnect_with_live_statement` is pending on
+    // SQLPrepare in the replay runner.
     expect_success(disconnect(dbc), "SQLDisconnect");
     assert_eq!(
         exec_direct(stmt, Some(text.as_mut_slice()), NTS),

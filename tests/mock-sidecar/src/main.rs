@@ -16,9 +16,11 @@
 //!   every `free_stmt` (as `free_stmt <connection_id> <statement_id>`)
 //! - `MOCK_SIDECAR_PIDFILE=<file>` — write this process id at startup
 //!
-//! `exec_direct` returns a `Result` (one column) and a `Page`: six rows for a
-//! normal query and no rows for a query containing `where 1 = 0`. `fetch`
-//! returns the next `Page`, or an empty one when nothing remains.
+//! `exec_direct` returns a `Result` and a `Page`. The three golden query cases
+//! carry the rows captured from SQL Server in
+//! `test-harness/data/expected/query-baselines.json`; the synthetic
+//! single-column shapes answer the function-replay scenarios. `fetch` returns
+//! the next `Page`, or an empty one when nothing remains.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -33,6 +35,305 @@ const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 const PROTOCOL_VERSION: u32 = 1;
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
 const DEMO_ROW_COUNT: usize = 6;
+
+const SQL_INTEGER: i32 = 4;
+const SQL_WVARCHAR: i32 = -9;
+const SQL_TYPE_TIMESTAMP: i32 = 93;
+const SQL_DECIMAL: i32 = 3;
+const SQL_BIT: i32 = -7;
+const SQL_DOUBLE: i32 = 8;
+
+struct GoldenColumn {
+    name: &'static str,
+    type_code: i32,
+    column_size: u64,
+    decimal_digits: i32,
+    nullable: bool,
+}
+
+struct GoldenCase {
+    sql: &'static str,
+    columns: &'static [GoldenColumn],
+    rows: &'static [&'static [&'static str]],
+}
+
+/// The captured query cases. These mirror
+/// `test-harness/data/expected/query-baselines.json`; the SDK conformance
+/// query tier fails if the two drift.
+const GOLDEN_CASES: &[GoldenCase] = &[
+    GoldenCase {
+        sql: "select c.country, sum(o.revenue) as revenue from customers c \
+              join orders o on c.customer_id = o.customer_id \
+              group by c.country order by c.country",
+        columns: &[
+            GoldenColumn {
+                name: "country",
+                type_code: SQL_WVARCHAR,
+                column_size: 2,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "revenue",
+                type_code: SQL_DECIMAL,
+                column_size: 10,
+                decimal_digits: 2,
+                nullable: true,
+            },
+        ],
+        rows: &[
+            &["CA", "50.25"],
+            &["DE", "300.00"],
+            &["FR", "100.00"],
+            &["US", "400.00"],
+        ],
+    },
+    GoldenCase {
+        sql: "select customer_id, name, country, created_at, credit_limit, active, \
+              rating from customers order by customer_id",
+        columns: &[
+            GoldenColumn {
+                name: "customer_id",
+                type_code: SQL_INTEGER,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "name",
+                type_code: SQL_WVARCHAR,
+                column_size: 64,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "country",
+                type_code: SQL_WVARCHAR,
+                column_size: 2,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "created_at",
+                type_code: SQL_TYPE_TIMESTAMP,
+                column_size: 23,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "credit_limit",
+                type_code: SQL_DECIMAL,
+                column_size: 10,
+                decimal_digits: 2,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "active",
+                type_code: SQL_BIT,
+                column_size: 1,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "rating",
+                type_code: SQL_DOUBLE,
+                column_size: 53,
+                decimal_digits: 0,
+                nullable: false,
+            },
+        ],
+        rows: &[
+            &[
+                "1",
+                "Alice",
+                "US",
+                "2023-01-15T10:30:00Z",
+                "5000.00",
+                "true",
+                "4.5",
+            ],
+            &[
+                "2",
+                "Bob",
+                "US",
+                "2023-02-20T08:00:00Z",
+                "2500.50",
+                "true",
+                "3.8",
+            ],
+            &[
+                "3",
+                "Carol",
+                "CA",
+                "2023-03-05T12:15:30Z",
+                "7500.00",
+                "false",
+                "4.9",
+            ],
+            &[
+                "4",
+                "Dan",
+                "DE",
+                "2023-04-10T16:45:00Z",
+                "1000.00",
+                "true",
+                "2.5",
+            ],
+            &[
+                "5",
+                "Eve",
+                "FR",
+                "2023-05-25T09:05:10Z",
+                "3000.75",
+                "true",
+                "4.2",
+            ],
+            &[
+                "6",
+                "Frank",
+                "US",
+                "2023-06-30T23:59:59Z",
+                "0.00",
+                "false",
+                "1.0",
+            ],
+        ],
+    },
+    GoldenCase {
+        sql: "select order_id, customer_id, revenue, order_ts, discount_rate, \
+              quantity, paid from orders order by order_id",
+        columns: &[
+            GoldenColumn {
+                name: "order_id",
+                type_code: SQL_INTEGER,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "customer_id",
+                type_code: SQL_INTEGER,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "revenue",
+                type_code: SQL_DECIMAL,
+                column_size: 10,
+                decimal_digits: 2,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "order_ts",
+                type_code: SQL_TYPE_TIMESTAMP,
+                column_size: 23,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "discount_rate",
+                type_code: SQL_DOUBLE,
+                column_size: 53,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "quantity",
+                type_code: SQL_INTEGER,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "paid",
+                type_code: SQL_BIT,
+                column_size: 1,
+                decimal_digits: 0,
+                nullable: false,
+            },
+        ],
+        rows: &[
+            &[
+                "1001",
+                "1",
+                "120.50",
+                "2024-01-02T13:00:00Z",
+                "0.05",
+                "3",
+                "true",
+            ],
+            &[
+                "1002",
+                "1",
+                "79.50",
+                "2024-01-03T14:30:00Z",
+                "0.0",
+                "1",
+                "true",
+            ],
+            &[
+                "1003",
+                "2",
+                "200.00",
+                "2024-01-05T09:15:00Z",
+                "0.1",
+                "2",
+                "false",
+            ],
+            &[
+                "1004",
+                "3",
+                "50.25",
+                "2024-01-07T18:45:00Z",
+                "0.025",
+                "5",
+                "true",
+            ],
+            &[
+                "1005",
+                "4",
+                "300.00",
+                "2024-01-10T11:20:00Z",
+                "0.0",
+                "10",
+                "true",
+            ],
+            &[
+                "1006",
+                "5",
+                "99.99",
+                "2024-01-12T20:00:00Z",
+                "0.15",
+                "1",
+                "false",
+            ],
+            &[
+                "1007",
+                "5",
+                "0.01",
+                "2024-01-13T07:05:00Z",
+                "0.0",
+                "1",
+                "true",
+            ],
+        ],
+    },
+];
+
+fn normalize_sql(sql: &str) -> String {
+    sql.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+fn golden_case(query: &str) -> Option<&'static GoldenCase> {
+    let query = normalize_sql(query);
+    GOLDEN_CASES
+        .iter()
+        .find(|case| normalize_sql(case.sql) == query)
+}
 
 fn env_var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
@@ -57,6 +358,22 @@ impl Session {
 
 /// The result metadata the mock returns for a query.
 fn demo_result(query: &str) -> ResultMeta {
+    if let Some(case) = golden_case(query) {
+        return ResultMeta {
+            columns: case
+                .columns
+                .iter()
+                .map(|column| Column {
+                    name: column.name.to_owned(),
+                    type_code: column.type_code,
+                    column_size: column.column_size,
+                    decimal_digits: column.decimal_digits,
+                    nullable: column.nullable,
+                })
+                .collect(),
+        };
+    }
+
     let (name, type_code, column_size, nullable) =
         if query.contains("select cast(null as int) as nullable_value") {
             ("nullable_value", 4, 10, true)
@@ -80,6 +397,9 @@ fn demo_result(query: &str) -> ResultMeta {
 fn demo_page(query: &str) -> Page {
     if query.contains("where 1 = 0") {
         return Page::default();
+    }
+    if let Some(case) = golden_case(query) {
+        return page_from_rows(case.rows);
     }
     if query.contains("select cast(null as int) as nullable_value") {
         return Page {
@@ -110,6 +430,18 @@ fn page_from_texts(values: &[&str]) -> Page {
             .iter()
             .map(|value| Row {
                 cells: vec![text_cell(value)],
+            })
+            .collect(),
+        has_more: false,
+    }
+}
+
+fn page_from_rows(rows: &[&[&str]]) -> Page {
+    Page {
+        rows: rows
+            .iter()
+            .map(|values| Row {
+                cells: values.iter().map(|value| text_cell(value)).collect(),
             })
             .collect(),
         has_more: false,

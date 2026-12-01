@@ -75,8 +75,11 @@ behavior to resolve an item silently.
 - Resolution: the Rust, C#, and Java samples now load `customers.csv` and
   `orders.csv` from `FLEX_ODBC_SAMPLE_DATA`, and the harness `--queries` tier
   drives `query_cases()` through execute → fetch → `SQLGetData` and compares
-  the rows with the expected CSVs. `SQLBindCol`, other target types,
-  `SQLCloseCursor`, and `SQLFreeStmt` remain separate work.
+  the rows with `query-baselines.json` (the CSVs are generated human-readable
+  views). The same cases run against the mock in `tests/conformance`. The mock
+  hard-codes the captured rows; the SDK query tier is the drift guard.
+  `SQLBindCol`, other target types, `SQLCloseCursor`, and `SQLFreeStmt` remain
+  separate work.
 
 ### 2026-12-01 — SQL Server reports source-byte indicators for NVARCHAR-to-SQL_C_CHAR partial reads — resolved
 - Found by: tester, while capturing `SQLGetData` (Phase 2)

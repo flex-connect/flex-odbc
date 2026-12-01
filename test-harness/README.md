@@ -16,7 +16,8 @@ cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--replay] [--
   `FLEX_ODBC_CONFORMANCE_SIDECARS`.
 - `--replay` — run the captured function-baseline scenarios (see below).
 - `--queries` — run the execute → fetch → `SQLGetData` query tier and compare
-  the rows with `data/expected/*.csv`. `--replay` and `--queries` combine.
+  the rows with `data/expected/query-baselines.json`. `--replay` and `--queries`
+  combine.
 
 The harness sets `FLEX_ODBC_SAMPLE_DATA` to its `data/` directory for every
 sidecar it spawns, so the CSV-backed samples read the source fixtures without
@@ -58,20 +59,18 @@ remains connection-level.
 
 ## Result fixtures
 
-`data/customers.csv` and `data/orders.csv` model two upstream collections and
-are the canonical fixture data. A sidecar can fetch `/customers/` and `/orders/`
-from a REST API, join them locally, and return a `Page`; the harness compares
-that result with rows derived from the CSVs. Implementations must not read the
-fixtures.
+`data/customers.csv` and `data/orders.csv` are the source data the CSV-backed
+samples load from `FLEX_ODBC_SAMPLE_DATA`. The SQL Server capture is the oracle:
 
-Each expected file under `data/expected/` starts with a metadata line:
+- `data/expected/query-baselines.json` — the machine-readable cases (`name`,
+  `sql`, `ordered`, `columns`, `rows`) returned by `queries::query_cases()`;
+- `data/expected/*.csv` — generated human-readable views of the same rows.
 
-```
-# query: <the SQL this case runs>
-```
-
-followed by a CSV header and the expected rows. The query lives in the data, not
-in code.
+The test layers read the JSON; they never parse CSV. The mock sidecar
+hard-codes rows mirroring these cases, and `tests/conformance/tests/query_tier.rs`
+fails if the two drift. Each expected CSV starts with
+`# name: <case>` and `# query: <the SQL this case runs>` metadata, followed by
+a CSV header and the captured rows. The query lives in the data, not in code.
 
 ### `customers.csv`
 
@@ -114,14 +113,15 @@ in code.
 - `expected/orders.csv` — every typed order column, ordered by `order_id`.
 
 `query_cases()` returns all three cases (`country_revenue`, `customer_types`,
-`order_types`).
+`order_types`; the names come from each file's `# name:` line).
 
 ### SQL Server baselines
 
-The expected files are generated from SQL Server through its ODBC driver, not
-hand-written. `tools/sqlserver-baseline` is a console app with four commands:
-`load` recreates the `flex_odbc_test` schema from the source CSVs and loads the
-rows; `queries` rewrites `data/expected/*.csv` from each `# query:` line;
+The expected JSON and CSV views are generated from SQL Server through its ODBC
+driver, not hand-written. `tools/sqlserver-baseline` is a console app with four
+commands: `load` recreates the `flex_odbc_test` schema from the source CSVs and
+loads the rows; `queries` rewrites `data/expected/*.csv` and
+`data/expected/query-baselines.json` from each `# name:`/`# query:` pair;
 `functions` writes `data/expected/function-baselines.json`; `all` does both
 captures after one load.
 
@@ -144,10 +144,10 @@ used to find the SA password (and to start it, with `--start-container`); the
 container listens on `localhost,1433`. `queries` and `functions` load first;
 pass `--no-load` to reuse existing data.
 
-To add a query case, create `data/expected/<case>.csv` with the query on its
-first line:
+To add a query case, create `data/expected/<case>.csv` with the metadata lines:
 
 ```
+# name: <case>
 # query: select ... from ...
 ```
 
@@ -222,36 +222,25 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
 ```
 
 When a function is implemented, its scenarios move out of `PENDING_REPLAY`
-into the replayed set in the same commit as the implementation. The CSV-backed
-samples answer the same fixture queries, so `--replay` also runs against them;
-`--queries` adds the execute/fetch/get-data comparison.
+into the replayed set in the same commit as the implementation. `--replay` and
+`--queries` together are the golden suite: they run against the mock in
+`tests/conformance` and unchanged against the Rust, C#, and Java samples here.
 
 The tester workflow is in `.claude/skills/odbc-test-author/SKILL.md`; the
 `odbc-tester` agent follows it.
 
 ### Status and comparison
 
-The query fixtures are driven through the `--queries` tier: it allocates an
-environment per case, executes each `query_cases()` SQL, fetches every row, reads
-each column with `SQLGetData`, and compares the text rows with the expected
-CSVs. Function-level baselines are captured, schema-validated, and replayed: the
-connection/environment, `SQLExecDirect`, `SQLFetch`, `SQLGetData`, and
-free-handle scenarios replay green today, and the prepare/execute,
-`SQLFreeStmt`, metadata, and `SQLCloseCursor` scenarios are pending their
-entrypoints (see Replay above). `query_cases()` and `compare_rows()` drive the
-query tier; `compare_page()` covers raw-`Page` fixture tests, and the baseline
-matcher covers function replay.
-
-```rust
-use flex_odbc_test_harness::queries::{
-    compare_page, country_revenue_case, country_revenue_rows,
-};
-
-let case = country_revenue_case()?;
-assert_eq!(country_revenue_rows()?, case.expected);
-// Once execute/fetch is implemented and a Page is returned:
-// compare_page(&page, &case.expected, true)?;
-```
+The query cases are driven through the `--queries` tier: it allocates an
+environment per case, executes each `query_cases()` SQL, fetches every row,
+reads each column with `SQLGetData`, and compares the text rows with
+`query-baselines.json`. Function-level baselines are captured, schema-validated,
+and replayed: the connection/environment, `SQLExecDirect`, `SQLFetch`,
+`SQLGetData`, and free-handle scenarios replay green today, and the
+prepare/execute, `SQLFreeStmt`, metadata, and `SQLCloseCursor` scenarios are
+pending their entrypoints (see Replay above). `query_cases()` and
+`compare_rows()` drive the query tier; `compare_page()` covers raw-`Page`
+fixture tests, and the baseline matcher covers function replay.
 
 Comparison conventions:
 
@@ -260,5 +249,5 @@ Comparison conventions:
 - timestamps compared as exact ISO-8601 UTC text,
 - ordered by default, with unordered matching available.
 
-`country_revenue_rows()` computes the join from the source CSVs; the tests
-assert it matches `expected/country-revenue.csv`.
+The expected rows come from the capture, not from recomputing the join in test
+code; the source CSVs are only the samples' input data.

@@ -1,4 +1,10 @@
-//! SDK conformance: `SQLGetData` through the mock sidecar.
+//! SDK conformance: host-only `SQLGetData` translation.
+//!
+//! Return codes and SQLSTATEs already captured by SQL Server (invalid column,
+//! value before fetch, NULL cell, consumed column) replay through the golden
+//! suite. This file keeps the host-defined output semantics the capture does
+//! not match: indicator/text part reads, zero-length buffers, target-type and
+//! length validation, and statement invalidation after a disconnect.
 
 use flex_odbc_test_harness::*;
 
@@ -6,7 +12,6 @@ const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 
 const CUSTOMER_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
 const NAME_QUERY: &[u8] = b"select name from customers order by customer_id\0";
-const NULL_QUERY: &[u8] = b"select cast(null as int) as nullable_value\0";
 
 fn connect(dbc: SQLHDBC) {
     let mut input = b"DSN=mock;\0".to_vec();
@@ -39,22 +44,13 @@ fn statement_get_data() {
     let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
     assert_eq!(stmt_return, SQL_SUCCESS);
 
-    // No execution is HY010; an executed statement without a fetched row is
-    // the distinct invalid-cursor-state 24000.
+    // No execution is HY010 (not captured: the capture's
+    // `get_data_before_fetch` covers the executed-without-a-row state).
     assert_eq!(get_data(stmt, 1, SQL_C_CHAR, 64).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY010", "get_data before execute");
 
     execute(stmt, CUSTOMER_QUERY);
-    assert_eq!(get_data(stmt, 1, SQL_C_CHAR, 64).0, SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "24000", "get_data before fetch");
-
     assert_eq!(fetch(stmt), SQL_SUCCESS);
-
-    // Column numbers are 1-based and bounded by the result descriptor.
-    assert_eq!(get_data(stmt, 0, SQL_C_CHAR, 64).0, SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "07009", "column zero");
-    assert_eq!(get_data(stmt, 2, SQL_C_CHAR, 64).0, SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "07009", "column past the result");
 
     // Only SQL_C_CHAR is implemented.
     assert_eq!(get_data(stmt, 1, 4, 64).0, SQL_ERROR);
@@ -64,12 +60,12 @@ fn statement_get_data() {
     assert_eq!(get_data(stmt, 1, SQL_C_CHAR, -1).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY090", "negative buffer length");
 
-    // A full read returns the value and its length; the next call is empty.
+    // A full read returns the value and its length. The consumed-column
+    // `SQL_NO_DATA` case is covered by `get_data_no_data_after_read`.
     let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(text.as_deref(), Some("1"));
     assert_eq!(indicator, Some(1));
-    assert_eq!(get_data(stmt, 1, SQL_C_CHAR, 64).0, SQL_NO_DATA);
 
     // Partial reads continue from the prior offset and report the remaining
     // ANSI length before each call's truncation.
@@ -93,14 +89,6 @@ fn statement_get_data() {
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "zero-length buffer");
     assert_eq!(text.as_deref(), Some(""));
     assert_eq!(indicator, Some(5));
-
-    // A NULL cell reports SQL_NULL_DATA and copies nothing.
-    execute(stmt, NULL_QUERY);
-    assert_eq!(fetch(stmt), SQL_SUCCESS);
-    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
-    assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(text, None);
-    assert_eq!(indicator, Some(SQL_NULL_DATA));
 
     // A null target with a positive length is HY009.
     let mut indicator: SQLLEN = 0;
