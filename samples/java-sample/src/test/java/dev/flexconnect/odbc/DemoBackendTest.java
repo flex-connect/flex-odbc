@@ -67,4 +67,25 @@ class DemoBackendTest {
         assertEquals("HY024", backend.setEnvAttr(200, 99).getSqlState());
         assertEquals("HY092", backend.setEnvAttr(1234, 3).getSqlState());
     }
+
+    @Test
+    void execDirectReturnsEmptyRowSet() {
+        DemoBackend backend = new DemoBackend();
+        long connectionId = backend.allocConnect().getConnectionId();
+        assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
+
+        OperationResponse response = backend.execDirect(connectionId, 1, "select 1", 0);
+
+        assertTrue(response.getSuccess());
+        assertTrue(response.getRowSet().getRowsList().isEmpty());
+    }
+
+    @Test
+    void execDirectRequiresConnectedConnection() {
+        DemoBackend backend = new DemoBackend();
+        long connectionId = backend.allocConnect().getConnectionId();
+
+        assertEquals("08003", backend.execDirect(connectionId, 1, "select 1", 0).getSqlState());
+        assertEquals("08003", backend.execDirect(99, 1, "select 1", 0).getSqlState());
+    }
 }

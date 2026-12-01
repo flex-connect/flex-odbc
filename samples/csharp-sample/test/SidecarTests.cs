@@ -77,6 +77,55 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             Assert.False(close);
             Assert.True(response.Operation.Success);
         }
+
+        [Fact]
+        public void DispatchesExecDirect()
+        {
+            var backend = new DemoBackend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+            var request = new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 9,
+                ExecDirect = new ExecDirectRequest
+                {
+                    ConnectionId = connectionId,
+                    StatementId = 1,
+                    Query = "select 1",
+                    MaxRows = 0,
+                },
+            };
+
+            Response response = SidecarServer.Handle(request, backend, out bool close);
+
+            Assert.False(close);
+            Assert.True(response.Operation.Success);
+            Assert.Empty(response.Operation.RowSet.Rows);
+        }
+
+        [Fact]
+        public void RejectsPrepareAsNotImplemented()
+        {
+            var backend = new DemoBackend();
+            var request = new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 10,
+                Prepare = new PrepareRequest
+                {
+                    ConnectionId = 1,
+                    StatementId = 1,
+                    Query = "select 1",
+                },
+            };
+
+            Response response = SidecarServer.Handle(request, backend, out bool close);
+
+            Assert.False(close);
+            Assert.False(response.Operation.Success);
+            Assert.Equal("HY010", response.Operation.SqlState);
+        }
     }
 
     public class OdbcBackendTests
@@ -180,6 +229,29 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             Assert.True(backend.SetEnvAttr(200, 3).Success);
             Assert.Equal("HY024", backend.SetEnvAttr(200, 99).SqlState);
             Assert.Equal("HY092", backend.SetEnvAttr(1234, 3).SqlState);
+        }
+
+        [Fact]
+        public void ExecDirectReturnsAnEmptyRowSet()
+        {
+            var backend = new DemoBackend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+
+            OperationResponse response = backend.ExecDirect(connectionId, 1, "select 1", 0);
+
+            Assert.True(response.Success);
+            Assert.Empty(response.RowSet.Rows);
+        }
+
+        [Fact]
+        public void ExecDirectRequiresAConnectedConnection()
+        {
+            var backend = new DemoBackend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+
+            Assert.Equal("08003", backend.ExecDirect(connectionId, 1, "select 1", 0).SqlState);
+            Assert.Equal("08003", backend.ExecDirect(99, 1, "select 1", 0).SqlState);
         }
     }
 }

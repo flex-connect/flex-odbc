@@ -103,10 +103,13 @@ process.
 - The wire format is protocol version 1: a 4-byte **little-endian** length,
   then a `Request`/`Response` envelope (`protocol_version`, `request_id`, and a
   `oneof` body). 64 MiB maximum, checked before allocation.
-- The envelope carries the lifecycle requests (`hello`, `alloc_env`, `free_env`,
-  `set_env_attr`, `alloc_connect`, `connect`, `disconnect`, `free_connect`) and
-  `free_stmt = 22`, the first statement-scoped entry. `ExecuteRequest`,
-  `FetchRequest`, and `RowSet` are defined outside the envelope and unused.
+- The envelope carries `hello`, `alloc_env`, `free_env`, `set_env_attr`,
+  `alloc_connect`, `connect`, `disconnect`, `free_connect`, and the statement
+  entries `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
+  `free_stmt = 22`. The host sends `exec_direct` and `free_stmt` today; the
+  other statement entries are reserved and answered `HY010` until their
+  entrypoints land. `OperationResponse.row_set` carries `RowSet`/`Row`/`Cell`
+  (column metadata, NULL cells, and indicators).
 - One sidecar process per ODBC environment. It is spawned during
   `SQLAllocHandle(ENV)`, the host runs a `hello` handshake and `alloc_env`, and
   `SQLFreeHandle(ENV)` runs `free_env` and reaps it. Connections under the
@@ -145,6 +148,14 @@ process.
   disconnect when closed → `08003`; empty `SQLConnect` DSN → `IM002`.
   `SQLAllocHandle(SQL_HANDLE_STMT)` requires an open connection
   (`SQL_ERROR`/`08003` otherwise).
+- `SQLDisconnect` invalidates a connection's live statement handles (D1); a
+  statement call on one afterwards returns `SQL_INVALID_HANDLE`.
+- `SQLExecDirect` validates the text pointer and length before the round trip:
+  a null `StatementText` is `HY009`, and a `TextLength` that is zero or negative
+  other than `SQL_NTS` is `HY090` (the length is `SQLINTEGER`, so lengths above
+  `i16::MAX` are valid). The request carries the query and `max_rows = 0`; a
+  successful reply stores its `row_set` on the statement, and a transport
+  failure is `08S01` with the sidecar shut down.
 - `SQLFreeHandle(SQL_HANDLE_STMT)` sends a best-effort `free_stmt` with the
   connection and statement ids before the local free; the reply and any IPC
   error are ignored. `SQLFreeStmt` is still unexported and its options are out
@@ -239,7 +250,7 @@ Guardrails:
   child. Do not leave zombies.
 - Known follow-ups (issues): read timeouts and cancellation (#1, ADR 0002),
   sidecar reuse/idle shutdown (#22), `ODBCINST.INI` configuration (#3),
-  Linux/unixODBC (#4), execute/fetch (pull/unary), a Windows setup DLL, wide
+  Linux/unixODBC (#4), fetch (pull/unary), a Windows setup DLL, wide
   (`SQL...W`) entrypoints, and ODBC asynchronous execution (future; out of
   scope).
 

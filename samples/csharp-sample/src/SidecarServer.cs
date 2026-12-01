@@ -1,5 +1,7 @@
 using FlexConnect.Odbc.Proto;
+using Google.Protobuf;
 using System.Data.Odbc;
+using System.Text;
 
 namespace FlexOdbc.Sidecar.CSharp
 {
@@ -14,6 +16,7 @@ namespace FlexOdbc.Sidecar.CSharp
         OperationResponse Disconnect(ulong connectionId);
         OperationResponse FreeConnect(ulong connectionId);
         OperationResponse FreeStmt(ulong connectionId, ulong statementId);
+        OperationResponse ExecDirect(ulong connectionId, ulong statementId, string query, uint maxRows);
     }
 
     /// <summary>Dispatches envelope requests to the backend.</summary>
@@ -78,6 +81,18 @@ namespace FlexOdbc.Sidecar.CSharp
                         request.FreeStmt.ConnectionId,
                         request.FreeStmt.StatementId);
                     break;
+                case Request.BodyOneofCase.ExecDirect:
+                    response.Operation = backend.ExecDirect(
+                        request.ExecDirect.ConnectionId,
+                        request.ExecDirect.StatementId,
+                        request.ExecDirect.Query,
+                        request.ExecDirect.MaxRows);
+                    break;
+                case Request.BodyOneofCase.Prepare:
+                case Request.BodyOneofCase.Execute:
+                case Request.BodyOneofCase.Fetch:
+                    response.Operation = Failure("HY010", "not implemented");
+                    break;
                 default:
                     close = true;
                     response.Operation = Failure("08001", "request had no body");
@@ -87,9 +102,18 @@ namespace FlexOdbc.Sidecar.CSharp
             return response;
         }
 
-        public static OperationResponse Success(ulong connectionId = 0)
+        public static OperationResponse Success(ulong connectionId = 0, RowSet? rowSet = null)
         {
-            return new OperationResponse { Success = true, ConnectionId = connectionId };
+            var operation = new OperationResponse
+            {
+                Success = true,
+                ConnectionId = connectionId,
+            };
+            if (rowSet is not null)
+            {
+                operation.RowSet = rowSet;
+            }
+            return operation;
         }
 
         public static OperationResponse Failure(string sqlState, string message)
@@ -206,6 +230,96 @@ namespace FlexOdbc.Sidecar.CSharp
         public OperationResponse FreeStmt(ulong connectionId, ulong statementId)
         {
             return SidecarServer.Success(connectionId);
+        }
+
+        public OperationResponse ExecDirect(
+            ulong connectionId,
+            ulong statementId,
+            string query,
+            uint maxRows)
+        {
+            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+                || connection is null)
+            {
+                return SidecarServer.Failure("08003", "connection not open");
+            }
+            if (string.IsNullOrEmpty(query))
+            {
+                return SidecarServer.Success(connectionId, new RowSet());
+            }
+
+            try
+            {
+                using OdbcCommand command = connection.CreateCommand();
+                command.CommandText = query;
+                using OdbcDataReader reader = command.ExecuteReader();
+
+                var rowSet = new RowSet();
+                for (int i = 0; i < reader.FieldCount; i++)
+                {
+                    rowSet.Columns.Add(new ColumnDesc
+                    {
+                        Name = reader.GetName(i),
+                        TypeCode = 0,
+                        ColumnSize = 0,
+                        DecimalDigits = 0,
+                        Nullable = true,
+                    });
+                }
+
+                if (maxRows == 0)
+                {
+                    while (reader.Read())
+                    {
+                        rowSet.Rows.Add(ReadRow(reader));
+                    }
+                }
+                else
+                {
+                    while (rowSet.Rows.Count < maxRows && reader.Read())
+                    {
+                        rowSet.Rows.Add(ReadRow(reader));
+                    }
+                    if (rowSet.Rows.Count >= maxRows && reader.Read())
+                    {
+                        rowSet.HasMore = true;
+                    }
+                }
+                return SidecarServer.Success(connectionId, rowSet);
+            }
+            catch (OdbcException ex)
+            {
+                string sqlState = ex.Errors.Count > 0 ? ex.Errors[0].SQLState : "HY000";
+                return SidecarServer.Failure(sqlState, ex.Message);
+            }
+            catch (Exception ex)
+            {
+                return SidecarServer.Failure("HY000", ex.Message);
+            }
+        }
+
+        private static Row ReadRow(OdbcDataReader reader)
+        {
+            var row = new Row();
+            for (int i = 0; i < reader.FieldCount; i++)
+            {
+                object value = reader.GetValue(i);
+                if (value is DBNull)
+                {
+                    row.Cells.Add(new Cell { Null = true });
+                }
+                else
+                {
+                    byte[] bytes = Encoding.UTF8.GetBytes(value.ToString() ?? string.Empty);
+                    row.Cells.Add(new Cell
+                    {
+                        Null = false,
+                        Indicator = bytes.Length,
+                        Value = ByteString.CopyFrom(bytes),
+                    });
+                }
+            }
+            return row;
         }
 
         public void Dispose()

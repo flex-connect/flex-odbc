@@ -224,6 +224,11 @@ pub trait DriverApi {
     /// `SQLDisconnect`.
     fn disconnect(&self, dbc: SQLHDBC) -> SQLRETURN;
 
+    /// `SQLExecDirect`. `text` is null when the caller supplies a null
+    /// `StatementText` pointer.
+    fn exec_direct(&self, stmt: SQLHSTMT, text: Option<&mut [u8]>, length: SQLINTEGER)
+    -> SQLRETURN;
+
     /// `SQLFreeHandle`.
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN;
 
@@ -278,6 +283,15 @@ impl DriverApi for LibraryDriver {
         disconnect(dbc)
     }
 
+    fn exec_direct(
+        &self,
+        stmt: SQLHSTMT,
+        text: Option<&mut [u8]>,
+        length: SQLINTEGER,
+    ) -> SQLRETURN {
+        exec_direct(stmt, text, length)
+    }
+
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
         free_handle(handle_type, handle)
     }
@@ -324,6 +338,7 @@ type SqlConnectFn = unsafe extern "system" fn(
     SQLSMALLINT,
 ) -> SQLRETURN;
 type DisconnectFn = unsafe extern "system" fn(SQLHDBC) -> SQLRETURN;
+type ExecDirectFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLCHAR, SQLINTEGER) -> SQLRETURN;
 type GetDiagFieldFn = unsafe extern "system" fn(
     SQLSMALLINT,
     SQLHANDLE,
@@ -353,6 +368,7 @@ pub struct DllDriver {
     driver_connect: DriverConnectFn,
     connect: SqlConnectFn,
     disconnect: DisconnectFn,
+    exec_direct: ExecDirectFn,
     get_diag_rec: GetDiagRecFn,
     get_diag_field: GetDiagFieldFn,
 }
@@ -376,6 +392,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLConnect: {error}"))?;
         let disconnect = *unsafe { library.get::<DisconnectFn>(b"SQLDisconnect\0") }
             .map_err(|error| format!("missing SQLDisconnect: {error}"))?;
+        let exec_direct = *unsafe { library.get::<ExecDirectFn>(b"SQLExecDirect\0") }
+            .map_err(|error| format!("missing SQLExecDirect: {error}"))?;
         let get_diag_rec = *unsafe { library.get::<GetDiagRecFn>(b"SQLGetDiagRec\0") }
             .map_err(|error| format!("missing SQLGetDiagRec: {error}"))?;
         let get_diag_field = *unsafe { library.get::<GetDiagFieldFn>(b"SQLGetDiagField\0") }
@@ -389,6 +407,7 @@ impl DllDriver {
             driver_connect,
             connect,
             disconnect,
+            exec_direct,
             get_diag_rec,
             get_diag_field,
         })
@@ -459,6 +478,18 @@ impl DriverApi for DllDriver {
     fn disconnect(&self, dbc: SQLHDBC) -> SQLRETURN {
         // SAFETY: the handle is live.
         unsafe { (self.disconnect)(dbc) }
+    }
+
+    fn exec_direct(
+        &self,
+        stmt: SQLHSTMT,
+        text: Option<&mut [u8]>,
+        length: SQLINTEGER,
+    ) -> SQLRETURN {
+        let pointer = text.map_or(std::ptr::null_mut(), |bytes| bytes.as_mut_ptr());
+        // SAFETY: the statement handle is live and the text buffer (when
+        // present) is readable for the supplied length or NUL-terminated.
+        unsafe { (self.exec_direct)(stmt, pointer, length) }
     }
 
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
@@ -714,6 +745,15 @@ fn connect_argument(value: Option<&mut [u8]>) -> (*mut SQLCHAR, SQLSMALLINT) {
 pub fn disconnect(dbc: SQLHDBC) -> SQLRETURN {
     // SAFETY: the handle is live.
     unsafe { SQLDisconnect(dbc) }
+}
+
+/// `SQLExecDirect`. `text` is null when the caller supplies a null
+/// `StatementText` pointer.
+pub fn exec_direct(stmt: SQLHSTMT, text: Option<&mut [u8]>, length: SQLINTEGER) -> SQLRETURN {
+    let pointer = text.map_or(std::ptr::null_mut(), |bytes| bytes.as_mut_ptr());
+    // SAFETY: the statement handle is live and the text buffer (when present)
+    // is readable for the supplied length or NUL-terminated.
+    unsafe { SQLExecDirect(stmt, pointer, length) }
 }
 
 pub fn free_handle(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {

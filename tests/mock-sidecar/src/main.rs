@@ -5,8 +5,11 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|close|garbage|bad-version|die-after-env|die-after-connect|free-stmt-fail` (default `ok`)
-//! - `MOCK_SIDECAR_SQLSTATE`, `MOCK_SIDECAR_MESSAGE` (connection failure record)
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|close|garbage|bad-version|die-after-env|die-after-connect|free-stmt-fail`
+//!   (default `ok`); `exec-fail` rejects every `exec_direct`
+//! - `MOCK_SIDECAR_SQLSTATE`, `MOCK_SIDECAR_MESSAGE` (failure record for
+//!   connect and exec_direct; an `exec_direct` query containing `FAIL` also
+//!   fails with the connection-failure defaults)
 //! - `MOCK_SIDECAR_REPORT=<file>` — append every connection string received and
 //!   every `free_stmt` (as `free_stmt <connection_id> <statement_id>`)
 //! - `MOCK_SIDECAR_PIDFILE=<file>` — write this process id at startup
@@ -14,7 +17,9 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 
-use flex_odbc_proto::{HelloResponse, OperationResponse, Request, Response, request, response};
+use flex_odbc_proto::{
+    HelloResponse, OperationResponse, Request, Response, RowSet, request, response,
+};
 use prost::Message;
 
 const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -53,6 +58,7 @@ fn operation(
     sql_state: &str,
     error_message: &str,
     connection_id: u64,
+    row_set: Option<RowSet>,
 ) -> Response {
     response(
         request_id,
@@ -61,6 +67,7 @@ fn operation(
             sql_state: sql_state.to_owned(),
             error_message: error_message.to_owned(),
             connection_id,
+            row_set,
         }),
     )
 }
@@ -118,6 +125,7 @@ fn main() {
                 "08001",
                 "unsupported protocol version",
                 0,
+                None,
             );
             let _ = write_frame(&mut writer, &reply.encode_to_vec());
             break;
@@ -126,7 +134,8 @@ fn main() {
         let Some(body) = request.body else {
             let _ = write_frame(
                 &mut writer,
-                &operation(request_id, false, "08001", "request had no body", 0).encode_to_vec(),
+                &operation(request_id, false, "08001", "request had no body", 0, None)
+                    .encode_to_vec(),
             );
             break;
         };
@@ -152,11 +161,11 @@ fn main() {
                 if mode == "die-after-env" {
                     die_after = true;
                 }
-                operation(request_id, true, "", "", 0)
+                operation(request_id, true, "", "", 0, None)
             }
             request::Body::FreeEnv(_) => {
                 free_env = true;
-                operation(request_id, true, "", "", 0)
+                operation(request_id, true, "", "", 0, None)
             }
             request::Body::SetEnvAttr(attribute) => {
                 if attribute.attribute != SQL_ATTR_ODBC_VERSION {
@@ -166,6 +175,7 @@ fn main() {
                         "HY092",
                         "unsupported environment attribute",
                         0,
+                        None,
                     )
                 } else if attribute.value != 2 && attribute.value != 3 {
                     operation(
@@ -174,16 +184,17 @@ fn main() {
                         "HY024",
                         "invalid SQL_ATTR_ODBC_VERSION value",
                         0,
+                        None,
                     )
                 } else {
-                    operation(request_id, true, "", "", 0)
+                    operation(request_id, true, "", "", 0, None)
                 }
             }
             request::Body::AllocConnect(_) => {
                 let connection_id = session.next_connection_id;
                 session.next_connection_id += 1;
                 session.connections.insert(connection_id, false);
-                operation(request_id, true, "", "", connection_id)
+                operation(request_id, true, "", "", connection_id, None)
             }
             request::Body::Connect(connect) => {
                 if mode == "die-after-connect" {
@@ -203,11 +214,18 @@ fn main() {
                         env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
                     let message = env_var("MOCK_SIDECAR_MESSAGE")
                         .unwrap_or_else(|| "mock connection failure".to_owned());
-                    operation(request_id, false, &state, &message, connect.connection_id)
+                    operation(
+                        request_id,
+                        false,
+                        &state,
+                        &message,
+                        connect.connection_id,
+                        None,
+                    )
                 } else if let Some(connected) = session.connections.get_mut(&connect.connection_id)
                 {
                     *connected = true;
-                    operation(request_id, true, "", "", connect.connection_id)
+                    operation(request_id, true, "", "", connect.connection_id, None)
                 } else {
                     operation(
                         request_id,
@@ -215,6 +233,7 @@ fn main() {
                         "HY000",
                         "unknown connection id",
                         connect.connection_id,
+                        None,
                     )
                 }
             }
@@ -222,7 +241,7 @@ fn main() {
                 match session.connections.get_mut(&disconnect.connection_id) {
                     Some(connected) => {
                         *connected = false;
-                        operation(request_id, true, "", "", disconnect.connection_id)
+                        operation(request_id, true, "", "", disconnect.connection_id, None)
                     }
                     None => operation(
                         request_id,
@@ -230,13 +249,92 @@ fn main() {
                         "08003",
                         "connection not open",
                         disconnect.connection_id,
+                        None,
                     ),
                 }
             }
             request::Body::FreeConnect(free) => {
                 session.connections.remove(&free.connection_id);
-                operation(request_id, true, "", "", free.connection_id)
+                operation(request_id, true, "", "", free.connection_id, None)
             }
+            request::Body::ExecDirect(exec) => match session.connections.get(&exec.connection_id) {
+                None => operation(
+                    request_id,
+                    false,
+                    "HY000",
+                    "unknown connection id",
+                    exec.connection_id,
+                    None,
+                ),
+                Some(false) => operation(
+                    request_id,
+                    false,
+                    "08003",
+                    "connection not open",
+                    exec.connection_id,
+                    None,
+                ),
+                Some(true) if exec.query.contains("FAIL") => {
+                    let state =
+                        env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+                    let message = env_var("MOCK_SIDECAR_MESSAGE")
+                        .unwrap_or_else(|| "mock execute failure".to_owned());
+                    operation(
+                        request_id,
+                        false,
+                        &state,
+                        &message,
+                        exec.connection_id,
+                        None,
+                    )
+                }
+                Some(true) if mode == "exec-fail" => {
+                    let state =
+                        env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+                    let message = env_var("MOCK_SIDECAR_MESSAGE")
+                        .unwrap_or_else(|| "mock execute failure".to_owned());
+                    operation(
+                        request_id,
+                        false,
+                        &state,
+                        &message,
+                        exec.connection_id,
+                        None,
+                    )
+                }
+                Some(true) => operation(
+                    request_id,
+                    true,
+                    "",
+                    "",
+                    exec.connection_id,
+                    Some(RowSet::default()),
+                ),
+            },
+            request::Body::Prepare(prepare) => operation(
+                request_id,
+                false,
+                "HY010",
+                "not implemented",
+                prepare.connection_id,
+                None,
+            ),
+            request::Body::Execute(execute) => operation(
+                request_id,
+                false,
+                "HY010",
+                "not implemented",
+                execute.connection_id,
+                None,
+            ),
+            request::Body::Fetch(fetch) => operation(
+                request_id,
+                false,
+                "HY010",
+                "not implemented",
+                fetch.connection_id,
+                None,
+            ),
             request::Body::FreeStmt(free) => {
                 if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
                     let _ = std::fs::OpenOptions::new()
@@ -258,9 +356,10 @@ fn main() {
                         "HY000",
                         "mock free_stmt failure",
                         free.connection_id,
+                        None,
                     )
                 } else {
-                    operation(request_id, true, "", "", free.connection_id)
+                    operation(request_id, true, "", "", free.connection_id, None)
                 }
             }
         };

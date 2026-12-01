@@ -13,7 +13,9 @@ use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
-use flex_odbc_proto::{HelloResponse, OperationResponse, Request, Response, request, response};
+use flex_odbc_proto::{
+    HelloResponse, OperationResponse, Request, Response, RowSet, request, response,
+};
 use prost::Message;
 
 /// Must match the host's frame limit.
@@ -68,16 +70,30 @@ pub trait Backend {
     /// Release a connection object.
     fn free_connect(&mut self, connection_id: u64) -> OperationResponse;
 
+    /// Execute SQL text directly on a statement.
+    fn exec_direct(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        query: &str,
+        max_rows: u32,
+    ) -> OperationResponse;
+
     /// Release a statement and any pending results it owns.
     fn free_stmt(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse;
 }
 
 fn success(connection_id: u64) -> OperationResponse {
+    success_with_row_set(connection_id, None)
+}
+
+fn success_with_row_set(connection_id: u64, row_set: Option<RowSet>) -> OperationResponse {
     OperationResponse {
         success: true,
         sql_state: String::new(),
         error_message: String::new(),
         connection_id,
+        row_set,
     }
 }
 
@@ -87,6 +103,7 @@ fn failure(sql_state: &str, message: &str) -> OperationResponse {
         sql_state: sql_state.to_owned(),
         error_message: message.to_owned(),
         connection_id: 0,
+        row_set: None,
     }
 }
 
@@ -157,6 +174,19 @@ impl Backend for DemoBackend {
     fn free_connect(&mut self, connection_id: u64) -> OperationResponse {
         self.connections.remove(&connection_id);
         success(connection_id)
+    }
+
+    fn exec_direct(
+        &mut self,
+        connection_id: u64,
+        _statement_id: u64,
+        _query: &str,
+        _max_rows: u32,
+    ) -> OperationResponse {
+        match self.connections.get(&connection_id) {
+            Some(true) => success_with_row_set(connection_id, Some(RowSet::default())),
+            _ => failure("08003", "connection not open"),
+        }
     }
 
     fn free_stmt(&mut self, connection_id: u64, _statement_id: u64) -> OperationResponse {
@@ -251,6 +281,21 @@ fn serve<B: Backend, R: Read, W: Write>(
                 request_id,
                 response::Body::Operation(backend.free_connect(free.connection_id)),
             ),
+            request::Body::ExecDirect(exec) => response(
+                request_id,
+                response::Body::Operation(backend.exec_direct(
+                    exec.connection_id,
+                    exec.statement_id,
+                    &exec.query,
+                    exec.max_rows,
+                )),
+            ),
+            request::Body::Prepare(_) | request::Body::Execute(_) | request::Body::Fetch(_) => {
+                response(
+                    request_id,
+                    response::Body::Operation(failure("HY010", "not implemented")),
+                )
+            }
             request::Body::FreeStmt(free) => response(
                 request_id,
                 response::Body::Operation(backend.free_stmt(free.connection_id, free.statement_id)),
@@ -330,17 +375,6 @@ mod tests {
     }
 
     #[test]
-    fn frees_a_statement() {
-        let mut backend = DemoBackend::new();
-        let id = backend.alloc_connect().connection_id;
-        assert!(backend.connect(id, "DSN=mock").success);
-
-        let response = backend.free_stmt(id, 7);
-        assert!(response.success);
-        assert_eq!(response.connection_id, id);
-    }
-
-    #[test]
     fn validates_environment_attributes() {
         let mut backend = DemoBackend::new();
         assert!(backend.set_env_attr(SQL_ATTR_ODBC_VERSION, 3).success);
@@ -349,6 +383,40 @@ mod tests {
             "HY024"
         );
         assert_eq!(backend.set_env_attr(1234, 3).sql_state, "HY092");
+    }
+
+    #[test]
+    fn exec_direct_returns_an_empty_row_set() {
+        let mut backend = DemoBackend::new();
+        let id = backend.alloc_connect().connection_id;
+        assert!(backend.connect(id, "DSN=mock").success);
+
+        let response = backend.exec_direct(id, 1, "select 1", 0);
+
+        assert!(response.success);
+        let row_set = response.row_set.expect("row set");
+        assert!(row_set.columns.is_empty());
+        assert!(row_set.rows.is_empty());
+    }
+
+    #[test]
+    fn exec_direct_requires_a_connected_connection() {
+        let mut backend = DemoBackend::new();
+        let id = backend.alloc_connect().connection_id;
+
+        assert_eq!(backend.exec_direct(id, 1, "select 1", 0).sql_state, "08003");
+        assert_eq!(backend.exec_direct(99, 1, "select 1", 0).sql_state, "08003");
+    }
+
+    #[test]
+    fn frees_a_statement() {
+        let mut backend = DemoBackend::new();
+        let id = backend.alloc_connect().connection_id;
+        assert!(backend.connect(id, "DSN=mock").success);
+
+        let response = backend.free_stmt(id, 7);
+        assert!(response.success);
+        assert_eq!(response.connection_id, id);
     }
 
     #[test]

@@ -17,7 +17,7 @@
 use crate::functions::{ActualOutcome, BaselineDocument, Scenario, Step, step_matches};
 use crate::{
     DriverApi, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQLHANDLE, SQLHDBC, SQLHENV,
-    SQLHSTMT, SQLLEN, SQLRETURN, SQLSMALLINT,
+    SQLHSTMT, SQLINTEGER, SQLLEN, SQLRETURN, SQLSMALLINT,
 };
 
 /// The connection string the replay uses for "default"/"given" connect steps.
@@ -34,6 +34,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLConnect",
     "SQLDisconnect",
     "SQLFreeHandle",
+    "SQLExecDirect",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -321,6 +322,32 @@ fn execute_step(
             let return_code = driver.free_handle(handle_type, handle);
             Ok(outcome(driver, return_code, handle_type, handle, pick))
         }
+        "SQLExecDirect" => {
+            expect_arg(step, "handle", "stmt")?;
+            let mut text = match step.args.get("sql") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(sql)) => {
+                    let mut bytes = sql.as_bytes().to_vec();
+                    bytes.push(0);
+                    Some(bytes)
+                }
+                Some(other) => {
+                    return Err(format!(
+                        "step '{}': unsupported sql argument {other:?}",
+                        step.id
+                    ));
+                }
+            };
+            let length = exec_direct_length(step)?;
+            let return_code = driver.exec_direct(state.stmt, text.as_deref_mut(), length);
+            Ok(outcome(
+                driver,
+                return_code,
+                SQL_HANDLE_STMT,
+                state.stmt,
+                pick,
+            ))
+        }
         "SQLGetDiagRec" => {
             let handle_type_name = arg_str(step, "handleType")?;
             let handle_type = handle_type_code(handle_type_name)?;
@@ -537,6 +564,25 @@ fn arg_i64(step: &Step, key: &str) -> Result<i64, String> {
         .ok_or_else(|| format!("step '{}': missing numeric arg '{key}'", step.id))
 }
 
+/// The `SQLExecDirect` text length: the recorded `textLength`, or `SQL_NTS`
+/// when the capture used a NUL-terminated buffer.
+fn exec_direct_length(step: &Step) -> Result<SQLINTEGER, String> {
+    match step.args.get("textLength") {
+        None | Some(serde_json::Value::Null) => Ok(crate::SQL_NTS_LEN as SQLINTEGER),
+        Some(value) => {
+            let length = value
+                .as_i64()
+                .ok_or_else(|| format!("step '{}': textLength is not a number", step.id))?;
+            SQLINTEGER::try_from(length).map_err(|_| {
+                format!(
+                    "step '{}': textLength {length} is outside the SQLINTEGER range",
+                    step.id
+                )
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -624,6 +670,10 @@ mod tests {
                 "connect_reconnect",
                 "connect_truncated_output",
                 "disconnect_when_closed",
+                "exec_direct_before_connect",
+                "exec_direct_empty_string",
+                "exec_direct_explicit_length",
+                "exec_direct_valid_select",
                 "free_dbc_with_live_stmt",
                 "free_env_with_live_dbc",
                 "free_handle_stmt",

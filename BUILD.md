@@ -52,7 +52,7 @@ first and the current directory only as a last resort.
 
 That script builds the driver and the mock sidecar, runs
 `cargo test --workspace -- --test-threads=1`, and verifies with
-`dumpbin /exports` that all 12 ODBC entrypoints are exported. The workspace
+`dumpbin /exports` that all 13 ODBC entrypoints are exported. The workspace
 tests build the Rust sample before running its conformance test.
 
 By hand:
@@ -86,7 +86,7 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
   command lines from `FLEX_ODBC_CONFORMANCE_SIDECARS`.
 - It covers the currently implemented lifecycle: environment and connection
   allocation, connect/disconnect, SQLSTATE diagnostics, reconnect, truncation,
-  non-ASCII values, and free/reap. It will grow with the execute/fetch surface.
+  non-ASCII values, and free/reap. It will grow with the fetch surface.
   It does not yet cover hung sidecars, cancellation, or idle reuse (see #1 and
   #22).
 

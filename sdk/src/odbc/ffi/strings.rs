@@ -9,19 +9,21 @@ pub(super) const MAX_STRING_BYTES: usize = 1 << 20;
 
 /// Read a length/pointer pair from the application.
 ///
-/// `SQL_NTS` (or any negative length) means the string is NUL-terminated; the
-/// scan is bounded, unlike `CStr::from_ptr`. A null pointer is an empty string.
+/// `SQL_NTS` is the only accepted negative length; it means the string is
+/// NUL-terminated and the scan is bounded, unlike `CStr::from_ptr`. Any other
+/// negative length is `DriverError::InvalidLength`. A null pointer is an empty
+/// string.
 pub(super) unsafe fn read_bytes(
     pointer: *const SQLCHAR,
-    length: SQLSMALLINT,
+    length: SQLINTEGER,
 ) -> Result<Vec<u8>, DriverError> {
     if pointer.is_null() {
         return Ok(Vec::new());
     }
 
     if length < 0 {
-        if length != SQL_NTS {
-            return Err(DriverError::InvalidLength(i32::from(length)));
+        if length != SQL_NTS as SQLINTEGER {
+            return Err(DriverError::InvalidLength(length));
         }
         let mut len = 0usize;
         while len < MAX_STRING_BYTES {
@@ -45,7 +47,7 @@ pub(super) unsafe fn read_bytes(
 
 pub(super) unsafe fn read_string(
     pointer: *const SQLCHAR,
-    length: SQLSMALLINT,
+    length: SQLINTEGER,
 ) -> Result<String, DriverError> {
     // SAFETY: forwarded from the caller.
     let bytes = unsafe { read_bytes(pointer, length)? };
@@ -117,7 +119,7 @@ mod tests {
     #[test]
     fn nts_reads_up_to_the_nul() {
         let text = b"DSN=mock;UID=user\0";
-        let value = unsafe { read_string(text.as_ptr(), SQL_NTS) }.expect("read");
+        let value = unsafe { read_string(text.as_ptr(), SQL_NTS as SQLINTEGER) }.expect("read");
         assert_eq!(value, "DSN=mock;UID=user");
     }
 
@@ -130,8 +132,18 @@ mod tests {
 
     #[test]
     fn null_pointer_is_an_empty_string() {
-        let value = unsafe { read_string(std::ptr::null(), SQL_NTS) }.expect("read");
+        let value = unsafe { read_string(std::ptr::null(), SQL_NTS as SQLINTEGER) }.expect("read");
         assert!(value.is_empty());
+    }
+
+    #[test]
+    fn explicit_lengths_above_i16_max_are_accepted() {
+        let text = vec![b'a'; 40_000];
+        let bytes = unsafe { read_bytes(text.as_ptr(), 40_000) }.expect("read bytes");
+        assert_eq!(bytes, text);
+
+        let value = unsafe { read_string(text.as_ptr(), 40_000) }.expect("read string");
+        assert_eq!(value.len(), 40_000);
     }
 
     #[test]

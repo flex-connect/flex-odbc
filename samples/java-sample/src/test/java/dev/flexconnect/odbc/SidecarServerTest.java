@@ -1,8 +1,10 @@
 package dev.flexconnect.odbc;
 
 import dev.flexconnect.odbc.proto.AllocEnvRequest;
+import dev.flexconnect.odbc.proto.ExecDirectRequest;
 import dev.flexconnect.odbc.proto.FreeEnvRequest;
 import dev.flexconnect.odbc.proto.HelloRequest;
+import dev.flexconnect.odbc.proto.PrepareRequest;
 import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.proto.Response;
 import org.junit.jupiter.api.Test;
@@ -74,5 +76,46 @@ class SidecarServerTest {
 
         assertFalse(result.close());
         assertTrue(result.response().getOperation().getSuccess());
+    }
+
+    @Test
+    void dispatchesExecDirect() {
+        DemoBackend backend = new DemoBackend();
+        long connectionId = backend.allocConnect().getConnectionId();
+        assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(9)
+            .setExecDirect(ExecDirectRequest.newBuilder()
+                .setConnectionId(connectionId)
+                .setStatementId(1)
+                .setQuery("select 1")
+                .setMaxRows(0))
+            .build();
+
+        SidecarServer.Result result = SidecarServer.handle(request, backend);
+
+        assertFalse(result.close());
+        assertTrue(result.response().getOperation().getSuccess());
+        assertTrue(result.response().getOperation().getRowSet().getRowsList().isEmpty());
+    }
+
+    @Test
+    void rejectsPrepareAsNotImplemented() {
+        DemoBackend backend = new DemoBackend();
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(10)
+            .setPrepare(PrepareRequest.newBuilder()
+                .setConnectionId(1)
+                .setStatementId(1)
+                .setQuery("select 1"))
+            .build();
+
+        SidecarServer.Result result = SidecarServer.handle(request, backend);
+
+        assertFalse(result.close());
+        assertFalse(result.response().getOperation().getSuccess());
+        assertEquals("HY010", result.response().getOperation().getSqlState());
     }
 }

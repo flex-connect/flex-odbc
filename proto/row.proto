@@ -8,6 +8,12 @@ option java_package = "dev.flexconnect.odbc.proto";
 option java_multiple_files = true;
 option csharp_namespace = "FlexConnect.Odbc.Proto";
 
+message Cell {
+    bool null = 1;        // SQL_NULL_DATA marker
+    sint64 indicator = 2; // byte length of value
+    bytes value = 3;
+}
+
 message Row {
-    repeated bytes columns = 1; // Raw bytes for zero-copy parsing in the host
+    repeated Cell cells = 1;
 }

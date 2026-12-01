@@ -5,6 +5,7 @@ package dev.flexconnect.odbc;
 
 import "connection.proto";
 import "env.proto";
+import "result.proto";
 import "statement.proto";
 
 // Language-specific options
@@ -28,6 +29,10 @@ message Request {
         ConnectRequest connect = 15;
         DisconnectRequest disconnect = 16;
         FreeConnectRequest free_connect = 17;
+        PrepareRequest prepare = 18;
+        ExecuteRequest execute = 19;
+        ExecDirectRequest exec_direct = 20;
+        FetchRequest fetch = 21;
         FreeStmtRequest free_stmt = 22;
     }
 }
@@ -56,4 +61,5 @@ message OperationResponse {
     string sql_state = 2;
     string error_message = 3;
     uint64 connection_id = 4; // set by alloc_connect
+    RowSet row_set = 5;       // results and Phase 1 metadata
 }

@@ -19,6 +19,7 @@
 //! | `SQLConnect` / `SQLDriverConnect` | `ConnectRequest` | `OperationResponse` |
 //! | `SQLDisconnect` | `DisconnectRequest` | `OperationResponse` |
 //! | `SQLFreeConnect` | `FreeConnectRequest` | `OperationResponse` |
+//! | `SQLExecDirect` | `ExecDirectRequest` | `OperationResponse` (with `row_set`) |
 //! | `SQLFreeHandle(STMT)` | `FreeStmtRequest` | `OperationResponse` |
 //! | `SQLFreeEnv` | `FreeEnvRequest` | `OperationResponse` |
 //!

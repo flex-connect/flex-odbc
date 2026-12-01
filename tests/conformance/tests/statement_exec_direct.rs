@@ -1,0 +1,164 @@
+//! SDK conformance: `SQLExecDirect` through the mock sidecar.
+
+use flex_odbc_test_harness::*;
+
+const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
+
+#[test]
+fn statement_exec_direct() {
+    let config = SidecarConfig::new(&mock_sidecar_path());
+
+    // --- success, host-side validation, and disconnect invalidation ---
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(
+        connected,
+        SQL_SUCCESS,
+        "connect: {}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    assert!(!stmt.is_null());
+
+    let mut text = b"select 1\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(text.as_mut_slice()), NTS),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_diag_rec(SQL_HANDLE_STMT, stmt, 1).0, SQL_NO_DATA);
+
+    // A null StatementText pointer is HY009.
+    assert_eq!(exec_direct(stmt, None, NTS), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY009", "null statement text");
+
+    // A zero or negative TextLength other than SQL_NTS is HY090.
+    assert_eq!(exec_direct(stmt, Some(text.as_mut_slice()), 0), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY090", "zero text length");
+    assert_eq!(exec_direct(stmt, Some(text.as_mut_slice()), -5), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY090", "negative text length");
+
+    // An explicit length executes only the covered prefix.
+    let mut longer = b"SELECT 1 -- ignored\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(longer.as_mut_slice()), 8),
+        SQL_SUCCESS
+    );
+
+    // The explicit length is carried to the sidecar: only "SELECT 1" is sent,
+    // so the FAIL marker beyond byte 8 is not seen.
+    let mut with_fail = b"SELECT 1 FAIL\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(with_fail.as_mut_slice()), 8),
+        SQL_SUCCESS
+    );
+    // With SQL_NTS the sidecar sees FAIL and rejects the statement.
+    assert_eq!(
+        exec_direct(stmt, Some(with_fail.as_mut_slice()), NTS),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY000", "exec_direct FAIL marker");
+
+    // TextLength is SQLINTEGER: lengths above i16::MAX are still accepted
+    // (the mock ignores the SQL text).
+    let mut long_statement = b"--".to_vec();
+    long_statement.resize(40_000, b' ');
+    long_statement.push(0);
+    assert_eq!(
+        exec_direct(stmt, Some(long_statement.as_mut_slice()), 40_000),
+        SQL_SUCCESS
+    );
+
+    // Null and bogus statement handles are rejected.
+    assert_eq!(
+        exec_direct(std::ptr::null_mut(), Some(text.as_mut_slice()), NTS),
+        SQL_INVALID_HANDLE
+    );
+    let bogus = 0xDEAD_BEEF_usize as SQLHSTMT;
+    assert_eq!(
+        exec_direct(bogus, Some(text.as_mut_slice()), NTS),
+        SQL_INVALID_HANDLE
+    );
+
+    // SQLDisconnect invalidates the live statement; the parent can then be freed.
+    expect_success(disconnect(dbc), "SQLDisconnect");
+    assert_eq!(
+        exec_direct(stmt, Some(text.as_mut_slice()), NTS),
+        SQL_INVALID_HANDLE
+    );
+    expect_success(
+        free_handle(SQL_HANDLE_DBC, dbc),
+        "free DBC after disconnect",
+    );
+    expect_success(
+        free_handle(SQL_HANDLE_ENV, env),
+        "free ENV after disconnect",
+    );
+
+    // --- sidecar-reported execution failure ---
+    config.set_mode("exec-fail");
+    // SAFETY: this binary runs a single test, and spawned sidecars inherit
+    // these process-global settings.
+    unsafe {
+        std::env::set_var("MOCK_SIDECAR_SQLSTATE", "HYT00");
+        std::env::set_var("MOCK_SIDECAR_MESSAGE", "mock execute failure");
+    }
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(connected, SQL_SUCCESS);
+
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    let mut text = b"select 1\0".to_vec();
+    assert_eq!(exec_direct(stmt, Some(text.as_mut_slice()), NTS), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYT00", "exec-fail");
+
+    expect_success(
+        free_handle(SQL_HANDLE_STMT, stmt),
+        "free STMT after failure",
+    );
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC after failure");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV after failure");
+
+    config.clear_mode();
+    // SAFETY: as above.
+    unsafe {
+        std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
+        std::env::remove_var("MOCK_SIDECAR_MESSAGE");
+    }
+
+    // --- transport failure during exec_direct -> 08S01 --------------------
+    // The mock exits after the connect response, so the first exec_direct
+    // request fails on the pipe.
+    config.set_mode("die-after-connect");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(connected, SQL_SUCCESS);
+
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    let mut text = b"select 1\0".to_vec();
+    assert_eq!(exec_direct(stmt, Some(text.as_mut_slice()), NTS), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "08S01",
+        "exec_direct after sidecar exit",
+    );
+
+    config.clear_mode();
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT after 08S01");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC after 08S01");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV after 08S01");
+}

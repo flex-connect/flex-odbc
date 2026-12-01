@@ -81,5 +81,18 @@ namespace FlexOdbc.Sidecar.CSharp
         {
             return SidecarServer.Success(connectionId);
         }
+
+        public OperationResponse ExecDirect(
+            ulong connectionId,
+            ulong statementId,
+            string query,
+            uint maxRows)
+        {
+            if (connections.TryGetValue(connectionId, out bool connected) && connected)
+            {
+                return SidecarServer.Success(connectionId, new RowSet());
+            }
+            return SidecarServer.Failure("08003", "connection not open");
+        }
     }
 }
