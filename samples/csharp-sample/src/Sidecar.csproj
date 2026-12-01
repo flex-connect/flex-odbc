@@ -16,6 +16,6 @@
 
   <!-- Bindings are generated from the repository contract at build time. -->
   <ItemGroup>
-    <Protobuf Include="..\..\..\proto\driver.proto" ProtoRoot="..\..\..\proto" GrpcServices="None" />
+    <Protobuf Include="../../../proto/driver.proto" ProtoRoot="../../../proto" GrpcServices="None" />
   </ItemGroup>
 </Project>
