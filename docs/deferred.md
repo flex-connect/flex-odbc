@@ -24,6 +24,22 @@ behavior to resolve an item silently.
 
 ## SQLBindCol (Phase 2)
 
+### 2026-12-02 — SQLBindCol before execute and the ARD field API are not captured — open
+- Found by: coder, while implementing `SQLBindCol` (Phase 2)
+- Observed: the host accepts a bind before the statement is executed and defers
+  the column-number check to the first fetch; a binding to a column past the
+  eventual result therefore fails that fetch with `07009`.
+  `SQLGetDescField`/`SQLSetDescField`, `SQLGetStmtAttr`/`SQLSetStmtAttr`, and
+  `SQL_ATTR_ROW_BIND_OFFSET_PTR` do not exist, so an application cannot inspect
+  or adjust the ARD and cannot use row-wise binding, arrays, or offsets.
+- Expected: the
+  [SQLBindCol reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17)
+  allows binding at any time; descriptor fields and row-wise/array binding are
+  ADR 0003 sequencing step 3's `SQLSetStmtAttr`/descriptor work.
+- Needed: capture pre-execute binding (including a column outside the eventual
+  result) and the descriptor field API before pinning the deferred check's
+  fetch-time behavior; keep this slice column-wise and single-row.
+
 ### 2026-12-02 — SQLBindCol column out of range: reference 07009 vs capture SQL_SUCCESS — resolved
 - Found by: tester, while capturing `SQLBindCol` (Phase 2)
 - Observed: `bind_col_column_out_of_range` binds column 3 of the two-column

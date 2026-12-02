@@ -18,7 +18,7 @@ fn function_baselines_replay_against_the_mock() {
 
     let document = function_baselines::load(&function_baselines::baselines_path())
         .expect("the checked-in baselines load");
-    let summary = function_baseline_replay::replay_document(&LibraryDriver, &document);
+    let summary = function_baseline_replay::replay_document(&LibraryDriver::default(), &document);
 
     // A failure here means either a real host deviation from the capture
     // (move the scenario to PENDING_REPLAY with the deviation reason, per
@@ -65,7 +65,8 @@ fn explicit_pending_entries_still_fail_replay() {
             .iter()
             .find(|scenario| scenario.name == *name)
             .unwrap_or_else(|| panic!("PENDING_REPLAY entry '{name}' is not in the catalog"));
-        let replayed = function_baseline_replay::replay_scenario(&LibraryDriver, scenario);
+        let replayed =
+            function_baseline_replay::replay_scenario(&LibraryDriver::default(), scenario);
         assert!(
             replayed.is_err(),
             "'{name}' now replays green against the mock; its PENDING_REPLAY entry \

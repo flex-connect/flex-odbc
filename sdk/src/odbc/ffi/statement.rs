@@ -4,6 +4,8 @@ use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{ExecDirectRequest, FetchRequest, FreeStmtRequest, request, response};
 
+use crate::odbc::convert::types::is_known_c_type;
+use crate::odbc::descriptor::ColumnBinding;
 use crate::odbc::handles;
 use crate::odbc::result_set::{CursorStep, ResultSet};
 use crate::odbc::*;
@@ -143,6 +145,92 @@ pub unsafe extern "system" fn SQLExecDirect(
     })
 }
 
+/// Bind a result column to an application data buffer, or unbind it.
+///
+/// This is host-local: the binding is ARD state that `SQLFetch` applies to the
+/// next row, and no request is sent to the sidecar. A null `TargetValuePtr`
+/// unbinds the column (and succeeds even when it was not bound); otherwise
+/// column 0 and a column past an executed result are `SQL_ERROR`/`07009`, an
+/// unknown C target is `SQL_ERROR`/`HY003`, and a negative `BufferLength` is
+/// `SQL_ERROR`/`HY090`. Known-but-deferred C targets bind successfully; their
+/// conversions remain deferred to the fetch. Before an execute the column count
+/// is unknown, so the binding is stored and the column check deferred.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLBindCol(
+    statement_handle: SQLHSTMT,
+    column_number: SQLUSMALLINT,
+    target_type: SQLSMALLINT,
+    target_value: SQLPOINTER,
+    buffer_length: SQLLEN,
+    length_or_indicator: *mut SQLLEN,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        // The reference ignores TargetType and BufferLength when the target
+        // pointer is null: the call unbinds the column.
+        if target_value.is_null() {
+            stmt.ard.unbind_column(column_number);
+            return SQL_SUCCESS;
+        }
+
+        // Column 0 is the bookmark column and bookmarks are not enabled. A
+        // number past the result's columns is an invalid descriptor index;
+        // before an execute the count is unknown, so the check is deferred.
+        if column_number == 0 {
+            stmt.diags.set("07009", 0, "Invalid descriptor index");
+            return SQL_ERROR;
+        }
+        if let Some(count) = stmt.num_result_cols() {
+            if usize::from(column_number) > usize::try_from(count).unwrap_or(0) {
+                stmt.diags.set("07009", 0, "Invalid descriptor index");
+                return SQL_ERROR;
+            }
+        }
+
+        if !is_known_c_type(target_type) {
+            stmt.diags.set(
+                "HY003",
+                0,
+                format!("Invalid application buffer type: C type {target_type}"),
+            );
+            return SQL_ERROR;
+        }
+        if buffer_length < 0 {
+            stmt.diags
+                .set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+
+        // A failed bind leaves the earlier binding and SQL_DESC_COUNT alone;
+        // only a validated bind replaces the column's entry.
+        stmt.ard.bind_column(
+            column_number,
+            ColumnBinding {
+                target_type,
+                target_value: target_value as usize,
+                buffer_length,
+                indicator: length_or_indicator as usize,
+            },
+        );
+        SQL_SUCCESS
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
@@ -162,27 +250,34 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
         }
         stmt.diags.clear();
 
-        let step = {
+        // The application's ARD bindings are applied to every row this fetch
+        // positions on. They are host-local state, so the snapshot needs no
+        // sidecar request and stays valid across the page replacement below.
+        let bindings = stmt.ard.bound_columns();
+
+        {
             let mut result_set = handles::lock(&stmt.result);
-            match result_set.as_mut() {
-                None => {
-                    stmt.diags.set(
-                        "HY010",
-                        0,
-                        "Function sequence error: the statement has no open cursor",
-                    );
-                    return SQL_ERROR;
+            let Some(result_set) = result_set.as_mut() else {
+                stmt.diags.set(
+                    "HY010",
+                    0,
+                    "Function sequence error: the statement has no open cursor",
+                );
+                return SQL_ERROR;
+            };
+            match result_set.cursor.advance() {
+                CursorStep::Row => {
+                    // SAFETY: the application guarantees every bound target is
+                    // writable for the size its C type selects; the binding was
+                    // validated by SQLBindCol.
+                    return unsafe { result_set.write_bound_columns(&stmt.diags, &bindings) };
                 }
-                Some(result_set) => result_set.cursor.advance(),
+                CursorStep::NoData => return SQL_NO_DATA,
+                // The batch is consumed and the sidecar holds more rows; ask
+                // for the next batch below.
+                CursorStep::More => {}
             }
         };
-        match step {
-            CursorStep::Row => return SQL_SUCCESS,
-            CursorStep::NoData => return SQL_NO_DATA,
-            // The batch is consumed and the sidecar holds more rows; ask for
-            // the next batch below.
-            CursorStep::More => {}
-        }
 
         let Some(env) = handles::get_env(dbc.env) else {
             stmt.diags
@@ -227,7 +322,10 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
         let mut result_set = handles::lock(&stmt.result);
         match result_set.as_mut() {
             Some(result_set) => match result_set.cursor.replace_page(page) {
-                CursorStep::Row => SQL_SUCCESS,
+                // SAFETY: as above, for the row the new page positions on.
+                CursorStep::Row => unsafe {
+                    result_set.write_bound_columns(&stmt.diags, &bindings)
+                },
                 // An empty page, or one that cannot carry another row.
                 CursorStep::More | CursorStep::NoData => SQL_NO_DATA,
             },
@@ -725,8 +823,11 @@ pub unsafe extern "system" fn SQLFreeStmt(
                 }
                 SQL_SUCCESS
             }
-            // No column buffers are bound yet, so there is nothing to release.
-            SQL_UNBIND => SQL_SUCCESS,
+            // Unbind every column; with nothing bound this still succeeds.
+            SQL_UNBIND => {
+                stmt.ard.clear_bindings();
+                SQL_SUCCESS
+            }
             // No parameter buffers are bound yet, so there is nothing to
             // release.
             SQL_RESET_PARAMS => SQL_SUCCESS,

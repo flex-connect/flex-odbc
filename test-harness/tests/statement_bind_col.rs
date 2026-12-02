@@ -1,0 +1,532 @@
+//! SDK conformance: column-wise `SQLBindCol`.
+//!
+//! The golden replay covers the captured outcomes; this file pins the host
+//! behavior the capture does not: the exact bound-buffer contents and
+//! indicators for each C target family, NULL and truncation handling, unbind
+//! and rebind, binding lifetime across both close paths, the bind-time error
+//! paths, and that `SQLGetData` still reads a cell for a bound column.
+
+use std::ffi::c_void;
+
+use flex_odbc::odbc::convert::types::{
+    SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_GUID,
+    SQL_C_INTERVAL_YEAR, SQL_C_NUMERIC, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
+};
+use flex_odbc_test_harness::*;
+
+const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
+
+const CUSTOMER_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
+const NAME_QUERY: &[u8] = b"select name from customers order by customer_id\0";
+const RATING_QUERY: &[u8] = b"select rating from customers order by customer_id\0";
+const ACTIVE_QUERY: &[u8] = b"select active from customers order by customer_id\0";
+const CREATED_AT_QUERY: &[u8] = b"select created_at from customers order by customer_id\0";
+const TWO_COLUMN_QUERY: &[u8] = b"select customer_id, name from customers order by customer_id\0";
+const NULL_QUERY: &[u8] = b"select cast(null as int) as nullable_value\0";
+
+fn connect(dbc: SQLHDBC) {
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(
+        connected,
+        SQL_SUCCESS,
+        "connect: {}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+}
+
+fn execute(stmt: SQLHSTMT, query: &[u8]) {
+    let mut text = query.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(text.as_mut_slice()), NTS),
+        SQL_SUCCESS
+    );
+}
+
+/// Execute, discarding any cursor the statement already has.
+fn reexecute(stmt: SQLHSTMT, query: &[u8]) {
+    let _ = close_cursor(stmt);
+    execute(stmt, query);
+}
+
+fn bind(
+    stmt: SQLHSTMT,
+    column: SQLUSMALLINT,
+    target_type: SQLSMALLINT,
+    target: *mut c_void,
+    buffer_length: SQLLEN,
+    indicator: *mut SQLLEN,
+) -> SQLRETURN {
+    // SAFETY: the caller keeps the target and indicator valid while the
+    // binding is in effect and sizes them for the C target.
+    unsafe { SQLBindCol(stmt, column, target_type, target, buffer_length, indicator) }
+}
+
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+#[test]
+fn statement_bind_col() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+
+    let mut data = [0xAAu8; 64];
+    let mut indicator: SQLLEN = 77;
+
+    // --- Character and wide targets ---------------------------------------
+    execute(stmt, NAME_QUERY);
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            data.as_mut_ptr().cast(),
+            data.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 5);
+    assert_eq!(&data[..6], b"Alice\0");
+
+    // SQL_C_WCHAR indicators are UTF-16 bytes (10 for "Alice").
+    reexecute(stmt, NAME_QUERY);
+    data = [0xAAu8; 64];
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_WCHAR,
+            data.as_mut_ptr().cast(),
+            data.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 10);
+    assert_eq!(&data[..10], utf16("Alice").as_slice());
+    assert_eq!(&data[10..12], [0, 0]);
+
+    // --- Fixed targets ignore BufferLength --------------------------------
+    for (query, target_type, buffer_length, expected) in [
+        (CUSTOMER_QUERY, SQL_C_SLONG, 0, 1_i32.to_le_bytes().to_vec()),
+        (
+            RATING_QUERY,
+            SQL_C_DOUBLE,
+            0,
+            4.5_f64.to_le_bytes().to_vec(),
+        ),
+        (ACTIVE_QUERY, SQL_C_BIT, 0, vec![1u8]),
+        (
+            CREATED_AT_QUERY,
+            SQL_C_TYPE_TIMESTAMP,
+            0,
+            vec![
+                0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00, 0x0a, 0x00, 0x1e, 0x00, 0, 0, 0, 0, 0, 0,
+            ],
+        ),
+    ] {
+        reexecute(stmt, query);
+        data = [0xAAu8; 64];
+        assert_eq!(
+            bind(
+                stmt,
+                1,
+                target_type,
+                data.as_mut_ptr().cast(),
+                buffer_length,
+                &mut indicator,
+            ),
+            SQL_SUCCESS,
+            "bind target {target_type}"
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS, "fetch target {target_type}");
+        assert_eq!(
+            (indicator, &data[..expected.len()]),
+            (expected.len() as SQLLEN, expected.as_slice()),
+            "target {target_type}"
+        );
+    }
+
+    // --- Two columns in one fetch -----------------------------------------
+    reexecute(stmt, TWO_COLUMN_QUERY);
+    let mut id_value = 0_i32;
+    let mut id_indicator: SQLLEN = 0;
+    let mut name = [0xAAu8; 64];
+    let mut name_indicator: SQLLEN = 0;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_SLONG,
+            (&mut id_value as *mut i32).cast(),
+            0,
+            &mut id_indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        bind(
+            stmt,
+            2,
+            SQL_C_CHAR,
+            name.as_mut_ptr().cast(),
+            name.len() as SQLLEN,
+            &mut name_indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!((id_value, id_indicator), (1, 4));
+    assert_eq!((name_indicator, &name[..6]), (5, &b"Alice\0"[..]));
+
+    // Release the second column so later one-column results do not fail the
+    // fetch on a binding past their column count.
+    assert_eq!(
+        bind(
+            stmt,
+            2,
+            SQL_C_CHAR,
+            std::ptr::null_mut(),
+            name.len() as SQLLEN,
+            &mut name_indicator,
+        ),
+        SQL_SUCCESS
+    );
+
+    // --- NULL data ---------------------------------------------------------
+    reexecute(stmt, NULL_QUERY);
+    let mut null_data = [0xAAu8; 4];
+    indicator = 0;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_SLONG,
+            null_data.as_mut_ptr().cast(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, SQL_NULL_DATA);
+    assert_eq!(
+        &null_data, &[0xAA; 4],
+        "NULL leaves the data buffer untouched"
+    );
+
+    // A null indicator pointer with NULL data fails the fetch with 22002.
+    reexecute(stmt, NULL_QUERY);
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_SLONG,
+            null_data.as_mut_ptr().cast(),
+            0,
+            std::ptr::null_mut(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "22002", "NULL without indicator");
+
+    // --- Truncation --------------------------------------------------------
+    reexecute(stmt, NAME_QUERY);
+    let mut short = [0xAAu8; 3];
+    indicator = 0;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            short.as_mut_ptr().cast(),
+            short.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS_WITH_INFO);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "bound truncation");
+    // The reference reports the converted length (5), not SQL Server's 8.
+    assert_eq!(indicator, 5);
+    assert_eq!(&short, b"Al\0");
+
+    // --- Unbind, unbind again, and SQL_UNBIND ------------------------------
+    reexecute(stmt, NAME_QUERY);
+    data = [0xAAu8; 64];
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            data.as_mut_ptr().cast(),
+            data.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 5);
+
+    // A null target unbinds, and unbinding an unbound column also succeeds.
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            std::ptr::null_mut(),
+            data.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            std::ptr::null_mut(),
+            data.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    data = [0xAAu8; 64];
+    indicator = 77;
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 77);
+    assert_eq!(data, [0xAAu8; 64]);
+
+    // SQLFreeStmt(SQL_UNBIND) clears every binding.
+    reexecute(stmt, NAME_QUERY);
+    data = [0xAAu8; 64];
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            data.as_mut_ptr().cast(),
+            data.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(free_stmt(stmt, SQL_UNBIND), SQL_SUCCESS);
+    data = [0xAAu8; 64];
+    indicator = 77;
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(indicator, 77);
+    assert_eq!(data, [0xAAu8; 64]);
+
+    // --- Rebind ------------------------------------------------------------
+    reexecute(stmt, NAME_QUERY);
+    let mut first = [0u8; 64];
+    let mut first_indicator: SQLLEN = 0;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            first.as_mut_ptr().cast(),
+            first.len() as SQLLEN,
+            &mut first_indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!((first_indicator, &first[..6]), (5, &b"Alice\0"[..]));
+
+    let mut second = [0u8; 64];
+    let mut second_indicator: SQLLEN = 0;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            second.as_mut_ptr().cast(),
+            second.len() as SQLLEN,
+            &mut second_indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!((second_indicator, &second[..4]), (3, &b"Bob\0"[..]));
+    // The already-fetched row was not written to the new buffer; only the
+    // next row was, which left the first buffer at "Alice".
+    assert_eq!((first_indicator, &first[..6]), (5, &b"Alice\0"[..]));
+
+    // --- Binding survives SQLCloseCursor and re-execute -------------------
+    reexecute(stmt, NAME_QUERY);
+    data = [0xAAu8; 64];
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            data.as_mut_ptr().cast(),
+            data.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    execute(stmt, NAME_QUERY);
+    data = [0u8; 64];
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!((indicator, &data[..6]), (5, &b"Alice\0"[..]));
+
+    // --- Binding survives SQLFreeStmt(SQL_CLOSE) --------------------------
+    assert_eq!(free_stmt(stmt, SQL_CLOSE), SQL_SUCCESS);
+    execute(stmt, NAME_QUERY);
+    data = [0u8; 64];
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!((indicator, &data[..6]), (5, &b"Alice\0"[..]));
+
+    // --- Bind-time errors --------------------------------------------------
+    // Column 0 is the bookmark column (bookmarks are off).
+    assert_eq!(
+        bind(
+            stmt,
+            0,
+            SQL_C_CHAR,
+            data.as_mut_ptr().cast(),
+            data.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "07009", "bookmark column");
+
+    // Column 2 of the one-column name query is past the result.
+    assert_eq!(
+        bind(
+            stmt,
+            2,
+            SQL_C_CHAR,
+            data.as_mut_ptr().cast(),
+            data.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "07009", "out of range");
+
+    // Unknown and deferred C targets: 9999 is HY003; the deferred targets
+    // bind successfully against the INTEGER column.
+    reexecute(stmt, CUSTOMER_QUERY);
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            9999,
+            data.as_mut_ptr().cast(),
+            data.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY003", "unknown C target");
+    for target_type in [
+        SQL_C_DEFAULT,
+        SQL_C_BINARY,
+        SQL_C_NUMERIC,
+        SQL_C_GUID,
+        SQL_C_INTERVAL_YEAR,
+    ] {
+        assert_eq!(
+            bind(
+                stmt,
+                1,
+                target_type,
+                data.as_mut_ptr().cast(),
+                data.len() as SQLLEN,
+                &mut indicator,
+            ),
+            SQL_SUCCESS,
+            "deferred target {target_type}"
+        );
+    }
+
+    // A negative buffer length is a length error.
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            data.as_mut_ptr().cast(),
+            -1,
+            &mut indicator,
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY090", "negative buffer");
+
+    // --- SQLGetData still reads a bound column ----------------------------
+    reexecute(stmt, CUSTOMER_QUERY);
+    data = [0u8; 64];
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_SLONG,
+            data.as_mut_ptr().cast(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (return_code, text, get_data_indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("1"));
+    assert_eq!(get_data_indicator, Some(1));
+
+    // --- Stale and disconnected handles ----------------------------------
+    let (allocated, stale) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stale), SQL_SUCCESS);
+    assert_eq!(
+        bind(
+            stale,
+            1,
+            SQL_C_CHAR,
+            data.as_mut_ptr().cast(),
+            data.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_INVALID_HANDLE
+    );
+
+    // SQLDisconnect invalidates the connection's live statements (D1).
+    expect_success(disconnect(dbc), "SQLDisconnect");
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            data.as_mut_ptr().cast(),
+            data.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_INVALID_HANDLE
+    );
+
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
