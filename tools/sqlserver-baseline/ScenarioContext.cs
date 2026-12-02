@@ -875,6 +875,128 @@ internal sealed class ScenarioContext
     }
 
     /// <summary>
+    /// Report whether the driver supports one ODBC function. An individual
+    /// <paramref name="functionId"/> reads one SQLUSMALLINT and records
+    /// <c>supported</c> (0/1) plus its symbolic name;
+    /// <c>SQL_API_ODBC3_ALL_FUNCTIONS</c> reads the
+    /// <c>SQL_API_ODBC3_ALL_FUNCTIONS_SIZE</c>-word bitmap and
+    /// <c>SQL_API_ALL_FUNCTIONS</c> the 100-element ODBC 2.x array, recording
+    /// the supported symbols in ascending FunctionId order (never the raw
+    /// array). The values are driver-specific and are captured for reference
+    /// only. Outputs are recorded only for a successful call.
+    /// </summary>
+    internal short GetFunctions(
+        IntPtr connection,
+        ushort functionId,
+        string[]? match = null)
+    {
+        bool odbc3All = functionId == Odbc.SQL_API_ODBC3_ALL_FUNCTIONS;
+        bool allFunctions = functionId == Odbc.SQL_API_ALL_FUNCTIONS;
+        bool arrayCall = odbc3All || allFunctions;
+        int elements = odbc3All
+            ? Odbc.SQL_API_ODBC3_ALL_FUNCTIONS_SIZE
+            : allFunctions ? 100 : 1;
+        IntPtr supported = AllocateZeroed(elements * sizeof(ushort));
+        bool succeeded = false;
+        try
+        {
+            Dictionary<string, object?> args = Args(
+                ("handle", NameOf(connection)),
+                ("functionId", (int)functionId),
+                ("functionName", FunctionIdName(functionId)));
+            if (arrayCall)
+            {
+                args["array"] = odbc3All
+                    ? "SQL_API_ODBC3_ALL_FUNCTIONS"
+                    : "SQL_API_ALL_FUNCTIONS";
+            }
+            return Run(
+                "get_functions",
+                "SQLGetFunctions",
+                args,
+                "assert",
+                match ?? ["return"],
+                () =>
+                {
+                    short code = Odbc.SQLGetFunctions(connection, functionId, supported);
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                Odbc.SQL_HANDLE_DBC,
+                // A null handle is screened by the Driver Manager and has no
+                // driver diagnostic; Run records the return only.
+                connection,
+                step =>
+                {
+                    if (!succeeded)
+                    {
+                        return;
+                    }
+                    step.Result = arrayCall
+                        ? FunctionArrayResult(supported, odbc3All)
+                        : IndividualFunctionResult(supported);
+                });
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(supported);
+        }
+    }
+
+    /// <summary>One SQLUSMALLINT: SQL_TRUE/SQL_FALSE and its symbol.</summary>
+    private static Dictionary<string, object?> IndividualFunctionResult(IntPtr supported)
+    {
+        ushort value = (ushort)Marshal.ReadInt16(supported);
+        return new Dictionary<string, object?>
+        {
+            ["supported"] = (int)value,
+            ["supportedName"] = value == Odbc.SQL_TRUE ? "SQL_TRUE" : "SQL_FALSE",
+        };
+    }
+
+    /// <summary>
+    /// The compact, deterministic summary of an all-functions output: the
+    /// supported function symbols in ascending FunctionId order. The ODBC3
+    /// form is a 4,000-bit bitmap indexed by FunctionId (word = id &gt;&gt; 4,
+    /// bit = id &amp; 0xF); the ODBC 2.x form is a 100-element array indexed
+    /// directly by FunctionId.
+    /// </summary>
+    private static Dictionary<string, object?> FunctionArrayResult(
+        IntPtr supported,
+        bool odbc3All)
+    {
+        List<string> functions = new();
+        if (odbc3All)
+        {
+            int bits = Odbc.SQL_API_ODBC3_ALL_FUNCTIONS_SIZE * 16;
+            for (int function = 0; function < bits; function++)
+            {
+                ushort word = (ushort)Marshal.ReadInt16(supported, (function >> 4) * 2);
+                if ((word & (1 << (function & 0x000F))) != 0)
+                {
+                    functions.Add(FunctionIdName((ushort)function));
+                }
+            }
+        }
+        else
+        {
+            for (int function = 0; function < 100; function++)
+            {
+                ushort value = (ushort)Marshal.ReadInt16(supported, function * 2);
+                if (value == Odbc.SQL_TRUE)
+                {
+                    functions.Add(FunctionIdName((ushort)function));
+                }
+            }
+        }
+        return new Dictionary<string, object?>
+        {
+            ["supportedFunctions"] = functions,
+            ["supportedCount"] = functions.Count,
+        };
+    }
+
+    /// <summary>
     /// Bind a column with SQLBindCol. A <paramref name="nullTarget"/> call
     /// passes a null <c>TargetValuePtr</c> (the reference's unbind) and keeps
     /// the length/indicator buffer; a <paramref name="nullIndicator"/> call
@@ -1664,6 +1786,104 @@ internal sealed class ScenarioContext
             Odbc.SQL_DRIVER_ODBC_VER => "SQL_DRIVER_ODBC_VER",
             Odbc.SQL_GETDATA_EXTENSIONS => "SQL_GETDATA_EXTENSIONS",
             _ => $"InfoType({infoType})",
+        };
+    }
+
+    /// <summary>
+    /// The captured symbol for a SQLGetFunctions FunctionId, from the
+    /// SQL_API_* defines in um/sql.h and um/sqlext.h. The two array selectors
+    /// have their own symbols; an undefined value records its numeric form so
+    /// the invalid-id scenario is unambiguous. SQL_API_SQLCOLATTRIBUTE and
+    /// SQL_API_SQLCOLATTRIBUTES share 6; the canonical ODBC 3.x name is
+    /// reported.
+    /// </summary>
+    private static string FunctionIdName(ushort id)
+    {
+        return id switch
+        {
+            Odbc.SQL_API_ALL_FUNCTIONS => "SQL_API_ALL_FUNCTIONS",
+            1 => "SQL_API_SQLALLOCCONNECT",
+            2 => "SQL_API_SQLALLOCENV",
+            3 => "SQL_API_SQLALLOCSTMT",
+            4 => "SQL_API_SQLBINDCOL",
+            5 => "SQL_API_SQLCANCEL",
+            6 => "SQL_API_SQLCOLATTRIBUTE",
+            7 => "SQL_API_SQLCONNECT",
+            8 => "SQL_API_SQLDESCRIBECOL",
+            9 => "SQL_API_SQLDISCONNECT",
+            10 => "SQL_API_SQLERROR",
+            11 => "SQL_API_SQLEXECDIRECT",
+            12 => "SQL_API_SQLEXECUTE",
+            13 => "SQL_API_SQLFETCH",
+            14 => "SQL_API_SQLFREECONNECT",
+            15 => "SQL_API_SQLFREEENV",
+            16 => "SQL_API_SQLFREESTMT",
+            17 => "SQL_API_SQLGETCURSORNAME",
+            18 => "SQL_API_SQLNUMRESULTCOLS",
+            19 => "SQL_API_SQLPREPARE",
+            20 => "SQL_API_SQLROWCOUNT",
+            21 => "SQL_API_SQLSETCURSORNAME",
+            22 => "SQL_API_SQLSETPARAM",
+            23 => "SQL_API_SQLTRANSACT",
+            24 => "SQL_API_SQLBULKOPERATIONS",
+            40 => "SQL_API_SQLCOLUMNS",
+            41 => "SQL_API_SQLDRIVERCONNECT",
+            42 => "SQL_API_SQLGETCONNECTOPTION",
+            43 => "SQL_API_SQLGETDATA",
+            44 => "SQL_API_SQLGETFUNCTIONS",
+            45 => "SQL_API_SQLGETINFO",
+            46 => "SQL_API_SQLGETSTMTOPTION",
+            47 => "SQL_API_SQLGETTYPEINFO",
+            48 => "SQL_API_SQLPARAMDATA",
+            49 => "SQL_API_SQLPUTDATA",
+            50 => "SQL_API_SQLSETCONNECTOPTION",
+            51 => "SQL_API_SQLSETSTMTOPTION",
+            52 => "SQL_API_SQLSPECIALCOLUMNS",
+            53 => "SQL_API_SQLSTATISTICS",
+            54 => "SQL_API_SQLTABLES",
+            55 => "SQL_API_SQLBROWSECONNECT",
+            56 => "SQL_API_SQLCOLUMNPRIVILEGES",
+            57 => "SQL_API_SQLDATASOURCES",
+            58 => "SQL_API_SQLDESCRIBEPARAM",
+            59 => "SQL_API_SQLEXTENDEDFETCH",
+            60 => "SQL_API_SQLFOREIGNKEYS",
+            61 => "SQL_API_SQLMORERESULTS",
+            62 => "SQL_API_SQLNATIVESQL",
+            63 => "SQL_API_SQLNUMPARAMS",
+            64 => "SQL_API_SQLPARAMOPTIONS",
+            65 => "SQL_API_SQLPRIMARYKEYS",
+            66 => "SQL_API_SQLPROCEDURECOLUMNS",
+            67 => "SQL_API_SQLPROCEDURES",
+            68 => "SQL_API_SQLSETPOS",
+            69 => "SQL_API_SQLSETSCROLLOPTIONS",
+            70 => "SQL_API_SQLTABLEPRIVILEGES",
+            71 => "SQL_API_SQLDRIVERS",
+            72 => "SQL_API_SQLBINDPARAMETER",
+            73 => "SQL_API_SQLALLOCHANDLESTD",
+            79 => "SQL_API_SQLPRIVATEDRIVERS",
+            Odbc.SQL_API_ODBC3_ALL_FUNCTIONS => "SQL_API_ODBC3_ALL_FUNCTIONS",
+            1001 => "SQL_API_SQLALLOCHANDLE",
+            1002 => "SQL_API_SQLBINDPARAM",
+            1003 => "SQL_API_SQLCLOSECURSOR",
+            1004 => "SQL_API_SQLCOPYDESC",
+            1005 => "SQL_API_SQLENDTRAN",
+            1006 => "SQL_API_SQLFREEHANDLE",
+            1007 => "SQL_API_SQLGETCONNECTATTR",
+            1008 => "SQL_API_SQLGETDESCFIELD",
+            1009 => "SQL_API_SQLGETDESCREC",
+            1010 => "SQL_API_SQLGETDIAGFIELD",
+            1011 => "SQL_API_SQLGETDIAGREC",
+            1012 => "SQL_API_SQLGETENVATTR",
+            1014 => "SQL_API_SQLGETSTMTATTR",
+            1016 => "SQL_API_SQLSETCONNECTATTR",
+            1017 => "SQL_API_SQLSETDESCFIELD",
+            1018 => "SQL_API_SQLSETDESCREC",
+            1019 => "SQL_API_SQLSETENVATTR",
+            1020 => "SQL_API_SQLSETSTMTATTR",
+            1021 => "SQL_API_SQLFETCHSCROLL",
+            1550 => "SQL_API_SQLCANCELHANDLE",
+            1551 => "SQL_API_SQLCOMPLETEASYNC",
+            _ => $"FunctionId({id})",
         };
     }
 

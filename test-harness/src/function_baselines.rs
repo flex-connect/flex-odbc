@@ -245,6 +245,14 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "row_count_after_execute_non_query",
     "fetch_after_execute_prepared",
     "execute_empty_string_prepared",
+    "get_functions_supported",
+    "get_functions_unsupported",
+    "get_functions_invalid_id",
+    "get_functions_odbc3_all",
+    "get_functions_all",
+    "get_functions_before_connect",
+    "get_functions_after_disconnect",
+    "get_functions_null_handle",
 ];
 
 #[derive(Debug, Deserialize)]
