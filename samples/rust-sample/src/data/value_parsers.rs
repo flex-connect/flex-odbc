@@ -1,10 +1,6 @@
 //! Field parsers for the fixture CSV files.
 
-pub(crate) fn parse_u64(value: &str, what: &str) -> Result<u64, String> {
-    value
-        .parse()
-        .map_err(|error| format!("invalid {what} {value:?}: {error}"))
-}
+use crate::model::Timestamp;
 
 pub(crate) fn parse_i64(value: &str, what: &str) -> Result<i64, String> {
     value
@@ -31,7 +27,9 @@ pub(crate) fn parse_bool_field(value: &str, what: &str) -> Result<bool, String> 
     }
 }
 
-pub(crate) fn parse_timestamp(value: &str, what: &str) -> Result<String, String> {
+/// Parse `YYYY-MM-DDTHH:MM:SSZ` into components. The literal `Z` is dropped:
+/// `SQL_TYPE_TIMESTAMP` has no time zone on the wire.
+pub(crate) fn parse_timestamp(value: &str, what: &str) -> Result<Timestamp, String> {
     let value = value.trim();
     let bytes = value.as_bytes();
     let digits = |range: std::ops::Range<usize>| {
@@ -72,13 +70,22 @@ pub(crate) fn parse_timestamp(value: &str, what: &str) -> Result<String, String>
         && number(14, 16).is_some_and(|minute| minute <= 59)
         && number(17, 19).is_some_and(|second| second <= 59);
 
-    if valid_shape && valid_ranges {
-        Ok(value.to_owned())
-    } else {
-        Err(format!(
+    if !valid_shape || !valid_ranges {
+        return Err(format!(
             "invalid {what} {value:?}; expected YYYY-MM-DDTHH:MM:SSZ"
-        ))
+        ));
     }
+
+    let validated = |number: Option<u32>| number.expect("the timestamp shape was validated");
+    Ok(Timestamp {
+        year: i32::try_from(validated(year)).expect("a four-digit year fits i32"),
+        month: validated(month),
+        day: validated(day),
+        hour: validated(number(11, 13)),
+        minute: validated(number(14, 16)),
+        second: validated(number(17, 19)),
+        nanosecond: 0,
+    })
 }
 
 fn is_leap_year(year: u32) -> bool {
@@ -107,5 +114,17 @@ mod tests {
         assert!(parse_timestamp("2024-02-29T00:00:00Z", "created_at").is_ok());
         assert!(parse_timestamp("2000-02-29T00:00:00Z", "created_at").is_ok());
         assert!(parse_timestamp("2023-04-31T00:00:00Z", "created_at").is_err());
+    }
+
+    #[test]
+    fn parses_timestamp_components_and_drops_the_z() {
+        let timestamp = parse_timestamp("2023-01-15T10:30:05Z", "created_at").expect("valid");
+        assert_eq!(timestamp.year, 2023);
+        assert_eq!(timestamp.month, 1);
+        assert_eq!(timestamp.day, 15);
+        assert_eq!(timestamp.hour, 10);
+        assert_eq!(timestamp.minute, 30);
+        assert_eq!(timestamp.second, 5);
+        assert_eq!(timestamp.nanosecond, 0);
     }
 }

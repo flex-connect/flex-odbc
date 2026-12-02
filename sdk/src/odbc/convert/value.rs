@@ -1,0 +1,383 @@
+//! Decoding the typed wire cell into a host value.
+//!
+//! `Column.type_code` names the SQL type and the `Value` variant must belong to
+//! that type's family. A mismatch, a NULL cell that carries a value, a non-NULL
+//! cell without one, or a malformed value is a protocol error; `SQLGetData`
+//! surfaces it as `SQL_ERROR`/`HY000` rather than panicking or failing the
+//! fetch that produced the row.
+
+use flex_odbc_proto::{Cell, Column, TimestampValue, Value, value};
+
+use super::ConvertError;
+use super::types::{
+    SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_CHAR, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_INTEGER,
+    SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TINYINT,
+    SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR,
+};
+
+/// One decoded, validated cell value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SqlValue {
+    Null,
+    Integer(i64),
+    Decimal { unscaled: i64, scale: i32 },
+    Double(f64),
+    Bit(bool),
+    Text(String),
+    Timestamp(TimestampValue),
+    Binary(Vec<u8>),
+}
+
+/// Decode and validate a cell against its column descriptor.
+pub fn value_from_cell(column: &Column, cell: &Cell) -> Result<SqlValue, ConvertError> {
+    if cell.null {
+        if cell.value.is_some() {
+            return Err(ConvertError::protocol(format!(
+                "column {:?}: a NULL cell carries a value",
+                column.name
+            )));
+        }
+        return Ok(SqlValue::Null);
+    }
+
+    let Some(value) = &cell.value else {
+        return Err(ConvertError::protocol(format!(
+            "column {:?}: a non-NULL cell has no value",
+            column.name
+        )));
+    };
+
+    let decoded = SqlValue::from_value(value).map_err(|error| {
+        ConvertError::protocol(format!("column {:?}: {}", column.name, error.message))
+    })?;
+    decoded.validate_family(column)?;
+    Ok(decoded)
+}
+
+impl SqlValue {
+    /// Decode the variant's intrinsic shape. This does not check the column's
+    /// SQL type family; that is [`value_from_cell`]'s job.
+    pub fn from_value(value: &Value) -> Result<Self, ConvertError> {
+        match &value.kind {
+            Some(value::Kind::Integer(integer)) => Ok(Self::Integer(*integer)),
+            Some(value::Kind::DecimalValue(decimal)) => {
+                if decimal.scale < 0 {
+                    return Err(ConvertError::protocol(format!(
+                        "decimal scale {} is negative",
+                        decimal.scale
+                    )));
+                }
+                Ok(Self::Decimal {
+                    unscaled: decimal.unscaled,
+                    scale: decimal.scale,
+                })
+            }
+            Some(value::Kind::DoubleValue(double)) => {
+                if !double.is_finite() {
+                    return Err(ConvertError::protocol(
+                        "a double value is not finite".to_owned(),
+                    ));
+                }
+                Ok(Self::Double(*double))
+            }
+            Some(value::Kind::Bit(bit)) => Ok(Self::Bit(*bit)),
+            Some(value::Kind::Text(text)) => Ok(Self::Text(text.clone())),
+            Some(value::Kind::Timestamp(timestamp)) => {
+                if !valid_timestamp(timestamp) {
+                    return Err(ConvertError::protocol(
+                        "a timestamp value has an invalid calendar field".to_owned(),
+                    ));
+                }
+                Ok(Self::Timestamp(*timestamp))
+            }
+            Some(value::Kind::Binary(binary)) => Ok(Self::Binary(binary.clone())),
+            None => Err(ConvertError::protocol(
+                "a non-NULL cell has no value kind".to_owned(),
+            )),
+        }
+    }
+
+    fn validate_family(&self, column: &Column) -> Result<(), ConvertError> {
+        let Ok(type_code) = i16::try_from(column.type_code) else {
+            return Err(ConvertError::protocol(format!(
+                "column {:?}: SQL type {} is outside the SQLSMALLINT range",
+                column.name, column.type_code
+            )));
+        };
+        let matches = match self {
+            Self::Null => true,
+            Self::Integer(integer) => integer_in_range(type_code, *integer),
+            Self::Decimal { scale, .. } => {
+                matches!(type_code, SQL_NUMERIC | SQL_DECIMAL) && *scale == column.decimal_digits
+            }
+            Self::Double(_) => matches!(type_code, SQL_REAL | SQL_FLOAT | SQL_DOUBLE),
+            Self::Bit(_) => type_code == SQL_BIT,
+            Self::Text(_) => matches!(
+                type_code,
+                SQL_CHAR
+                    | SQL_VARCHAR
+                    | SQL_LONGVARCHAR
+                    | SQL_WCHAR
+                    | SQL_WVARCHAR
+                    | SQL_WLONGVARCHAR
+            ),
+            Self::Timestamp(_) => type_code == SQL_TYPE_TIMESTAMP,
+            Self::Binary(_) => {
+                matches!(type_code, SQL_BINARY | SQL_VARBINARY | SQL_LONGVARBINARY)
+            }
+        };
+
+        if matches {
+            return Ok(());
+        }
+
+        let detail = match self {
+            Self::Integer(integer) => format!("integer {integer} is out of range"),
+            Self::Decimal { scale, .. } => {
+                format!("decimal scale {scale} does not match decimal_digits")
+            }
+            _ => format!("the cell carries {}", self.variant_name()),
+        };
+        Err(ConvertError::protocol(format!(
+            "column {:?}: SQL type {type_code} does not accept {detail}",
+            column.name
+        )))
+    }
+
+    fn variant_name(&self) -> &'static str {
+        match self {
+            Self::Null => "NULL",
+            Self::Integer(_) => "an integer",
+            Self::Decimal { .. } => "a decimal",
+            Self::Double(_) => "a double",
+            Self::Bit(_) => "a bit",
+            Self::Text(_) => "text",
+            Self::Timestamp(_) => "a timestamp",
+            Self::Binary(_) => "binary data",
+        }
+    }
+}
+
+fn integer_in_range(type_code: i16, value: i64) -> bool {
+    match type_code {
+        SQL_TINYINT => (0..=255).contains(&value),
+        SQL_SMALLINT => i16::try_from(value).is_ok(),
+        SQL_INTEGER => i32::try_from(value).is_ok(),
+        SQL_BIGINT => true,
+        _ => false,
+    }
+}
+
+fn valid_timestamp(timestamp: &TimestampValue) -> bool {
+    (1..=9999).contains(&timestamp.year)
+        && (1..=12).contains(&timestamp.month)
+        && timestamp.day >= 1
+        && timestamp.day <= days_in_month(timestamp.year, timestamp.month)
+        && timestamp.hour <= 23
+        && timestamp.minute <= 59
+        && timestamp.second <= 59
+        && timestamp.nanosecond <= 999_999_999
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+fn is_leap_year(year: i32) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use flex_odbc_proto::{Column, DecimalValue, TimestampValue, Value, value};
+
+    use super::{SqlValue, value_from_cell};
+
+    fn column(type_code: i16, decimal_digits: i32) -> Column {
+        Column {
+            name: "c".to_owned(),
+            type_code: i32::from(type_code),
+            decimal_digits,
+            ..Default::default()
+        }
+    }
+
+    fn cell(kind: value::Kind) -> flex_odbc_proto::Cell {
+        flex_odbc_proto::Cell {
+            null: false,
+            value: Some(Value { kind: Some(kind) }),
+        }
+    }
+
+    fn timestamp(year: i32, month: u32, day: u32, nanosecond: u32) -> TimestampValue {
+        TimestampValue {
+            year,
+            month,
+            day,
+            hour: 10,
+            minute: 30,
+            second: 0,
+            nanosecond,
+        }
+    }
+
+    #[test]
+    fn decodes_integer_families() {
+        let value = value_from_cell(&column(4, 0), &cell(value::Kind::Integer(-7)));
+        assert_eq!(value, Ok(SqlValue::Integer(-7)));
+        assert!(value_from_cell(&column(-5, 0), &cell(value::Kind::Integer(i64::MIN))).is_ok());
+    }
+
+    #[test]
+    fn rejects_an_integer_out_of_range_for_its_type() {
+        assert!(value_from_cell(&column(4, 0), &cell(value::Kind::Integer(i64::MAX))).is_err());
+        assert!(value_from_cell(&column(-6, 0), &cell(value::Kind::Integer(-1))).is_err());
+        assert!(value_from_cell(&column(5, 0), &cell(value::Kind::Integer(40_000))).is_err());
+    }
+
+    #[test]
+    fn rejects_an_integer_for_a_non_integer_column() {
+        assert!(value_from_cell(&column(12, 0), &cell(value::Kind::Integer(1))).is_err());
+    }
+
+    #[test]
+    fn decodes_decimal_at_the_column_scale() {
+        let value = value_from_cell(
+            &column(3, 2),
+            &cell(value::Kind::DecimalValue(DecimalValue {
+                unscaled: 500_000,
+                scale: 2,
+            })),
+        );
+        assert_eq!(
+            value,
+            Ok(SqlValue::Decimal {
+                unscaled: 500_000,
+                scale: 2
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_a_decimal_scale_mismatch_or_negative_scale() {
+        assert!(
+            value_from_cell(
+                &column(3, 2),
+                &cell(value::Kind::DecimalValue(DecimalValue {
+                    unscaled: 1,
+                    scale: 3,
+                })),
+            )
+            .is_err()
+        );
+        assert!(
+            value_from_cell(
+                &column(2, 0),
+                &cell(value::Kind::DecimalValue(DecimalValue {
+                    unscaled: 1,
+                    scale: -1,
+                })),
+            )
+            .is_err()
+        );
+        assert!(
+            value_from_cell(
+                &column(8, 0),
+                &cell(value::Kind::DecimalValue(DecimalValue {
+                    unscaled: 1,
+                    scale: 0,
+                })),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn decodes_double_and_rejects_non_finite() {
+        assert_eq!(
+            value_from_cell(&column(8, 0), &cell(value::Kind::DoubleValue(4.5))),
+            Ok(SqlValue::Double(4.5))
+        );
+        assert!(
+            value_from_cell(
+                &column(8, 0),
+                &cell(value::Kind::DoubleValue(f64::INFINITY))
+            )
+            .is_err()
+        );
+        assert!(value_from_cell(&column(4, 0), &cell(value::Kind::DoubleValue(1.0))).is_err());
+    }
+
+    #[test]
+    fn decodes_bit_and_text() {
+        assert_eq!(
+            value_from_cell(&column(-7, 0), &cell(value::Kind::Bit(true))),
+            Ok(SqlValue::Bit(true))
+        );
+        assert_eq!(
+            value_from_cell(&column(-9, 0), &cell(value::Kind::Text("Alice".to_owned()))),
+            Ok(SqlValue::Text("Alice".to_owned()))
+        );
+        assert!(value_from_cell(&column(4, 0), &cell(value::Kind::Text("1".to_owned()))).is_err());
+    }
+
+    #[test]
+    fn validates_timestamp_calendar_fields() {
+        let ok = timestamp(2024, 2, 29, 999_999_999);
+        assert_eq!(
+            value_from_cell(&column(93, 0), &cell(value::Kind::Timestamp(ok))),
+            Ok(SqlValue::Timestamp(ok))
+        );
+
+        for bad in [
+            timestamp(2023, 2, 29, 0),
+            timestamp(2023, 13, 1, 0),
+            timestamp(2023, 4, 31, 0),
+            timestamp(0, 1, 1, 0),
+            timestamp(2023, 1, 1, 1_000_000_000),
+        ] {
+            assert!(
+                value_from_cell(&column(93, 0), &cell(value::Kind::Timestamp(bad))).is_err(),
+                "{bad:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn decodes_binary_for_the_binary_family() {
+        assert_eq!(
+            value_from_cell(&column(-3, 0), &cell(value::Kind::Binary(vec![1, 2]))),
+            Ok(SqlValue::Binary(vec![1, 2]))
+        );
+        assert!(value_from_cell(&column(12, 0), &cell(value::Kind::Binary(vec![1]))).is_err());
+    }
+
+    #[test]
+    fn rejects_null_with_a_value_and_a_missing_value() {
+        let null_with_value = flex_odbc_proto::Cell {
+            null: true,
+            value: Some(Value {
+                kind: Some(value::Kind::Integer(1)),
+            }),
+        };
+        assert!(value_from_cell(&column(4, 0), &null_with_value).is_err());
+
+        let missing = flex_odbc_proto::Cell {
+            null: false,
+            value: None,
+        };
+        assert!(value_from_cell(&column(4, 0), &missing).is_err());
+
+        let null = flex_odbc_proto::Cell {
+            null: true,
+            value: None,
+        };
+        assert_eq!(value_from_cell(&column(4, 0), &null), Ok(SqlValue::Null));
+    }
+}

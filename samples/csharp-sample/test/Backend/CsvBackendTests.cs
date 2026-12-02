@@ -69,8 +69,8 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             Assert.Equal("customer_id", response.Result.Columns[0].Name);
             Assert.Equal(2, response.Page.Rows.Count);
             Assert.True(response.Page.HasMore);
-            Assert.Equal("1", response.Page.Rows[0].Cells[0].Value.ToStringUtf8());
-            Assert.Equal("2", response.Page.Rows[1].Cells[0].Value.ToStringUtf8());
+            Assert.Equal(1L, response.Page.Rows[0].Cells[0].Value.Integer);
+            Assert.Equal(2L, response.Page.Rows[1].Cells[0].Value.Integer);
         }
 
         [Fact]
@@ -165,17 +165,18 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             Assert.Equal(7, customers.Result.Columns.Count);
             Assert.Equal("name", customers.Result.Columns[1].Name);
             Assert.Equal(2, customers.Page.Rows.Count);
-            Assert.Equal("Alice", customers.Page.Rows[0].Cells[1].Value.ToStringUtf8());
-            Assert.Equal("5000.00", customers.Page.Rows[0].Cells[4].Value.ToStringUtf8());
-            Assert.Equal("true", customers.Page.Rows[0].Cells[5].Value.ToStringUtf8());
+            Assert.Equal("Alice", customers.Page.Rows[0].Cells[1].Value.Text);
+            Assert.Equal(500_000L, customers.Page.Rows[0].Cells[4].Value.DecimalValue.Unscaled);
+            Assert.Equal(2, customers.Page.Rows[0].Cells[4].Value.DecimalValue.Scale);
+            Assert.True(customers.Page.Rows[0].Cells[5].Value.Bit);
 
             OperationResponse revenue = backend.ExecDirect(
                 connectionId,
                 2,
                 "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country",
                 0);
-            Assert.Equal("CA", revenue.Page.Rows[0].Cells[0].Value.ToStringUtf8());
-            Assert.Equal("50.25", revenue.Page.Rows[0].Cells[1].Value.ToStringUtf8());
+            Assert.Equal("CA", revenue.Page.Rows[0].Cells[0].Value.Text);
+            Assert.Equal(5_025L, revenue.Page.Rows[0].Cells[1].Value.DecimalValue.Unscaled);
         }
 
         [Fact]

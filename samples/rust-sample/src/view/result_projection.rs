@@ -1,4 +1,6 @@
-use flex_odbc_proto::{Cell, Column, Page, Result as ResultMeta, Row};
+use flex_odbc_proto::{
+    Cell, Column, DecimalValue, Page, Result as ResultMeta, Row, TimestampValue, Value, value,
+};
 
 use crate::model::{ColumnSpec, DataCell, DataPage, DataRow, ResultSchema};
 
@@ -23,17 +25,39 @@ impl ResultProjection {
     }
 
     pub fn cell(cell: &DataCell) -> Cell {
-        match cell {
-            DataCell::Null => Cell {
+        match Self::kind(cell) {
+            Some(kind) => Cell {
+                null: false,
+                value: Some(Value { kind: Some(kind) }),
+            },
+            None => Cell {
                 null: true,
                 ..Default::default()
             },
-            DataCell::Text(value) => Cell {
-                null: false,
-                indicator: value.len() as i64,
-                value: value.as_bytes().to_vec(),
-            },
         }
+    }
+
+    fn kind(cell: &DataCell) -> Option<value::Kind> {
+        Some(match cell {
+            DataCell::Null => return None,
+            DataCell::Integer(integer) => value::Kind::Integer(*integer),
+            DataCell::Decimal(decimal) => value::Kind::DecimalValue(DecimalValue {
+                unscaled: decimal.unscaled,
+                scale: decimal.scale,
+            }),
+            DataCell::Double(double) => value::Kind::DoubleValue(*double),
+            DataCell::Bit(bit) => value::Kind::Bit(*bit),
+            DataCell::Text(text) => value::Kind::Text(text.clone()),
+            DataCell::Timestamp(timestamp) => value::Kind::Timestamp(TimestampValue {
+                year: timestamp.year,
+                month: timestamp.month,
+                day: timestamp.day,
+                hour: timestamp.hour,
+                minute: timestamp.minute,
+                second: timestamp.second,
+                nanosecond: timestamp.nanosecond,
+            }),
+        })
     }
 
     pub fn row(row: &DataRow) -> Row {

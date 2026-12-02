@@ -3,7 +3,6 @@ package dev.flexconnect.odbc.model;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -59,7 +58,7 @@ public final class QueryEvaluator {
     private List<DataRow> customerIdRows() {
         List<DataRow> rows = new ArrayList<>();
         for (Customer customer : sortedCustomers()) {
-            rows.add(textRow(Long.toString(customer.customerId())));
+            rows.add(DataRow.of(DataCell.integer(customer.customerId())));
         }
         return rows;
     }
@@ -67,7 +66,7 @@ public final class QueryEvaluator {
     private List<DataRow> nameRows() {
         List<DataRow> rows = new ArrayList<>();
         for (Customer customer : sortedCustomers()) {
-            rows.add(textRow(customer.name()));
+            rows.add(DataRow.of(DataCell.text(customer.name())));
         }
         return rows;
     }
@@ -75,7 +74,9 @@ public final class QueryEvaluator {
     private List<DataRow> customerIdNameRows() {
         List<DataRow> rows = new ArrayList<>();
         for (Customer customer : sortedCustomers()) {
-            rows.add(textRow(Long.toString(customer.customerId()), customer.name()));
+            rows.add(DataRow.of(
+                DataCell.integer(customer.customerId()),
+                DataCell.text(customer.name())));
         }
         return rows;
     }
@@ -83,14 +84,14 @@ public final class QueryEvaluator {
     private List<DataRow> customerTypeRows() {
         List<DataRow> rows = new ArrayList<>();
         for (Customer customer : sortedCustomers()) {
-            rows.add(textRow(
-                Long.toString(customer.customerId()),
-                customer.name(),
-                customer.country(),
-                customer.createdAt(),
-                String.format(Locale.ROOT, "%.2f", customer.creditLimit()),
-                customer.active() ? "true" : "false",
-                formatFloat(customer.rating())));
+            rows.add(DataRow.of(
+                DataCell.integer(customer.customerId()),
+                DataCell.text(customer.name()),
+                DataCell.text(customer.country()),
+                DataCell.timestamp(customer.createdAt()),
+                DataCell.decimal(customer.creditLimit()),
+                DataCell.bit(customer.active()),
+                DataCell.real(customer.rating())));
         }
         return rows;
     }
@@ -100,14 +101,14 @@ public final class QueryEvaluator {
         sorted.sort(Comparator.comparingLong(order -> order.orderId()));
         List<DataRow> rows = new ArrayList<>();
         for (Order order : sorted) {
-            rows.add(textRow(
-                Long.toString(order.orderId()),
-                Long.toString(order.customerId()),
-                Money.formatCents(order.revenueCents()),
-                order.orderTs(),
-                formatFloat(order.discountRate()),
-                Long.toString(order.quantity()),
-                order.paid() ? "true" : "false"));
+            rows.add(DataRow.of(
+                DataCell.integer(order.orderId()),
+                DataCell.integer(order.customerId()),
+                DataCell.decimal(order.revenue()),
+                DataCell.timestamp(order.orderTs()),
+                DataCell.real(order.discountRate()),
+                DataCell.integer(order.quantity()),
+                DataCell.bit(order.paid())));
         }
         return rows;
     }
@@ -122,30 +123,15 @@ public final class QueryEvaluator {
             if (customer == null) {
                 continue;
             }
-            totals.merge(customer.country(), order.revenueCents(), (left, right) ->
+            totals.merge(customer.country(), order.revenue().unscaled(), (left, right) ->
                 Math.addExact(left, right));
         }
         List<DataRow> rows = new ArrayList<>();
         for (Map.Entry<String, Long> entry : totals.entrySet()) {
-            rows.add(textRow(entry.getKey(), Money.formatCents(entry.getValue())));
+            rows.add(DataRow.of(
+                DataCell.text(entry.getKey()),
+                DataCell.decimal(new DecimalValue(entry.getValue(), 2))));
         }
         return rows;
-    }
-
-    private static DataRow textRow(String... values) {
-        List<DataCell> cells = new ArrayList<>();
-        for (String value : values) {
-            cells.add(DataCell.text(value));
-        }
-        return new DataRow(cells);
-    }
-
-    private static String formatFloat(double value) {
-        if (value == Math.rint(value)
-                && value >= Long.MIN_VALUE
-                && value <= Long.MAX_VALUE) {
-            return Long.toString((long) value);
-        }
-        return Double.toString(value);
     }
 }

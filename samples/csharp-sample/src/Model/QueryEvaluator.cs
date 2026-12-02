@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 
 namespace FlexOdbc.Sidecar.CSharp.Model
@@ -35,7 +34,7 @@ namespace FlexOdbc.Sidecar.CSharp.Model
         {
             return data.Customers
                 .OrderBy(customer => customer.CustomerId)
-                .Select(customer => TextRow(customer.CustomerId.ToString(CultureInfo.InvariantCulture)))
+                .Select(customer => Row(DataCell.FromInteger(customer.CustomerId)))
                 .ToList();
         }
 
@@ -43,7 +42,7 @@ namespace FlexOdbc.Sidecar.CSharp.Model
         {
             return data.Customers
                 .OrderBy(customer => customer.CustomerId)
-                .Select(customer => TextRow(customer.Name))
+                .Select(customer => Row(DataCell.FromText(customer.Name)))
                 .ToList();
         }
 
@@ -51,9 +50,9 @@ namespace FlexOdbc.Sidecar.CSharp.Model
         {
             return data.Customers
                 .OrderBy(customer => customer.CustomerId)
-                .Select(customer => TextRow(
-                    customer.CustomerId.ToString(CultureInfo.InvariantCulture),
-                    customer.Name))
+                .Select(customer => Row(
+                    DataCell.FromInteger(customer.CustomerId),
+                    DataCell.FromText(customer.Name)))
                 .ToList();
         }
 
@@ -61,14 +60,14 @@ namespace FlexOdbc.Sidecar.CSharp.Model
         {
             return data.Customers
                 .OrderBy(customer => customer.CustomerId)
-                .Select(customer => TextRow(
-                    customer.CustomerId.ToString(CultureInfo.InvariantCulture),
-                    customer.Name,
-                    customer.Country,
-                    customer.CreatedAt,
-                    customer.CreditLimit.ToString("0.00", CultureInfo.InvariantCulture),
-                    customer.Active ? "true" : "false",
-                    customer.Rating.ToString(CultureInfo.InvariantCulture)))
+                .Select(customer => Row(
+                    DataCell.FromInteger(customer.CustomerId),
+                    DataCell.FromText(customer.Name),
+                    DataCell.FromText(customer.Country),
+                    DataCell.FromTimestamp(customer.CreatedAt),
+                    DataCell.FromDecimal(customer.CreditLimit),
+                    DataCell.FromBit(customer.Active),
+                    DataCell.FromDouble(customer.Rating)))
                 .ToList();
         }
 
@@ -76,14 +75,14 @@ namespace FlexOdbc.Sidecar.CSharp.Model
         {
             return data.Orders
                 .OrderBy(order => order.OrderId)
-                .Select(order => TextRow(
-                    order.OrderId.ToString(CultureInfo.InvariantCulture),
-                    order.CustomerId.ToString(CultureInfo.InvariantCulture),
-                    Money.FormatCents(order.RevenueCents),
-                    order.OrderTs,
-                    order.DiscountRate.ToString(CultureInfo.InvariantCulture),
-                    order.Quantity.ToString(CultureInfo.InvariantCulture),
-                    order.Paid ? "true" : "false"))
+                .Select(order => Row(
+                    DataCell.FromInteger(order.OrderId),
+                    DataCell.FromInteger(order.CustomerId),
+                    DataCell.FromDecimal(order.Revenue),
+                    DataCell.FromTimestamp(order.OrderTs),
+                    DataCell.FromDouble(order.DiscountRate),
+                    DataCell.FromInteger(order.Quantity),
+                    DataCell.FromBit(order.Paid)))
                 .ToList();
         }
 
@@ -99,20 +98,17 @@ namespace FlexOdbc.Sidecar.CSharp.Model
                     continue;
                 }
                 totals.TryGetValue(customer.Country, out long total);
-                totals[customer.Country] = total + order.RevenueCents;
+                totals[customer.Country] = total + order.Revenue.Unscaled;
             }
             return totals
-                .Select(entry => TextRow(entry.Key, Money.FormatCents(entry.Value)))
+                .Select(entry => Row(
+                    DataCell.FromText(entry.Key),
+                    DataCell.FromDecimal(new DecimalValue(entry.Value, 2))))
                 .ToList();
         }
 
-        private static DataRow TextRow(params string[] values)
+        private static DataRow Row(params DataCell[] cells)
         {
-            var cells = new DataCell[values.Length];
-            for (int index = 0; index < values.Length; index++)
-            {
-                cells[index] = DataCell.FromText(values[index]);
-            }
             return new DataRow(cells);
         }
     }

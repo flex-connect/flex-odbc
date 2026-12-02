@@ -6,6 +6,7 @@
 
 use std::ffi::c_void;
 
+pub mod convert;
 pub mod diag;
 pub mod ffi;
 pub mod handles;
@@ -54,7 +55,7 @@ pub const SQL_DRIVER_PROMPT: SQLUSMALLINT = 2;
 pub const SQL_DRIVER_COMPLETE_REQUIRED: SQLUSMALLINT = 3;
 
 /// C target type for character data (`SQLGetData`).
-pub const SQL_C_CHAR: SQLSMALLINT = 1;
+pub use convert::SQL_C_CHAR;
 
 /// `SQLFreeStmt` options.
 pub const SQL_CLOSE: SQLUSMALLINT = 0;

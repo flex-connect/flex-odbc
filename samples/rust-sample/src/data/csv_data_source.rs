@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use crate::model::{Customer, Money, Order, SampleData};
 
-use super::{CsvReader, parse_bool_field, parse_f64, parse_i64, parse_timestamp, parse_u64};
+use super::{CsvReader, parse_bool_field, parse_f64, parse_i64, parse_timestamp};
 
 /// The fixture data directory read by the CSV backend.
 pub(crate) const SAMPLE_DATA_ENV: &str = "FLEX_ODBC_SAMPLE_DATA";
@@ -49,11 +49,11 @@ fn load_customers(dir: &Path) -> Result<Vec<Customer>, String> {
         let fields = &row.fields;
         let customer: Result<Customer, String> = (|| {
             Ok(Customer {
-                customer_id: parse_u64(&fields[0], "customer_id")?,
+                customer_id: parse_i64(&fields[0], "customer_id")?,
                 name: fields[1].clone(),
                 country: fields[2].clone(),
                 created_at: parse_timestamp(&fields[3], "created_at")?,
-                credit_limit: parse_f64(&fields[4], "credit_limit")?,
+                credit_limit: Money::parse_decimal(&fields[4], 2)?,
                 active: parse_bool_field(&fields[5], "active")?,
                 rating: parse_f64(&fields[6], "rating")?,
             })
@@ -84,9 +84,9 @@ fn load_orders(dir: &Path) -> Result<Vec<Order>, String> {
         let fields = &row.fields;
         let order: Result<Order, String> = (|| {
             Ok(Order {
-                order_id: parse_u64(&fields[0], "order_id")?,
-                customer_id: parse_u64(&fields[1], "customer_id")?,
-                revenue_cents: Money::parse_cents(&fields[2])?,
+                order_id: parse_i64(&fields[0], "order_id")?,
+                customer_id: parse_i64(&fields[1], "customer_id")?,
+                revenue: Money::parse_decimal(&fields[2], 2)?,
                 order_ts: parse_timestamp(&fields[3], "order_ts")?,
                 discount_rate: parse_f64(&fields[4], "discount_rate")?,
                 quantity: parse_i64(&fields[5], "quantity")?,

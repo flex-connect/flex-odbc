@@ -68,7 +68,8 @@ main / Program / Main  ->  server  ->  controller  ->  backend  ->  model
 - `data` — CSV discovery (via `FLEX_ODBC_SAMPLE_DATA`), headers, parsing, and
   validation. No protobuf.
 - `view` — projects the model onto protobuf `Result`/`Page`/`Row`/`Cell` and
-  builds the response envelopes.
+  builds the response envelopes. The model's typed cells become `Value`; sidecars
+  send typed values rather than preformatted text.
 - `backend` — the implementer surface plus the CSV-backed backend (and the C#
   `OdbcBackend`); owns connection/cursor state and SQLSTATE decisions.
 - `controller` — `RequestRouter` and the environment/connection/statement
@@ -310,8 +311,9 @@ sidecars inherit (`FLEX_ODBC_CONFIG`, `MOCK_SIDECAR_*`,
 with `MOCK_SIDECAR_MODE` (`ok`, `fail`, `exec-fail`, `fetch-batches`, `close`,
 `garbage`, `bad-version`, `die-after-env`, `die-after-connect`,
 `free-stmt-fail`), plus `MOCK_SIDECAR_REPORT` and `MOCK_SIDECAR_PIDFILE` for
-assertions. `exec_direct` returns a `Result` and a `Page` with real UTF-8
-cells. The three golden query cases hard-code the rows captured in
+assertions. `exec_direct` returns a `Result` and a `Page` with typed cells
+(integer, decimal, double, bit, text, timestamp, binary). The three golden query
+cases hard-code the rows captured in
 `test-data/expected/query-baselines.json`; `test-harness/tests/query_baseline_replay.rs`
 fails if they drift. The one-column customer-id, name, and NULL shapes answer
 the function-replay scenarios. `fetch` returns the next `Page` or an empty one,
@@ -355,6 +357,13 @@ cargo clippy --workspace --all-targets -- -D warnings
   answered in order. The request id is echoed and validated. ADR 0002 defines the
   planned per-request deadline and same-pipe cancel control frame; no cancel body
   is sent today.
+- `Cell` carries a typed `Value` at field 4 (integer, `DecimalValue`,
+  double, bit, text, `TimestampValue`, or binary); fields 2/3 are reserved. The
+  host validates the variant against the column's SQL type family and, in this
+  phase, renders the interim `SQL_C_CHAR` text exactly as the sidecars used to
+  send it (bit `true`/`false`, ISO timestamps with a literal `Z`, and
+  fixed-scale decimals). Canonical ODBC text and the other C target types are a
+  later change.
 - **Synchronization is a host choice, not a Driver Manager rule.** The DM
   enforces per-handle function-sequence rules (`HY010`) but explicitly permits
   out-of-band `SQLCancel`/`SQLCancelHandle`; different connection handles may run

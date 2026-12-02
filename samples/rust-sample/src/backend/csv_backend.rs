@@ -141,8 +141,19 @@ impl Backend for CsvBackend {
 
 #[cfg(test)]
 mod tests {
+    use flex_odbc_proto::{Cell, DecimalValue, value};
+
     use super::{Backend, SQL_ATTR_ODBC_VERSION};
     use crate::test_support::{backend, connected};
+
+    fn kind(cell: &Cell) -> value::Kind {
+        cell.value
+            .as_ref()
+            .expect("a non-NULL cell has a value")
+            .kind
+            .clone()
+            .expect("a value has a kind")
+    }
 
     #[test]
     fn allocates_connects_and_disconnects() {
@@ -194,8 +205,8 @@ mod tests {
         assert_eq!(result.columns[0].name, "customer_id");
         assert_eq!(page.rows.len(), 2);
         assert!(page.has_more);
-        assert_eq!(page.rows[0].cells[0].value, b"1");
-        assert_eq!(page.rows[1].cells[0].value, b"2");
+        assert_eq!(kind(&page.rows[0].cells[0]), value::Kind::Integer(1));
+        assert_eq!(kind(&page.rows[1].cells[0]), value::Kind::Integer(2));
     }
 
     #[test]
@@ -276,9 +287,18 @@ mod tests {
         assert_eq!(result.columns[1].name, "name");
         let page = customers.page.expect("page");
         assert_eq!(page.rows.len(), 2);
-        assert_eq!(page.rows[0].cells[1].value, b"Alice");
-        assert_eq!(page.rows[0].cells[4].value, b"5000.00");
-        assert_eq!(page.rows[0].cells[5].value, b"true");
+        assert_eq!(
+            kind(&page.rows[0].cells[1]),
+            value::Kind::Text("Alice".to_owned())
+        );
+        assert_eq!(
+            kind(&page.rows[0].cells[4]),
+            value::Kind::DecimalValue(DecimalValue {
+                unscaled: 500_000,
+                scale: 2,
+            })
+        );
+        assert_eq!(kind(&page.rows[0].cells[5]), value::Kind::Bit(true));
 
         let revenue = backend.exec_direct(
             id,
@@ -288,8 +308,17 @@ mod tests {
         );
         let page = revenue.page.expect("page");
         assert_eq!(page.rows.len(), 2);
-        assert_eq!(page.rows[0].cells[0].value, b"CA");
-        assert_eq!(page.rows[0].cells[1].value, b"50.25");
+        assert_eq!(
+            kind(&page.rows[0].cells[0]),
+            value::Kind::Text("CA".to_owned())
+        );
+        assert_eq!(
+            kind(&page.rows[0].cells[1]),
+            value::Kind::DecimalValue(DecimalValue {
+                unscaled: 5_025,
+                scale: 2,
+            })
+        );
     }
 
     #[test]

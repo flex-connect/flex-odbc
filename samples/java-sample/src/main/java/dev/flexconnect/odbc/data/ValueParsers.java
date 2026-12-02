@@ -1,5 +1,6 @@
 package dev.flexconnect.odbc.data;
 
+import dev.flexconnect.odbc.model.TimestampValue;
 import java.util.Locale;
 
 /** Field parsers for the fixture CSV files. */
@@ -28,7 +29,11 @@ public final class ValueParsers {
         }
     }
 
-    public static String parseTimestamp(String value) {
+    /**
+     * Parse {@code YYYY-MM-DDTHH:MM:SSZ} into components. The literal Z is
+     * dropped: SQL_TYPE_TIMESTAMP has no time zone on the wire.
+     */
+    public static TimestampValue parseTimestamp(String value) {
         String text = value.trim();
         boolean validShape = text.length() == 20
             && text.charAt(4) == '-'
@@ -61,7 +66,14 @@ public final class ValueParsers {
             throw new IllegalArgumentException(
                 "invalid timestamp " + value + "; expected YYYY-MM-DDTHH:MM:SSZ");
         }
-        return text;
+        return new TimestampValue(
+            number(text, 0, 4),
+            number(text, 5, 2),
+            number(text, 8, 2),
+            number(text, 11, 2),
+            number(text, 14, 2),
+            number(text, 17, 2),
+            0);
     }
 
     private static boolean isDigits(String value, int start, int length) {

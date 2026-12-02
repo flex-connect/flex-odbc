@@ -1,17 +1,18 @@
 package dev.flexconnect.odbc.view;
 
-import com.google.protobuf.ByteString;
 import dev.flexconnect.odbc.model.ColumnSpec;
 import dev.flexconnect.odbc.model.DataCell;
 import dev.flexconnect.odbc.model.DataPage;
 import dev.flexconnect.odbc.model.DataRow;
+import dev.flexconnect.odbc.model.DecimalValue;
 import dev.flexconnect.odbc.model.ResultSchema;
+import dev.flexconnect.odbc.model.TimestampValue;
 import dev.flexconnect.odbc.proto.Cell;
 import dev.flexconnect.odbc.proto.Column;
 import dev.flexconnect.odbc.proto.Page;
 import dev.flexconnect.odbc.proto.Result;
 import dev.flexconnect.odbc.proto.Row;
-import java.nio.charset.StandardCharsets;
+import dev.flexconnect.odbc.proto.Value;
 
 /** Projects the domain model onto the protobuf result/page messages. */
 public final class ResultProjection {
@@ -37,15 +38,51 @@ public final class ResultProjection {
     }
 
     public static Cell toCell(DataCell cell) {
-        if (cell.isNull()) {
+        if (cell instanceof DataCell.NullCell) {
             return Cell.newBuilder().setNull(true).build();
         }
-        byte[] bytes = cell.text().getBytes(StandardCharsets.UTF_8);
         return Cell.newBuilder()
             .setNull(false)
-            .setIndicator(bytes.length)
-            .setValue(ByteString.copyFrom(bytes))
+            .setValue(toValue(cell))
             .build();
+    }
+
+    private static Value toValue(DataCell cell) {
+        Value.Builder value = Value.newBuilder();
+        if (cell instanceof DataCell.IntegerCell integer) {
+            return value.setInteger(integer.value()).build();
+        }
+        if (cell instanceof DataCell.DecimalCell decimal) {
+            DecimalValue model = decimal.value();
+            return value.setDecimalValue(
+                dev.flexconnect.odbc.proto.DecimalValue.newBuilder()
+                    .setUnscaled(model.unscaled())
+                    .setScale(model.scale()))
+                .build();
+        }
+        if (cell instanceof DataCell.DoubleCell real) {
+            return value.setDoubleValue(real.value()).build();
+        }
+        if (cell instanceof DataCell.BitCell bit) {
+            return value.setBit(bit.value()).build();
+        }
+        if (cell instanceof DataCell.TextCell text) {
+            return value.setText(text.value()).build();
+        }
+        if (cell instanceof DataCell.TimestampCell timestamp) {
+            TimestampValue model = timestamp.value();
+            return value.setTimestamp(
+                dev.flexconnect.odbc.proto.TimestampValue.newBuilder()
+                    .setYear(model.year())
+                    .setMonth(model.month())
+                    .setDay(model.day())
+                    .setHour(model.hour())
+                    .setMinute(model.minute())
+                    .setSecond(model.second())
+                    .setNanosecond(model.nanosecond()))
+                .build();
+        }
+        throw new IllegalStateException("unknown cell type: " + cell);
     }
 
     public static Row toRow(DataRow row) {

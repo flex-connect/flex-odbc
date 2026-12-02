@@ -117,7 +117,13 @@ process.
   today; the other statement entries are reserved and answered `HY010` until
   their entrypoints land. `OperationResponse.result` carries `Result`/`Column`
   metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
-  batch with `has_more`. Bulk reads are host-driven: `ExecDirectRequest.max_rows`
+  batch with `has_more`. A `Cell` is `{ null = 1; reserved 2, 3; value = 4 }`:
+  `null` is explicit, and a non-NULL cell carries a typed `Value` (integer,
+  decimal, double, bit, text, timestamp, or binary). The variant must belong to
+  the SQL type family named by the column's `type_code`; a mismatch or malformed
+  value is a protocol error (`SQL_ERROR`/`HY000`). Fields 2 (`indicator`) and 3
+  (raw bytes) are reserved because a nested message and `bytes` share wire type
+  2. Bulk reads are host-driven: `ExecDirectRequest.max_rows`
   and `FetchRequest.max_rows` carry the host's page size (`PAGE_SIZE`, 100 rows
   in `sdk/src/odbc/mod.rs`), and a page is requested only when the buffered one
   reports `has_more`.

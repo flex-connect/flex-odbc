@@ -52,7 +52,7 @@ public final class CsvDataSource {
                     row.fields()[1],
                     row.fields()[2],
                     ValueParsers.parseTimestamp(row.fields()[3]),
-                    ValueParsers.parseF64(row.fields()[4]),
+                    Money.parseDecimal(row.fields()[4], 2),
                     ValueParsers.parseBool(row.fields()[5]),
                     ValueParsers.parseF64(row.fields()[6])));
             } catch (RuntimeException ex) {
@@ -84,7 +84,7 @@ public final class CsvDataSource {
                 orders.add(new Order(
                     Long.parseLong(row.fields()[0]),
                     Long.parseLong(row.fields()[1]),
-                    Money.parseCents(row.fields()[2]),
+                    Money.parseDecimal(row.fields()[2], 2),
                     ValueParsers.parseTimestamp(row.fields()[3]),
                     ValueParsers.parseF64(row.fields()[4]),
                     Long.parseLong(row.fields()[5]),

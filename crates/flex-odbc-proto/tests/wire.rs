@@ -1,8 +1,9 @@
 //! Pins the live envelope encoding so a file split cannot change the wire.
 
 use flex_odbc_proto::{
-    Cell, Column, ConnectRequest, ExecDirectRequest, FreeStmtRequest, OperationResponse, Page,
-    Request, Result, Row, SetEnvAttrRequest, request,
+    Cell, Column, ConnectRequest, DecimalValue, ExecDirectRequest, FreeStmtRequest,
+    OperationResponse, Page, Request, Result, Row, SetEnvAttrRequest, TimestampValue, Value,
+    request, value,
 };
 use prost::Message;
 
@@ -105,23 +106,119 @@ fn result_round_trips() {
 fn page_round_trips() {
     let page = Page {
         rows: vec![Row {
-            cells: vec![
-                Cell {
-                    null: false,
-                    indicator: 1,
-                    value: b"1".to_vec(),
-                },
-                Cell {
-                    null: true,
-                    indicator: 0,
-                    value: Vec::new(),
-                },
-            ],
+            cells: vec![integer_cell(1), null_cell()],
         }],
         has_more: true,
     };
     let encoded = page.encode_to_vec();
     assert_eq!(Page::decode(encoded.as_slice()).expect("decode"), page);
+}
+
+#[test]
+fn every_value_variant_round_trips() {
+    let values = [
+        Value {
+            kind: Some(value::Kind::Integer(-42)),
+        },
+        Value {
+            kind: Some(value::Kind::DecimalValue(DecimalValue {
+                unscaled: 500_000,
+                scale: 2,
+            })),
+        },
+        Value {
+            kind: Some(value::Kind::DoubleValue(4.5)),
+        },
+        Value {
+            kind: Some(value::Kind::Bit(true)),
+        },
+        Value {
+            kind: Some(value::Kind::Text("hello".to_owned())),
+        },
+        Value {
+            kind: Some(value::Kind::Timestamp(TimestampValue {
+                year: 2023,
+                month: 1,
+                day: 15,
+                hour: 10,
+                minute: 30,
+                second: 0,
+                nanosecond: 0,
+            })),
+        },
+        Value {
+            kind: Some(value::Kind::Binary(vec![0x00, 0xFF])),
+        },
+    ];
+
+    for value in values {
+        let encoded = value.encode_to_vec();
+        assert_eq!(Value::decode(encoded.as_slice()).expect("decode"), value);
+    }
+}
+
+#[test]
+fn decimal_and_timestamp_messages_round_trip() {
+    let decimal = DecimalValue {
+        unscaled: -12_345,
+        scale: 3,
+    };
+    assert_eq!(
+        DecimalValue::decode(decimal.encode_to_vec().as_slice()).expect("decode"),
+        decimal
+    );
+
+    let timestamp = TimestampValue {
+        year: 2024,
+        month: 2,
+        day: 29,
+        hour: 23,
+        minute: 59,
+        second: 59,
+        nanosecond: 999_999_999,
+    };
+    assert_eq!(
+        TimestampValue::decode(timestamp.encode_to_vec().as_slice()).expect("decode"),
+        timestamp
+    );
+}
+
+#[test]
+fn null_cells_carry_no_value() {
+    let cell = Cell {
+        null: true,
+        value: None,
+    };
+    let encoded = cell.encode_to_vec();
+    let decoded = Cell::decode(encoded.as_slice()).expect("decode");
+    assert!(decoded.null);
+    assert_eq!(decoded.value, None);
+}
+
+#[test]
+fn field_four_decodes_as_a_nested_value_message() {
+    // Field 4, wire type 2: tag = (4 << 3) | 2 = 0x22. A NULL marker and an
+    // integer value follow; the integer is zigzag-encoded (1 -> 2).
+    let encoded = [0x08, 0x00, 0x22, 0x02, 0x08, 0x02];
+    let decoded = Cell::decode(encoded.as_slice()).expect("decode");
+    assert!(!decoded.null);
+    assert_eq!(
+        decoded.value,
+        Some(Value {
+            kind: Some(value::Kind::Integer(1)),
+        })
+    );
+}
+
+#[test]
+fn field_three_is_not_read_as_a_value() {
+    // The old cell carried text bytes at field 3. Those bytes are ignored now,
+    // so a stale producer cannot be mistaken for a typed value. Field 3, wire
+    // type 2 is tag 0x1A; the payload is the same bytes as an integer value.
+    let encoded = [0x08, 0x00, 0x1A, 0x02, 0x08, 0x02];
+    let decoded = Cell::decode(encoded.as_slice()).expect("decode");
+    assert!(!decoded.null);
+    assert_eq!(decoded.value, None);
 }
 
 #[test]
@@ -139,7 +236,11 @@ fn page_bytes_are_pinned() {
     assert_eq!(
         pinned_page().encode_to_vec(),
         [
-            0x0A, 0x07, 0x0A, 0x05, 0x10, 0x02, 0x1A, 0x01, b'1', 0x10, 0x01,
+            0x0A, 0x06, // rows: field 1, length 6
+            0x0A, 0x04, // one cell: field 1, length 4
+            0x22, 0x02, // value: field 4 (message), length 2
+            0x08, 0x02, // integer = 1 (zigzag)
+            0x10, 0x01, // has_more = true
         ]
     );
 }
@@ -160,8 +261,8 @@ fn operation_response_result_and_page_bytes_are_pinned() {
             // success = true, connection_id = 42
             0x08, 0x01, 0x20, 0x2A, // result: field 6, length 11
             0x32, 0x0B, 0x0A, 0x09, 0x0A, 0x01, b'a', 0x10, 0x08, 0x18, 0x02, 0x28, 0x01,
-            // page: field 7, length 11
-            0x3A, 0x0B, 0x0A, 0x07, 0x0A, 0x05, 0x10, 0x02, 0x1A, 0x01, b'1', 0x10, 0x01,
+            // page: field 7, length 10
+            0x3A, 0x0A, 0x0A, 0x06, 0x0A, 0x04, 0x22, 0x02, 0x08, 0x02, 0x10, 0x01,
         ]
     );
 }
@@ -179,18 +280,30 @@ fn pinned_result() -> Result {
     }
 }
 
-/// The `Page` used by the pinned-bytes tests: one row, one cell, more rows
-/// available.
+/// The `Page` used by the pinned-bytes tests: one row, one integer cell, more
+/// rows available.
 fn pinned_page() -> Page {
     Page {
         rows: vec![Row {
-            cells: vec![Cell {
-                null: false,
-                indicator: 1,
-                value: b"1".to_vec(),
-            }],
+            cells: vec![integer_cell(1)],
         }],
         has_more: true,
+    }
+}
+
+fn integer_cell(value: i64) -> Cell {
+    Cell {
+        null: false,
+        value: Some(Value {
+            kind: Some(value::Kind::Integer(value)),
+        }),
+    }
+}
+
+fn null_cell() -> Cell {
+    Cell {
+        null: true,
+        value: None,
     }
 }
 
@@ -207,11 +320,7 @@ fn operation_response_carries_result_and_page() {
     };
     let page = Page {
         rows: vec![Row {
-            cells: vec![Cell {
-                null: false,
-                indicator: 1,
-                value: b"1".to_vec(),
-            }],
+            cells: vec![integer_cell(1)],
         }],
         has_more: false,
     };
