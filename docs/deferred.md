@@ -113,6 +113,22 @@ behavior to resolve an item silently.
   shortest round-trip form (`4.5`, `3.8`). The fixture records the captured
   text but matches only the return, so the driver-specific text is not pinned.
 
+### 2026-12-02 — SQLGetData step 8 versus the SQL-to-C matrix on truncation SQLSTATE — resolved
+- Found by: reviewer, while reviewing the `SQLGetData` C conversions (Phase 2)
+- Observed: the SQLGetData reference step 8 example (`1.234` to `1`) names
+  `01004`, while the SQL-to-C Numeric table and the capture
+  (`FLOAT 4.5` to `SQL_C_SLONG`) return `01S07`.
+- Decision (architect): follow the SQL-to-C matrix and the capture — `01S07`
+  for fractional truncation, `01004` only for right truncation of character
+  data. `get_data_double_targets` pins `01S07`.
+
+### 2026-12-02 — SQL_C_WCHAR part reads can split a surrogate pair — open
+- Found by: reviewer, while reviewing the `SQLGetData` C conversions (Phase 2)
+- Observed: `get_data` encodes to UTF-16LE and copies whole 2-byte units, so a
+  non-BMP character can be split across calls. No capture covers one.
+- Expected: truncate on whole code points, like the CP_ACP DBCS case below.
+- Needed: make wide truncation code-point-aware or capture a non-BMP value.
+
 ### 2026-12-02 — Malformed typed cells have no transport-level test — open
 - Found by: reviewer, while reviewing the typed result-value wire foundation
 - Observed: `value_from_cell` maps a type-mismatched or malformed `Value` to
@@ -120,7 +136,8 @@ behavior to resolve an item silently.
   exercises the path end to end.
 - Expected: PR 2's conversion tests (or a mock failure mode) assert the
   `HY000` path without failing the fetch that produced the row.
-- Needed: add the mock mode/test in PR 2; no behavior change in PR 1.
+- Needed: add the mock mode/test in a later PR; the mock has no fault mode
+  that can emit a type-mismatched cell today.
 
 ### 2026-12-01 — Query tier and CSV backend are the next Phase 2 work — resolved
 - Found by: coder, while implementing `SQLGetData` (Phase 2)

@@ -1,10 +1,9 @@
 //! Character renderings of a typed value.
 //!
-//! [`render_sql_c_char`] reproduces the producer text that the text-only wire
-//! carried, so the captured query views do not change when the wire becomes
-//! typed: decimals keep their exact scale, doubles use Rust's shortest
-//! round-trip form, bits render `true`/`false`, and timestamps are ISO-8601
-//! with a literal `Z`.
+//! [`render_sql_c_char`] produces the fixture/producer text shape (exact-scale
+//! decimals, shortest round-trip doubles, `true`/`false` bits, ISO-8601
+//! timestamps) used by the harness's typed page comparison. It is not the
+//! ODBC conversion path for `SQLGetData`.
 //!
 //! The `render_*` canonical helpers produce the ODBC SQL-to-C character forms:
 //! bit `0`/`1`, a fixed-scale decimal, and `YYYY-MM-DD HH:MM:SS[.f...]` with

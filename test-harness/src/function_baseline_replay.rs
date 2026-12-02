@@ -96,27 +96,6 @@ const KNOWN_TARGET_TYPES: &[&str] = &[
     "SQL_C_TYPE_TIMESTAMP",
 ];
 
-/// Target types the replay runner can execute against today's `DriverApi`.
-/// Every known target type has a conversion mapping in this slice.
-const SUPPORTED_TARGET_TYPES: &[&str] = &[
-    "SQL_C_CHAR",
-    "SQL_C_WCHAR",
-    "SQL_C_BIT",
-    "SQL_C_STINYINT",
-    "SQL_C_UTINYINT",
-    "SQL_C_SSHORT",
-    "SQL_C_USHORT",
-    "SQL_C_SLONG",
-    "SQL_C_ULONG",
-    "SQL_C_SBIGINT",
-    "SQL_C_UBIGINT",
-    "SQL_C_FLOAT",
-    "SQL_C_DOUBLE",
-    "SQL_C_TYPE_DATE",
-    "SQL_C_TYPE_TIME",
-    "SQL_C_TYPE_TIMESTAMP",
-];
-
 /// Flex/portable scenarios that cannot replay yet, with the reason the
 /// coverage test reports. Every entry must name a real catalog scenario.
 pub const PENDING_REPLAY: &[(&str, &str)] = &[
@@ -181,11 +160,6 @@ pub fn classify_scenario(scenario: &Scenario) -> Result<ReplayStatus, String> {
                     "step '{}': unknown SQLGetData target type '{target_type}'",
                     step.id
                 ));
-            }
-            if !SUPPORTED_TARGET_TYPES.contains(&target_type) {
-                return Ok(ReplayStatus::Pending(format!(
-                    "SQLGetData target type '{target_type}' has no conversion mapping yet (C data-type conversions land in Phase 2)"
-                )));
             }
         }
         if !SUPPORTED_CALLS.contains(&step.call.as_str()) {

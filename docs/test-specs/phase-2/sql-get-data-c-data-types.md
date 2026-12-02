@@ -238,19 +238,19 @@ Captured detail the coder needs:
   `replay_scenario` for one scenario.
 - Classification added by this fixture commit
   (`test-harness/src/function_baseline_replay.rs`): `KNOWN_TARGET_TYPES` lists
-  every target type the catalog may contain; `SUPPORTED_TARGET_TYPES` is only
-  `SQL_C_CHAR`. `classify_scenario` scans each `SQLGetData` step's
-  `targetType` and returns Pending with the reason
-  `SQLGetData target type '<X>' has no conversion mapping yet` for any known
-  but unsupported target. An unknown target symbol is a catalog error.
-- `PENDING_REPLAY` entries this spec adds or removes: **none**. The three
-  existing explicit entries are unchanged. The golden set pin
-  (`replayable_scenarios_are_the_expected_set`, 40 names) is unchanged.
+  every target type the catalog may contain. `classify_scenario` scans each
+  `SQLGetData` step's `targetType`; an unknown symbol is a catalog error, and
+  the implementation maps every known target type.
+- `PENDING_REPLAY` entries this spec adds: one — `get_data_null_repeated`
+  (the host does not consume a NULL column; see the repeated-NULL item). The
+  three pre-existing explicit entries are unchanged. The golden set pin
+  (`replayable_scenarios_are_the_expected_set`, 40 names) is unchanged at this
+  fixture commit.
 - Assertions: `step_matches` over the fields named in each step's `match`
   list; setup steps are skipped.
 - Fixture-commit totals against the mock: **40 passed, 33 pending, 0 failed**
-  (73 policy-admitted = 40 replayable + 30 auto-pending + the 3 explicit
-  `PENDING_REPLAY` entries). The baseline is deterministic: two
+  (73 policy-admitted = 40 replayable + 29 auto-pending + the 4 explicit
+  `PENDING_REPLAY` entries, including `get_data_null_repeated`). The baseline is deterministic: two
   captures are byte-identical and all 75 existing scenarios are unchanged
   (only the structural trailing comma before the new entries differs).
 

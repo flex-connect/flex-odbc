@@ -3,7 +3,7 @@
 This spec defines the cross-implementation query tier: the harness `--queries`
 run plus a CSV-backed sample backend for the Rust, C#, and Java samples. It is
 **implemented**. It is a separate tier from the function replay: the function
-golden set stays at 27 and `REQUIRED_SCENARIOS` is unchanged. The machine
+golden set is 48 and `REQUIRED_SCENARIOS` includes the conversion scenarios. The machine
 oracle is `test-data/expected/query-baselines.json`, generated from the
 SQL Server capture; the `expected/*.csv` files are generated human-readable
 views.
@@ -244,7 +244,7 @@ cross-implementation check.
 
 These results follow the same page contract (2 rows, `has_more`). With this
 shape set in place, the function replay against all three samples is
-**27 passed, 27 pending, 0 failed**; the same `--replay` run against the mock
+**48 passed, 25 pending, 0 failed**; the same `--replay` run against the mock
 produces the same totals and remains the oracle. A future function scenario
 whose SQL is not in this table would make that sample's replay fail with
 `HY000` until the table is extended.
@@ -412,7 +412,7 @@ New gaps and decisions this spec introduces:
   implementing.
 - The CSV backend must keep answering the function-replay SQL shapes in
   addition to the three query cases, so `--replay` stays green against the
-  samples (27 passed, 27 pending, 0 failed). The mock remains the
+  samples (48 passed, 25 pending, 0 failed). The mock remains the
   function-replay oracle; the sample replay is an additional
   cross-implementation check, not a replacement. Adding a function scenario
   whose SQL the CSV backend does not recognize would make the sample replay
@@ -432,8 +432,8 @@ New gaps and decisions this spec introduces:
   driver, and the CSV views are generated from it. The temporary timestamp
   tolerance was removed once the driver's canonical text and the sidecars
   agreed.
-- No function-fixture change: the golden set stays 27 and
-  `REQUIRED_SCENARIOS` is untouched.
+- Function fixture: the golden set is 48 after the SQLGetData conversion
+  scenarios; `REQUIRED_SCENARIOS` includes their names.
 - Pending dependencies: `SQLNumResultCols` (column count is derived instead),
   `SQLBindCol` (not used), and #1/ADR 0002 (no timeout/cancel). The tier
   requires `SQLExecDirect`, `SQLFetch`, `SQLGetData`, `SQLDriverConnect`, and

@@ -1,9 +1,9 @@
-//! SQL/C data-type identifiers and the typed-cell decode path.
+//! SQL/C data-type identifiers, typed-cell decoding, and SQL-to-C conversion.
 //!
-//! The wire carries a typed `Cell`; this module turns it into [`SqlValue`]
-//! (validating it against the column's SQL type) and, for now, renders it as
-//! the text `SQL_C_CHAR` returned before the wire became typed. The full
-//! SQL-to-C conversion matrix builds on these types in a later change.
+//! The wire carries a typed `Cell`; this module turns it into [`SqlValue`],
+//! validating it against the column's SQL type, and converts it to the C
+//! target the application requests. The canonical matrix lives in `to_c.rs`
+//! with the per-family helpers in `numeric.rs`, `temporal.rs`, and `text.rs`.
 
 pub mod numeric;
 pub mod temporal;
