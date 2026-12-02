@@ -225,11 +225,13 @@ serialization (D11) is unrelated. `SQLAllocHandle(SQL_HANDLE_STMT)` returns
 | 4 | Catalog/info: `SQLTables`, `SQLColumns`, `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo` | 0, 2 | repetitive, good Workflow candidate |
 | 5 | Attributes and wide entrypoints: connect/stmt attrs, `SQL...W` | 1–4 | `SQLWCHAR` encoding |
 
-Phases 0–2 build the narrow vertical slice (D19): connect, `SQLExecDirect`,
-`SQLFetch`, `SQLGetData`, `SQLFreeHandle(SQL_HANDLE_STMT)`, and the minimum
-lifecycle and diagnostics around them. Phases 3–5 widen that slice
-horizontally — parameters, catalog/metadata functions, attributes, and wide
-entrypoints — one function at a time.
+The existing phases are delivery boundaries, not a slice-then-widen split. The
+D19 slice is a subset of Phases 0 and 2 (connect, `SQLExecDirect`, `SQLFetch`,
+`SQLGetData`, `SQLFreeHandle(SQL_HANDLE_STMT)`, and the minimum lifecycle and
+diagnostics), while widening steps also live inside those phases —
+`SQLPrepare`/`SQLExecute`/`SQLFreeStmt` in Phase 0, result metadata in Phase 1,
+and `SQLBindCol`/`SQLCloseCursor` in Phase 2. Phases 3–5 remain the larger
+horizontal additions.
 
 Phase 4 is the one place a deterministic `Workflow` pipeline (implement →
 review per function) is likely cheaper than sequential driver work, because the

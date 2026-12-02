@@ -51,7 +51,7 @@ then widen support one function at a time.
   mvn commands through PowerShell. The PowerShell deny entries for `git push`
   and `gh pr` were removed; PowerShell `gh issue create` remains denied, as do
   the Bash deny rules and the git merge/rebase/reset/clean denies.
-- SQL Server baselines: 69 function scenarios in
+- SQL Server baselines: 64 function scenarios in
   `test-data/expected/function-baselines.json` and three query
   fixtures; `tools/sqlserver-baseline` owns capture. Connect steps record
   input kind and output length (never the connection string).
