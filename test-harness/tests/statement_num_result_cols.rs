@@ -67,6 +67,26 @@ fn statement_num_result_cols() {
     execute(stmt, NON_QUERY);
     assert_eq!(num_result_cols(stmt), (SQL_SUCCESS, 0));
 
+    // Closing with no open cursor has no effect: SQLFreeStmt(SQL_CLOSE)
+    // succeeds and the non-query count remains 0. SQLCloseCursor reports
+    // 24000 and likewise leaves the executed state intact.
+    execute(stmt, NON_QUERY);
+    expect_success(
+        free_stmt(stmt, SQL_CLOSE),
+        "SQLFreeStmt(SQL_CLOSE) with no cursor",
+    );
+    assert_eq!(num_result_cols(stmt), (SQL_SUCCESS, 0));
+
+    execute(stmt, NON_QUERY);
+    assert_eq!(close_cursor(stmt), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "24000",
+        "SQLCloseCursor with no cursor",
+    );
+    assert_eq!(num_result_cols(stmt), (SQL_SUCCESS, 0));
+
     // A failed execute leaves the statement unexecuted.
     let mut failing = b"select * from missing_table /* FAIL */\0".to_vec();
     assert_eq!(

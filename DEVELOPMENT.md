@@ -44,7 +44,8 @@ artifact rather than the Rust API, so it must run after the driver is built.
   `ffi/connection.rs`, `ffi/statement.rs`, `ffi/allocation.rs`,
   `handles/env.rs`, `handles/connection.rs`, and `handles/statement.rs`.
   Statement-scoped entrypoints (`SQLExecDirect`, `SQLFetch`, `SQLGetData`,
-  `SQLFreeStmt`, `SQLCloseCursor`) are exported from `ffi/statement.rs`; the
+  `SQLNumResultCols`, `SQLFreeStmt`, `SQLCloseCursor`) are exported from
+  `ffi/statement.rs`; the
   `SQLGetData` read state and part-read logic live on
   `odbc/result_set.rs` (`ResultSet`/`Cursor`), descriptor objects live in
   `odbc/descriptor.rs`, and SQL-to-C conversion lives under `odbc/convert/`.

@@ -64,8 +64,8 @@ let results = run_commands(
 `flex-odbc-test-harness` binary is the user-facing entry point.
 
 The harness drives the implemented statement surface through `--replay`
-(`SQLExecDirect`, `SQLFreeStmt`, `SQLCloseCursor`, `SQLFetch`, and
-`SQLGetData`); the fixed lifecycle scenario remains connection-level.
+(`SQLExecDirect`, `SQLFreeStmt`, `SQLCloseCursor`, `SQLFetch`, `SQLGetData`, and
+`SQLNumResultCols`); the fixed lifecycle scenario remains connection-level.
 
 ## Result fixtures
 
@@ -246,9 +246,10 @@ environment per case, executes each `query_cases()` SQL, fetches every row,
 reads each column with `SQLGetData`, and compares the text rows with
 `query-baselines.json`. Function-level baselines are captured, schema-validated,
 and replayed: the connection/environment, `SQLExecDirect`, `SQLFreeStmt`,
-`SQLCloseCursor`, `SQLFetch`, `SQLGetData`, and free-handle scenarios replay
-green today, and the prepare/execute and metadata scenarios are pending their
-entrypoints (see Replay above). `query_cases()` and
+`SQLCloseCursor`, `SQLFetch`, `SQLGetData`, `SQLNumResultCols`, and free-handle
+scenarios replay green today, and the prepare/execute and the remaining
+metadata scenarios (`SQLDescribeCol`, `SQLColAttribute`, `SQLRowCount`) are
+pending their entrypoints (see Replay above). `query_cases()` and
 `compare_rows()` drive the query tier; `compare_page()` covers raw-`Page`
 fixture tests, and the baseline matcher covers function replay.
 

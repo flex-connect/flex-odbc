@@ -238,10 +238,12 @@ in `docs/roadmap.md`).
 - `SQLNumResultCols` is host-local and reads the statement's IRD record count; it
   sends nothing to the sidecar. A successful execute reports the IRD count (0
   for a successful non-query execute); a never-executed or failed execute, and
-  a statement after `SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)`, is
-  `SQL_ERROR`/`HY010`; a stale handle or disconnected connection is
-  `SQL_INVALID_HANDLE`. A null `ColumnCountPtr` is not dereferenced (the
-  captured behavior is undefined/reference-only).
+  a statement whose open cursor was closed with `SQLCloseCursor` or
+  `SQLFreeStmt(SQL_CLOSE)`, is `SQL_ERROR`/`HY010`; a stale handle or
+  disconnected connection is `SQL_INVALID_HANDLE`. Closing with no open cursor
+  has no effect on the count (`SQLFreeStmt(SQL_CLOSE)` succeeds;
+  `SQLCloseCursor` reports `24000`). A null `ColumnCountPtr` is not dereferenced
+  (the captured behavior is undefined/reference-only).
 - `SQLGetData` reads the buffered `Page` without IPC. A never-executed/no-result
   statement is `HY010`; an executed statement without a fetched row (nothing
   fetched, or the cursor ran past the end) is `24000`; a column outside
