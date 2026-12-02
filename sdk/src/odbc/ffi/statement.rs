@@ -407,11 +407,14 @@ pub unsafe extern "system" fn SQLFreeStmt(
 
         match option {
             SQL_CLOSE => {
-                // Closing discards pending results; a later SQLFetch finds no
-                // open cursor (`HY010`) and the metadata count is `HY010`.
-                *handles::lock(&stmt.result) = None;
-                stmt.reset_execution();
-                stmt.ird.clear_records();
+                // Closing an open cursor discards pending results; a later
+                // SQLFetch finds no open cursor (`HY010`) and the metadata
+                // count is `HY010`. With no cursor open (a successful
+                // non-query) the option has no effect.
+                if handles::lock(&stmt.result).take().is_some() {
+                    stmt.reset_execution();
+                    stmt.ird.clear_records();
+                }
                 SQL_SUCCESS
             }
             // No column buffers are bound yet, so there is nothing to release.

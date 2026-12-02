@@ -186,6 +186,11 @@ sidecar and holds no object lock across I/O.
   boundary for the coder: unlike `SQLGetData` after close (`24000`), the
   never-executed and closed states are the same `HY010` for
   `SQLNumResultCols`.
+  With no open cursor — a successful non-query — both close paths leave the
+  executed state intact: `SQLFreeStmt(SQL_CLOSE)` succeeds with no effect and
+  `SQLCloseCursor` returns `24000`, and `SQLNumResultCols` still reports 0. The
+  reference says `SQL_CLOSE` "has no effect on the application if no cursor is
+  open."
 - **Disconnected connection:** the D1 invalidation check must run before
   reading the IRD and return `SQL_INVALID_HANDLE`.
 - **Null `ColumnCountPtr`:** the reference does not define it. The capture

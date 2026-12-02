@@ -179,12 +179,14 @@ later parameter work.
 2. **Metadata PRs** — `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`,
    then `SQLRowCount` returning `-1`, one function per PR. The tester captures
    `SQLColAttribute` (and any missing descriptor behavior) first.
-3. **Query lifecycle PRs** — `SQLPrepare` and `SQLExecute` via the `Query`
+3. **Binding and descriptors** — `SQLBindCol`/`SQLBindParameter` with the
+   ARD/APD, the `SQL*Desc*` field API, and `SQLSetStmtAttr` descriptor
+   attributes, one function per PR. The project owner places binding before
+   the query lifecycle so bound-column retrieval is complete on the direct
+   path first.
+4. **Query lifecycle PRs** — `SQLPrepare` and `SQLExecute` via the `Query`
    object, the horizontal counterpart to `SQLExecDirect`; `SQLExecDirect`
    remains the direct path.
-4. **Binding and descriptors** — `SQLBindCol`/`SQLBindParameter` with the
-   ARD/APD, the `SQL*Desc*` field API, and `SQLSetStmtAttr` descriptor
-   attributes, one function per PR.
 5. **Host SQL pipeline** — parse/rewrite/optimize with SQL-text re-emission,
    after the object model and metadata work; the protobuf-plan alternative is
    a follow-up.

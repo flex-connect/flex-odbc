@@ -52,7 +52,7 @@ first and the current directory only as a last resort.
 
 That script builds the driver and the mock sidecar, runs
 `cargo test --workspace -- --test-threads=1`, and verifies with
-`dumpbin /exports` that all 17 ODBC entrypoints are exported. It then builds the
+`dumpbin /exports` that all 18 ODBC entrypoints are exported. It then builds the
 Rust, C#, and Java samples and runs the harness tiers against them (the fixed
 lifecycle against the Rust sample; `--replay` and `--queries` against all three).
 
@@ -91,8 +91,8 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
 - It covers the currently implemented lifecycle: environment and connection
   allocation, connect/disconnect, SQLSTATE diagnostics, reconnect, truncation,
   non-ASCII values, and free/reap. `--replay` also drives the captured
-  `SQLExecDirect`, `SQLFreeStmt`, `SQLCloseCursor`, `SQLFetch`, and `SQLGetData`
-  function scenarios (fetch advances the page `SQLExecDirect` returned, get-data
+  `SQLExecDirect`, `SQLFreeStmt`, `SQLCloseCursor`, `SQLFetch`, `SQLGetData`,
+  and `SQLNumResultCols` function scenarios (fetch advances the page `SQLExecDirect` returned, get-data
   reads its cells and reports `SQL_NO_DATA` at the end, free-stmt closes the
   cursor or drops the statement, and close-cursor reports `24000` when no
   cursor is open). It does not yet cover hung sidecars, cancellation, or idle
