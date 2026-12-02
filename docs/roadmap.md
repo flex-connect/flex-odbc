@@ -8,17 +8,16 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 20 entrypoints: environment/connection lifecycle, connect,
+- The DLL exports 21 entrypoints: environment/connection lifecycle, connect,
   `SQLExecDirect`, `SQLFreeStmt`, `SQLCloseCursor`, `SQLFetch`, `SQLGetData`,
-  `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, and diagnostics
-  (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
+  `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, `SQLRowCount`, and
+  diagnostics (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
 - The object-model foundation landed (ADR 0003 step 1): `ResultSet`/`Cursor`
   own the result and the `SQLGetData` state machine, statements own the four
   implicit descriptors with the IRD materialized from result columns, and
   explicit connection-scoped `SQL_HANDLE_DESC` handles can be allocated and
   freed, block a parent free (`HY010`), and are invalidated by `SQLDisconnect`.
-  Descriptor field access, binding, and the remaining metadata functions remain
-  pending.
+  Descriptor field access and binding remain pending.
 - `SQLNumResultCols` is host-local: it reports the statement's IRD record count,
   including 0 after a successful non-query, and is `HY010` before a successful
   execute or after closing an open cursor. The statement tracks a successful
@@ -35,6 +34,10 @@ same commit that completes a phase.
   other fields on a non-query are `07005`. Errors are `HY010`, `07009`, `HY091`,
   `HY090`, and `SQL_INVALID_HANDLE`; character output uses the reference ANSI
   `StringLength` with `01004` truncation. The wide entrypoint is Phase 5.
+- `SQLRowCount` is host-local and returns the count cached at execute: `0` for
+  an empty initial result page, `-1` for a non-empty SELECT and a successful
+  non-query; it is `HY010` outside the executed state and fixed across fetches.
+  Searched-DML counts need the `OperationResponse` status shape.
 - Statement handles are host-local tokens (`sdk/src/odbc/handles/`:
   `alloc_stmt`, `free`, free-with-live-children checks), and `SQLExecDirect` is
   exported. `SQLAllocHandle(SQL_HANDLE_STMT)` enforces the connected gate with
@@ -534,7 +537,7 @@ not change the ledger.
 |---|---|---|---|
 | 0a | done | `feature/function-baselines` | replay in 0; deviations in `docs/deferred.md` |
 | 0 | in progress | `main` (`SQLExecDirect` and `SQLFreeStmt` landed; `SQLPrepare`, `SQLExecute` remain) | `docs/deferred.md` |
-| 1 | in progress | `main` (object-model foundation, explicit descriptor handles, `SQLNumResultCols`, `SQLDescribeCol`, and `SQLColAttribute` landed; `SQLRowCount` remains) | `docs/deferred.md` |
+| 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
 | 2 | in progress | `main` (`SQLFetch`, `SQLGetData` with the C target-type conversion matrix, and `SQLCloseCursor` landed; `SQLBindCol` and wide entrypoints remain) | `docs/deferred.md` |
 | 3 | planned | — | — |
 | 4 | planned | — | — |

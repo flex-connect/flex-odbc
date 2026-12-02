@@ -249,8 +249,9 @@ reads each column with `SQLGetData`, and compares the text rows with
 and replayed: the connection/environment, `SQLExecDirect`, `SQLFreeStmt`,
 `SQLCloseCursor`, `SQLFetch`, `SQLGetData`, `SQLNumResultCols`,
 `SQLDescribeCol`, `SQLColAttribute`, `SQLRowCount`, and free-handle scenarios
-replay green today, and the prepare/execute and searched-DML scenarios are
-pending their entrypoints (see Replay above). `query_cases()` and
+replay green today; the prepare/execute scenarios are pending their entrypoints,
+and searched-DML counts await the `OperationResponse` status shape (see Replay
+above). `query_cases()` and
 `compare_rows()` drive the query tier; `compare_page()` covers raw-`Page`
 fixture tests, and the baseline matcher covers function replay.
 

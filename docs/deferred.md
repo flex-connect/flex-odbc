@@ -556,11 +556,12 @@ behavior to resolve an item silently.
 
 ### 2026-12-02 — SQLRowCount for searched DML needs the response status shape — open
 - Found by: architect, while designing the metadata slice (ADR 0003)
-- Observed: the interim `SQLRowCount` returns `-1` for the current SELECT path.
+- Observed: the interim `SQLRowCount` returns `-1` for a non-empty SELECT and a
+  successful non-query, and `0` for a zero-row result set.
   Searched-DML counts need `SQL_NO_DATA`/`SQL_SUCCESS_WITH_INFO`, which
   `OperationResponse` cannot represent (see the existing SQLExecDirect item
   above).
 - Expected: [SQLRowCount reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlrowcount-function?view=sql-server-ver17).
 - Needed: extend the response with an explicit status/return code, then capture
-  searched-DML row counts from SQL Server; the SELECT `-1` behavior stands in
-  the meantime.
+  searched-DML row counts from SQL Server; the non-empty-SELECT and non-query
+  `-1` behavior (with `0` for a zero-row result set) stands in the meantime.
