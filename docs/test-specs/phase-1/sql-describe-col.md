@@ -8,7 +8,7 @@ transport. The behavior is captured from `odbc32.dll` (the Windows Driver
 Manager) against the SQL Server driver (`SQLSRV32.DLL` 10.00.26100, DBMS
 16.00.4245); the fixture asserts the descriptor values that the eight
 pre-existing `describe_col_*` scenarios recorded but did not match, and appends
-nine reference-defined scenarios. No flex-odbc implementation exists yet; every
+eleven reference-defined scenarios (nine flex/portable plus two DM-screened). No flex-odbc implementation exists yet; every
 outcome below is the captured SQL Server / Driver Manager behavior.
 
 ## Reference
@@ -74,8 +74,8 @@ SQLRETURN SQLDescribeCol(
 All scenarios are Phase 1 and are matched only on their `role: "assert"` steps.
 Setup steps (`alloc_env`, `set_env_attr`, `alloc_dbc`, `connect`, `alloc_stmt`)
 are skipped by the matcher; the SQL Server `connect` warning records are not
-asserted. The nine new scenarios are appended after
-`num_result_cols_invalid_handle` in the `Metadata` domain.
+asserted. The eleven new scenarios (nine flex/portable plus two DM-screened)
+are appended after `num_result_cols_invalid_handle` in the `Metadata` domain.
 
 Existing (Phase 1), now asserting the recorded descriptor instead of only the
 return:
@@ -190,9 +190,11 @@ Captured (unmatched) detail:
 - `SQL_INVALID_HANDLE` steps record no diagnostics and no SQLSTATE.
   `describe_col_after_disconnect` matches `sql_state` and the capture records
   none, so the host must also leave no diagnostic state for the invalid handle.
-- This fixture correction changed only the eight pre-existing `match` arrays
-  (`["return"]` -> `["return", "result"]`); every other pre-existing scenario
-  object is byte-identical. The helper records `nameLength` only for the
+- The SQLDescribeCol correction changed only the eight pre-existing `match`
+  arrays (`["return"]` -> `["return", "result"]`); every other pre-existing
+  scenario object is byte-identical. The same commit also fixes the pre-existing
+  `disconnect_with_live_desc` capture; that change is recorded in
+  `descriptor-handles.md`. The helper records `nameLength` only for the
   explicit-buffer and null-name calls, so the eight result objects keep their
   original shape.
 

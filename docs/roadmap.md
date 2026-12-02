@@ -8,10 +8,10 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 18 entrypoints: environment/connection lifecycle, connect,
+- The DLL exports 19 entrypoints: environment/connection lifecycle, connect,
   `SQLExecDirect`, `SQLFreeStmt`, `SQLCloseCursor`, `SQLFetch`, `SQLGetData`,
-  `SQLNumResultCols`, and diagnostics (`sdk/abi-tests/tests/exports.rs`,
-  `scripts/test.ps1`).
+  `SQLNumResultCols`, `SQLDescribeCol`, and diagnostics
+  (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
 - The object-model foundation landed (ADR 0003 step 1): `ResultSet`/`Cursor`
   own the result and the `SQLGetData` state machine, statements own the four
   implicit descriptors with the IRD materialized from result columns, and
@@ -23,6 +23,11 @@ same commit that completes a phase.
   including 0 after a successful non-query, and is `HY010` before a successful
   execute or after closing an open cursor. The statement tracks a successful
   execute separately from the presence of a result set.
+- `SQLDescribeCol` (ANSI) is host-local and reads the IRD: name, concise type,
+  column size, decimal digits, and nullability, with `01004` truncation. State
+  errors are `HY010` (not executed or closed), `07005` (successful non-query,
+  checked before the index), `07009` (column 0 or out of range), and `HY090`
+  (negative buffer). The wide entrypoint is Phase 5.
 - Statement handles are host-local tokens (`sdk/src/odbc/handles/`:
   `alloc_stmt`, `free`, free-with-live-children checks), and `SQLExecDirect` is
   exported. `SQLAllocHandle(SQL_HANDLE_STMT)` enforces the connected gate with
@@ -522,7 +527,7 @@ not change the ledger.
 |---|---|---|---|
 | 0a | done | `feature/function-baselines` | replay in 0; deviations in `docs/deferred.md` |
 | 0 | in progress | `main` (`SQLExecDirect` and `SQLFreeStmt` landed; `SQLPrepare`, `SQLExecute` remain) | `docs/deferred.md` |
-| 1 | in progress | `main` (object-model foundation, explicit descriptor handles, and `SQLNumResultCols` landed; `SQLDescribeCol`, `SQLColAttribute`, and `SQLRowCount` remain) | `docs/deferred.md` |
+| 1 | in progress | `main` (object-model foundation, explicit descriptor handles, `SQLNumResultCols`, and `SQLDescribeCol` landed; `SQLColAttribute` and `SQLRowCount` remain) | `docs/deferred.md` |
 | 2 | in progress | `main` (`SQLFetch`, `SQLGetData` with the C target-type conversion matrix, and `SQLCloseCursor` landed; `SQLBindCol` and wide entrypoints remain) | `docs/deferred.md` |
 | 3 | planned | — | — |
 | 4 | planned | — | — |
