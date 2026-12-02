@@ -122,6 +122,14 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "disconnect_with_live_desc",
     "alloc_desc_from_env_parent",
     "alloc_desc_from_null_parent",
+    "num_result_cols_before_execute",
+    "num_result_cols_after_non_query",
+    "num_result_cols_after_failed_execute",
+    "num_result_cols_after_close_cursor",
+    "num_result_cols_after_free_stmt_close",
+    "num_result_cols_after_disconnect",
+    "num_result_cols_null_output",
+    "num_result_cols_invalid_handle",
 ];
 
 #[derive(Debug, Deserialize)]
