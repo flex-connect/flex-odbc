@@ -340,6 +340,15 @@ Add a hybrid, required DM tier:
 Prerequisites: a minimal `SQLGetInfo`/`SQLGetFunctions` (Phase 4) and the wide
 entrypoints (Phase 5); until then the tier is diagnostic, not a gate.
 
+**Deferred (2026-12-02): the DM 3.x classification path.** The Windows DM probes
+`SQLGetInfo(SQL_DRIVER_ODBC_VER)` on the allocated-but-unconnected DBC; the host
+follows the reference and returns `08003`, so the DM stays on 2.x. A scratch
+build that answered driver info pre-connect made the DM classify 3.x, but the
+first `SQLExecDirect` then faulted inside `odbc32.dll` before the driver was
+entered. The reference-faithful behavior is kept and the work is deferred until
+the attribute/`SQLGetFunctions`/wide-entrypoint surface is wider and a native
+stack is available. Details and traces: `docs/deferred.md`.
+
 The first real-application evidence is Power BI Desktop's Import trace,
 documented in `docs/test-specs/phase-4/power-bi-import-trace.md` and replayed by
 `tools/client-simulator` (`replay --dm --dsn <name>`). It records the
@@ -361,6 +370,7 @@ remote/gRPC sidecars (future ADR).
 | Remote/gRPC transport | future ADR; not an `ipc.mode` |
 | Pull/unary fetch | Phase 2; ADR 0002 |
 | Driver Manager end-to-end conformance (Windows DM now, unixODBC in #4) | "Driver Manager end-to-end testing"; CI provisioning; Phases 4–5 |
+| DM 3.x classification path (pre-connect `SQLGetInfo` probe; 3.x `SQLExecDirect` fault) | deferred (2026-12-02); `docs/deferred.md`; revisit with the wider Phase 4/5 surface |
 
 ## Phase 0 specification
 
