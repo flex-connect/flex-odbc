@@ -10,7 +10,7 @@ same commit that completes a phase.
 
 - The DLL exports 15 entrypoints: environment/connection lifecycle, connect,
   `SQLExecDirect`, `SQLFetch`, `SQLGetData`, and diagnostics
-  (`tests/abi/tests/exports.rs`, `scripts/test.ps1`).
+  (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
 - Statement handles are host-local tokens (`sdk/src/odbc/handles/`:
   `alloc_stmt`, `free`, free-with-live-children checks), and `SQLExecDirect` is
   exported. `SQLAllocHandle(SQL_HANDLE_STMT)` enforces the connected gate with
@@ -59,7 +59,7 @@ same commit that completes a phase.
 - Three sidecar samples implement v1 (Rust, C#, Java). `test-harness` provides
   a reusable library and the `flex-odbc-test-harness` CLI to run the connection
   lifecycle against any sidecar (linked library or built DLL), and `--replay`
-  to run the captured function baselines (`test-harness/src/replay.rs`):
+  to run the captured function baselines (`test-harness/src/function_baseline_replay.rs`):
   flex/portable scenarios assert through the matcher, everything else is
   pending with a reason, and `test-harness/tests` replays against the mock.
 - No `SQLCancel`/`SQLCancelHandle`, request deadline, or ODBC asynchronous
@@ -80,7 +80,7 @@ statement-scoped request and keys cursor state by
 they are scoped to their connection in every message.
 
 **D2 — one PR per function, one commit pair per function.** Shared files
-(`proto/*.proto`, the dispatch `match`, `ffi/`, the export lists in `tests/abi`
+(`proto/*.proto`, the dispatch `match`, `ffi/`, the export lists in `sdk/abi-tests`
 and `scripts/test.ps1`, `tools/sqlserver-baseline/`, and the three sample
 dispatchers) change once per PR instead of colliding across functions. Within
 the function PR: the tester's fixture commit (scenarios, captured JSON,
@@ -197,7 +197,7 @@ serialization (D11) is unrelated. `SQLAllocHandle(SQL_HANDLE_STMT)` returns
 2. Proto messages, `Request`/`Response` oneof entries, and Rust dispatch.
 3. Mock sidecar handler plus failure modes.
 4. Rust, C#, and Java sample dispatchers (all three implement protocol v1).
-5. `tests/abi` `EXPORTED` and behavior tests; `scripts/test.ps1` expected list.
+5. `sdk/abi-tests` `EXPORTED` and behavior tests; `scripts/test.ps1` expected list.
 6. Conformance tests for success and error paths.
 7. Docs: README capability list, `DEVELOPMENT.md`, and the CLAUDE.md
    follow-up list where relevant.

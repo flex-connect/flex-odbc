@@ -37,10 +37,10 @@ then widen support one function at a time.
   `OperationResponse.result` carries `Result`/`Column` metadata and
   `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell` batch with
   `has_more`; the host asks for `PAGE_SIZE` (100) rows per page.
-- Conformance tests are `connection_lifecycle`, `query_tier`,
+- Conformance tests are `process_lifecycle`, `query_baseline_replay`,
   `statement_free`, `statement_exec_direct`, `statement_fetch`,
-  `statement_get_data`, `transport_failures`, and `function_replay` (baseline
-  replay against the mock). Parent teardown relies on the Driver Manager; the
+  `statement_get_data`, `transport_failures`, and `function_baseline_replay`
+  (baseline replay against the mock). Parent teardown relies on the Driver Manager; the
   assumption and the future close marker are in `docs/deferred.md`.
 - Test-first workflow, spec precedence, and the ODBC 3.5 target are in
   `CLAUDE.md`; roadmap D16 and the tester → coder → reviewer orchestration are
@@ -55,14 +55,14 @@ then widen support one function at a time.
   `test-data/expected/function-baselines.json` and three query
   fixtures; `tools/sqlserver-baseline` owns capture. Connect steps record
   input kind and output length (never the connection string).
-- Replay exists (`test-harness/src/replay.rs`): flex/portable scenarios
+- Replay exists (`test-harness/src/function_baseline_replay.rs`): flex/portable scenarios
   replay through `DriverApi` and the baseline matcher; scenarios that cannot
   replay yet are in `PENDING_REPLAY` with reasons, and every explicit entry
   is re-validated (a green entry is stale and must be removed). The
   environment review that led to this state is in the completion pass's
   commit history (the environment-completion commits just after the handoff
   commit); the operative decisions live in `docs/roadmap.md`.
-- The query tier exists (`test-harness/src/query_tier.rs`, CLI `--queries`):
+- The query tier exists (`test-harness/src/query_baseline_replay.rs`, CLI `--queries`):
   it drives execute → fetch → `SQLGetData` for the three `query_cases()` and
   compares the rows with the captured `query-baselines.json`; the expected CSVs
   are generated human-readable views. The Rust, C#, and Java samples are

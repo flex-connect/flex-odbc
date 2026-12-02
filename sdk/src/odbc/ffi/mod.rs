@@ -14,22 +14,18 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+mod allocation;
 mod common;
 mod connection;
 mod diagnostics;
 mod env;
-mod fetch;
-mod get_data;
-mod handles;
 mod statement;
 mod strings;
 
+pub use allocation::{SQLAllocHandle, SQLFreeHandle};
 pub use connection::{
     SQLAllocConnect, SQLConnect, SQLDisconnect, SQLDriverConnect, SQLFreeConnect,
 };
 pub use diagnostics::{SQLGetDiagField, SQLGetDiagRec};
 pub use env::{SQLAllocEnv, SQLFreeEnv, SQLSetEnvAttr};
-pub use fetch::SQLFetch;
-pub use get_data::SQLGetData;
-pub use handles::{SQLAllocHandle, SQLFreeHandle};
-pub use statement::SQLExecDirect;
+pub use statement::{SQLExecDirect, SQLFetch, SQLGetData};

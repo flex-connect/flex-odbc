@@ -3,19 +3,22 @@
 //! This is the coverage half of the replay policy (roadmap, orchestration
 //! protocol): every flex/portable scenario is either replayed green here, or
 //! pending with a reason. Classification itself (policy, pending entries,
-//! known calls) is unit-tested in `test-harness/src/replay.rs`.
+//! known calls) is unit-tested in
+//! `test-harness/src/function_baseline_replay.rs`.
 
-use flex_odbc_test_harness::{LibraryDriver, SidecarConfig, functions, replay};
+use flex_odbc_test_harness::{
+    LibraryDriver, SidecarConfig, function_baseline_replay, function_baselines,
+};
 
 #[test]
-fn function_replay_against_the_mock() {
+fn function_baselines_replay_against_the_mock() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
 
-    let document =
-        functions::load(&functions::baselines_path()).expect("the checked-in baselines load");
-    let summary = replay::replay_document(&LibraryDriver, &document);
+    let document = function_baselines::load(&function_baselines::baselines_path())
+        .expect("the checked-in baselines load");
+    let summary = function_baseline_replay::replay_document(&LibraryDriver, &document);
 
     // A failure here means either a real host deviation from the capture
     // (move the scenario to PENDING_REPLAY with the deviation reason, per
@@ -53,16 +56,16 @@ fn explicit_pending_entries_still_fail_replay() {
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
 
-    let document =
-        functions::load(&functions::baselines_path()).expect("the checked-in baselines load");
+    let document = function_baselines::load(&function_baselines::baselines_path())
+        .expect("the checked-in baselines load");
 
-    for (name, reason) in replay::PENDING_REPLAY {
+    for (name, reason) in function_baseline_replay::PENDING_REPLAY {
         let scenario = document
             .scenarios
             .iter()
             .find(|scenario| scenario.name == *name)
             .unwrap_or_else(|| panic!("PENDING_REPLAY entry '{name}' is not in the catalog"));
-        let replayed = replay::replay_scenario(&LibraryDriver, scenario);
+        let replayed = function_baseline_replay::replay_scenario(&LibraryDriver, scenario);
         assert!(
             replayed.is_err(),
             "'{name}' now replays green against the mock; its PENDING_REPLAY entry \

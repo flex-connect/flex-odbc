@@ -50,7 +50,7 @@ Test tiers:
 
 - unit — `#[cfg(test)]` modules in `sdk/src/**`, plus `samples/rust-sample`'s
   backend tests
-- ABI — `tests/abi`, loads the built DLL with `libloading` and calls exports
+- ABI — `sdk/abi-tests`, loads the built DLL with `libloading` and calls exports
   (environment allocation needs `FLEX_ODBC_CONFIG` pointing at the mock sidecar)
 - SDK conformance — `test-harness/tests/`, drives the API against the mock
   sidecar binary (`test-harness/src/bin/mock_sidecar.rs`). The golden suites
@@ -148,7 +148,7 @@ process.
   a stderr message and non-zero exit if it is unset, missing, or malformed.
   `test-harness` sets the variable for every sidecar it spawns. The harness
   `--queries` tier drives execute → fetch → `SQLGetData` for
-  `queries::query_cases()` and compares the rows with
+  `query_baselines::query_cases()` and compares the rows with
   `expected/query-baselines.json`. The function replay (`--replay`) and the
   query tier are the golden suite: the same scenarios run against the mock in
   `test-harness/tests` and against the samples here.
@@ -229,7 +229,7 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   negative buffer lengths are `SQL_ERROR`.
 - To add an entrypoint: implement it in `ffi/` under `guard_with_handle`,
   validate the handle, add proto messages and dispatch if it crosses the
-  process boundary, then update `tests/abi`'s `EXPORTED`, `scripts/test.ps1`,
+  process boundary, then update `sdk/abi-tests`'s `EXPORTED`, `scripts/test.ps1`,
   and the docs.
 
 ## Specification precedence and test-first workflow
@@ -327,7 +327,7 @@ Guardrails:
   and the SDK conformance tests (`tests/`)
 - `tools/sqlserver-baseline/` — console app that captures query and
   function-level baselines from the SQL Server driver
-- `tests/abi/` — ABI tests that load the built DLL
+- `sdk/abi-tests/` — ABI tests that load the built DLL
 - `samples/` — sidecar samples; each sample owns its source and tests and shares
   the layout `model` (protobuf-free domain), `data` (CSV loading), `view`
   (protobuf projection and responses), `backend` (implementer surface),

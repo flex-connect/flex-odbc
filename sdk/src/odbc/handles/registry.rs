@@ -10,7 +10,7 @@ use crate::odbc::{
 };
 
 use super::connection::Connection;
-use super::environment::Environment;
+use super::env::Environment;
 use super::lock;
 use super::statement::Statement;
 

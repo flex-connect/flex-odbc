@@ -20,10 +20,10 @@ use std::path::{Path, PathBuf};
 
 use libloading::Library;
 
-pub mod functions;
-pub mod queries;
-pub mod query_tier;
-pub mod replay;
+pub mod function_baseline_replay;
+pub mod function_baselines;
+pub mod query_baseline_replay;
+pub mod query_baselines;
 
 pub use flex_odbc::odbc::ffi::*;
 pub use flex_odbc::odbc::*;
@@ -103,7 +103,7 @@ impl SidecarConfig {
             std::env::set_var("FLEX_ODBC_CONFIG", &config);
             std::env::set_var("MOCK_SIDECAR_REPORT", &report);
             std::env::set_var("MOCK_SIDECAR_PIDFILE", &pidfile);
-            std::env::set_var(SAMPLE_DATA_ENV, queries::data_dir());
+            std::env::set_var(SAMPLE_DATA_ENV, query_baselines::data_dir());
             std::env::remove_var("MOCK_SIDECAR_MODE");
             std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
             std::env::remove_var("MOCK_SIDECAR_MESSAGE");

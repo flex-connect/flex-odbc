@@ -39,6 +39,16 @@ handling, `SQLConnect`, free-with-live-children, and that the sidecar exits when
 the environment is freed. It reports `PASS`/`FAIL` per sidecar and exits non-zero
 if any fail.
 
+## Package layout
+
+`src/` is the reusable harness: the `DriverApi`/`SidecarConfig` library, the
+`flex-odbc-test-harness` CLI, and the mock sidecar binary. `tests/` is the SDK
+conformance suite (Cargo integration tests) that consumes the harness against
+the mock. Baseline handling is split the same way in both suites:
+`function_baselines.rs`/`query_baselines.rs` load, validate, and compare the
+captured JSON, while `function_baseline_replay.rs`/`query_baseline_replay.rs`
+execute it.
+
 ## Library use
 
 ```rust
@@ -64,11 +74,11 @@ CSV-backed samples load from `FLEX_ODBC_SAMPLE_DATA`. The SQL Server capture is 
 
 - `test-data/expected/query-baselines.json` — the machine-readable cases. The JSON
   keys are `name`, `sql`, `ordered`, `columns`, and `rows`;
-  `queries::query_cases()` surfaces `rows` as `QueryCase::expected`;
+  `query_baselines::query_cases()` surfaces `rows` as `QueryCase::expected`;
 - `test-data/expected/*.csv` — generated human-readable views of the same rows.
 
 The test layers read the JSON; they never parse CSV. The mock sidecar
-hard-codes rows mirroring these cases, and `test-harness/tests/query_tier.rs`
+hard-codes rows mirroring these cases, and `test-harness/tests/query_baseline_replay.rs`
 fails if the two drift. Each expected CSV starts with
 `# name: <case>` and `# query: <the SQL this case runs>` metadata, followed by
 a CSV header and the captured rows. The query lives in the data, not in code.
@@ -183,7 +193,7 @@ dotnet run --project tools\sqlserver-baseline -c Release -- functions `
   --no-load --scenario execute_before_prepare --out "$env:TEMP\one.json"
 ```
 
-The checked-in JSON is the CI baseline. `test-harness/src/functions.rs`
+The checked-in JSON is the CI baseline. `test-harness/src/function_baselines.rs`
 validates its schema, required scenario names, return symbols, SQLSTATE shape,
 and that it contains no credentials. Each step records which fields are
 asserted (`match`): return codes and portable SQLSTATEs are the contract;
@@ -198,7 +208,7 @@ recorded, it carries credentials).
 
 ### Replay
 
-`test-harness/src/replay.rs` turns captured scenarios back into the same calls
+`test-harness/src/function_baseline_replay.rs` turns captured scenarios back into the same calls
 against the driver and asserts them with the baseline matcher:
 
 - **Policy:** only `replay == "flex" && portability == "portable"` scenarios
@@ -215,7 +225,7 @@ against the driver and asserts them with the baseline matcher:
   replays every explicit entry and requires it to still fail, so an entry
   cannot outlive the fix that made its scenario green.
 - The harness CLI runs it with `--replay`; the SDK conformance suite runs it
-  against the mock in `test-harness/tests/function_replay.rs`.
+  against the mock in `test-harness/tests/function_baseline_replay.rs`.
 
 ```powershell
 cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `

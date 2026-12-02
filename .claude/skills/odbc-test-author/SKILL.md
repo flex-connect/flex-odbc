@@ -49,7 +49,7 @@ resolve it silently.
 ## Classifying scenarios for replay
 
 Every `ScenarioDefinition` carries `replay` and `portability` values that
-decide how the harness treats it. `test-harness/src/replay.rs` replays
+decide how the harness treats it. `test-harness/src/function_baseline_replay.rs` replays
 `replay == "flex" && portability == "portable"` scenarios only:
 
 - **`replay`**: `"flex"` when flex-odbc will exercise this behavior;
@@ -68,7 +68,7 @@ Enforcement is mechanical, not assumed — the harness tests fail otherwise:
 - Every flex/portable scenario must be replayed green or pending with a
   reason: `every_flex_portable_scenario_is_replayed_or_pending` and
   `pending_entries_name_real_flex_portable_scenarios` enforce the
-  `PENDING_REPLAY` table in `test-harness/src/replay.rs`.
+  `PENDING_REPLAY` table in `test-harness/src/function_baseline_replay.rs`.
 - `replayable_scenarios_are_the_expected_set` pins the exact set that replays
   today. A new scenario whose calls are all mapped changes that set, so the
   test fails until you classify it deliberately:
@@ -111,7 +111,7 @@ knows which `PENDING_REPLAY` entries to move out when implementing.
    Add to the end of the domain list unless the architect says otherwise;
    `Catalog.cs` fixes the baseline order.
 2. Add each scenario name to `REQUIRED_SCENARIOS` in
-   `test-harness/src/functions.rs`.
+   `test-harness/src/function_baselines.rs`.
 3. Build the tool:
 
    ```powershell

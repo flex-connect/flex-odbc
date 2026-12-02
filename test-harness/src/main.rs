@@ -2,8 +2,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use flex_odbc_test_harness::{
-    DriverMode, SIDECAR_COMMANDS_ENV, SidecarConfig, configured_sidecar_commands, functions,
-    queries, query_tier, replay, run_commands, target_dir,
+    DriverMode, SIDECAR_COMMANDS_ENV, SidecarConfig, configured_sidecar_commands,
+    function_baseline_replay, function_baselines, query_baseline_replay, query_baselines,
+    run_commands, target_dir,
 };
 
 fn main() -> ExitCode {
@@ -95,12 +96,12 @@ fn run_replay(mode: &DriverMode, commands: &[String]) -> Result<bool, String> {
     let driver = mode
         .driver()
         .map_err(|error| format!("could not create the driver: {error}"))?;
-    let document = functions::load(&functions::baselines_path())?;
+    let document = function_baselines::load(&function_baselines::baselines_path())?;
 
     let mut all_passed = true;
     for command in commands {
         let _config = SidecarConfig::from_command(command);
-        let summary = replay::replay_document(driver.as_ref(), &document);
+        let summary = function_baseline_replay::replay_document(driver.as_ref(), &document);
         println!("replay against: {command}");
         for (name, reason) in &summary.pending {
             println!("PEND  {name}\n      {reason}");
@@ -124,13 +125,13 @@ fn run_queries(mode: &DriverMode, commands: &[String]) -> Result<bool, String> {
     let driver = mode
         .driver()
         .map_err(|error| format!("could not create the driver: {error}"))?;
-    let cases = queries::query_cases()?;
+    let cases = query_baselines::query_cases()?;
 
     let mut all_passed = true;
     for command in commands {
         let _config = SidecarConfig::from_command(command);
         println!("queries against: {command}");
-        let outcomes = query_tier::run_query_tier(driver.as_ref(), &cases);
+        let outcomes = query_baseline_replay::run_query_cases(driver.as_ref(), &cases);
         let mut passed = 0;
         let mut failed = 0;
         for outcome in outcomes {
@@ -202,7 +203,7 @@ against the captured query baselines. Both flags may be combined.
   --dll <path>         Load a built flex_odbc DLL (default: target/release/flex_odbc.dll
                        when present, otherwise --library).
   --replay             Replay the captured function baselines (see
-                       test-harness/src/replay.rs for the policy and pending list).
+                       test-harness/src/function_baseline_replay.rs for the policy and pending list).
   --queries            Run the query tier (query_cases() vs query-baselines.json).
   --sidecar <command>  Sidecar command line; repeat for multiple implementations.
                        If omitted, reads newline-separated commands from

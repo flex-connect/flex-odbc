@@ -12,14 +12,14 @@ fn golden_queries_against_the_mock() {
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
 
-    let cases = queries::query_cases().expect("query baselines load");
+    let cases = query_baselines::query_cases().expect("query baselines load");
     assert_eq!(cases.len(), 3, "unexpected golden query set");
     assert!(
         cases.iter().any(|case| case.name == "country_revenue"),
         "the golden set is missing country_revenue"
     );
 
-    let outcomes = query_tier::run_query_tier(&LibraryDriver, &cases);
+    let outcomes = query_baseline_replay::run_query_cases(&LibraryDriver, &cases);
     assert_eq!(outcomes.len(), cases.len());
 
     let failures: Vec<String> = outcomes

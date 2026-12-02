@@ -8,12 +8,12 @@
 //! never alias a freshly allocated object.
 
 mod connection;
-mod environment;
+mod env;
 mod registry;
 mod statement;
 
 pub use connection::Connection;
-pub use environment::Environment;
+pub use env::Environment;
 pub use registry::{
     HandleObject, alloc_dbc, alloc_env, alloc_stmt, free, free_statements, from_handle, get,
     get_dbc, get_env, get_stmt, live_handles, to_handle,

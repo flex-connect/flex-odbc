@@ -66,17 +66,17 @@ error is asserted by this slice.
   steps already use `alloc_handle(ENV/DBC/STMT)`, `set_env_attr`, and
   `driver_connect`. The open-cursor scenario additionally needs
   `exec_direct(stmt, sql)` and `fetch(stmt)`, which do not exist on `main`.
-- Replay test location and scenario filter: the `function_replay` coverage test
-  in `test-harness/tests/function_replay.rs` drives
-  `replay::replay_document` over the checked-in baselines against the mock
+- Replay test location and scenario filter: the `function_baseline_replay` coverage test
+  in `test-harness/tests/function_baseline_replay.rs` drives
+  `function_baseline_replay::replay_document` over the checked-in baselines against the mock
   sidecar; the harness CLI runs the whole replay with `--replay`, or a focused
-  conformance test can call `replay::replay_scenario` for one scenario.
+  conformance test can call `function_baseline_replay::replay_scenario` for one scenario.
 - `PENDING_REPLAY`:
   - `free_handle_stmt` — **green in the fixture commit; no entry.** Every
     step it uses is already mapped and the host already returns `SQL_SUCCESS`
     for the local statement free, so it was added to the golden set pin in
     `replayable_scenarios_are_the_expected_set`
-    (`test-harness/src/replay.rs`), which now lists 12 names. Do not add a
+    (`test-harness/src/function_baseline_replay.rs`), which now lists 12 names. Do not add a
     `PENDING_REPLAY` entry for it.
   - `free_handle_stmt_with_open_cursor` — **auto-pending, no explicit entry.**
     `classify_scenario` marks it pending because `SQLExecDirect` and

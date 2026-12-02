@@ -1,14 +1,16 @@
-//! SDK conformance tests for environment and connection lifecycle.
+//! SDK conformance tests for environment, connection, and sidecar process
+//! lifecycle.
 //!
 //! Single-connection return codes and SQLSTATEs are covered by the golden
 //! replay. This file owns what a SQL Server capture cannot express: multiple
 //! connections sharing one sidecar process, the mock report/pid evidence, fault
-//! injection, and the ODBC 2.x wrappers.
+//! injection, and the ODBC 2.x wrappers. Statement-handle lifecycle is covered
+//! by the `statement_*` modules and the golden replay.
 
 use flex_odbc_test_harness::*;
 
 #[test]
-fn connection_lifecycle() {
+fn process_lifecycle() {
     let config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
