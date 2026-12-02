@@ -373,8 +373,8 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll --quer
 - Streaming, prefetch, timeouts, and cancellation (pull/unary; #1, ADR 0002).
 - Function-baseline assertions are a separate tier: the mock sidecar remains
   the function-replay oracle, and the `--queries` tier does not assert function
-  baselines. The CSV samples are additionally verified by `--replay` (27
-  passed, 27 pending, 0 failed) because the backend also answers the
+  baselines. The CSV samples are additionally verified by `--replay` (48
+  passed, 25 pending, 0 failed) because the backend also answers the
   function-replay SQL shapes listed above.
 
 ## Deferred items resolved / new gaps

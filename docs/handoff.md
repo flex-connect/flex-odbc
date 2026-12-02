@@ -79,7 +79,7 @@ The environment review and completion pass are done. Verify rather than redo:
 1. `git status -sb` and `git log --oneline -8`.
 2. `.\scripts\test.ps1` is green end to end.
 3. `cargo run -p flex-odbc-test-harness -- --library --replay --sidecar
-   "<mock sidecar>"` reports 27 passed, 27 pending, 0 failed.
+   "<mock sidecar>"` reports 48 passed, 25 pending, 0 failed.
 4. `cargo run -p flex-odbc-test-harness -- --library --queries --sidecar
    "<sample command>"` reports 3 passed, 0 failed for the Rust, C#, and Java
    samples.

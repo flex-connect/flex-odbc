@@ -129,6 +129,17 @@ behavior to resolve an item silently.
 - Expected: truncate on whole code points, like the CP_ACP DBCS case below.
 - Needed: make wide truncation code-point-aware or capture a non-BMP value.
 
+### 2026-12-02 — SQLGetData argument-validation deviations — open
+- Found by: reviewer, while reviewing the `SQLGetData` C conversions (Phase 2)
+- Observed: NULL data with a null `StrLen_or_IndPtr` returns `SQL_SUCCESS`
+  instead of the reference's `22002`, and a null `TargetValuePtr` with
+  `BufferLength == 0` is accepted for character targets where the reference
+  requires `HY009`. Both predate this slice and no capture covers them.
+- Expected: [SQLGetData reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
+  arguments and the `22002`/`HY009` rows.
+- Needed: capture SQL Server's behavior, then tighten the checks; the harness's
+  zero-length read path must allocate a non-null buffer first.
+
 ### 2026-12-02 — Malformed typed cells have no transport-level test — open
 - Found by: reviewer, while reviewing the typed result-value wire foundation
 - Observed: `value_from_cell` maps a type-mismatched or malformed `Value` to

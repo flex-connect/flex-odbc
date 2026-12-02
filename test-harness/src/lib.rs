@@ -236,7 +236,7 @@ pub trait DriverApi {
     /// Character targets (`SQL_C_CHAR`/`SQL_C_WCHAR`) allocate `buffer_length`
     /// bytes; fixed targets allocate the C type's size and pass the recorded
     /// `buffer_length` through (the driver ignores it).
-    fn get_data_raw(
+    fn get_data_bytes(
         &self,
         stmt: SQLHSTMT,
         column: SQLUSMALLINT,
@@ -327,14 +327,14 @@ impl DriverApi for LibraryDriver {
         get_data(stmt, column, target_type, buffer_length)
     }
 
-    fn get_data_raw(
+    fn get_data_bytes(
         &self,
         stmt: SQLHSTMT,
         column: SQLUSMALLINT,
         target_type: SQLSMALLINT,
         buffer_length: SQLLEN,
     ) -> (SQLRETURN, SQLLEN, Vec<u8>) {
-        get_data_raw(stmt, column, target_type, buffer_length)
+        get_data_bytes(stmt, column, target_type, buffer_length)
     }
 
     fn free_stmt(&self, stmt: SQLHSTMT, option: SQLUSMALLINT) -> SQLRETURN {
@@ -607,7 +607,7 @@ impl DriverApi for DllDriver {
         get_data_outcome(return_code, indicator, &buffer)
     }
 
-    fn get_data_raw(
+    fn get_data_bytes(
         &self,
         stmt: SQLHSTMT,
         column: SQLUSMALLINT,
@@ -959,7 +959,7 @@ fn target_buffer(target_type: SQLSMALLINT, buffer_length: SQLLEN) -> Vec<u8> {
 }
 
 /// `SQLGetData` returning the raw target bytes (library-level).
-pub fn get_data_raw(
+pub fn get_data_bytes(
     stmt: SQLHSTMT,
     column: SQLUSMALLINT,
     target_type: SQLSMALLINT,

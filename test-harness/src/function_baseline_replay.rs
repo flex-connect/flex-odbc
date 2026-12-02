@@ -443,7 +443,7 @@ fn execute_step(
                 )
             })?;
             let (return_code, indicator, bytes) =
-                driver.get_data_raw(state.stmt, column, target_type, buffer_length);
+                driver.get_data_bytes(state.stmt, column, target_type, buffer_length);
             let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
                 .then(|| get_data_result(target_type, indicator, &bytes));
             let sql_state = if return_code != SQL_SUCCESS {

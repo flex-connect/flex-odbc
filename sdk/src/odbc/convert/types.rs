@@ -151,12 +151,3 @@ pub fn c_type_size(c_type: SQLSMALLINT) -> Option<usize> {
         _ => None,
     }
 }
-
-/// The width in bytes of one character unit for a character C target.
-pub fn c_type_unit(c_type: SQLSMALLINT) -> Option<usize> {
-    match c_type {
-        SQL_C_CHAR => Some(1),
-        SQL_C_WCHAR => Some(2),
-        _ => None,
-    }
-}
