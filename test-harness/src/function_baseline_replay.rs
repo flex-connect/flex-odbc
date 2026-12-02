@@ -74,6 +74,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLCloseCursor",
     "SQLNumResultCols",
     "SQLDescribeCol",
+    "SQLColAttribute",
     "SQLRowCount",
 ];
 

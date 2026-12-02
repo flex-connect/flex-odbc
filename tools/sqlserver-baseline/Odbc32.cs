@@ -54,6 +54,44 @@ internal static class Odbc
 
     internal const short SQL_DIAG_NUMBER = 2;
 
+    // SQLColAttribute FieldIdentifier values. The ODBC 3.x names share their
+    // numeric define with the ODBC 2.x SQL_COLUMN_* names except for
+    // COUNT/NAME/NULLABLE (mapped by the Driver Manager) and
+    // LENGTH/PRECISION/SCALE (different meanings). Values from um/sql.h and
+    // um/sqlext.h in the Windows SDK.
+    internal const ushort SQL_DESC_COUNT = 1001;
+    internal const ushort SQL_DESC_TYPE = 1002;
+    internal const ushort SQL_DESC_LENGTH = 1003;
+    internal const ushort SQL_DESC_PRECISION = 1005;
+    internal const ushort SQL_DESC_SCALE = 1006;
+    internal const ushort SQL_DESC_NULLABLE = 1008;
+    internal const ushort SQL_DESC_NAME = 1011;
+    internal const ushort SQL_DESC_UNNAMED = 1012;
+    internal const ushort SQL_DESC_OCTET_LENGTH = 1013;
+    internal const ushort SQL_DESC_CONCISE_TYPE = 2; // SQL_COLUMN_TYPE
+    internal const ushort SQL_DESC_DISPLAY_SIZE = 6; // SQL_COLUMN_DISPLAY_SIZE
+    internal const ushort SQL_DESC_UNSIGNED = 8; // SQL_COLUMN_UNSIGNED
+    internal const ushort SQL_DESC_FIXED_PREC_SCALE = 9; // SQL_COLUMN_MONEY
+    internal const ushort SQL_DESC_UPDATABLE = 10; // SQL_COLUMN_UPDATABLE
+    internal const ushort SQL_DESC_AUTO_UNIQUE_VALUE = 11; // SQL_COLUMN_AUTO_INCREMENT
+    internal const ushort SQL_DESC_CASE_SENSITIVE = 12; // SQL_COLUMN_CASE_SENSITIVE
+    internal const ushort SQL_DESC_SEARCHABLE = 13; // SQL_COLUMN_SEARCHABLE
+    internal const ushort SQL_DESC_TYPE_NAME = 14; // SQL_COLUMN_TYPE_NAME
+    internal const ushort SQL_DESC_TABLE_NAME = 15; // SQL_COLUMN_TABLE_NAME
+    internal const ushort SQL_DESC_SCHEMA_NAME = 16; // SQL_COLUMN_OWNER_NAME
+    internal const ushort SQL_DESC_CATALOG_NAME = 17; // SQL_COLUMN_QUALIFIER_NAME
+    internal const ushort SQL_DESC_LABEL = 18; // SQL_COLUMN_LABEL
+    internal const ushort SQL_DESC_BASE_COLUMN_NAME = 22;
+    internal const ushort SQL_DESC_BASE_TABLE_NAME = 23;
+    internal const ushort SQL_DESC_LITERAL_PREFIX = 27;
+    internal const ushort SQL_DESC_LITERAL_SUFFIX = 28;
+    internal const ushort SQL_DESC_LOCAL_TYPE_NAME = 29;
+    internal const ushort SQL_DESC_NUM_PREC_RADIX = 32;
+    // ODBC 2.x aliases that an ODBC 3.x driver must still accept.
+    internal const ushort SQL_COLUMN_LENGTH = 3;
+    internal const ushort SQL_COLUMN_PRECISION = 4;
+    internal const ushort SQL_COLUMN_SCALE = 5;
+
     internal const ushort SQL_DRIVER_NAME = 6;
     internal const ushort SQL_DRIVER_VER = 7;
     internal const ushort SQL_DBMS_NAME = 17;
@@ -155,6 +193,24 @@ internal static class Odbc
         out nuint columnSize,
         out short decimalDigits,
         out short nullable);
+
+    /// <summary>
+    /// One entrypoint covers both output shapes: numeric fields use
+    /// <paramref name="numericAttributePtr"/> and ignore the character
+    /// arguments; character fields use <paramref name="characterAttributePtr"/>
+    /// and <paramref name="stringLength"/>. Both pointers are marshalled by the
+    /// caller so a null <c>CharacterAttributePtr</c> (reference-defined) can be
+    /// passed.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLColAttribute(
+        IntPtr statementHandle,
+        ushort columnNumber,
+        ushort fieldIdentifier,
+        IntPtr characterAttributePtr,
+        short bufferLength,
+        out short stringLength,
+        IntPtr numericAttributePtr);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLRowCount(IntPtr statementHandle, out nint rowCount);
