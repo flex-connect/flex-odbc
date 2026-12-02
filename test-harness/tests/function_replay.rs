@@ -5,11 +5,13 @@
 //! pending with a reason. Classification itself (policy, pending entries,
 //! known calls) is unit-tested in `test-harness/src/replay.rs`.
 
-use flex_odbc_test_harness::{LibraryDriver, SidecarConfig, functions, mock_sidecar_path, replay};
+use flex_odbc_test_harness::{LibraryDriver, SidecarConfig, functions, replay};
 
 #[test]
 fn function_replay_against_the_mock() {
-    let _config = SidecarConfig::new(&mock_sidecar_path());
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
 
     let document =
         functions::load(&functions::baselines_path()).expect("the checked-in baselines load");
@@ -47,7 +49,9 @@ fn function_replay_against_the_mock() {
 /// a forgotten removal cannot silently skip a scenario forever.
 #[test]
 fn explicit_pending_entries_still_fail_replay() {
-    let _config = SidecarConfig::new(&mock_sidecar_path());
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
 
     let document =
         functions::load(&functions::baselines_path()).expect("the checked-in baselines load");

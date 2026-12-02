@@ -146,7 +146,7 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
     let mock = mock_sidecar_path();
     assert!(
         mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-mock-sidecar`",
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
         mock.display()
     );
 

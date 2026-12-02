@@ -52,10 +52,11 @@ Test tiers:
   backend tests
 - ABI — `tests/abi`, loads the built DLL with `libloading` and calls exports
   (environment allocation needs `FLEX_ODBC_CONFIG` pointing at the mock sidecar)
-- SDK conformance — `tests/conformance`, drives the API against
-  `tests/mock-sidecar`. The golden suites (`--replay` and `--queries`) run
-  here too: the mock returns hard-coded rows that mirror the captured query
-  baselines. Fault-injection and host-only tests stay in this layer.
+- SDK conformance — `test-harness/tests/`, drives the API against the mock
+  sidecar binary (`test-harness/src/bin/mock_sidecar.rs`). The golden suites
+  (`--replay` and `--queries`) run here too: the mock returns hard-coded rows
+  that mirror the captured query baselines. Fault-injection and host-only tests
+  stay in this layer.
 - cross-implementation conformance — the `flex-odbc-test-harness` CLI in
   `test-harness/`, run with `--library` or `--dll <path>` against commands in
   `FLEX_ODBC_CONFORMANCE_SIDECARS`; `--replay` runs the captured function
@@ -150,9 +151,24 @@ process.
   `queries::query_cases()` and compares the rows with
   `expected/query-baselines.json`. The function replay (`--replay`) and the
   query tier are the golden suite: the same scenarios run against the mock in
-  `tests/conformance` and against the samples here.
+  `test-harness/tests` and against the samples here.
 
 ## ODBC behavior
+
+**ANSI and wide (Unicode) are both requirements, in two independent places.**
+Entrypoint width: every character-bearing export needs an ANSI (`SQL...`) and a
+wide (`SQL...W`) form; wide arguments and `BufferLength`/`TextLength` count
+`SQLWCHAR` units, ANSI counts bytes in the active code page, and functions that
+take only handles or numerics (`SQLAllocHandle`, `SQLFreeHandle`, `SQLFetch`,
+`SQLRowCount`, `SQLNumResultCols`, `SQLSetEnvAttr`) have no wide form. C target
+type: `SQLGetData` (and later `SQLBindCol`/`SQLBindParameter`) must accept
+`SQL_C_WCHAR` as well as `SQL_C_CHAR`, independent of entrypoint width. Do not
+rely on the Driver Manager for either: its ANSI/Unicode thunking converts
+through `CP_ACP` (lossy), differs by DM version, does not exist for direct-FFI
+callers (the ABI tests and the harness call the DLL directly), and never
+converts `SQL_C_CHAR`/`SQL_C_WCHAR` result buffers. `SQLWCHAR` is 16-bit on
+Windows and 32-bit on unixODBC. Wide entrypoints and `SQL_C_WCHAR` are not
+implemented yet (Phase 5 in `docs/roadmap.md`).
 
 - **Synchronization is a host choice, not a Driver Manager rule.** The DM
   enforces per-handle function-sequence rules (`HY010`) but explicitly permits
@@ -201,8 +217,9 @@ process.
   before this call's truncation (the remaining length on a continuation), and
   return `01004` while data remains; a consumed column returns `SQL_NO_DATA`.
   The offset resets on `SQLFetch`, `SQLExecDirect`, and page replacement, and a
-  different column starts a new read. `SQLBindCol`, wide entrypoints, and other
-  C target types are out of scope.
+  different column starts a new read. `SQLBindCol` and other C target types are
+  out of scope for now; wide entrypoints and `SQL_C_WCHAR` are required (see
+  above) but not implemented yet.
 - `SQLSetEnvAttr`: only `SQL_ATTR_ODBC_VERSION` (ODBC 2/3), set before
   connections are allocated; unknown attribute → `HY092`, bad value → `HY024`,
   too late → `HY010`.
@@ -228,10 +245,10 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference
   cite it in the test spec.
 - Use the reference to resolve agent disagreements and ambiguous docs.
 - The checked-in SQL Server captures
-  (`test-harness/data/expected/function-baselines.json` and
-  `test-harness/data/expected/query-baselines.json`) are the concrete test
+  (`test-data/expected/function-baselines.json` and
+  `test-data/expected/query-baselines.json`) are the concrete test
   oracle for observed SQL Server and Driver Manager behavior. The
-  `data/expected/*.csv` files are generated human-readable views; tests read the
+  `test-data/expected/*.csv` files are generated human-readable views; tests read the
   JSON, never the CSVs.
 - If the reference and a capture conflict, do not change behavior or the
   capture silently. Record the conflict in `docs/deferred.md` and escalate to
@@ -268,7 +285,7 @@ artifacts are in `docs/roadmap.md#orchestration-protocol`.
 Guardrails:
 
 - Never hand-edit `function-baselines.json`, `query-baselines.json`, or the
-  `data/expected/*.csv` rows; change a scenario under
+  `test-data/expected/*.csv` rows; change a scenario under
   `tools/sqlserver-baseline/Scenarios/` (or a query case's `# name:`/`# query:`
   lines) and re-capture.
 - One ODBC function per branch and PR (D18), with one commit pair per function;
@@ -297,19 +314,20 @@ Guardrails:
   child. Do not leave zombies.
 - Known follow-ups (issues): read timeouts and cancellation (#1, ADR 0002),
   sidecar reuse/idle shutdown (#22), `ODBCINST.INI` configuration (#3),
-  Linux/unixODBC (#4), a Windows setup DLL, wide (`SQL...W`) entrypoints, and
-  ODBC asynchronous execution (future; out of scope).
+  Linux/unixODBC (#4), a Windows setup DLL, wide (`SQL...W`) entrypoints and
+  `SQL_C_WCHAR` (required; Phase 5), and ODBC asynchronous execution (future;
+  out of scope).
 
 ## Repository map
 
 - `sdk/` — Rust driver crate (`flex_odbc.dll`)
 - `crates/flex-odbc-proto/` — prost-generated protocol types
 - `proto/*.proto` — canonical contract (`driver.proto` envelope plus domain files)
-- `test-harness/` — reusable SDK + sidecar conformance harness (library + CLI)
+- `test-harness/` — shared harness (library + CLI), the mock sidecar binary,
+  and the SDK conformance tests (`tests/`)
 - `tools/sqlserver-baseline/` — console app that captures query and
   function-level baselines from the SQL Server driver
-- `tests/mock-sidecar/`, `tests/abi/`, `tests/conformance/` — SDK test double,
-  ABI tests, and SDK conformance tests (mock only)
+- `tests/abi/` — ABI tests that load the built DLL
 - `samples/` — sidecar samples; each sample owns its source and tests and shares
   the layout `model` (protobuf-free domain), `data` (CSV loading), `view`
   (protobuf projection and responses), `backend` (implementer surface),
@@ -345,9 +363,9 @@ Guardrails:
   behavior or commands change.
 - Test expectations are captured from the Microsoft SQL Server ODBC driver,
   never guessed. The machine oracles are
-  `test-harness/data/expected/function-baselines.json` (function-level return
+  `test-data/expected/function-baselines.json` (function-level return
   codes, SQLSTATEs, diagnostics, handle state) and
-  `test-harness/data/expected/query-baselines.json` (query SQL, columns, and
+  `test-data/expected/query-baselines.json` (query SQL, columns, and
   rows). The `expected/*.csv` files are generated human-readable views of the
   query baselines; the test layers read the JSON, never CSV. All are produced
   by `tools/sqlserver-baseline`

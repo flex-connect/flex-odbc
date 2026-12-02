@@ -11,7 +11,7 @@ internal static class Paths
             while (directory is not null)
             {
                 if (File.Exists(Path.Combine(directory.FullName, "Cargo.toml"))
-                    && Directory.Exists(Path.Combine(directory.FullName, "test-harness")))
+                    && Directory.Exists(Path.Combine(directory.FullName, "test-data")))
                 {
                     return directory.FullName;
                 }
@@ -24,6 +24,6 @@ internal static class Paths
 
     internal static string DataDir(Options options)
     {
-        return options.DataDir ?? Path.Combine(RepoRoot(), "test-harness", "data");
+        return options.DataDir ?? Path.Combine(RepoRoot(), "test-data");
     }
 }

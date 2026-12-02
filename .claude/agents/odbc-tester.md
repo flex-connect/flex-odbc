@@ -19,7 +19,7 @@ You are the tester for flex-odbc. Follow `.claude/skills/odbc-test-author/SKILL.
   policy. Every flex/portable scenario must end up replayed green or in
   `PENDING_REPLAY` with a reason; state each scenario's outcome in the spec's
   replay plan.
-- Never hand-edit `test-harness/data/expected/*`; never edit `sdk/`, `proto/`,
+- Never hand-edit `test-data/expected/*`; never edit `sdk/`, `proto/`,
   `samples/`, or scripts.
 - Do not create a git worktree yourself; the architect chooses isolation when
   spawning you (roadmap D5). Sequential work happens in the main tree.

@@ -78,7 +78,7 @@ scenarios in this slice.
 
 ## Expected outcomes
 
-From `test-harness/data/expected/function-baselines.json` (59 scenarios).
+From `test-data/expected/function-baselines.json` (59 scenarios).
 Only assert steps are asserted; `role: "setup"` steps are skipped by the
 matcher. Steps belonging to other functions are listed once to show the
 sequence; their behavior is specified by those functions' specs.
@@ -150,7 +150,7 @@ Captured detail the coder needs:
     and `free_handle`. `SQLFetch` is the only missing call in them.
 - Replay test location and scenario filter: the coverage test
   `function_replay_against_the_mock` in
-  `tests/conformance/tests/function_replay.rs` drives
+  `test-harness/tests/function_replay.rs` drives
   `replay::replay_document` over the checked-in baselines against the mock
   sidecar; the harness CLI runs the whole replay with `--replay`, and a focused
   conformance test can call `replay::replay_scenario` for one scenario.

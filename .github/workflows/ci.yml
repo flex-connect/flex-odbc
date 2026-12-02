@@ -47,8 +47,8 @@ jobs:
       - name: Build driver
         run: cargo build --release -p flex-odbc
 
-      - name: Build mock sidecar
-        run: cargo build -p flex-odbc-mock-sidecar
+      - name: Build harness and mock sidecar
+        run: cargo build -p flex-odbc-test-harness
 
       - name: Unit tests (host)
         run: cargo test -p flex-odbc --lib -- --test-threads=1
@@ -59,10 +59,7 @@ jobs:
       - name: ABI tests
         run: cargo test -p flex-odbc-abi-tests -- --test-threads=1
 
-      - name: SDK conformance tests (mock sidecar)
-        run: cargo test -p flex-odbc-conformance-tests -- --test-threads=1
-
-      - name: Test-harness fixture tests
+      - name: Harness and SDK conformance tests (mock sidecar)
         run: cargo test -p flex-odbc-test-harness -- --test-threads=1
 
   rust-sample:
@@ -164,7 +161,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --release -p flex-odbc
-          cargo build -p flex-odbc-mock-sidecar
+          cargo build -p flex-odbc-test-harness
           cargo build -p flex-odbc-rust-sample
           dotnet build samples/csharp-sample/src/Sidecar.csproj -c Release --nologo
           mvn -B -q -f samples/java-sample/pom.xml package -DskipTests

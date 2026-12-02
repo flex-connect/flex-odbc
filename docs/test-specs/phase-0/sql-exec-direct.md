@@ -67,7 +67,7 @@ knows their `exec_direct` steps must replay once the later entrypoints land.
 
 ## Expected outcomes
 
-From `test-harness/data/expected/function-baselines.json`. Only the scenario's
+From `test-data/expected/function-baselines.json`. Only the scenario's
 own assert steps are asserted; setup steps are skipped by the matcher
 (`role: "setup"`).
 
@@ -119,13 +119,13 @@ native error is asserted by this slice.
     recompute it from the string length.
   - Existing mappings already used by these steps: `alloc_handle`,
     `prepare`, `execute`, `disconnect`, `free_handle`, `get_diag_rec`.
-- Replay test location: `tests/conformance/tests/function_replay.rs`
+- Replay test location: `test-harness/tests/function_replay.rs`
   (`function_replay_against_the_mock`), driven through the harness replay
   runner; a focused scenario can be selected through the harness CLI.
 - Assertions: `step_matches` (only `return` and `sql_state`, per the step's
   `match` list; setup steps skipped). The replay asserts only the return code
   for `exec_direct_explicit_length`; the conformance FAIL-marker assertion the
-  coder adds (`tests/conformance/tests/statement_exec_direct.rs`) proves
+  coder adds (`test-harness/tests/statement_exec_direct.rs`) proves
   `TextLength` truncation is carried to the sidecar, so this spec does not
   overclaim what the replay asserts.
 - Golden replayable set: **unchanged by this fixture commit.** None of the new

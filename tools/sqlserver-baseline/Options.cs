@@ -117,7 +117,7 @@ internal sealed class Options
               --server <name>      SQL Server (default localhost,1433).
               --database <name>    Database (default flex_odbc_test).
               --driver <name>      ODBC driver (default: auto-detect 18, 17, legacy).
-              --data-dir <path>    Fixture directory (default <repo>/test-harness/data).
+              --data-dir <path>    Fixture directory (default <repo>/test-data).
               --out <path>         Function baseline output (default <data-dir>/expected/function-baselines.json).
               --queries-out <path> Query baseline output (default <data-dir>/expected/query-baselines.json).
               --image <name>       SQL Server image for --start-container.

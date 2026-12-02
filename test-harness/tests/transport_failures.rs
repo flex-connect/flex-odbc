@@ -4,7 +4,9 @@ use flex_odbc_test_harness::*;
 
 #[test]
 fn transport_failures() {
-    let config = SidecarConfig::new(&mock_sidecar_path());
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
 
     // --- Handshake failures: the environment cannot be allocated ------
     for mode in ["close", "garbage", "bad-version"] {

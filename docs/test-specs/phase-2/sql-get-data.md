@@ -83,7 +83,7 @@ calls (`get_data`, `get_data_2`, ...).
 
 ## Expected outcomes
 
-From `test-harness/data/expected/function-baselines.json` (64 scenarios). Only
+From `test-data/expected/function-baselines.json` (64 scenarios). Only
 assert steps are asserted. `indicator` and `text` are recorded for every
 `SQLGetData` step; only `get_data_null_value` matches `result`.
 
@@ -183,7 +183,7 @@ exhausted. A NULL cell returns `SQL_NULL_DATA` in the indicator.
     `set_env_attr`, `driver_connect`, `exec_direct`, `fetch`.
 - Replay test location and scenario filter: the coverage test
   `function_replay_against_the_mock` in
-  `tests/conformance/tests/function_replay.rs` drives
+  `test-harness/tests/function_replay.rs` drives
   `replay::replay_document`; the harness CLI runs the whole replay with
   `--replay`, and a focused conformance test can call
   `replay::replay_scenario` for one scenario.

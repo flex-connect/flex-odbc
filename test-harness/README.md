@@ -16,10 +16,10 @@ cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--replay] [--
   `FLEX_ODBC_CONFORMANCE_SIDECARS`.
 - `--replay` — run the captured function-baseline scenarios (see below).
 - `--queries` — run the execute → fetch → `SQLGetData` query tier and compare
-  the rows with `data/expected/query-baselines.json`. `--replay` and `--queries`
+  the rows with `test-data/expected/query-baselines.json`. `--replay` and `--queries`
   combine.
 
-The harness sets `FLEX_ODBC_SAMPLE_DATA` to its `data/` directory for every
+The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data/` for every
 sidecar it spawns, so the CSV-backed samples read the source fixtures without
 manual environment setup. With neither `--replay` nor `--queries`, it runs the
 fixed connection lifecycle instead.
@@ -62,13 +62,13 @@ remains connection-level.
 `data/customers.csv` and `data/orders.csv` are the source data the CSV-backed
 samples load from `FLEX_ODBC_SAMPLE_DATA`. The SQL Server capture is the oracle:
 
-- `data/expected/query-baselines.json` — the machine-readable cases. The JSON
+- `test-data/expected/query-baselines.json` — the machine-readable cases. The JSON
   keys are `name`, `sql`, `ordered`, `columns`, and `rows`;
   `queries::query_cases()` surfaces `rows` as `QueryCase::expected`;
-- `data/expected/*.csv` — generated human-readable views of the same rows.
+- `test-data/expected/*.csv` — generated human-readable views of the same rows.
 
 The test layers read the JSON; they never parse CSV. The mock sidecar
-hard-codes rows mirroring these cases, and `tests/conformance/tests/query_tier.rs`
+hard-codes rows mirroring these cases, and `test-harness/tests/query_tier.rs`
 fails if the two drift. Each expected CSV starts with
 `# name: <case>` and `# query: <the SQL this case runs>` metadata, followed by
 a CSV header and the captured rows. The query lives in the data, not in code.
@@ -121,9 +121,9 @@ a CSV header and the captured rows. The query lives in the data, not in code.
 The expected JSON and CSV views are generated from SQL Server through its ODBC
 driver, not hand-written. `tools/sqlserver-baseline` is a console app with four
 commands: `load` recreates the `flex_odbc_test` schema from the source CSVs and
-loads the rows; `queries` rewrites `data/expected/*.csv` and
-`data/expected/query-baselines.json` from each `# name:`/`# query:` pair;
-`functions` writes `data/expected/function-baselines.json`; `all` does both
+loads the rows; `queries` rewrites `test-data/expected/*.csv` and
+`test-data/expected/query-baselines.json` from each `# name:`/`# query:` pair;
+`functions` writes `test-data/expected/function-baselines.json`; `all` does both
 captures after one load.
 
 Prerequisites: Docker, a SQL Server ODBC driver (`ODBC Driver 18`, `17`, or the
@@ -145,7 +145,7 @@ used to find the SA password (and to start it, with `--start-container`); the
 container listens on `localhost,1433`. `queries` and `functions` load first;
 pass `--no-load` to reuse existing data.
 
-To add a query case, create `data/expected/<case>.csv` with the metadata lines:
+To add a query case, create `test-data/expected/<case>.csv` with the metadata lines:
 
 ```
 # name: <case>
@@ -173,7 +173,7 @@ The same tool calls the Windows Driver Manager and records the ODBC-visible
 outcome of each step in a scenario catalog: return code, SQLSTATE, native
 error, message, diagnostic records, and returned values. The catalog lives in
 `tools/sqlserver-baseline/Scenarios/<Domain>Scenarios.cs`, and `Catalog.cs`
-fixes the order; `functions` writes `data/expected/function-baselines.json`.
+fixes the order; `functions` writes `test-data/expected/function-baselines.json`.
 
 ```powershell
 dotnet run --project tools\sqlserver-baseline -c Release -- functions
@@ -215,7 +215,7 @@ against the driver and asserts them with the baseline matcher:
   replays every explicit entry and requires it to still fail, so an entry
   cannot outlive the fix that made its scenario green.
 - The harness CLI runs it with `--replay`; the SDK conformance suite runs it
-  against the mock in `tests/conformance/tests/function_replay.rs`.
+  against the mock in `test-harness/tests/function_replay.rs`.
 
 ```powershell
 cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
@@ -225,7 +225,7 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
 When a function is implemented, its scenarios move out of `PENDING_REPLAY`
 into the replayed set in the same commit as the implementation. `--replay` and
 `--queries` together are the golden suite: they run against the mock in
-`tests/conformance` and unchanged against the Rust, C#, and Java samples here.
+`test-harness/tests` and unchanged against the Rust, C#, and Java samples here.
 
 The tester workflow is in `.claude/skills/odbc-test-author/SKILL.md`; the
 `odbc-tester` agent follows it.

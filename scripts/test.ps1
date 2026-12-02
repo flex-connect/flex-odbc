@@ -40,12 +40,12 @@ try {
         throw "cargo build --release -p flex-odbc failed with exit code $LASTEXITCODE"
     }
 
-    # `cargo test` builds the mock's test harness, not the runnable binary, so
-    # build it explicitly for the SDK conformance tests.
-    Write-Host "Building the mock sidecar..." -ForegroundColor Cyan
-    cargo build -p flex-odbc-mock-sidecar
+    # Build the harness CLI and the mock-sidecar binary. The ABI tests locate
+    # the mock in the target directory rather than through Cargo.
+    Write-Host "Building the harness and mock sidecar..." -ForegroundColor Cyan
+    cargo build -p flex-odbc-test-harness
     if ($LASTEXITCODE -ne 0) {
-        throw "cargo build -p flex-odbc-mock-sidecar failed with exit code $LASTEXITCODE"
+        throw "cargo build -p flex-odbc-test-harness failed with exit code $LASTEXITCODE"
     }
 
     Write-Host "Running tests..." -ForegroundColor Cyan

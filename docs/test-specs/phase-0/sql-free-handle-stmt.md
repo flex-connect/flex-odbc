@@ -46,7 +46,7 @@ part of this slice.
 
 ## Expected outcomes
 
-From `test-harness/data/expected/function-baselines.json`:
+From `test-data/expected/function-baselines.json`:
 
 | Scenario | Step id | Call | Return | SQLSTATE | Match |
 |---|---|---|---|---|---|
@@ -67,7 +67,7 @@ error is asserted by this slice.
   `driver_connect`. The open-cursor scenario additionally needs
   `exec_direct(stmt, sql)` and `fetch(stmt)`, which do not exist on `main`.
 - Replay test location and scenario filter: the `function_replay` coverage test
-  in `tests/conformance/tests/function_replay.rs` drives
+  in `test-harness/tests/function_replay.rs` drives
   `replay::replay_document` over the checked-in baselines against the mock
   sidecar; the harness CLI runs the whole replay with `--replay`, or a focused
   conformance test can call `replay::replay_scenario` for one scenario.

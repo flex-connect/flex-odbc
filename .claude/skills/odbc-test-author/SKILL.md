@@ -15,8 +15,8 @@ The Microsoft ODBC Programmer's Reference is normative for semantics:
 https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference?view=sql-server-ver17
 
 The checked-in SQL Server captures are the concrete test oracle:
-`test-harness/data/expected/function-baselines.json` and
-`test-harness/data/expected/query-baselines.json`. The `data/expected/*.csv`
+`test-data/expected/function-baselines.json` and
+`test-data/expected/query-baselines.json`. The `data/expected/*.csv`
 files are generated human-readable views of the query baselines; tests read the
 JSON, never the CSVs. A query case is authored in `expected/<case>.csv` with
 `# name:` and `# query:` metadata lines. If the reference and a capture
@@ -33,7 +33,7 @@ resolve it silently.
   wrappers and context helpers in `Odbc32.cs`/`ScenarioContext.cs` (for example
   a `SQLWCHAR` surface for Phase 5). Test fixtures are also yours: the
   `REQUIRED_SCENARIOS` list, `docs/test-specs/`, and the query-case metadata in
-  `test-harness/data/expected/<case>.csv`.
+  `test-data/expected/<case>.csv`.
 - Do not create a git worktree yourself; worktree isolation is chosen by the
   architect that spawns you (roadmap D5). Sequential work happens in the
   main tree.
@@ -73,7 +73,7 @@ Enforcement is mechanical, not assumed — the harness tests fail otherwise:
   today. A new scenario whose calls are all mapped changes that set, so the
   test fails until you classify it deliberately:
   - green against the mock (run
-    `cargo test -p flex-odbc-conformance-tests -- --test-threads=1`, which
+    `cargo test -p flex-odbc-test-harness -- --test-threads=1`, which
     builds the mock) → add it to the golden list;
   - red because of a real capture/host deviation → add it to `PENDING_REPLAY`
     with the deviation reason, record the deviation in `docs/deferred.md`,
@@ -96,7 +96,7 @@ knows which `PENDING_REPLAY` entries to move out when implementing.
 2. Read `docs/deferred.md` for known capture/host deviations.
 3. Read the matching domain file under `tools/sqlserver-baseline/Scenarios/`.
 4. Read the existing scenario entries in
-   `test-harness/data/expected/function-baselines.json`.
+   `test-data/expected/function-baselines.json`.
 
 ## Steps
 
@@ -137,8 +137,8 @@ knows which `PENDING_REPLAY` entries to move out when implementing.
 
    ```powershell
    cargo test -p flex-odbc-test-harness -- --test-threads=1
-   cargo test -p flex-odbc-conformance-tests -- --test-threads=1
-   git diff --stat test-harness/data
+   cargo test -p flex-odbc-test-harness -- --test-threads=1
+   git diff --stat test-data
    ```
 
    The harness tests fail if a flex/portable scenario is neither replayed
@@ -148,7 +148,7 @@ knows which `PENDING_REPLAY` entries to move out when implementing.
 
 ### Query cases
 
-Query cases are authored in `test-harness/data/expected/<case>.csv` with
+Query cases are authored in `test-data/expected/<case>.csv` with
 `# name:` and `# query:` metadata; the rows below the header are generated, so
 never hand-edit them. Regenerate the machine oracle and the CSV views with:
 

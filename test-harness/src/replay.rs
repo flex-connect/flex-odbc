@@ -12,7 +12,7 @@
 //! server-specific behavior. A flex/portable scenario that cannot replay yet
 //! must be listed in [`PENDING_REPLAY`] with a reason, or contain a call the
 //! runner does not map yet; the classification tests in this module and the
-//! coverage test in `tests/conformance` fail otherwise.
+//! coverage test in `test-harness/tests` fail otherwise.
 
 use crate::functions::{ActualOutcome, BaselineDocument, Scenario, Step, step_matches};
 use crate::{

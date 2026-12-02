@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 description = "Reusable conformance harness for flex-odbc sidecar implementations"
+default-run = "flex-odbc-test-harness"
 
 [lib]
 name = "flex_odbc_test_harness"
@@ -14,9 +15,14 @@ name = "flex_odbc_test_harness"
 name = "flex-odbc-test-harness"
 path = "src/main.rs"
 
+[[bin]]
+name = "flex-odbc-mock-sidecar"
+path = "src/bin/mock_sidecar.rs"
+
 [dependencies]
 flex-odbc = { path = "../sdk" }
 flex-odbc-proto = { path = "../crates/flex-odbc-proto" }
+prost.workspace = true
 libloading.workspace = true
 tempfile.workspace = true
 serde = { workspace = true, features = ["derive"] }

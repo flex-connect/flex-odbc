@@ -26,7 +26,7 @@ We welcome contributions from the community! Please follow these guidelines when
 
 ## Before You Submit
 - Format and lint: `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings`.
-- Test: `cargo build -p flex-odbc-mock-sidecar`, then
+- Test: `cargo build -p flex-odbc-test-harness`, then
   `cargo test --workspace -- --test-threads=1`.
 - Add tests for new behaviour; [DEVELOPMENT.md](./DEVELOPMENT.md#test-strategy) explains which tier a test belongs to.
 - For a new ODBC entrypoint, follow the test-first workflow in

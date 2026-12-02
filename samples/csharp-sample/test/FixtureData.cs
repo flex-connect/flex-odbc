@@ -13,8 +13,7 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             {
                 string candidate = Path.Combine(
                     directory.FullName,
-                    "test-harness",
-                    "data",
+                    "test-data",
                     "customers.csv");
                 if (File.Exists(candidate))
                 {
@@ -23,7 +22,7 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
                 directory = directory.Parent;
             }
             throw new DirectoryNotFoundException(
-                $"test-harness/data not found above {AppContext.BaseDirectory}");
+                $"test-data not found above {AppContext.BaseDirectory}");
         }
 
         public static CsvBackend Backend()

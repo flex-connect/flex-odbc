@@ -8,7 +8,9 @@ use flex_odbc_test_harness::*;
 
 #[test]
 fn statement_free_notifies_the_sidecar() {
-    let config = SidecarConfig::new(&mock_sidecar_path());
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
 
     // --- Successful free notifies the sidecar ----------------------------
     let env = alloc_env();

@@ -2,7 +2,7 @@
 
 A .NET console app that owns the SQL Server side of the test baselines:
 
-- creates `flex_odbc_test` and loads `test-harness/data/customers.csv` and
+- creates `flex_odbc_test` and loads `test-data/customers.csv` and
   `orders.csv`,
 - rewrites the query result CSVs and `query-baselines.json` from SQL Server,
 - captures function-level ODBC responses into `function-baselines.json`.
@@ -21,11 +21,11 @@ dotnet run --project tools\sqlserver-baseline -c Release -- all
 
 - `load` — create the database, recreate `dbo.customers`/`dbo.orders`, and load
   the source CSVs.
-- `queries` — load, then rewrite `test-harness/data/expected/*.csv` and
+- `queries` — load, then rewrite `test-data/expected/*.csv` and
   `query-baselines.json` from each case's `# name:` / `# query:` lines. The
   JSON is the machine oracle; the CSVs are human-readable views.
 - `functions` — load, then capture
-  `test-harness/data/expected/function-baselines.json`.
+  `test-data/expected/function-baselines.json`.
 - `all` — load once, then run both captures.
 
 Options: `--container`, `--server`, `--database`, `--driver`, `--data-dir`,

@@ -39,7 +39,7 @@ containing `FAIL` so the error path can be exercised. It loads the fixture
 `customers.csv` and `orders.csv` from the directory named by
 `FLEX_ODBC_SAMPLE_DATA` at startup; an unset variable, missing file, or
 malformed CSV is a startup failure on stderr with a non-zero exit. The harness
-sets the variable to `test-harness/data` for every sidecar it spawns.
+sets the variable to `test-data` for every sidecar it spawns.
 
 ## Test
 

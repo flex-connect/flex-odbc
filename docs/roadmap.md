@@ -40,7 +40,7 @@ same commit that completes a phase.
   the rows with the SQL Server-captured `query-baselines.json`; the expected
   CSVs are generated human-readable views. It derives the column count from the
   captured column descriptor until `SQLNumResultCols` exists. The same cases
-  run against the mock in `tests/conformance`.
+  run against the mock in `test-harness/tests`.
 - The protocol v1 envelope carries `hello`, `alloc_env`, `free_env`,
   `set_env_attr`, `alloc_connect`, `connect`, `disconnect`, `free_connect`, and
   the Phase 0 statement entries `prepare = 18`, `execute = 19`,
@@ -61,7 +61,7 @@ same commit that completes a phase.
   lifecycle against any sidecar (linked library or built DLL), and `--replay`
   to run the captured function baselines (`test-harness/src/replay.rs`):
   flex/portable scenarios assert through the matcher, everything else is
-  pending with a reason, and `tests/conformance` replays against the mock.
+  pending with a reason, and `test-harness/tests` replays against the mock.
 - No `SQLCancel`/`SQLCancelHandle`, request deadline, or ODBC asynchronous
   execution exists. One data request is outstanding per environment, and a hung
   sidecar blocks the caller (issue #1, ADR 0002).
@@ -113,8 +113,8 @@ verification of the committed tree is wanted.
 
 **D6 — SQL Server baseline capture lives in one .NET tool.** `tools/sqlserver-baseline`
 is a console app with `load`, `queries`, `functions`, and `all` commands. It
-loads the fixture schema, writes `test-harness/data/expected/*.csv` and `query-baselines.json`, and writes
-`test-harness/data/expected/function-baselines.json`. Inline PowerShell
+loads the fixture schema, writes `test-data/expected/*.csv` and `query-baselines.json`, and writes
+`test-data/expected/function-baselines.json`. Inline PowerShell
 `Add-Type` was rejected as unreviewable, and separate scripts would duplicate
 the setup path; one tool owns the SQL Server side of both baselines.
 
@@ -157,7 +157,7 @@ sidecar idle reuse/shutdown are future work (#1, #22).
 
 **D16 — tests and the scenario catalog are divided by domain; scripts are
 pipeline orchestration.** Protos are flat domain files with one shared package;
-conformance tests are flat files under `tests/conformance/tests/`; SQL Server
+conformance tests are flat files under `test-harness/tests/`; SQL Server
 scenarios live in `Scenarios/<Domain>Scenarios.cs` with `Catalog.All`
 reproducing the checked-in JSON order. `setup-env.py`, `build-sdk.ps1`, and
 `test.ps1` are pipeline stages and are not split by object.
@@ -396,7 +396,7 @@ PENDING_REPLAY entry, or auto-pending call); deferred/conflict items.
 Target: <function> (Phase <n>).
 Read .claude/agents/odbc-coder.md, the spec at
 docs/test-specs/<phase>/<function>.md, the captured scenarios in
-test-harness/data/expected/function-baselines.json, and the ODBC reference
+test-data/expected/function-baselines.json, and the ODBC reference
 page(s): <ODBC reference URL(s) for the function>.
 Plan constraints: <same decisions, plus any spine files allowed in this
 commit per D2>.

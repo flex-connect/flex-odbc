@@ -58,12 +58,11 @@ tests build the Rust sample before running its conformance test.
 By hand:
 
 ```powershell
-cargo build -p flex-odbc-mock-sidecar   # `cargo test` alone does not build this
-                                        # runnable binary
+cargo build -p flex-odbc-test-harness   # builds the CLI and mock sidecar
 cargo test --workspace -- --test-threads=1
 ```
 
-The SDK conformance tests (`tests/conformance`) write a temporary
+The SDK conformance tests (`test-harness/tests`) write a temporary
 `driver.properties` pointing at the mock, select it with `FLEX_ODBC_CONFIG`, and
 drive connect/disconnect/diagnostics through the exported functions.
 `scripts/test.ps1` builds `rust-sidecar.exe` and runs the harness CLI against it;
@@ -86,7 +85,7 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
   command lines from `FLEX_ODBC_CONFORMANCE_SIDECARS`.
 - `--replay` runs the captured function baselines; `--queries` runs the
   execute/fetch/get-data tier against `query-baselines.json`. The harness supplies
-  `FLEX_ODBC_SAMPLE_DATA` (the `test-harness/data` directory) to every sidecar
+  `FLEX_ODBC_SAMPLE_DATA` (the `test-data` directory) to every sidecar
   it spawns, so the CSV-backed samples need no manual environment setup.
 - It covers the currently implemented lifecycle: environment and connection
   allocation, connect/disconnect, SQLSTATE diagnostics, reconnect, truncation,
@@ -120,10 +119,10 @@ both captures. Prerequisites: Docker, a SQL Server ODBC driver (`ODBC Driver
 # Create the database and load the fixture CSVs.
 dotnet run --project tools\sqlserver-baseline -c Release -- load
 
-# Rewrite test-harness/data/expected/*.csv and query-baselines.json from SQL Server.
+# Rewrite test-data/expected/*.csv and query-baselines.json from SQL Server.
 dotnet run --project tools\sqlserver-baseline -c Release -- queries
 
-# Write test-harness/data/expected/function-baselines.json.
+# Write test-data/expected/function-baselines.json.
 dotnet run --project tools\sqlserver-baseline -c Release -- functions
 
 # Both captures after one load.

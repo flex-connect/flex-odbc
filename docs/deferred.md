@@ -70,13 +70,13 @@ behavior to resolve an item silently.
   fixtures (`query_cases()`/`compare_page()`) were not driven against
   implementations, and no sample backend read the fixture CSVs.
 - Expected: the query tier compares full result pages against
-  `test-harness/data/expected/*.csv`, and a CSV-backed sample proves the
+  `test-data/expected/*.csv`, and a CSV-backed sample proves the
   execute/fetch/get-data path end to end.
 - Resolution: the Rust, C#, and Java samples now load `customers.csv` and
   `orders.csv` from `FLEX_ODBC_SAMPLE_DATA`, and the harness `--queries` tier
   drives `query_cases()` through execute → fetch → `SQLGetData` and compares
   the rows with `query-baselines.json` (the CSVs are generated human-readable
-  views). The same cases run against the mock in `tests/conformance`. The mock
+  views). The same cases run against the mock in `test-harness/tests`. The mock
   hard-codes the captured rows; the SDK query tier is the drift guard.
   `SQLBindCol`, other target types, `SQLCloseCursor`, and `SQLFreeStmt` remain
   separate work.

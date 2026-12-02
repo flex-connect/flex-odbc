@@ -9,7 +9,9 @@ use flex_odbc_test_harness::*;
 
 #[test]
 fn connection_lifecycle() {
-    let config = SidecarConfig::new(&mock_sidecar_path());
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
 
     // The full lifecycle, including the mock's report and pid files.
     run_ok_path(
