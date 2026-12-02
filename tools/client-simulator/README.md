@@ -116,10 +116,12 @@ Properties:
   customers session is missing its DBC allocation); the extractor inferred it
   from the handles later calls use and inserted a `SQLAllocHandle` step so the
   session can run.
-- `dmOnly: true` marks a call the Driver Manager screens before the driver
-  (`SQLSetEnvAttr(SQL_ATTR_CONNECTION_POOLING)` and `SQLGetFunctions`). Direct
-  replay reports those PENDING instead of calling the driver; DM mode executes
-  them as captured.
+- `dmOnly: true` marks a call the trace saw the Driver Manager handle. Direct
+  replay keeps `SQLSetEnvAttr(SQL_ATTR_CONNECTION_POOLING)` PENDING because the
+  pooling state never reaches the driver. `SQLGetFunctions` is also
+  DM-implemented, but the driver exports it, so direct replay executes the
+  captured call once the direct backend supports it; DM mode executes both as
+  captured.
 
 ## SQL mapping
 
@@ -164,7 +166,9 @@ catalog `...W` calls. flex-odbc does not export wide entrypoints yet (Phase 5).
 - **DIFF** — supported but the return code, SQLSTATE, or compared value
   differs. `--strict` turns DIFF into a process failure.
 - **PENDING** — not exported by flex-odbc, a wide entrypoint that direct replay
-  cannot dispatch, or a DM-managed call in direct mode.
+  cannot dispatch, or a Driver-Manager-owned call in direct mode (for example
+  `SQLSetEnvAttr(SQL_ATTR_CONNECTION_POOLING)`). A DM-implemented call the
+  driver also exports (such as `SQLGetFunctions`) is executed directly.
 - **FAIL** — a call could not be dispatched (a fixture/symbolization defect),
   or an unexpected panic/error. Never expected in the checked-in fixture.
 
@@ -190,8 +194,8 @@ If `SQLDriverConnectW` reports `IM002`/`IM003`/`IM004`/`IM005` (data source or
 driver not found/loaded), the simulator prints a skip message and exits
 successfully; registration is not automated. A real connection failure such as
 `08001` is reported as a DIFF instead. Expect the current DM run to expose the
-remaining Phase 4/5 gaps (`SQLGetFunctions` and the wide entrypoints) rather
-than a green flow.
+remaining Phase 4/5 gaps (the attributes, catalog functions, and the wide
+entrypoints) rather than a green flow.
 
 Known limits:
 
@@ -208,9 +212,9 @@ Known limits:
   record (for example 12 of 45 `SQLColAttributeW` per connection, 11/8
   `SQLGetData`, 2/1 `SQLFetch`, 2 `SQLGetInfoW`, and the orders connect). They
   execute but are not asserted, and the summary prints
-  `PASS 218 (53 unasserted: captured EXIT lost)`.
+  `PASS 220 (53 unasserted: captured EXIT lost)`.
 - DLL mode uses the harness's fixed symbol table, so a DLL missing an expected
-  export fails at load rather than reporting that call PENDING. All 23 current
+  export fails at load rather than reporting that call PENDING. All 26 current
   exports are present.
 - Row-value comparison is opt-in (`--check-data`) and only covers the values
   the trace prints; fixed-target values are reported as bytes/described values.

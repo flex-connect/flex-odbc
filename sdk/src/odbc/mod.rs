@@ -10,9 +10,12 @@ pub mod convert;
 pub mod descriptor;
 pub mod diag;
 pub mod ffi;
+pub mod functions;
 pub mod handles;
 pub mod info;
 pub mod result_set;
+
+pub use functions::*;
 
 pub type SQLCHAR = u8;
 pub type SQLWCHAR = u16;

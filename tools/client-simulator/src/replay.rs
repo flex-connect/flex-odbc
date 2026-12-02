@@ -105,7 +105,7 @@ fn run_step(
         sample_sql: step.args.sample_sql.clone(),
     };
 
-    if step.dm_only && !is_dm(backend) {
+    if step.dm_only && !is_dm(backend) && !direct_executes_dm_only(step, backend) {
         outcome.status = Status::Pending;
         outcome.actual = "not called".to_owned();
         outcome.note = Some("DM-managed: the Driver Manager screens this call".to_owned());
@@ -166,6 +166,16 @@ fn run_step(
 
 fn is_dm(backend: &dyn Backend) -> bool {
     backend.label() == "dm"
+}
+
+/// Whether direct replay executes a call the trace marked `dmOnly`.
+///
+/// The Driver Manager implements `SQLGetFunctions`, but it also calls the
+/// driver's export when one exists, so a direct backend that implements it can
+/// execute the captured call. `SQL_ATTR_CONNECTION_POOLING` is Driver Manager
+/// state and never reaches the driver, so `SQLSetEnvAttr` stays DM-only.
+fn direct_executes_dm_only(step: &Step, backend: &mut dyn Backend) -> bool {
+    step.call == "SQLGetFunctions" && backend.supports(&step.call)
 }
 
 fn pending_reason(call: &str) -> String {

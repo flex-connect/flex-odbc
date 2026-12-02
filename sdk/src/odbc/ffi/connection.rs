@@ -266,6 +266,71 @@ unsafe fn write_number(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLGetFunctions(
+    connection_handle: SQLHDBC,
+    function_id: SQLUSMALLINT,
+    supported_ptr: *mut SQLUSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+        let Some(dbc_id) = handles::from_handle(connection_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(dbc_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        dbc.diags.clear();
+
+        // The reference reports a sequence error before the connection is
+        // opened; the host enforces it for direct-FFI callers, which the
+        // Driver Manager screens in the capture.
+        if !dbc.connected.load(Ordering::Acquire) {
+            dbc.diags.set("HY010", 0, "Function sequence error");
+            return SQL_ERROR;
+        }
+
+        // A null output pointer is undefined by the reference; guard it and
+        // write nothing, as the other output pointers are guarded.
+        if supported_ptr.is_null() {
+            return SQL_SUCCESS;
+        }
+
+        match function_id {
+            SQL_API_ALL_FUNCTIONS => {
+                for index in 0..SQL_API_ALL_FUNCTIONS_SIZE {
+                    let value = functions::all_functions_entry(index as SQLUSMALLINT);
+                    // SAFETY: the caller supplies a 100-element SQLUSMALLINT
+                    // array for this selector; unaligned writes tolerate an
+                    // application buffer that is not naturally aligned.
+                    unsafe { supported_ptr.add(index).write_unaligned(value) };
+                }
+                SQL_SUCCESS
+            }
+            SQL_API_ODBC3_ALL_FUNCTIONS => {
+                for word in 0..SQL_API_ODBC3_ALL_FUNCTIONS_SIZE {
+                    let value = functions::odbc3_all_functions_word(word);
+                    // SAFETY: the caller supplies a 250-word SQLUSMALLINT
+                    // array for this selector; unaligned writes tolerate an
+                    // application buffer that is not naturally aligned.
+                    unsafe { supported_ptr.add(word).write_unaligned(value) };
+                }
+                SQL_SUCCESS
+            }
+            id if functions::is_defined(id) => {
+                let value = functions::individual(id);
+                // SAFETY: the caller supplies one writable SQLUSMALLINT for
+                // an individual selector.
+                unsafe { supported_ptr.write_unaligned(value) };
+                SQL_SUCCESS
+            }
+            _ => {
+                dbc.diags.set("HY095", 0, "Function type out of range");
+                SQL_ERROR
+            }
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         let Some(dbc_id) = handles::from_handle(connection_handle) else {

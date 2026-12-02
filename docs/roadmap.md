@@ -8,11 +8,12 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 25 entrypoints: environment/connection lifecycle, connect,
+- The DLL exports 26 entrypoints: environment/connection lifecycle, connect,
   `SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFreeStmt`, `SQLCloseCursor`,
   `SQLFetch`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
-  `SQLColAttribute`, `SQLRowCount`, `SQLBindCol`, `SQLGetInfo`, and diagnostics
-  (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
+  `SQLColAttribute`, `SQLRowCount`, `SQLBindCol`, `SQLGetInfo`,
+  `SQLGetFunctions`, and diagnostics (`sdk/abi-tests/tests/exports.rs`,
+  `scripts/test.ps1`).
 - `SQLPrepare` (ANSI) sends `prepare` with the query and installs the IRD from
   `OperationResponse.result`; it opens no cursor and caches no row count. An
   open cursor is `24000` before the request, text validation matches
@@ -357,8 +358,9 @@ Add a hybrid, required DM tier:
   via `odbcinst.ini`, the 32-bit `SQLWCHAR` difference, and DM-specific
   behavior must be covered there as well.
 
-Prerequisites: a minimal `SQLGetInfo`/`SQLGetFunctions` (Phase 4) and the wide
-entrypoints (Phase 5); until then the tier is diagnostic, not a gate.
+Prerequisites: `SQLGetInfo` and `SQLGetFunctions` have landed (Phase 4), but
+the wide entrypoints (Phase 5) and the attribute/catalog surface remain; until
+then the tier is diagnostic, not a gate.
 
 **Deferred (2026-12-02): the DM 3.x classification path.** The Windows DM probes
 `SQLGetInfo(SQL_DRIVER_ODBC_VER)` on the allocated-but-unconnected DBC; the host
@@ -366,14 +368,15 @@ follows the reference and returns `08003`, so the DM stays on 2.x. A scratch
 build that answered driver info pre-connect made the DM classify 3.x, but the
 first `SQLExecDirect` then faulted inside `odbc32.dll` before the driver was
 entered. The reference-faithful behavior is kept and the work is deferred until
-the attribute/`SQLGetFunctions`/wide-entrypoint surface is wider and a native
-stack is available. Details and traces: `docs/deferred.md`.
+the attribute/catalog/wide-entrypoint surface is wider and a native stack is
+available. Details and traces: `docs/deferred.md`.
 
 The first real-application evidence is Power BI Desktop's Import trace,
 documented in `docs/test-specs/phase-4/power-bi-import-trace.md` and replayed by
 `tools/client-simulator` (`replay --dm --dsn <name>`). It records the
-Unicode-first call sequence, the `SQLGetInfo`/`SQLGetFunctions` gap, and the
-missing catalog functions; it is the diagnostic starting point for this tier.
+Unicode-first call sequence, the pre-connect `SQLGetInfo` probe, the remaining
+attribute/catalog gap (with `SQLGetFunctions` now landed), and the missing
+catalog functions; it is the diagnostic starting point for this tier.
 
 Tracked separately, not in this plan: read timeouts and out-of-band cancellation
 (#1; ADR 0002), sidecar reuse and idle shutdown (#22), ODBCINST.INI configuration
@@ -638,5 +641,5 @@ not change the ledger.
 | 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 3 | planned | — | — |
-| 4 | in progress | `main` (`SQLGetInfo` landed; `SQLGetFunctions`, catalog functions, and attributes remain) | `docs/deferred.md` |
+| 4 | in progress | `main` (`SQLGetInfo` and `SQLGetFunctions` landed; catalog functions and attributes remain) | `docs/deferred.md` |
 | 5 | planned | — | — |

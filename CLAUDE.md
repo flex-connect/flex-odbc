@@ -368,6 +368,18 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   character output with a non-null `InfoValuePtr`; numeric output and a null
   `InfoValuePtr` ignore it. A transport failure is `08S01` and shuts the
   sidecar down; a malformed reply is `HY000`. The wide entrypoint is Phase 5.
+- `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
+  domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
+  ids; the supported column is the DLL's 26 exported entrypoints plus the
+  Driver Manager's always-supported `SQLDataSources` and `SQLDrivers`. An individual `FunctionId` returns `SQL_SUCCESS` with
+  `SQL_TRUE`/`SQL_FALSE` (a defined but unimplemented function is `SQL_FALSE`);
+  an undefined id is `SQL_ERROR`/`HY095`. `SQL_API_ODBC3_ALL_FUNCTIONS` (999)
+  fills the 250-word, 4,000-bit bitmap (`SQL_FUNC_EXISTS` reads word `id >> 4`,
+  bit `id & 0xF`), and `SQL_API_ALL_FUNCTIONS` (0) fills the 100-element ODBC
+  2.x array indexed directly by id (ids at or above 100 are not representable).
+  An allocated but unconnected or disconnected connection is
+  `SQL_ERROR`/`HY010`; a stale or null handle is `SQL_INVALID_HANDLE`. A null
+  `SupportedPtr` is guarded, writes nothing, and returns `SQL_SUCCESS`.
 - `SQLGetData` reads the buffered `Page` without IPC. A never-executed/no-result
   statement, including a prepared but not executed statement, is `HY010`; an
   executed statement without a fetched row (nothing
