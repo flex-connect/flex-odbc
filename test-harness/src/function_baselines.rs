@@ -100,6 +100,18 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "close_cursor_after_disconnect",
     "close_cursor_invalid_handle",
     "close_cursor_after_free",
+    "describe_col_timestamp",
+    "describe_col_bit",
+    "describe_col_double",
+    "get_data_integer_targets",
+    "get_data_decimal_targets",
+    "get_data_double_targets",
+    "get_data_bit_targets",
+    "get_data_varchar_to_wchar",
+    "get_data_wvarchar_wchar_truncation",
+    "get_data_timestamp_targets",
+    "get_data_null_targets",
+    "get_data_null_repeated",
 ];
 
 #[derive(Debug, Deserialize)]

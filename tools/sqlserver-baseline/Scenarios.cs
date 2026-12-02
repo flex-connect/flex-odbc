@@ -57,6 +57,16 @@ internal static partial class Scenarios
         "select c.country, sum(o.revenue) as revenue "
         + "from customers c join orders o on c.customer_id = o.customer_id "
         + "group by c.country order by c.country";
+    private const string SelectCreditLimits =
+        "select credit_limit from customers order by customer_id";
+    private const string SelectRatings =
+        "select rating from customers order by customer_id";
+    private const string SelectActive =
+        "select active from customers order by customer_id";
+    private const string SelectCreatedAt =
+        "select created_at from customers order by customer_id";
+    private const string SelectCustomerTypes =
+        "select created_at, active, rating from customers order by customer_id";
     private const string InvalidSql = "select * from missing_table";
 
     private static (IntPtr Env, IntPtr Dbc) Setup(

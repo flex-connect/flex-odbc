@@ -52,5 +52,26 @@ internal static partial class Scenarios
             context.ExecDirect(stmt, SelectCustomers);
             context.RowCount(stmt, out _);
         }),
+        new("describe_col_timestamp", 1, "flex", "portable", context =>
+        {
+            // created_at TIMESTAMP: the source of the timestamp conversions.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerTypes);
+            context.DescribeCol(stmt, 1, out _);
+        }),
+        new("describe_col_bit", 1, "flex", "portable", context =>
+        {
+            // active BIT: the source of the bit conversions.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerTypes);
+            context.DescribeCol(stmt, 2, out _);
+        }),
+        new("describe_col_double", 1, "flex", "portable", context =>
+        {
+            // rating FLOAT/DOUBLE: the source of the double conversions.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerTypes);
+            context.DescribeCol(stmt, 3, out _);
+        }),
     ];
 }

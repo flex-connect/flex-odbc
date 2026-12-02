@@ -66,6 +66,37 @@ behavior to resolve an item silently.
 
 ## SQLGetData (Phase 2)
 
+### 2026-12-02 — SQL_C_WCHAR indicators are bytes in the capture, characters in the reference — resolved
+- Found by: tester, while capturing the `SQLGetData` C target types (Phase 2)
+- Observed: `get_data_integer_targets` returns indicator 2 for `"1"`,
+  `get_data_varchar_to_wchar` returns 4 for `"US"`, and
+  `get_data_wvarchar_wchar_truncation` returns 10 for `"Alice"` in a 4-byte
+  buffer. Those are UTF-16 byte counts; the SQL-to-C Character table lists the
+  `SQL_C_WCHAR` indicator as "Length of data in characters" (1, 2, and 5
+  respectively).
+- Expected: [SQL to C: Character](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-character?view=sql-server-ver17)
+  and [SQLGetData](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17)
+  step 7 (length/indicator).
+- Needed: decide whether the host reports bytes (SQL Server's behavior) or
+  characters (the table's wording) for `SQL_C_WCHAR`. The fixture records the
+  captured indicator and matches only the return for the wide steps.
+- Decision (architect): bytes. `SQLGetData`'s `BufferLength` is defined in bytes
+  and the SQL Server capture reports UTF-16 byte counts; the appendix table's
+  "characters" wording is not adopted. The fixture's wide steps match only the
+  return, so replay does not pin the unit.
+
+### 2026-12-02 — Approximate-numeric-to-character text is driver-specific — open
+- Found by: tester, while capturing the `SQLGetData` C target types (Phase 2)
+- Observed: `get_data_double_targets` reads 4.5 with `SQL_C_CHAR` and captures
+  `"4.5"`. During iteration, reading the second row (3.8) produced
+  `"3.7999999999999998"`, so the SQL Server format is not the shortest
+  round-trip form. The SQL-to-C Numeric table defines range and truncation but
+  not the exact text format.
+- Expected: [SQL to C: Numeric](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-numeric?view=sql-server-ver17)
+  and the SQL Server capture.
+- Needed: choose the host's `SQL_C_FLOAT`/`SQL_C_DOUBLE` to character format;
+  the fixture records the captured text but matches only the return.
+
 ### 2026-12-02 — Malformed typed cells have no transport-level test — open
 - Found by: reviewer, while reviewing the typed result-value wire foundation
 - Observed: `value_from_cell` maps a type-mismatched or malformed `Value` to
@@ -116,12 +147,16 @@ behavior to resolve an item silently.
 - Found by: reviewer, while reviewing `SQLGetData` (Phase 2)
 - Observed: `SQLGetData` in `sdk/src/odbc/ffi/statement.rs` returns
   `SQL_SUCCESS`/`SQL_NULL_DATA` on every call for a NULL cell; the reference says
-  `SQL_NO_DATA` once all data for the column has been returned. No capture
-  covers a repeated NULL read.
+  `SQL_NO_DATA` once all data for the column has been returned. The 2026-12-02
+  capture `get_data_null_repeated` (NULL integer column, `SQL_C_SLONG`) shows SQL
+  Server returns `SQL_SUCCESS`/`SQL_NULL_DATA` on the first read and
+  `SQL_NO_DATA` on the second, agreeing with the reference.
 - Expected: [SQLGetData reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
   "Retrieving Data with SQLGetData", steps 1-2.
-- Needed: capture a second NULL read and consume the column on the NULL path;
-  defer until the capture exists.
+- Needed: consume the column on the NULL path so the second read is
+  `SQL_NO_DATA`. Per D18 this is a separate fix, not part of the C-type
+  conversion PR; `get_data_null_repeated` stays in `PENDING_REPLAY` until it
+  lands.
 
 ### 2026-12-01 — SQLGetData partial reads use CP_ACP byte offsets — open
 - Found by: reviewer, while reviewing `SQLGetData` (Phase 2)
