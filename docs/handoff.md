@@ -26,16 +26,17 @@ ledger/docs updates, the first DM compatibility findings (#57), the
 `client-simulator` tool and Power BI Import fixture (#58), and the rename to
 `client-simulator` (#59).
 
-**Implemented surface:** 22 exports — lifecycle, connect/disconnect,
+**Implemented surface:** 23 exports — lifecycle, connect/disconnect,
 `SQLSetEnvAttr`, `SQLExecDirect`, `SQLFetch`, `SQLBindCol`, `SQLGetData`,
 `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, `SQLRowCount`,
-`SQLCloseCursor`, `SQLFreeStmt`, diagnostics. ANSI entrypoints only; `SQL_C_WCHAR`
-is a supported C target. Phase 1 and Phase 2 are **done** in the roadmap ledger.
+`SQLGetInfo`, `SQLCloseCursor`, `SQLFreeStmt`, diagnostics. ANSI entrypoints
+only; `SQL_C_WCHAR` is a supported C target. Phase 1 and Phase 2 are **done**
+in the roadmap ledger; Phase 4 has `SQLGetInfo` landed.
 
 **Not implemented / explicitly deferred:**
 - `SQLPrepare`/`SQLExecute` (the user's #7) — do **not** start without the
   user's explicit go.
-- `SQLGetInfo`, `SQLGetFunctions`, `SQLSetConnectAttr`, `SQLSetStmtAttr`,
+- `SQLGetFunctions`, `SQLSetConnectAttr`, `SQLSetStmtAttr`,
   `SQLMoreResults`, `SQLTables`, `SQLColumns`, `SQLPrimaryKeys`,
   `SQLForeignKeys`, `SQLGetTypeInfo`.
 - All `SQL...W` entrypoints (Phase 5); direct replay normalizes W→ANSI.
@@ -91,12 +92,12 @@ Direct replay (`client-simulator`) against the Rust sample, the mock, or the
 release DLL:
 
 ```
-PASS 204 (51 unasserted: captured EXIT lost)  DIFF 0  PENDING 24  FAIL 0
+PASS 218 (53 unasserted: captured EXIT lost)  DIFF 0  PENDING 10  FAIL 0
 ```
 
-- The trace is lossy: 51 supported calls lost their ENTER/EXIT record and are
+- The trace is lossy: 53 supported calls lost their ENTER/EXIT record and are
   executed but not asserted; the summary and docs state this.
-- PENDING is the Phase 4/5 gap: 14 `SQLGetInfoW`, 2 `SQLGetFunctions`,
+- PENDING is the remaining Phase 4/5 gap: 2 `SQLGetFunctions`,
   2 `SQLSetConnectAttrW`, 2 `SQLSetStmtAttrW`, 2 `SQLMoreResults`, and 2
   DM-only `SQLSetEnvAttr(SQL_ATTR_CONNECTION_POOLING)`.
 - Power BI Import is Unicode-first (`...W`), uses `SQLGetData` only (no
@@ -111,27 +112,35 @@ PASS 204 (51 unasserted: captured EXIT lost)  DIFF 0  PENDING 24  FAIL 0
 DM compatibility findings (details in `docs/deferred.md`, traces in
 `%TEMP%\flex-trace\`):
 
-1. Without `SQLGetInfo(SQL_DRIVER_ODBC_VER)` the DM classifies flex-odbc as
-   ODBC 2.x and remaps `SQL_C_TYPE_TIMESTAMP` (93) to C type 11 → `HY003`.
+1. The DM classifies flex-odbc as ODBC 2.x and remaps `SQL_C_TYPE_TIMESTAMP`
+   (93) to C type 11 → `HY003`. ANSI `SQLGetInfo` alone does **not** fix it:
+   the DM probes `SQLGetInfo(SQL_DRIVER_ODBC_VER)` on the allocated-but-
+   unconnected DBC, the host returns the reference's `08003`, and the DM falls
+   back to 2.x. A scratch build that answers driver info pre-connect makes the
+   DM classify 3.x (`"03.52"`, no warning) but the first `SQLExecDirect` then
+   faults inside `odbc32.dll` before the driver is entered. Both findings and
+   the required follow-up (native stack; likely attributes/wide entrypoints)
+   are in `docs/deferred.md`.
 2. The DM screens cursor sequencing (`SQLCloseCursor` before a new execute;
    otherwise `24000` before the driver is called).
 3. The DM uses Unicode entrypoints internally and thunks to our ANSI exports.
 
 ## Recommended next steps
 
-1. **Phase 4, starting with `SQLGetInfo`** — the top real-world blocker (DM
-   2.x classification plus 14 Power BI probes per connection). Follow the
-   repo process: tester fixture/spec → coder → reviewer; one function per PR.
-   Capture the SQL Server values for the info types Power BI uses
-   (`SQL_DRIVER_NAME`, `SQL_DRIVER_VER`, `SQL_DBMS_NAME`, `SQL_DBMS_VER`,
-   `SQL_DRIVER_ODBC_VER`, `SQL_GETDATA_EXTENSIONS`, …). Then add
-   `SQLGetFunctions`, `SQLSetConnectAttr`/`SQLSetStmtAttr`, a
-   `SQLMoreResults` returning `SQL_NO_DATA`, and the catalog functions.
+1. **Phase 4, `SQLGetInfo` landed** — the driver now reports
+   `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`, `SQL_DRIVER_ODBC_VER`,
+   `SQL_DBMS_NAME`/`SQL_DBMS_VER` (forwarded to the sidecar), the single
+   activity limit, and `SQL_GETDATA_EXTENSIONS`. Next, add `SQLGetFunctions`,
+   `SQLSetConnectAttr`/`SQLSetStmtAttr`, a `SQLMoreResults` returning
+   `SQL_NO_DATA`, and the catalog functions. The DM's 2.x classification is
+   **not** yet fixed: the pre-connect probe and the 3.x-path `SQLExecDirect`
+   crash are open in `docs/deferred.md` and need a decision before the DM tier
+   can go green.
 2. **Capture Power BI DirectQuery** with the ODBC connector and replay it with
    `client-simulator`; this reveals whether prepare/execute/parameters are
    needed.
 3. **DM tier** (`scripts/test-dm.ps1`, provisioned CI) after
-   `SQLGetInfo`/`SQLGetFunctions`; re-run the Power BI fixtures with
+   `SQLGetFunctions`; re-run the Power BI fixtures with
    `--dm --dsn flex-odbc-trace`.
 4. **Wide `SQL...W` entrypoints** (Phase 5) and `SQLPrepare`/`SQLExecute`
    (the user's #7) only after the DM/Power BI path is green and the user
@@ -163,9 +172,9 @@ DM compatibility findings (details in `docs/deferred.md`, traces in
      --direct --library --sidecar "target\debug\rust-sidecar.exe" --summary
    ```
 
-   Expected: `PASS 204 (51 unasserted)`, `DIFF 0`, `PENDING 24`, `FAIL 0`.
+   Expected: `PASS 218 (53 unasserted)`, `DIFF 0`, `PENDING 10`, `FAIL 0`.
 4. `cargo test -p client-simulator -- --test-threads=1`.
 5. Check whether `%TEMP%\SQL.LOG` and the flex-odbc DSN are present; the DM
    mode skips cleanly when the DSN is absent.
-6. Ask the user for the go on the first Phase 4 function (`SQLGetInfo`) and
+6. Ask the user for the go on the next Phase 4 function (`SQLGetFunctions`) and
    whether they want to capture DirectQuery alongside it.

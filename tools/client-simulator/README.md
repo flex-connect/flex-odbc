@@ -146,10 +146,11 @@ catalog `...W` calls. flex-odbc does not export wide entrypoints yet (Phase 5).
 
 - Direct replay normalizes a wide call to its ANSI export when that export is
   implemented and records the thunk in the pending note/report.
-- A wide call whose ANSI export does not exist (`SQLGetInfoW`,
-  `SQLSetConnectAttrW`, `SQLSetStmtAttrW`, the catalog functions) is PENDING
-  with the reason "not exported by flex-odbc (W entrypoint deferred to
-  Phase 5)".
+- A wide call whose ANSI export does not exist (`SQLSetConnectAttrW`,
+  `SQLSetStmtAttrW`, the catalog functions) is PENDING with the reason "not
+  exported by flex-odbc (W entrypoint deferred to Phase 5)".
+- `SQLGetInfoW` normalizes to the ANSI `SQLGetInfo` export (Phase 4). It is
+  dispatched like the other wide calls and reports the W→ANSI thunk.
 - `SQLGetData` is not a wide entrypoint, but the fixture exercises
   `SQL_C_WCHAR` as a C target; that target is implemented.
 
@@ -188,9 +189,9 @@ cargo run -p client-simulator -- replay `
 If `SQLDriverConnectW` reports `IM002`/`IM003`/`IM004`/`IM005` (data source or
 driver not found/loaded), the simulator prints a skip message and exits
 successfully; registration is not automated. A real connection failure such as
-`08001` is reported as a DIFF instead. Expect the current DM run to expose the Phase 4/5 gaps
-(`SQLGetInfo`, `SQLGetFunctions`, and the wide entrypoints) rather than a green
-flow.
+`08001` is reported as a DIFF instead. Expect the current DM run to expose the
+remaining Phase 4/5 gaps (`SQLGetFunctions` and the wide entrypoints) rather
+than a green flow.
 
 Known limits:
 
@@ -202,14 +203,14 @@ Known limits:
   `EXIT` arguments); an `ENTER` whose `EXIT` was lost becomes a call with no
   captured return. Metadata probes are idempotent, so a reconstructed sequence
   can contain more calls than the application visibly issued.
-- The checked-in Import fixture reconstructs 228 calls; 51 supported calls have
+- The checked-in Import fixture reconstructs 228 calls; 53 supported calls have
   no captured return because the interleaved trace lost their `ENTER`/`EXIT`
   record (for example 12 of 45 `SQLColAttributeW` per connection, 11/8
-  `SQLGetData`, 2/1 `SQLFetch`, and the orders connect). They execute but are
-  not asserted, and the summary prints
-  `PASS 204 (51 unasserted: captured EXIT lost)`.
+  `SQLGetData`, 2/1 `SQLFetch`, 2 `SQLGetInfoW`, and the orders connect). They
+  execute but are not asserted, and the summary prints
+  `PASS 218 (53 unasserted: captured EXIT lost)`.
 - DLL mode uses the harness's fixed symbol table, so a DLL missing an expected
-  export fails at load rather than reporting that call PENDING. All 22 current
+  export fails at load rather than reporting that call PENDING. All 23 current
   exports are present.
 - Row-value comparison is opt-in (`--check-data`) and only covers the values
   the trace prints; fixed-target values are reported as bytes/described values.

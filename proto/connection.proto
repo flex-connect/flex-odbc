@@ -44,3 +44,19 @@ message DriverConnectResponse {
 message DisconnectResponse {
     bool success = 1;
 }
+
+message GetInfoRequest {
+    uint64 connection_id = 1;
+    // ODBC SQLUSMALLINT InfoType.
+    uint32 info_type = 2;
+}
+
+message GetInfoResponse {
+    bool success = 1;
+    string sql_state = 2;
+    string error_message = 3;
+    oneof value {
+        string text = 4;
+        int64 number = 5;
+    }
+}

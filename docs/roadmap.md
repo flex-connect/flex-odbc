@@ -8,10 +8,10 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 22 entrypoints: environment/connection lifecycle, connect,
+- The DLL exports 23 entrypoints: environment/connection lifecycle, connect,
   `SQLExecDirect`, `SQLFreeStmt`, `SQLCloseCursor`, `SQLFetch`, `SQLGetData`,
   `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, `SQLRowCount`,
-  `SQLBindCol`, and diagnostics (`sdk/abi-tests/tests/exports.rs`,
+  `SQLBindCol`, `SQLGetInfo`, and diagnostics (`sdk/abi-tests/tests/exports.rs`,
   `scripts/test.ps1`).
 - The object-model foundation landed (ADR 0003 step 1): `ResultSet`/`Cursor`
   own the result and the `SQLGetData` state machine, statements own the four
@@ -82,11 +82,12 @@ same commit that completes a phase.
   captured column descriptor until `SQLNumResultCols` exists. The same cases
   run against the mock in `test-harness/tests`.
 - The protocol v1 envelope carries `hello`, `alloc_env`, `free_env`,
-  `set_env_attr`, `alloc_connect`, `connect`, `disconnect`, `free_connect`, and
-  the Phase 0 statement entries `prepare = 18`, `execute = 19`,
-  `exec_direct = 20`, `fetch = 21`, and `free_stmt = 22`; the host sends
-  `exec_direct`, `fetch`, and `free_stmt` today. The remaining statement
-  entries are answered `HY010` by sidecars until their entrypoints land.
+  `set_env_attr`, `alloc_connect`, `connect`, `disconnect`, `free_connect`,
+  `get_info = 23`, and the Phase 0 statement entries `prepare = 18`,
+  `execute = 19`, `exec_direct = 20`, `fetch = 21`, and `free_stmt = 22`; the
+  host sends `connect`, `disconnect`, `exec_direct`, `fetch`, `free_stmt`, and
+  `get_info` today. The remaining statement entries are answered `HY010` by
+  sidecars until their entrypoints land.
 - The result shape is split: `OperationResponse.result` carries `Result`/`Column`
   metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
   batch with `has_more`. The host drives bulk reads: it asks for at most
@@ -232,8 +233,8 @@ reproducing the checked-in JSON order. `setup-env.py`, `build-sdk.ps1`, and
 `test.ps1` are pipeline stages and are not split by object.
 
 **D17 — one active statement per connection; statement handles are unlimited.**
-`SQLGetInfo` will report `SQL_MAX_CONCURRENT_ACTIVITIES = 1` and its ODBC 2.x
-alias `SQL_ACTIVE_STATEMENTS = 1` when it lands in Phase 4. Allocation is not
+`SQLGetInfo` reports `SQL_MAX_CONCURRENT_ACTIVITIES = 1` and its ODBC 2.x
+alias `SQL_ACTIVE_STATEMENTS = 1` (Phase 4). Allocation is not
 limited: any number of statement handles may exist under a connection. "Active"
 follows ODBC (results pending). In Phase 2, when fetch introduces sidecar
 cursor state, the sidecar enforces the limit and returns its backend's busy
@@ -604,5 +605,5 @@ not change the ledger.
 | 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 3 | planned | — | — |
-| 4 | planned | — | — |
+| 4 | in progress | `feature/sql-get-info` (`SQLGetInfo` landed; `SQLGetFunctions`, catalog functions, and attributes remain) | `docs/deferred.md` |
 | 5 | planned | — | — |

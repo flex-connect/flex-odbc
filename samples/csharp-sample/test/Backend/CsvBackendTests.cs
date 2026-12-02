@@ -213,6 +213,32 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void AnswersConnectionInformation()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            GetInfoResponse name = backend.GetInfo(connectionId, 17);
+            Assert.True(name.Success);
+            Assert.False(string.IsNullOrEmpty(name.Text));
+
+            GetInfoResponse version = backend.GetInfo(connectionId, 18);
+            Assert.True(version.Success);
+            Assert.False(string.IsNullOrEmpty(version.Text));
+
+            Assert.Equal("HYC00", backend.GetInfo(connectionId, 9999).SqlState);
+        }
+
+        [Fact]
+        public void GetInfoRequiresAConnectedConnection()
+        {
+            CsvBackend backend = FixtureData.Backend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+
+            Assert.Equal("08003", backend.GetInfo(connectionId, 17).SqlState);
+            Assert.Equal("08003", backend.GetInfo(99, 17).SqlState);
+        }
+
+        [Fact]
         public void LoadingAMissingDirectoryFails()
         {
             InvalidOperationException error = Assert.Throws<InvalidOperationException>(

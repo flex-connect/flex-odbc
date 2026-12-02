@@ -87,6 +87,19 @@ impl RequestRouter {
             request::Body::FreeConnect(free) => {
                 ConnectionHandler::free_connect(backend, free.connection_id)
             }
+            request::Body::GetInfo(get_info) => {
+                return RoutingResult {
+                    response: ResponseFactory::info_response(
+                        request_id,
+                        ConnectionHandler::get_info(
+                            backend,
+                            get_info.connection_id,
+                            get_info.info_type,
+                        ),
+                    ),
+                    close: false,
+                };
+            }
             request::Body::ExecDirect(exec) => StatementHandler::exec_direct(
                 backend,
                 exec.connection_id,

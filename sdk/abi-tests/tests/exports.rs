@@ -69,6 +69,7 @@ type BindColFn =
 type FreeStmtFn = unsafe extern "system" fn(SqlHandle, u16) -> SqlReturn;
 type CloseCursorFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 type RowCountFn = unsafe extern "system" fn(SqlHandle, *mut isize) -> SqlReturn;
+type GetInfoFn = unsafe extern "system" fn(SqlHandle, u16, *mut c_void, i16, *mut i16) -> SqlReturn;
 
 const SQL_HANDLE_ENV: i16 = 1;
 const SQL_HANDLE_DBC: i16 = 2;
@@ -98,7 +99,7 @@ const SQL_DESC_CONCISE_TYPE: u16 = 2;
 const SQL_DESC_COUNT: u16 = 1001;
 const SQL_DESC_NAME: u16 = 1011;
 
-const EXPORTED: [&str; 22] = [
+const EXPORTED: [&str; 23] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -119,6 +120,7 @@ const EXPORTED: [&str; 22] = [
     "SQLDescribeCol",
     "SQLColAttribute",
     "SQLRowCount",
+    "SQLGetInfo",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -1480,6 +1482,247 @@ fn bind_col_through_the_dll() {
         assert_eq!(free_stmt(stmt, SQL_UNBIND), SQL_SUCCESS);
 
         assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // SAFETY: cleanup matches the set above.
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+}
+
+#[test]
+fn get_info_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let get_info: Symbol<'_, GetInfoFn> =
+        unsafe { library.get(b"SQLGetInfo\0") }.expect("SQLGetInfo");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut name = [0u8; 64];
+    let mut numeric = [0u8; 8];
+    let mut length: i16 = -1;
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        // An allocated but unconnected connection is 08003.
+        assert_eq!(
+            get_info(
+                dbc,
+                6,
+                name.as_mut_ptr().cast(),
+                name.len() as i16,
+                &mut length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"08003"
+        );
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+
+        // SQL_DRIVER_NAME is the DLL name with an ANSI byte length.
+        assert_eq!(
+            get_info(
+                dbc,
+                6,
+                name.as_mut_ptr().cast(),
+                name.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 13);
+        assert_eq!(&name[..13], b"flex_odbc.dll");
+        assert_eq!(name[13], 0);
+
+        // SQL_MAX_CONCURRENT_ACTIVITIES (InfoType 1) is a SQLUSMALLINT;
+        // BufferLength is ignored.
+        assert_eq!(
+            get_info(dbc, 1, numeric.as_mut_ptr().cast(), 0, &mut length),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 2);
+        assert_eq!(&numeric[..2], &1u16.to_le_bytes());
+
+        // SQL_GETDATA_EXTENSIONS (InfoType 81) is an SQLUINTEGER bitmask.
+        assert_eq!(
+            get_info(dbc, 81, numeric.as_mut_ptr().cast(), 0, &mut length),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 4);
+        assert_eq!(&numeric[..4], &3u32.to_le_bytes());
+
+        // SQL_DBMS_NAME is forwarded to the sidecar.
+        assert_eq!(
+            get_info(
+                dbc,
+                17,
+                name.as_mut_ptr().cast(),
+                name.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 20);
+        assert_eq!(&name[..20], b"Microsoft SQL Server");
+
+        // Truncation keeps BufferLength - 1 bytes, terminates, and reports
+        // 01004 with the untruncated length.
+        let mut small = [0u8; 4];
+        assert_eq!(
+            get_info(
+                dbc,
+                6,
+                small.as_mut_ptr().cast(),
+                small.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(length, 13);
+        assert_eq!(&small, b"fle\0");
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"01004"
+        );
+
+        // A null InfoValuePtr and a zero-length buffer both report the length
+        // without writing text.
+        assert_eq!(
+            get_info(dbc, 6, std::ptr::null_mut(), name.len() as i16, &mut length),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 13);
+        assert_eq!(
+            get_info(dbc, 6, name.as_mut_ptr().cast(), 0, &mut length,),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 13);
+
+        // Unimplemented information types are HYC00; a negative buffer length
+        // is HY090.
+        assert_eq!(
+            get_info(
+                dbc,
+                9999,
+                name.as_mut_ptr().cast(),
+                name.len() as i16,
+                &mut length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HYC00"
+        );
+        assert_eq!(
+            get_info(dbc, 6, name.as_mut_ptr().cast(), -1, &mut length),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HY090"
+        );
+
+        // Disconnecting makes the call 08003.
+        assert_eq!(
+            {
+                let disconnect: Symbol<'_, DisconnectFn> =
+                    library.get(b"SQLDisconnect\0").expect("SQLDisconnect");
+                disconnect(dbc)
+            },
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_info(
+                dbc,
+                6,
+                name.as_mut_ptr().cast(),
+                name.len() as i16,
+                &mut length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"08003"
+        );
+
+        // A null connection handle is invalid.
+        assert_eq!(
+            get_info(
+                std::ptr::null_mut(),
+                6,
+                name.as_mut_ptr().cast(),
+                name.len() as i16,
+                &mut length,
+            ),
+            SQL_INVALID_HANDLE
+        );
+
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }

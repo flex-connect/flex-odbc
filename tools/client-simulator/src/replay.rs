@@ -27,7 +27,14 @@ pub struct Options {
 pub fn run(fixture: &Fixture, backend: &mut dyn Backend, options: &Options) -> Report {
     let mut report = Report::new(backend.label());
     report.captured_sessions = fixture.sessions.len();
-    report.known_missing_functions = fixture.known_missing_functions.clone();
+    // The fixture records the trace's wider missing surface; report only the
+    // functions this backend still cannot dispatch.
+    report.known_missing_functions = fixture
+        .known_missing_functions
+        .iter()
+        .filter(|call| !backend.supports(call))
+        .cloned()
+        .collect();
 
     for session in &fixture.sessions {
         if backend.skip_reason().is_some() {
@@ -392,12 +399,12 @@ fn dispatch(
                 backend.set_stmt_attr(stmt, attribute, value, length),
             ))
         }
-        "SQLGetInfoW" => {
+        "SQLGetInfo" | "SQLGetInfoW" => {
             let dbc = handle(state, &step.args.handle)?;
             let info_type = step
                 .args
                 .info_type
-                .ok_or_else(|| "SQLGetInfoW: no info type".to_owned())?;
+                .ok_or_else(|| format!("{call}: no info type"))?;
             let buffer_length = step.args.buffer_length.unwrap_or(0) as i16;
             let (return_code, text, numeric) = backend.get_info(dbc, info_type, buffer_length);
             Ok(Actual {
@@ -447,7 +454,7 @@ fn diagnostic_target<'a>(call: &str, step: &'a Step) -> Option<(i32, &'a str)> {
     let handle_type = match call {
         "SQLSetEnvAttr" => SQL_HANDLE_ENV,
         "SQLDriverConnect" | "SQLDriverConnectW" | "SQLDisconnect" | "SQLSetConnectAttrW"
-        | "SQLGetInfoW" | "SQLGetFunctions" => SQL_HANDLE_DBC,
+        | "SQLGetInfo" | "SQLGetInfoW" | "SQLGetFunctions" => SQL_HANDLE_DBC,
         "SQLExecDirect" | "SQLExecDirectW" | "SQLNumResultCols" | "SQLColAttribute"
         | "SQLColAttributeW" | "SQLFetch" | "SQLGetData" | "SQLSetStmtAttrW" | "SQLMoreResults" => {
             SQL_HANDLE_STMT
@@ -727,7 +734,7 @@ fn call_detail(step: &Step) -> Option<String> {
                 .or_else(|| args.attribute.map(|value| value.to_string()))
                 .unwrap_or_default(),
         ),
-        "SQLGetInfoW" => Some(
+        "SQLGetInfo" | "SQLGetInfoW" => Some(
             args.info_type_name
                 .clone()
                 .or_else(|| args.info_type.map(|value| value.to_string()))
@@ -870,7 +877,7 @@ mod tests {
 
     #[test]
     fn pending_reasons_distinguish_missing_exports_from_wide_thunks() {
-        assert!(pending_reason("SQLGetInfoW").contains("not exported by flex-odbc"));
+        assert!(pending_reason("SQLGetInfoW").contains("Phase 5"));
         assert!(pending_reason("SQLGetDiagRecW").contains("Phase 5"));
         assert!(pending_reason("SQLMoreResults").contains("not exported"));
     }

@@ -53,6 +53,8 @@ artifact rather than the Rust API, so it must run after the driver is built.
   binding storage and `SQLGetData` read state live on
   `odbc/result_set.rs` (`ResultSet`/`Cursor`) and the ARD in
   `odbc/descriptor.rs`, and SQL-to-C conversion lives under `odbc/convert/`.
+  `SQLGetInfo` is exported from `ffi/connection.rs` and resolves its
+  information types in `odbc/info.rs`.
 - Exported functions keep the exact ODBC name (`SQLFetch`, `SQLGetData`).
   Internal wrappers and helpers drop the `SQL` prefix and are named for what
   they do (`connect`, `release_connection`, `alloc_env`).
@@ -128,10 +130,11 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 134 | One module, including private items |
-| Unit | `samples/rust-sample/src/**` | 18 | CSV backend, data parsing, and envelope handling |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 9 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 137 | One module, including private items |
+| Unit | `samples/rust-sample/src/**` | 20 | CSV backend, data parsing, and envelope handling |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 11 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
+| SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
 | SDK conformance | `test-harness/tests/descriptor_handles.rs` | 1 | Explicit `SQL_HANDLE_DESC` lifetime and host-local behavior |
 | SDK conformance | `test-harness/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
 | SDK conformance | `test-harness/tests/statement_free_stmt.rs` | 1 | `SQLFreeStmt(SQL_DROP)` and the `free_stmt` notification |
@@ -148,11 +151,12 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
 | Client simulator | `tools/client-simulator/src/**` | 25 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
-| C# sample | `samples/csharp-sample/test` | 28 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 24 | Envelope routing and `CsvBackend` |
+| C# sample | `samples/csharp-sample/test` | 31 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 27 | Envelope routing and `CsvBackend` |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (52),
-`odbc/descriptor.rs` (14), `odbc/diag.rs` (3), `odbc/ffi/` (16: common 2,
+`odbc/descriptor.rs` (14), `odbc/diag.rs` (3), `odbc/info.rs` (3),
+`odbc/ffi/` (16: common 2,
 diagnostics 2, env 2, strings 10), `odbc/handles/` (15: registry 12,
 statement 3), `odbc/result_set.rs` (11), `platform.rs` (7).
 
@@ -388,8 +392,8 @@ sidecars inherit (`FLEX_ODBC_CONFIG`, `MOCK_SIDECAR_*`,
 `test-harness/src/bin/mock_sidecar.rs` is a test fixture, not a test. Its behaviour is selected
 with `MOCK_SIDECAR_MODE` (`ok`, `fail`, `exec-fail`, `fetch-batches`, `close`,
 `garbage`, `bad-version`, `die-after-env`, `die-after-connect`,
-`free-stmt-fail`), plus `MOCK_SIDECAR_REPORT` and `MOCK_SIDECAR_PIDFILE` for
-assertions. `exec_direct` returns a `Result` and a `Page` for queries (typed
+`free-stmt-fail`, `get-info-fail`, `get-info-malformed`), plus
+`MOCK_SIDECAR_REPORT` and `MOCK_SIDECAR_PIDFILE` for assertions. `exec_direct` returns a `Result` and a `Page` for queries (typed
 cells: integer, decimal, double, bit, text, timestamp, binary) and a bare
 success for the `set nocount on` non-query. The three golden query
 cases hard-code the rows captured in

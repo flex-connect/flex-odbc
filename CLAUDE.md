@@ -111,11 +111,15 @@ process.
   then a `Request`/`Response` envelope (`protocol_version`, `request_id`, and a
   `oneof` body). 64 MiB maximum, checked before allocation.
 - The envelope carries `hello`, `alloc_env`, `free_env`, `set_env_attr`,
-  `alloc_connect`, `connect`, `disconnect`, `free_connect`, and the statement
+  `alloc_connect`, `connect`, `disconnect`, `free_connect`, `get_info = 23`,
+  and the statement
   entries `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
-  `free_stmt = 22`. The host sends `exec_direct`, `fetch`, and `free_stmt`
-  today; the other statement entries are reserved and answered `HY010` until
-  their entrypoints land. `OperationResponse.result` carries `Result`/`Column`
+  `free_stmt = 22`. The host sends the lifecycle entries as well as `connect`,
+  `disconnect`, `exec_direct`, `fetch`, `free_stmt`, and `get_info` today; the
+  other statement entries are reserved and answered `HY010` until their
+  entrypoints land. The response
+  carries `hello = 10`, `operation = 11`, and `get_info = 12`.
+  `OperationResponse.result` carries `Result`/`Column`
   metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
   batch with `has_more`. A `Cell` is `{ null = 1; reserved 2, 3; value = 4 }`:
   `null` is explicit, and a non-NULL cell carries a typed `Value` (integer,
@@ -304,6 +308,23 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   converted length in the indicator; a NULL cell leaves the data buffer
   untouched and sets `SQL_NULL_DATA`. Row-wise/array binding and
   `SQL_ATTR_ROW_BIND_*` are deferred.
+- `SQLGetInfo` is connection-scoped. `SQL_DRIVER_NAME` (`"flex_odbc.dll"`),
+  `SQL_DRIVER_VER` (the crate version in `##.##.####` form),
+  `SQL_DRIVER_ODBC_VER` (`"03.52"`), `SQL_MAX_CONCURRENT_ACTIVITIES` and its
+  ODBC 2.0 alias `SQL_ACTIVE_STATEMENTS` (both InfoType 1, `SQLUSMALLINT` 1),
+  and `SQL_GETDATA_EXTENSIONS` (`SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER`,
+  `SQLUINTEGER` 3) are host-local; `SQL_DBMS_NAME` and `SQL_DBMS_VER` are
+  forwarded to the sidecar through the `get_info` request. Every other InfoType
+  is `SQL_ERROR`/`HYC00`. An open connection is required (`08003` before
+  connect or after disconnect; a stale token is `SQL_INVALID_HANDLE`).
+  Character output always reports the untruncated ANSI byte count in
+  `StringLengthPtr` (even for a null `InfoValuePtr`), copies at most
+  `BufferLength - 1` bytes plus a terminator, and is
+  `SQL_SUCCESS_WITH_INFO`/`01004` on truncation; `BufferLength` 0 writes no
+  text and is `SQL_SUCCESS`. Numeric output ignores `BufferLength` and writes
+  the C width the InfoType names. A negative `BufferLength` is `HY090`; a
+  transport failure is `08S01` and shuts the sidecar down; a malformed reply is
+  `HY000`. The wide entrypoint is Phase 5.
 - `SQLGetData` reads the buffered `Page` without IPC. A never-executed/no-result
   statement is `HY010`; an executed statement without a fetched row (nothing
   fetched, or the cursor ran past the end) is `24000`; a column outside

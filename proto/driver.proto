@@ -35,6 +35,7 @@ message Request {
         ExecDirectRequest exec_direct = 20;
         FetchRequest fetch = 21;
         FreeStmtRequest free_stmt = 22;
+        GetInfoRequest get_info = 23;
     }
 }
 
@@ -44,6 +45,7 @@ message Response {
     oneof body {
         HelloResponse hello = 10;
         OperationResponse operation = 11;
+        GetInfoResponse get_info = 12;
     }
 }
 

@@ -39,6 +39,7 @@ pub const ANSI_EXPORTS: &[&str] = &[
     "SQLDescribeCol",
     "SQLColAttribute",
     "SQLRowCount",
+    "SQLGetInfo",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -59,6 +60,8 @@ const DISPATCH_CALLS: &[&str] = &[
     "SQLColAttributeW",
     "SQLFetch",
     "SQLGetData",
+    "SQLGetInfo",
+    "SQLGetInfoW",
 ];
 
 /// Whether direct replay implements a captured call. Wide calls count as
@@ -211,11 +214,47 @@ impl Backend for DirectBackend {
 
     fn get_info(
         &mut self,
-        _dbc: Handle,
-        _info_type: i32,
-        _buffer_length: i16,
+        dbc: Handle,
+        info_type: i32,
+        buffer_length: i16,
     ) -> (SQLRETURN, Option<String>, i64) {
-        unreachable!("direct replay dispatches SQLGetInfo only when supported")
+        let Ok(info_type) = u16::try_from(info_type) else {
+            return (flex_odbc_test_harness::SQL_ERROR, None, 0);
+        };
+        let (code, bytes, _length) = self.api.get_info(dbc, info_type, buffer_length, false);
+        if !crate::backend::success(code) {
+            return (code, None, 0);
+        }
+        // SQL_GETDATA_EXTENSIONS (81) is an SQLUINTEGER; SQLUSMALLINT
+        // InfoTypes report a 16-bit value. Every other implemented type is a
+        // character string.
+        match info_type {
+            81 => {
+                let value = bytes
+                    .get(..4)
+                    .map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+                    .unwrap_or(0);
+                (code, None, i64::from(value))
+            }
+            1 => {
+                let value = bytes
+                    .get(..2)
+                    .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+                    .unwrap_or(0);
+                (code, None, i64::from(value))
+            }
+            _ => {
+                let end = bytes
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .unwrap_or(bytes.len());
+                (
+                    code,
+                    Some(flex_odbc::platform::decode_ansi(&bytes[..end])),
+                    0,
+                )
+            }
+        }
     }
 
     fn get_functions(&mut self, _dbc: Handle, _function_id: i32) -> (SQLRETURN, i64) {
@@ -236,7 +275,9 @@ mod tests {
         assert!(supports_call("SQLDriverConnectW"));
         assert!(supports_call("SQLExecDirectW"));
         assert!(supports_call("SQLColAttributeW"));
+        assert!(supports_call("SQLGetInfoW"));
         assert_eq!(ansi_name("SQLDriverConnectW"), "SQLDriverConnect");
+        assert_eq!(ansi_name("SQLGetInfoW"), "SQLGetInfo");
         assert!(supports_call("SQLExecDirectW"));
         assert!(!supports_call("SQLExecDirectX"));
     }
@@ -244,7 +285,6 @@ mod tests {
     #[test]
     fn missing_functions_are_not_supported() {
         for call in [
-            "SQLGetInfoW",
             "SQLGetFunctions",
             "SQLSetConnectAttrW",
             "SQLSetStmtAttrW",

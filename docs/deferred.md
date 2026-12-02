@@ -29,9 +29,10 @@ behavior to resolve an item silently.
 - Observed: the host slice implements only SQL_DRIVER_NAME, SQL_DRIVER_VER,
   SQL_DBMS_NAME, SQL_DBMS_VER, SQL_DRIVER_ODBC_VER, SQL_GETDATA_EXTENSIONS,
   SQL_MAX_CONCURRENT_ACTIVITIES, and SQL_ACTIVE_STATEMENTS, and answers every
-  other InfoType with SQL_ERROR/HYC00. The capture shows the SQL Server driver
-  returns SQL_SUCCESS with the reference's defaults for defined-but-
-  unimplemented types (e.g. SQL_ALTER_DOMAIN, SQL_CURSOR_COMMIT_BEHAVIOR).
+  other InfoType with SQL_ERROR/HYC00. Ad-hoc probes (not scenarios in the
+  checked-in catalog) showed the SQL Server driver returns SQL_SUCCESS with the
+  reference's defaults for defined-but-unimplemented types (e.g.
+  SQL_ALTER_DOMAIN, SQL_CURSOR_COMMIT_BEHAVIOR).
 - Expected: the [SQLGetInfo
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
   "Default Values for Unsupported/Inapplicable InfoTypes" requires a driver to
@@ -48,10 +49,12 @@ behavior to resolve an item silently.
 ### 2026-12-02 — Invalid InfoType 9999 returns HYC00, not the planned HY096 — resolved
 - Found by: tester, while capturing `get_info_invalid_info_type` (Phase 4)
 - Observed: InfoType 9999 returns SQL_ERROR/HYC00 from the SQL Server driver.
-  Probes of the ODBC-reserved gaps (16, 150, 155, 160, 165, 173) returned
-  SQL_SUCCESS with defaults; 200, 1000, and 9999 returned HYC00. The capture
-  therefore cannot pin HY096. The host slice plan said every unimplemented
-  InfoType returns HY096.
+  Ad-hoc probes (not in the checked-in catalog) of the ODBC-reserved gaps (16,
+  150, 155, 160, 165, 173) returned SQL_SUCCESS with defaults; 200, 1000, and
+  9999 returned HYC00. The checked-in `get_info_invalid_info_type` scenario
+  pins the 9999 case; the probe values are illustrative only, not captured
+  expectations. The capture therefore cannot pin HY096. The host slice plan
+  said every unimplemented InfoType returns HY096.
 - Expected: the [SQLGetInfo
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
   reserves HY096 for values in the ODBC-reserved range that the supported
@@ -75,10 +78,12 @@ behavior to resolve an item silently.
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
   defines `StringLengthPtr` as the ANSI byte count excluding the terminator.
   This is the same DM artifact recorded for SQLColAttribute.
-- Needed: the host should implement the reference's ANSI byte count (12). The
-  fixture matches only `return`/`sql_state`, not `result`, so the captured 24 is
-  not pinned; a host-only conformance test should assert the untruncated ANSI
-  length. No decision is needed beyond the existing SQLColAttribute precedent.
+- Needed: the host implements the reference's ANSI byte count
+  (`sdk/src/odbc/info.rs` and the `SQLGetInfo` adapter) and the host-only
+  `test-harness/tests/connection_get_info.rs` asserts the untruncated ANSI
+  length; the fixture matches only `return`/`sql_state`, so the captured 24 is
+  not pinned. The DM wide-byte artifact remains on the capture path; revisit
+  only if the DM tier needs the captured value pinned.
 
 ## Driver Manager compatibility (DM tier)
 
@@ -88,10 +93,11 @@ behavior to resolve an item silently.
   (`test-data/power-bi/import/power-bi-import.json`, threads `7250-48a4` and
   `18f4-66cc`) call the wide entrypoints and `SQLGetInfoW`, `SQLGetFunctions`,
   `SQLSetConnectAttrW`, `SQLSetStmtAttrW`, and `SQLMoreResults`. Direct replay
-  against the Rust sample/mock passes every supported call (204 PASS, of which
-  51 are unasserted because the trace lost the EXIT record; 0 DIFF, 0 FAIL) and
-  reports 24 PENDING, including the DM-screened
-  `SQLSetEnvAttr(SQL_ATTR_CONNECTION_POOLING)`. The trace also probes
+  against the Rust sample/mock passes every supported call (218 PASS, of which
+  53 are unasserted because the trace lost the EXIT record; 0 DIFF, 0 FAIL) and
+  reports 10 PENDING, including the DM-screened
+  `SQLSetEnvAttr(SQL_ATTR_CONNECTION_POOLING)`; the 14 `SQLGetInfoW` calls
+  moved to PASS when Phase 4 added the ANSI entrypoint and the W→ANSI thunk. The trace also probes
   `SQLTablesW`/`SQLColumnsW`/`SQLPrimaryKeysW`/`SQLForeignKeysW`/
   `SQLGetTypeInfo` on Power BI's metadata threads; those are recorded in
   `knownMissingFunctions`, not as data-session steps.
@@ -127,11 +133,48 @@ behavior to resolve an item silently.
 - Expected: a 3.x driver exposes `SQLGetInfo(SQL_DRIVER_ODBC_VER)`, which the DM
   uses to decide ANSI/Unicode and 2.x/3.x mapping; without it the DM falls back
   to 2.x behavior.
-- Needed: implement a minimal `SQLGetInfo`/`SQLGetFunctions` (Phase 4), at least
-  `SQL_DRIVER_ODBC_VER`, then re-run the DM tier and confirm
-  `SQL_C_TYPE_TIMESTAMP` reaches the driver as 93. The first-run trace is
-  `%TEMP%\flex-trace\SQL.LOG.timestamp-c-type-11` and the demo source is
+- Observed after Phase 4's ANSI `SQLGetInfo` landed: the DM's internal probe is
+  `SQLGetInfo(SQL_DRIVER_ODBC_VER, BufferLength 12)` on the
+  **allocated-but-unconnected** DBC (`connected = false`). The host follows the
+  reference's open-connection rule and returns `08003`, so the DM still
+  classifies 2.x and answers the application's `SQLGetInfo(77)` with its cached
+  `"02.00"`. The probe is not in the DM trace (a driver-side diagnostic print
+  observed it). A scratch build that answered host-owned info pre-connect made
+  the DM return `"03.52"` and clear the `SQLDriverConnect` warning, but the next
+  `SQLExecDirect` faulted (see the item below).
+- Needed: decide whether to answer driver-owned info types (at least
+  `SQL_DRIVER_ODBC_VER`) before connect, which the reference forbids (`08003`
+  except `SQL_ODBC_VER`) but the Windows DM requires for 3.x classification.
+  That relaxation alone is not enough: the DM's 3.x path faults at
+  `SQLExecDirect`, so it must land with the fix for the next item. The
+  reference-faithful `08003` stays until then.
+- Needed later: re-run the DM tier and confirm `SQL_C_TYPE_TIMESTAMP` reaches
+  the driver as 93. The first-run trace is
+  `%TEMP%\flex-trace\SQL.LOG.timestamp-c-type-11`; the pre-connect probe trace
+  is `%TEMP%\flex-trace\SQL.LOG.getinfo-relax`; the demo source is
   `%TEMP%\flex-trace\demo` on the developer machine (not checked in).
+
+### 2026-12-02 — The DM's 3.x path faults at SQLExecDirect before the driver is entered — open
+- Found by: architect, while validating the SQLGetInfo DM classification
+- Observed: a scratch release build that answered host-owned `SQLGetInfo` types
+  before connect made the DM classify flex-odbc as ODBC 3.x (`"03.52"`, no
+  `SQLDriverConnect` warning). The first `SQLExecDirect` then access-violated
+  (`0xC0000005`) inside the demo process **before** the driver's
+  `SQLExecDirect` was entered (the entry diagnostic never printed). The DM trace
+  (`%TEMP%\flex-trace\SQL.LOG.getinfo-relax`) ends at `ENTER SQLExecDirect`
+  with no `EXIT`. The untouched demo reproduces; tracing and driver-side prints
+  located the fault in the DM/odbc32 boundary, and no native debugger was
+  available to capture a stack.
+- Expected: a 3.x-classified driver must satisfy the DM's 3.x statement path.
+  The untested candidates are the missing statement-attribute exports
+  (`SQLGetStmtAttr`/`SQLSetStmtAttr`), `SQLGetFunctions`, and the wide
+  `SQL...W` entrypoints the DM may call internally once it treats the driver as
+  3.x. The direct-ABI tiers never exercise `odbc32`.
+- Needed: capture a native stack (cdb or a WER local dump) and identify the
+  missing entrypoint before relaxing the pre-connect check. Likely pairs with
+  Phase 4 attributes/`SQLGetFunctions` and/or Phase 5 wide entrypoints; do not
+  ship the pre-connect relaxation alone. Out of scope for the ANSI `SQLGetInfo`
+  PR.
 
 ### 2026-12-02 — The DM screens cursor sequencing before the driver — open
 - Found by: architect, while running the first DM-mediated end-to-end demo

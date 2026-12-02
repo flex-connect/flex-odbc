@@ -1,4 +1,4 @@
-use flex_odbc_proto::OperationResponse;
+use flex_odbc_proto::{GetInfoResponse, OperationResponse};
 
 use crate::backend::Backend;
 
@@ -24,5 +24,13 @@ impl ConnectionHandler {
 
     pub fn free_connect<B: Backend>(backend: &mut B, connection_id: u64) -> OperationResponse {
         backend.free_connect(connection_id)
+    }
+
+    pub fn get_info<B: Backend>(
+        backend: &mut B,
+        connection_id: u64,
+        info_type: u32,
+    ) -> GetInfoResponse {
+        backend.get_info(connection_id, info_type)
     }
 }

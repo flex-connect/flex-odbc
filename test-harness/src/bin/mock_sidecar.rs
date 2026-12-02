@@ -5,10 +5,12 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|close|garbage|bad-version|die-after-env|die-after-connect|free-stmt-fail|fetch-batches`
-//!   (default `ok`); `exec-fail` rejects every `exec_direct`, and
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|close|garbage|bad-version|die-after-env|die-after-connect|free-stmt-fail|fetch-batches|get-info-fail|get-info-malformed`
+//!   (default `ok`); `exec-fail` rejects every `exec_direct`,
 //!   `fetch-batches` splits a result set across an `exec_direct` batch and a
-//!   `fetch` batch so the host's `FetchRequest` path is exercised
+//!   `fetch` batch so the host's `FetchRequest` path is exercised,
+//!   `get-info-fail` rejects every `get_info` request, and
+//!   `get-info-malformed` returns a successful reply with no value
 //! - `MOCK_SIDECAR_SQLSTATE`, `MOCK_SIDECAR_MESSAGE` (failure record for
 //!   connect and exec_direct; an `exec_direct` query containing `FAIL` also
 //!   fails with the connection-failure defaults)
@@ -26,8 +28,9 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 
 use flex_odbc_proto::{
-    Cell, Column, DecimalValue, HelloResponse, OperationResponse, Page, Request, Response,
-    Result as ResultMeta, Row, TimestampValue, Value, request, response, value,
+    Cell, Column, DecimalValue, GetInfoResponse, HelloResponse, OperationResponse, Page, Request,
+    Response, Result as ResultMeta, Row, TimestampValue, Value, get_info_response, request,
+    response, value,
 };
 use prost::Message;
 
@@ -768,6 +771,46 @@ fn result_operation(
     )
 }
 
+/// A successful `get_info` reply carrying a character value.
+fn info_text(request_id: u64, text: &str) -> Response {
+    response(
+        request_id,
+        response::Body::GetInfo(GetInfoResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            value: Some(get_info_response::Value::Text(text.to_owned())),
+        }),
+    )
+}
+
+/// A failed `get_info` reply.
+fn info_failure(request_id: u64, sql_state: &str, error_message: &str) -> Response {
+    response(
+        request_id,
+        response::Body::GetInfo(GetInfoResponse {
+            success: false,
+            sql_state: sql_state.to_owned(),
+            error_message: error_message.to_owned(),
+            value: None,
+        }),
+    )
+}
+
+/// A successful `get_info` reply with no value: a protocol mismatch the host
+/// must reject rather than treat as an empty string.
+fn info_malformed(request_id: u64) -> Response {
+    response(
+        request_id,
+        response::Body::GetInfo(GetInfoResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            value: None,
+        }),
+    )
+}
+
 fn main() {
     let mode = env_var("MOCK_SIDECAR_MODE").unwrap_or_else(|| "ok".to_owned());
 
@@ -955,6 +998,21 @@ fn main() {
                     .pending_fetch
                     .retain(|(connection_id, _), _| *connection_id != free.connection_id);
                 operation(request_id, true, "", "", free.connection_id, None)
+            }
+            request::Body::GetInfo(get_info) => {
+                match session.connections.get(&get_info.connection_id) {
+                    Some(true) if mode == "get-info-fail" => {
+                        info_failure(request_id, "HY000", "mock get_info failure")
+                    }
+                    Some(true) if mode == "get-info-malformed" => info_malformed(request_id),
+                    Some(true) => match get_info.info_type {
+                        // Mirror the captured backend identity.
+                        17 => info_text(request_id, "Microsoft SQL Server"),
+                        18 => info_text(request_id, "16.00.4245"),
+                        _ => info_failure(request_id, "HYC00", "unsupported information type"),
+                    },
+                    _ => info_failure(request_id, "08003", "connection not open"),
+                }
             }
             request::Body::ExecDirect(exec) => match session.connections.get(&exec.connection_id) {
                 None => operation(

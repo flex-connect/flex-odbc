@@ -187,6 +187,23 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 ResultProjection.ToPage(DataPage.Empty));
         }
 
+        public GetInfoResponse GetInfo(ulong connectionId, uint infoType)
+        {
+            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+                || connection is null)
+            {
+                return ResponseFactory.InfoFailure("08003", "connection not open");
+            }
+            return infoType switch
+            {
+                // System.Data.Odbc exposes the driver name, not the DBMS product
+                // name, so the sample reports the generic ODBC data source.
+                17 => ResponseFactory.InfoText("ODBC"),
+                18 => ResponseFactory.InfoText(connection.ServerVersion),
+                _ => ResponseFactory.InfoFailure("HYC00", "unsupported information type"),
+            };
+        }
+
         private static DataRow ReadRow(OdbcDataReader reader)
         {
             var cells = new List<DataCell>();

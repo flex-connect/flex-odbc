@@ -60,6 +60,15 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                     return Operation(
                         request.RequestId,
                         ConnectionHandler.FreeConnect(backend, request.FreeConnect.ConnectionId));
+                case Request.BodyOneofCase.GetInfo:
+                    return new RoutingResult(
+                        ResponseFactory.GetInfo(
+                            request.RequestId,
+                            ConnectionHandler.GetInfo(
+                                backend,
+                                request.GetInfo.ConnectionId,
+                                request.GetInfo.InfoType)),
+                        Close: false);
                 case Request.BodyOneofCase.FreeStmt:
                     return Operation(
                         request.RequestId,

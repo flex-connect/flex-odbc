@@ -60,6 +60,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLDescribeCol",
     "SQLColAttribute",
     "SQLRowCount",
+    "SQLGetInfo",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -677,6 +678,42 @@ fn execute_step(
                 result,
             })
         }
+        "SQLGetInfo" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let info_type = arg_i64(step, "infoType")?;
+            let info_type = SQLUSMALLINT::try_from(info_type).map_err(|_| {
+                format!(
+                    "step '{}': infoType {info_type} is outside SQLUSMALLINT",
+                    step.id
+                )
+            })?;
+            let name = arg_str(step, "infoTypeName")?;
+            let named = info_type_code(name)?;
+            if named != info_type {
+                return Err(format!(
+                    "step '{}': infoTypeName '{name}' is {named}, but infoType is {info_type}",
+                    step.id
+                ));
+            }
+            let buffer_length = output_buffer_length(step)?;
+            let null_value = info_value_null(step)?;
+            let (return_code, bytes, string_length) =
+                driver.get_info(handle, info_type, buffer_length, null_value);
+            let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                .then(|| get_info_result(info_type, null_value, &bytes, string_length));
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_DBC, handle, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
+        }
         "SQLGetDiagRec" => {
             let handle_type_name = arg_str(step, "handleType")?;
             let handle_type = handle_type_code(handle_type_name)?;
@@ -1025,6 +1062,81 @@ fn output_buffer_length(step: &Step) -> Result<SQLSMALLINT, String> {
                     "step '{}': bufferLength {length} is outside SQLSMALLINT",
                     step.id
                 )
+            })
+        }
+    }
+}
+
+/// Map a captured information-type symbol onto its numeric value. The capture
+/// records `InfoType(n)` for a value it has no symbol for.
+fn info_type_code(name: &str) -> Result<SQLUSMALLINT, String> {
+    match name {
+        "SQL_ACTIVE_STATEMENTS" => Ok(crate::SQL_ACTIVE_STATEMENTS),
+        "SQL_MAX_CONCURRENT_ACTIVITIES" => Ok(crate::SQL_MAX_CONCURRENT_ACTIVITIES),
+        "SQL_DRIVER_NAME" => Ok(crate::SQL_DRIVER_NAME),
+        "SQL_DRIVER_VER" => Ok(crate::SQL_DRIVER_VER),
+        "SQL_DBMS_NAME" => Ok(crate::SQL_DBMS_NAME),
+        "SQL_DBMS_VER" => Ok(crate::SQL_DBMS_VER),
+        "SQL_DRIVER_ODBC_VER" => Ok(crate::SQL_DRIVER_ODBC_VER),
+        "SQL_GETDATA_EXTENSIONS" => Ok(crate::SQL_GETDATA_EXTENSIONS),
+        other => {
+            let number = other
+                .strip_prefix("InfoType(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .ok_or_else(|| format!("unknown information type '{other}'"))?;
+            number
+                .parse::<SQLUSMALLINT>()
+                .map_err(|_| format!("information type '{other}' is outside SQLUSMALLINT"))
+        }
+    }
+}
+
+/// Whether a `SQLGetInfo` step passes a null `InfoValuePtr`. The capture
+/// records `"null"` for a null pointer and omits the argument for a real one.
+fn info_value_null(step: &Step) -> Result<bool, String> {
+    match step.args.get("infoValue") {
+        None | Some(serde_json::Value::Null) => Ok(false),
+        Some(serde_json::Value::String(value)) if value == "null" => Ok(true),
+        Some(other) => Err(format!(
+            "step '{}': unknown infoValue kind {other:?}",
+            step.id
+        )),
+    }
+}
+
+/// Build the captured `SQLGetInfo` result shape: numeric InfoTypes report the
+/// value at their C width, character InfoTypes report the decoded text (or
+/// just the length for a null `InfoValuePtr`).
+fn get_info_result(
+    info_type: SQLUSMALLINT,
+    null_value: bool,
+    bytes: &[u8],
+    string_length: SQLSMALLINT,
+) -> serde_json::Value {
+    match info_type {
+        crate::SQL_MAX_CONCURRENT_ACTIVITIES => {
+            let value = bytes
+                .get(..2)
+                .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+                .unwrap_or(0);
+            serde_json::json!({ "value": value, "stringLength": string_length })
+        }
+        crate::SQL_GETDATA_EXTENSIONS => {
+            let value = bytes
+                .get(..4)
+                .map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+                .unwrap_or(0);
+            serde_json::json!({ "value": value, "stringLength": string_length })
+        }
+        _ if null_value => serde_json::json!({ "stringLength": string_length }),
+        _ => {
+            let length = bytes
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(bytes.len());
+            serde_json::json!({
+                "text": crate::decode_ansi(&bytes[..length]),
+                "stringLength": string_length,
             })
         }
     }
@@ -1454,6 +1566,18 @@ mod tests {
                 "get_data_truncation",
                 "get_data_varchar_to_wchar",
                 "get_data_wvarchar_wchar_truncation",
+                "get_info_active_statements",
+                "get_info_buffer_length_zero",
+                "get_info_dbms_name",
+                "get_info_dbms_ver",
+                "get_info_driver_name",
+                "get_info_driver_odbc_ver",
+                "get_info_driver_ver",
+                "get_info_getdata_extensions",
+                "get_info_invalid_info_type",
+                "get_info_max_concurrent_activities",
+                "get_info_name_truncated",
+                "get_info_null_info_value",
                 "num_result_cols_after_close_cursor",
                 "num_result_cols_after_disconnect",
                 "num_result_cols_after_execute",
