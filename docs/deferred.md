@@ -121,6 +121,24 @@ behavior to resolve an item silently.
   deferred error. `prepare_invalid_sql` and `execute_prepared_invalid_sql` stay
   capture-only/server.
 
+### 2026-12-02 — Closing an executed prepared statement's cursor must restore the prepared IRD — open
+- Found by: reviewer, while reviewing `SQLPrepare` (Phase 0)
+- Observed: `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` reset the executed
+  state and clear the IRD but leave the prepared flag set. Today
+  `prepared && executed` is unreachable (`SQLExecDirect` clears prepared and
+  `SQLPrepare` clears executed), so no public path observes it. Once
+  `SQLExecute` lands, closing the cursor of a prepared statement would leave
+  `num_result_cols()` reporting `Some(0)` from an empty IRD instead of the
+  prepared count or the closed-state `HY010`.
+- Expected: the [SQLExecute
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecute-function?view=sql-server-ver17)
+  says a prepared SELECT can be re-executed after `SQLCloseCursor`; closing the
+  cursor returns the statement to the prepared state.
+- Needed: decide and implement in the `SQLExecute` PR whether the close restores
+  the prepare-time IRD (making the statement re-executable) or clears the
+  prepared state; capture the prepared→execute→close→metadata/re-execute
+  sequence first.
+
 ## Driver Manager compatibility (DM tier)
 
 ### 2026-12-02 — Power BI Import trace pins the Phase 4/5 gap as PENDING, not failure — open

@@ -45,9 +45,9 @@ artifact rather than the Rust API, so it must run after the driver is built.
 - A module names a domain, not one function: `ffi/env.rs`,
   `ffi/connection.rs`, `ffi/statement.rs`, `ffi/allocation.rs`,
   `handles/env.rs`, `handles/connection.rs`, and `handles/statement.rs`.
-  Statement-scoped entrypoints (`SQLExecDirect`, `SQLFetch`, `SQLBindCol`,
-  `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`,
-  `SQLRowCount`, `SQLFreeStmt`, `SQLCloseCursor`) are
+  Statement-scoped entrypoints (`SQLPrepare`, `SQLExecDirect`, `SQLFetch`,
+  `SQLBindCol`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
+  `SQLColAttribute`, `SQLRowCount`, `SQLFreeStmt`, `SQLCloseCursor`) are
   exported from
   `ffi/statement.rs`; the
   binding storage and `SQLGetData` read state live on
@@ -173,8 +173,8 @@ strings, and freeing the environment while connections remain (HY010).
 The harness also replays the captured function baselines
 (`test-harness/src/function_baseline_replay.rs`): flex/portable scenarios run against the driver
 and are asserted with the baseline matcher, including the host-local
-`SQLBindCol`, `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, and
-`SQLRowCount` scenarios; scenarios that cannot replay yet
+`SQLPrepare`, `SQLBindCol`, `SQLNumResultCols`, `SQLDescribeCol`,
+`SQLColAttribute`, and `SQLRowCount` scenarios; scenarios that cannot replay yet
 are listed in `PENDING_REPLAY` with reasons (a known deviation, or an
 entrypoint that has not landed). `test-harness/tests` runs the replay against
 the mock; the CLI runs it against any sidecar with `--replay`.
@@ -228,6 +228,14 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   after execute, close twice, close then fetch/execute, and disconnect
   invalidation) are replay-covered; `sdk/abi-tests` pins the `24000` no-cursor
   and `SQL_INVALID_HANDLE` after-disconnect paths through the DLL.
+- `statement_prepare` covers `SQLPrepare`: `HY009` for a null pointer, `HY090`
+  for zero or negative lengths, the explicit-length prefix reaching the sidecar
+  (asserted through the mock report), prepare twice, prepare after close and
+  after `SQLExecDirect`, the `24000` open-cursor gate (fetched and unfetched),
+  the prepared-state metadata and `HY010`/`24000` errors, `SQLFreeStmt(SQL_CLOSE)`
+  preserving the prepared state, `SQL_INVALID_HANDLE` after disconnect, and the
+  `prepare-fail` and `die-after-connect` mock modes. The captured
+  prepared-only scenarios replay through the replay tier.
 - `statement_exec_direct` keeps host-only `SQLExecDirect` coverage: `HY009` for
   a null pointer, `HY090` for a bad length, a length above `i16::MAX`, the
   explicit-prefix `FAIL` marker, invalid handles, `SQLDisconnect`

@@ -20,6 +20,7 @@ pub struct CsvBackend {
     connections: HashMap<u64, bool>,
     evaluator: QueryEvaluator,
     cursors: HashMap<(u64, u64), RowCursor>,
+    prepared: HashMap<(u64, u64), String>,
 }
 
 impl CsvBackend {
@@ -39,7 +40,15 @@ impl CsvBackend {
             connections: HashMap::new(),
             evaluator: QueryEvaluator::new(data),
             cursors: HashMap::new(),
+            prepared: HashMap::new(),
         }
+    }
+
+    /// The SQL text prepared on a statement, if any.
+    pub fn prepared_query(&self, connection_id: u64, statement_id: u64) -> Option<&str> {
+        self.prepared
+            .get(&(connection_id, statement_id))
+            .map(String::as_str)
     }
 }
 
@@ -85,6 +94,8 @@ impl Backend for CsvBackend {
                 *connected = false;
                 self.cursors
                     .retain(|(cursor_connection, _), _| *cursor_connection != connection_id);
+                self.prepared
+                    .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
                 ResponseFactory::success(connection_id)
             }
             _ => ResponseFactory::failure("08003", "connection not open"),
@@ -95,7 +106,31 @@ impl Backend for CsvBackend {
         self.connections.remove(&connection_id);
         self.cursors
             .retain(|(cursor_connection, _), _| *cursor_connection != connection_id);
+        self.prepared
+            .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
         ResponseFactory::success(connection_id)
+    }
+
+    fn prepare(&mut self, connection_id: u64, statement_id: u64, query: &str) -> OperationResponse {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return ResponseFactory::failure("08003", "connection not open");
+        }
+        let normalized = QueryNormalizer::normalize(query);
+        let result = match QueryCatalog::lookup(&normalized) {
+            Some(spec) if spec.kind != QueryKind::NonQuery => {
+                Some(ResultProjection::result(&spec.schema))
+            }
+            // A non-query prepares without a result set, and unknown SQL also
+            // succeeds with no metadata because validation is deferred to
+            // execute.
+            _ => None,
+        };
+        self.prepared
+            .insert((connection_id, statement_id), query.to_owned());
+        match result {
+            Some(result) => ResponseFactory::success_with_result_only(connection_id, result),
+            None => ResponseFactory::success(connection_id),
+        }
     }
 
     fn exec_direct(
@@ -141,6 +176,7 @@ impl Backend for CsvBackend {
 
     fn free_stmt(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse {
         self.cursors.remove(&(connection_id, statement_id));
+        self.prepared.remove(&(connection_id, statement_id));
         ResponseFactory::success(connection_id)
     }
 
@@ -346,6 +382,62 @@ mod tests {
                 scale: 2,
             })
         );
+    }
+
+    #[test]
+    fn prepare_returns_the_catalog_metadata_for_a_known_select() {
+        let (mut backend, id) = connected();
+        let response = backend.prepare(
+            id,
+            1,
+            "select customer_id, name from customers order by customer_id",
+        );
+
+        assert!(response.success);
+        let result = response.result.expect("result");
+        assert_eq!(result.columns.len(), 2);
+        assert_eq!(result.columns[0].name, "customer_id");
+        assert_eq!(result.columns[1].name, "name");
+        assert!(response.page.is_none());
+        assert_eq!(
+            backend.prepared_query(id, 1),
+            Some("select customer_id, name from customers order by customer_id")
+        );
+    }
+
+    #[test]
+    fn prepare_succeeds_without_metadata_for_a_non_query_or_unknown_sql() {
+        let (mut backend, id) = connected();
+
+        let non_query = backend.prepare(id, 1, "set nocount on");
+        assert!(non_query.success);
+        assert!(non_query.result.is_none());
+        assert!(non_query.page.is_none());
+
+        // Server-side validation is deferred: unknown SQL still prepares.
+        let unknown = backend.prepare(id, 2, "select * from missing_table");
+        assert!(unknown.success);
+        assert!(unknown.result.is_none());
+    }
+
+    #[test]
+    fn prepare_requires_a_connected_connection() {
+        let mut backend = backend();
+        let id = backend.alloc_connect().connection_id;
+        assert_eq!(backend.prepare(id, 1, "select 1").sql_state, "08003");
+        assert_eq!(backend.prepare(99, 1, "select 1").sql_state, "08003");
+    }
+
+    #[test]
+    fn free_and_disconnect_clear_prepared_statements() {
+        let (mut backend, id) = connected();
+        assert!(backend.prepare(id, 1, "select 1").success);
+        assert!(backend.free_stmt(id, 1).success);
+        assert_eq!(backend.prepared_query(id, 1), None);
+
+        assert!(backend.prepare(id, 2, "select 1").success);
+        assert!(backend.disconnect(id).success);
+        assert_eq!(backend.prepared_query(id, 2), None);
     }
 
     #[test]

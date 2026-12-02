@@ -7,6 +7,15 @@ use crate::view::ResponseFactory;
 pub struct StatementHandler;
 
 impl StatementHandler {
+    pub fn prepare<B: Backend>(
+        backend: &mut B,
+        connection_id: u64,
+        statement_id: u64,
+        query: &str,
+    ) -> OperationResponse {
+        backend.prepare(connection_id, statement_id, query)
+    }
+
     pub fn exec_direct<B: Backend>(
         backend: &mut B,
         connection_id: u64,
@@ -34,7 +43,7 @@ impl StatementHandler {
         backend.free_stmt(connection_id, statement_id)
     }
 
-    /// `SQLPrepare`/`SQLExecute` are reserved and answered `HY010`.
+    /// `SQLExecute` is reserved and answered `HY010`.
     pub fn unsupported() -> OperationResponse {
         ResponseFactory::failure("HY010", "not implemented")
     }

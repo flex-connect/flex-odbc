@@ -15,6 +15,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
         private readonly QueryEvaluator evaluator;
         private readonly Dictionary<ulong, bool> connections = new();
         private readonly Dictionary<(ulong Connection, ulong Statement), RowCursor> cursors = new();
+        private readonly Dictionary<(ulong Connection, ulong Statement), string> prepared = new();
         private ulong nextConnectionId = 1;
 
         private CsvBackend(SampleData data)
@@ -43,6 +44,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
         {
             connections.Clear();
             cursors.Clear();
+            prepared.Clear();
             return ResponseFactory.Success();
         }
 
@@ -92,6 +94,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             {
                 connections[connectionId] = false;
                 DropCursors(connectionId);
+                DropPrepared(connectionId);
                 return ResponseFactory.Success(connectionId);
             }
             return ResponseFactory.Failure("08003", "connection not open");
@@ -101,13 +104,37 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
         {
             connections.Remove(connectionId);
             DropCursors(connectionId);
+            DropPrepared(connectionId);
             return ResponseFactory.Success(connectionId);
         }
 
         public OperationResponse FreeStmt(ulong connectionId, ulong statementId)
         {
             cursors.Remove((connectionId, statementId));
+            prepared.Remove((connectionId, statementId));
             return ResponseFactory.Success(connectionId);
+        }
+
+        public OperationResponse Prepare(ulong connectionId, ulong statementId, string query)
+        {
+            if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
+            {
+                return ResponseFactory.Failure("08003", "connection not open");
+            }
+
+            QuerySpec? spec = QueryCatalog.Lookup(QueryNormalizer.Normalize(query));
+            prepared[(connectionId, statementId)] = query;
+
+            // A non-query prepares without a result set, and unknown SQL also
+            // succeeds with no metadata because validation is deferred to
+            // execute.
+            if (spec is null || spec.Kind == QueryKind.NonQuery)
+            {
+                return ResponseFactory.Success(connectionId);
+            }
+            return ResponseFactory.SuccessWithResult(
+                connectionId,
+                ResultProjection.ToResult(spec.Schema));
         }
 
         public OperationResponse ExecDirect(
@@ -175,6 +202,14 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             foreach (var key in cursors.Keys.Where(key => key.Connection == connectionId).ToList())
             {
                 cursors.Remove(key);
+            }
+        }
+
+        private void DropPrepared(ulong connectionId)
+        {
+            foreach (var key in prepared.Keys.Where(key => key.Connection == connectionId).ToList())
+            {
+                prepared.Remove(key);
             }
         }
     }

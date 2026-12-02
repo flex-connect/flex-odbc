@@ -158,26 +158,29 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
-        public void RejectsPrepareAsNotImplemented()
+        public void DispatchesPrepare()
         {
             CsvBackend backend = FixtureData.Backend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
             var request = new Request
             {
                 ProtocolVersion = 1,
                 RequestId = 10,
                 Prepare = new PrepareRequest
                 {
-                    ConnectionId = 1,
+                    ConnectionId = connectionId,
                     StatementId = 1,
-                    Query = "select 1",
+                    Query = "select customer_id, name from customers order by customer_id",
                 },
             };
 
             RoutingResult result = RequestRouter.Route(request, backend);
 
             Assert.False(result.Close);
-            Assert.False(result.Response.Operation.Success);
-            Assert.Equal("HY010", result.Response.Operation.SqlState);
+            Assert.True(result.Response.Operation.Success);
+            Assert.Equal(2, result.Response.Operation.Result.Columns.Count);
+            Assert.Null(result.Response.Operation.Page);
         }
     }
 }

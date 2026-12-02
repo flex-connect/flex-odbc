@@ -34,6 +34,10 @@ pub trait Backend {
     /// Release a connection object.
     fn free_connect(&mut self, connection_id: u64) -> OperationResponse;
 
+    /// Prepare SQL text on a statement, returning its result metadata when the
+    /// catalog knows the query.
+    fn prepare(&mut self, connection_id: u64, statement_id: u64, query: &str) -> OperationResponse;
+
     /// Execute SQL text directly on a statement.
     fn exec_direct(
         &mut self,

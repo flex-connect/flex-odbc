@@ -94,6 +94,13 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                             request.Fetch.StatementId,
                             request.Fetch.MaxRows));
                 case Request.BodyOneofCase.Prepare:
+                    return Operation(
+                        request.RequestId,
+                        StatementHandler.Prepare(
+                            backend,
+                            request.Prepare.ConnectionId,
+                            request.Prepare.StatementId,
+                            request.Prepare.Query));
                 case Request.BodyOneofCase.Execute:
                     return Operation(
                         request.RequestId,

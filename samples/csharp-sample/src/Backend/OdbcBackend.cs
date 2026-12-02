@@ -102,6 +102,18 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             return ResponseFactory.Success(connectionId);
         }
 
+        public OperationResponse Prepare(ulong connectionId, ulong statementId, string query)
+        {
+            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+                || connection is null)
+            {
+                return ResponseFactory.Failure("08003", "connection not open");
+            }
+            // System.Data.Odbc has no prepare-only schema probe, so statement
+            // metadata is deferred to execute.
+            return ResponseFactory.Success(connectionId);
+        }
+
         public OperationResponse ExecDirect(
             ulong connectionId,
             ulong statementId,

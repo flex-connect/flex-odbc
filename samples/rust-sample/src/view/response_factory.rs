@@ -25,6 +25,10 @@ impl ResponseFactory {
         Self::success_with(connection_id, Some(result), Some(page))
     }
 
+    pub fn success_with_result_only(connection_id: u64, result: ResultMeta) -> OperationResponse {
+        Self::success_with(connection_id, Some(result), None)
+    }
+
     fn success_with(
         connection_id: u64,
         result: Option<ResultMeta>,

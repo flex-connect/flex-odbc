@@ -149,21 +149,24 @@ class RequestRouterTest {
     }
 
     @Test
-    void rejectsPrepareAsNotImplemented() {
+    void dispatchesPrepare() {
         CsvBackend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+        assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(10)
             .setPrepare(PrepareRequest.newBuilder()
-                .setConnectionId(1)
+                .setConnectionId(connectionId)
                 .setStatementId(1)
-                .setQuery("select 1"))
+                .setQuery("select customer_id, name from customers order by customer_id"))
             .build();
 
         RoutingResult result = RequestRouter.route(request, backend);
 
         assertFalse(result.close());
-        assertFalse(result.response().getOperation().getSuccess());
-        assertEquals("HY010", result.response().getOperation().getSqlState());
+        assertTrue(result.response().getOperation().getSuccess());
+        assertEquals(2, result.response().getOperation().getResult().getColumnsCount());
+        assertFalse(result.response().getOperation().hasPage());
     }
 }

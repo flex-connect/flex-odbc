@@ -30,6 +30,14 @@ public final class ResponseFactory {
             .build();
     }
 
+    public static OperationResponse successWithResult(long connectionId, Result result) {
+        return OperationResponse.newBuilder()
+            .setSuccess(true)
+            .setConnectionId(connectionId)
+            .setResult(result)
+            .build();
+    }
+
     public static OperationResponse successWithPage(long connectionId, Page page) {
         return OperationResponse.newBuilder()
             .setSuccess(true)

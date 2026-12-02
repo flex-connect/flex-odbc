@@ -7,6 +7,15 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
     /// <summary>Statement-level operations.</summary>
     internal static class StatementHandler
     {
+        public static OperationResponse Prepare(
+            ISidecarBackend backend,
+            ulong connectionId,
+            ulong statementId,
+            string query)
+        {
+            return backend.Prepare(connectionId, statementId, query);
+        }
+
         public static OperationResponse ExecDirect(
             ISidecarBackend backend,
             ulong connectionId,
@@ -34,7 +43,7 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
             return backend.FreeStmt(connectionId, statementId);
         }
 
-        /// <summary><c>SQLPrepare</c>/<c>SQLExecute</c> are reserved and answered <c>HY010</c>.</summary>
+        /// <summary><c>SQLExecute</c> is reserved and answered <c>HY010</c>.</summary>
         public static OperationResponse Unsupported()
         {
             return ResponseFactory.Failure("HY010", "not implemented");

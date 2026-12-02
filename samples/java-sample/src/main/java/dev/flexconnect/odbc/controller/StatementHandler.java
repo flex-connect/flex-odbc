@@ -9,6 +9,14 @@ public final class StatementHandler {
     private StatementHandler() {
     }
 
+    public static OperationResponse prepare(
+            SidecarBackend backend,
+            long connectionId,
+            long statementId,
+            String query) {
+        return backend.prepare(connectionId, statementId, query);
+    }
+
     public static OperationResponse execDirect(
             SidecarBackend backend,
             long connectionId,
@@ -28,7 +36,7 @@ public final class StatementHandler {
         return backend.freeStmt(connectionId, statementId);
     }
 
-    /** {@code SQLPrepare}/{@code SQLExecute} are reserved and answered {@code HY010}. */
+    /** {@code SQLExecute} is reserved and answered {@code HY010}. */
     public static OperationResponse unsupported() {
         return ResponseFactory.failure("HY010", "not implemented");
     }

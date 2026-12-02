@@ -113,9 +113,13 @@ impl RequestRouter {
                 fetch.statement_id,
                 fetch.max_rows,
             ),
-            request::Body::Prepare(_) | request::Body::Execute(_) => {
-                StatementHandler::unsupported()
-            }
+            request::Body::Prepare(prepare) => StatementHandler::prepare(
+                backend,
+                prepare.connection_id,
+                prepare.statement_id,
+                &prepare.query,
+            ),
+            request::Body::Execute(_) => StatementHandler::unsupported(),
             request::Body::FreeStmt(free) => {
                 StatementHandler::free_stmt(backend, free.connection_id, free.statement_id)
             }

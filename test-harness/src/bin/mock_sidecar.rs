@@ -5,16 +5,17 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|close|garbage|bad-version|die-after-env|die-after-connect|free-stmt-fail|fetch-batches|get-info-fail|get-info-malformed`
-//!   (default `ok`); `exec-fail` rejects every `exec_direct`,
-//!   `fetch-batches` splits a result set across an `exec_direct` batch and a
-//!   `fetch` batch so the host's `FetchRequest` path is exercised,
-//!   `get-info-fail` rejects every `get_info` request, and
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|prepare-fail|close|garbage|bad-version|die-after-env|die-after-connect|free-stmt-fail|fetch-batches|get-info-fail|get-info-malformed`
+//!   (default `ok`); `exec-fail` rejects every `exec_direct`, `prepare-fail`
+//!   rejects every `prepare`, `fetch-batches` splits a result set across an
+//!   `exec_direct` batch and a `fetch` batch so the host's `FetchRequest` path
+//!   is exercised, `get-info-fail` rejects every `get_info` request, and
 //!   `get-info-malformed` returns a successful reply with no value
 //! - `MOCK_SIDECAR_SQLSTATE`, `MOCK_SIDECAR_MESSAGE` (failure record for
-//!   connect and exec_direct; an `exec_direct` query containing `FAIL` also
-//!   fails with the connection-failure defaults)
-//! - `MOCK_SIDECAR_REPORT=<file>` — append every connection string received and
+//!   connect, exec_direct, and prepare; an `exec_direct` query containing
+//!   `FAIL` also fails with the connection-failure defaults)
+//! - `MOCK_SIDECAR_REPORT=<file>` — append every connection string received,
+//!   every `prepare` (as `prepare <connection_id> <statement_id> <query>`), and
 //!   every `free_stmt` (as `free_stmt <connection_id> <statement_id>`)
 //! - `MOCK_SIDECAR_PIDFILE=<file>` — write this process id at startup
 //!
@@ -512,6 +513,8 @@ struct Session {
     connections: HashMap<u64, bool>,
     /// Rows a `fetch-batches` execution still owes on its next `fetch`.
     pending_fetch: HashMap<(u64, u64), Page>,
+    /// The SQL text a successful `prepare` stored, keyed by statement.
+    prepared: HashMap<(u64, u64), String>,
 }
 
 impl Session {
@@ -520,7 +523,14 @@ impl Session {
             next_connection_id: 1,
             connections: HashMap::new(),
             pending_fetch: HashMap::new(),
+            prepared: HashMap::new(),
         }
+    }
+
+    /// Drop every prepared statement on one connection.
+    fn clear_prepared_connection(&mut self, connection_id: u64) {
+        self.prepared
+            .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
     }
 }
 
@@ -771,6 +781,41 @@ fn result_operation(
     )
 }
 
+/// The result metadata a known golden query returns, or `None` when the mock
+/// does not model the SQL. A prepared unknown statement still succeeds, with
+/// no metadata, to mirror deferred server-side validation.
+fn known_result(query: &str) -> Option<ResultMeta> {
+    golden_case(query).map(|case| ResultMeta {
+        columns: case
+            .columns
+            .iter()
+            .map(|column| Column {
+                name: column.name.to_owned(),
+                type_code: column.type_code,
+                column_size: column.column_size,
+                decimal_digits: column.decimal_digits,
+                nullable: column.nullable,
+            })
+            .collect(),
+    })
+}
+
+/// A successful operation that carries optional column metadata and no page,
+/// as a prepare reply does.
+fn prepared_operation(request_id: u64, connection_id: u64, result: Option<ResultMeta>) -> Response {
+    response(
+        request_id,
+        response::Body::Operation(OperationResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            connection_id,
+            result,
+            page: None,
+        }),
+    )
+}
+
 /// A successful `get_info` reply carrying a character value.
 fn info_text(request_id: u64, text: &str) -> Response {
     response(
@@ -980,6 +1025,7 @@ fn main() {
                 match session.connections.get_mut(&disconnect.connection_id) {
                     Some(connected) => {
                         *connected = false;
+                        session.clear_prepared_connection(disconnect.connection_id);
                         operation(request_id, true, "", "", disconnect.connection_id, None)
                     }
                     None => operation(
@@ -997,6 +1043,7 @@ fn main() {
                 session
                     .pending_fetch
                     .retain(|(connection_id, _), _| *connection_id != free.connection_id);
+                session.clear_prepared_connection(free.connection_id);
                 operation(request_id, true, "", "", free.connection_id, None)
             }
             request::Body::GetInfo(get_info) => {
@@ -1092,14 +1139,52 @@ fn main() {
                     demo_page(&exec.query),
                 ),
             },
-            request::Body::Prepare(prepare) => operation(
-                request_id,
-                false,
-                "HY010",
-                "not implemented",
-                prepare.connection_id,
-                None,
-            ),
+            request::Body::Prepare(prepare) => {
+                match session.connections.get(&prepare.connection_id) {
+                    None | Some(false) => operation(
+                        request_id,
+                        false,
+                        "08003",
+                        "connection not open",
+                        prepare.connection_id,
+                        None,
+                    ),
+                    Some(true) if mode == "prepare-fail" => {
+                        let state =
+                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+                        let message = env_var("MOCK_SIDECAR_MESSAGE")
+                            .unwrap_or_else(|| "mock prepare failure".to_owned());
+                        operation(
+                            request_id,
+                            false,
+                            &state,
+                            &message,
+                            prepare.connection_id,
+                            None,
+                        )
+                    }
+                    Some(true) => {
+                        if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
+                            let _ = std::fs::OpenOptions::new()
+                                .create(true)
+                                .append(true)
+                                .open(report)
+                                .and_then(|mut file| {
+                                    writeln!(
+                                        file,
+                                        "prepare {} {} {}",
+                                        prepare.connection_id, prepare.statement_id, prepare.query
+                                    )
+                                });
+                        }
+                        let result = known_result(&prepare.query);
+                        session
+                            .prepared
+                            .insert((prepare.connection_id, prepare.statement_id), prepare.query);
+                        prepared_operation(request_id, prepare.connection_id, result)
+                    }
+                }
+            }
             request::Body::Execute(execute) => operation(
                 request_id,
                 false,
@@ -1136,6 +1221,9 @@ fn main() {
             request::Body::FreeStmt(free) => {
                 session
                     .pending_fetch
+                    .remove(&(free.connection_id, free.statement_id));
+                session
+                    .prepared
                     .remove(&(free.connection_id, free.statement_id));
                 if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
                     let _ = std::fs::OpenOptions::new()
