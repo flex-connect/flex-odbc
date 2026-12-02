@@ -14,6 +14,7 @@ use std::sync::Mutex;
 
 use flex_odbc_proto::Column;
 
+use crate::odbc::SQLUSMALLINT;
 use crate::odbc::diag::DiagSink;
 use crate::odbc::handles::lock;
 
@@ -83,6 +84,13 @@ impl Descriptor {
         lock(&self.records).clone()
     }
 
+    /// The record for an ODBC 1-based column number. Descriptor column 0 (the
+    /// bookmark) and numbers past the end have no record.
+    pub fn record(&self, column_number: SQLUSMALLINT) -> Option<DescriptorRecord> {
+        let index = usize::from(column_number).checked_sub(1)?;
+        lock(&self.records).get(index).cloned()
+    }
+
     pub fn clear_records(&self) {
         lock(&self.records).clear();
     }
@@ -120,6 +128,26 @@ mod tests {
         let descriptor = Descriptor::explicit(3);
         assert_eq!(descriptor.kind(), None);
         assert_eq!(descriptor.parent(), 3);
+    }
+
+    #[test]
+    fn records_are_addressed_by_one_based_column_number() {
+        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        ird.materialize(&[
+            Column {
+                name: "first".to_owned(),
+                ..Default::default()
+            },
+            Column {
+                name: "second".to_owned(),
+                ..Default::default()
+            },
+        ]);
+
+        assert_eq!(ird.record(1).expect("first").column.name, "first");
+        assert_eq!(ird.record(2).expect("second").column.name, "second");
+        assert!(ird.record(0).is_none());
+        assert!(ird.record(3).is_none());
     }
 
     #[test]

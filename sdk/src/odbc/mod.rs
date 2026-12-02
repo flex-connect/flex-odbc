@@ -65,6 +65,10 @@ pub const SQL_DROP: SQLUSMALLINT = 1;
 pub const SQL_UNBIND: SQLUSMALLINT = 2;
 pub const SQL_RESET_PARAMS: SQLUSMALLINT = 3;
 
+/// `SQLDescribeCol` nullability (`SQL_DESC_NULLABLE`).
+pub const SQL_NO_NULLS: SQLSMALLINT = 0;
+pub const SQL_NULLABLE: SQLSMALLINT = 1;
+
 /// `StrLen_or_IndPtr` value for NULL data.
 pub const SQL_NULL_DATA: SQLLEN = -1;
 

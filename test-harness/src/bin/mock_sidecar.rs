@@ -431,6 +431,25 @@ const REPLAY_CASES: &[GoldenCase] = &[
         rows: &[&["US"], &["US"], &["CA"], &["DE"], &["FR"], &["US"]],
     },
     GoldenCase {
+        sql: "select revenue from orders order by order_id",
+        columns: &[GoldenColumn {
+            name: "revenue",
+            type_code: SQL_DECIMAL,
+            column_size: 10,
+            decimal_digits: 2,
+            nullable: false,
+        }],
+        rows: &[
+            &["120.50"],
+            &["79.50"],
+            &["200.00"],
+            &["50.25"],
+            &["300.00"],
+            &["99.99"],
+            &["0.01"],
+        ],
+    },
+    GoldenCase {
         sql: "select created_at, active, rating from customers order by customer_id",
         columns: &[
             GoldenColumn {

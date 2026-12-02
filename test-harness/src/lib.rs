@@ -224,6 +224,26 @@ pub trait DriverApi {
     /// `SQLNumResultCols`: the return code and the reported column count.
     fn num_result_cols(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT);
 
+    /// `SQLDescribeCol`: the return code plus the name (`None` when the name
+    /// buffer is null), untruncated name length, concise type, column size,
+    /// decimal digits, and nullability.
+    #[allow(clippy::type_complexity)]
+    fn describe_col(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        buffer_length: SQLSMALLINT,
+        null_name: bool,
+    ) -> (
+        SQLRETURN,
+        Option<String>,
+        SQLSMALLINT,
+        SQLSMALLINT,
+        SQLULEN,
+        SQLSMALLINT,
+        SQLSMALLINT,
+    );
+
     /// `SQLGetData` for ANSI character data. Returns the return code, the
     /// decoded text (`None` for `SQL_NULL_DATA`), and the indicator.
     fn get_data(
@@ -324,6 +344,24 @@ impl DriverApi for LibraryDriver {
         num_result_cols(stmt)
     }
 
+    fn describe_col(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        buffer_length: SQLSMALLINT,
+        null_name: bool,
+    ) -> (
+        SQLRETURN,
+        Option<String>,
+        SQLSMALLINT,
+        SQLSMALLINT,
+        SQLULEN,
+        SQLSMALLINT,
+        SQLSMALLINT,
+    ) {
+        describe_col(stmt, column, buffer_length, null_name)
+    }
+
     fn get_data(
         &self,
         stmt: SQLHSTMT,
@@ -401,6 +439,17 @@ type DisconnectFn = unsafe extern "system" fn(SQLHDBC) -> SQLRETURN;
 type ExecDirectFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLCHAR, SQLINTEGER) -> SQLRETURN;
 type FetchFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
 type NumResultColsFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLSMALLINT) -> SQLRETURN;
+type DescribeColFn = unsafe extern "system" fn(
+    SQLHSTMT,
+    SQLUSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLSMALLINT,
+    *mut SQLSMALLINT,
+    *mut SQLULEN,
+    *mut SQLSMALLINT,
+    *mut SQLSMALLINT,
+) -> SQLRETURN;
 type GetDataFn = unsafe extern "system" fn(
     SQLHSTMT,
     SQLUSMALLINT,
@@ -443,6 +492,7 @@ pub struct DllDriver {
     exec_direct: ExecDirectFn,
     fetch: FetchFn,
     num_result_cols: NumResultColsFn,
+    describe_col: DescribeColFn,
     get_data: GetDataFn,
     free_stmt: FreeStmtFn,
     close_cursor: CloseCursorFn,
@@ -475,6 +525,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLFetch: {error}"))?;
         let num_result_cols = *unsafe { library.get::<NumResultColsFn>(b"SQLNumResultCols\0") }
             .map_err(|error| format!("missing SQLNumResultCols: {error}"))?;
+        let describe_col = *unsafe { library.get::<DescribeColFn>(b"SQLDescribeCol\0") }
+            .map_err(|error| format!("missing SQLDescribeCol: {error}"))?;
         let get_data = *unsafe { library.get::<GetDataFn>(b"SQLGetData\0") }
             .map_err(|error| format!("missing SQLGetData: {error}"))?;
         let free_stmt = *unsafe { library.get::<FreeStmtFn>(b"SQLFreeStmt\0") }
@@ -497,6 +549,7 @@ impl DllDriver {
             exec_direct,
             fetch,
             num_result_cols,
+            describe_col,
             get_data,
             free_stmt,
             close_cursor,
@@ -594,6 +647,61 @@ impl DriverApi for DllDriver {
         // SAFETY: the statement handle is live and the output pointer is valid.
         let return_code = unsafe { (self.num_result_cols)(stmt, &mut count) };
         (return_code, count)
+    }
+
+    fn describe_col(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        buffer_length: SQLSMALLINT,
+        null_name: bool,
+    ) -> (
+        SQLRETURN,
+        Option<String>,
+        SQLSMALLINT,
+        SQLSMALLINT,
+        SQLULEN,
+        SQLSMALLINT,
+        SQLSMALLINT,
+    ) {
+        let length = usize::try_from(buffer_length).unwrap_or(0);
+        let mut buffer = vec![0u8; length];
+        let pointer = if null_name {
+            std::ptr::null_mut()
+        } else {
+            buffer.as_mut_ptr().cast()
+        };
+        let mut name_length: SQLSMALLINT = 0;
+        let mut data_type: SQLSMALLINT = 0;
+        let mut column_size: SQLULEN = 0;
+        let mut decimal_digits: SQLSMALLINT = 0;
+        let mut nullable: SQLSMALLINT = 0;
+        // SAFETY: the statement handle is live, the name buffer is writable for
+        // `buffer_length` (or null when `null_name`), and the output pointers
+        // are valid.
+        let return_code = unsafe {
+            (self.describe_col)(
+                stmt,
+                column,
+                pointer,
+                buffer_length,
+                &mut name_length,
+                &mut data_type,
+                &mut column_size,
+                &mut decimal_digits,
+                &mut nullable,
+            )
+        };
+        let name = describe_col_name(return_code, null_name, &buffer);
+        (
+            return_code,
+            name,
+            name_length,
+            data_type,
+            column_size,
+            decimal_digits,
+            nullable,
+        )
     }
 
     fn get_data(
@@ -941,6 +1049,76 @@ pub fn num_result_cols(stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT) {
     // SAFETY: the statement handle is live and the output pointer is valid.
     let return_code = unsafe { SQLNumResultCols(stmt, &mut count) };
     (return_code, count)
+}
+
+/// `SQLDescribeCol`: the return code plus the name, untruncated name length,
+/// concise type, column size, decimal digits, and nullability.
+#[allow(clippy::type_complexity)]
+pub fn describe_col(
+    stmt: SQLHSTMT,
+    column: SQLUSMALLINT,
+    buffer_length: SQLSMALLINT,
+    null_name: bool,
+) -> (
+    SQLRETURN,
+    Option<String>,
+    SQLSMALLINT,
+    SQLSMALLINT,
+    SQLULEN,
+    SQLSMALLINT,
+    SQLSMALLINT,
+) {
+    let length = usize::try_from(buffer_length).unwrap_or(0);
+    let mut buffer = vec![0u8; length];
+    let pointer = if null_name {
+        std::ptr::null_mut()
+    } else {
+        buffer.as_mut_ptr().cast()
+    };
+    let mut name_length: SQLSMALLINT = 0;
+    let mut data_type: SQLSMALLINT = 0;
+    let mut column_size: SQLULEN = 0;
+    let mut decimal_digits: SQLSMALLINT = 0;
+    let mut nullable: SQLSMALLINT = 0;
+    // SAFETY: the statement handle is live, the name buffer is writable for
+    // `buffer_length` (or null when `null_name`), and the output pointers are
+    // valid.
+    let return_code = unsafe {
+        SQLDescribeCol(
+            stmt,
+            column,
+            pointer,
+            buffer_length,
+            &mut name_length,
+            &mut data_type,
+            &mut column_size,
+            &mut decimal_digits,
+            &mut nullable,
+        )
+    };
+    let name = describe_col_name(return_code, null_name, &buffer);
+    (
+        return_code,
+        name,
+        name_length,
+        data_type,
+        column_size,
+        decimal_digits,
+        nullable,
+    )
+}
+
+/// Decode a described column name from its ANSI buffer. A null name buffer
+/// yields no name even though the length is still reported.
+fn describe_col_name(return_code: SQLRETURN, null_name: bool, buffer: &[u8]) -> Option<String> {
+    if null_name || (return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO) {
+        return None;
+    }
+    let length = buffer
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(buffer.len());
+    Some(decode_ansi(&buffer[..length]))
 }
 
 /// `SQLGetData` for ANSI character data.

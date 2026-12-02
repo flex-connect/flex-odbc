@@ -24,6 +24,7 @@ impl QueryEvaluator {
             QueryKind::NullableValue => vec![DataRow::new(vec![DataCell::Null])],
             QueryKind::CustomerTypes => self.customer_type_rows(),
             QueryKind::OrderTypes => self.order_type_rows(),
+            QueryKind::OrderRevenues => self.order_revenue_rows(),
             QueryKind::CountryRevenue => self.country_revenue_rows(),
             QueryKind::CreditLimits => {
                 self.single_customer_column(|customer| DataCell::decimal(customer.credit_limit))
@@ -133,6 +134,15 @@ impl QueryEvaluator {
                     DataCell::bit(order.paid),
                 ])
             })
+            .collect()
+    }
+
+    fn order_revenue_rows(&self) -> Vec<DataRow> {
+        let mut orders: Vec<&Order> = self.data.orders.iter().collect();
+        orders.sort_by_key(|order| order.order_id);
+        orders
+            .into_iter()
+            .map(|order| typed_row(vec![DataCell::decimal(order.revenue)]))
             .collect()
     }
 

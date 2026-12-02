@@ -93,6 +93,48 @@ behavior to resolve an item silently.
 - Needed: no behavior change. If a direct-FFI policy is ever wanted, capture it
   below the Driver Manager and pin it in a new scenario.
 
+## SQLDescribeCol (Phase 1)
+
+### 2026-12-02 — SQLDescribeCol in the prepared state is deferred — open
+- Found by: coder, while implementing `SQLDescribeCol` (Phase 1)
+- Observed: the host reports descriptor values only after a successful
+  `SQLExecDirect`; `SQLPrepare`/`SQLExecute` do not exist yet, so a
+  prepared-but-not-executed statement cannot be described. The capture catalog
+  has no prepared-state scenario.
+- Expected: the
+  [SQLDescribeCol reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldescribecol-function?view=sql-server-ver17)
+  allows the prepared state; ADR 0003 sequencing step 4 assigns it to the
+  `SQLPrepare`/`SQLExecute` PR.
+- Needed: implement prepared-state support with `SQLPrepare`/`SQLExecute` and
+  capture the prepared-but-not-executed scenario before pinning it.
+
+### 2026-12-02 — SQL_NULLABLE_UNKNOWN is not representable on the wire — open
+- Found by: tester, while capturing `SQLDescribeCol` (Phase 1)
+- Observed: the protocol `Column.nullable` is a `bool`, so the IRD cannot
+  distinguish "known nullable" from `SQL_NULLABLE_UNKNOWN` (2) for a column whose
+  nullability the driver does not know. SQL Server returns 0 or 1 for every
+  captured column, so no scenario observes 2.
+- Expected: the
+  [SQLDescribeCol reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldescribecol-function?view=sql-server-ver17)
+  lists `SQL_NULLABLE_UNKNOWN`; a driver-side descriptor can report it when the
+  source is unknown.
+- Needed: no behavior change while the wire carries a bool. Extend the wire
+  (or derive the value in the IRD) only if an unknown-nullability source
+  appears; capture it first.
+
+### 2026-12-02 — Null output pointers and a negative BufferLength are not captured below the Driver Manager — open
+- Found by: coder, while implementing `SQLDescribeCol` (Phase 1)
+- Observed: the reference defines no behavior for a null `NameLengthPtr`,
+  `DataTypePtr`, `ColumnSizePtr`, `DecimalDigitsPtr`, or `NullablePtr`; the
+  Windows Driver Manager screens a negative `BufferLength` as `HY090` before the
+  driver sees it. Neither path is in the capture catalog, so replay cannot pin
+  them. The host guards every output pointer and rejects a negative
+  `BufferLength` with `HY090` for direct-FFI callers.
+- Expected: application errors, not portable driver behavior; the direct-FFI
+  contract is covered by `test-harness/tests/statement_describe_col.rs`.
+- Needed: no behavior change. If a portable policy is wanted, capture it below
+  the Driver Manager and pin it in a new scenario.
+
 ## SQLExecDirect (Phase 0)
 
 ### 2026-12-01 — OperationResponse cannot represent SQL_NO_DATA or success-with-info — open

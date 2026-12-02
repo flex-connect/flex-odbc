@@ -40,6 +40,9 @@ public final class QueryEvaluator {
             case ORDER_TYPES:
                 rows = orderTypeRows();
                 break;
+            case ORDER_REVENUES:
+                rows = orderRevenueRows();
+                break;
             case COUNTRY_REVENUE:
                 rows = countryRevenueRows();
                 break;
@@ -148,6 +151,16 @@ public final class QueryEvaluator {
                 DataCell.real(order.discountRate()),
                 DataCell.integer(order.quantity()),
                 DataCell.bit(order.paid())));
+        }
+        return rows;
+    }
+
+    private List<DataRow> orderRevenueRows() {
+        List<Order> sorted = new ArrayList<>(data.orders());
+        sorted.sort(Comparator.comparingLong(order -> order.orderId()));
+        List<DataRow> rows = new ArrayList<>();
+        for (Order order : sorted) {
+            rows.add(DataRow.of(DataCell.decimal(order.revenue())));
         }
         return rows;
     }

@@ -48,6 +48,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLFetch",
     "SQLGetData",
     "SQLNumResultCols",
+    "SQLDescribeCol",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -494,6 +495,55 @@ fn execute_step(
                 result,
             })
         }
+        "SQLDescribeCol" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let column = arg_i64(step, "column")?;
+            let column = SQLUSMALLINT::try_from(column).map_err(|_| {
+                format!(
+                    "step '{}': column {column} is outside SQLUSMALLINT",
+                    step.id
+                )
+            })?;
+            let buffer_length = describe_col_buffer_length(step)?;
+            let null_name = describe_col_null_name(step)?;
+            let (return_code, name, name_length, data_type, column_size, decimal_digits, nullable) =
+                driver.describe_col(handle, column, buffer_length, null_name);
+
+            let result = if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
+                let mut result = serde_json::json!({
+                    "name": name,
+                    "dataType": data_type_symbol(data_type)?,
+                    "dataTypeCode": data_type,
+                    "columnSize": column_size,
+                    "decimalDigits": decimal_digits,
+                    "nullable": nullable,
+                });
+                // The capture records the untruncated name length only for
+                // steps that pass an explicit name buffer.
+                if step.args.get("bufferLength").is_some() || step.args.get("columnName").is_some()
+                {
+                    result["nameLength"] = serde_json::json!(name_length);
+                }
+                Some(result)
+            } else {
+                None
+            };
+
+            // Truncation is a warning (`SQL_SUCCESS_WITH_INFO`/`01004`), so
+            // resolve the SQLSTATE for every non-success return.
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_STMT, handle, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
+        }
         "SQLGetDiagRec" => {
             let handle_type_name = arg_str(step, "handleType")?;
             let handle_type = handle_type_code(handle_type_name)?;
@@ -745,6 +795,68 @@ fn handle_type_code(name: &str) -> Result<SQLSMALLINT, String> {
     }
 }
 
+/// The `SQLDescribeCol` name buffer length: the recorded `bufferLength`, else
+/// the 256-byte buffer the capture tool passes by default.
+fn describe_col_buffer_length(step: &Step) -> Result<SQLSMALLINT, String> {
+    match step.args.get("bufferLength") {
+        None | Some(serde_json::Value::Null) => Ok(256),
+        Some(value) => {
+            let length = value
+                .as_i64()
+                .ok_or_else(|| format!("step '{}': bufferLength is not a number", step.id))?;
+            SQLSMALLINT::try_from(length).map_err(|_| {
+                format!(
+                    "step '{}': bufferLength {length} is outside SQLSMALLINT",
+                    step.id
+                )
+            })
+        }
+    }
+}
+
+/// Whether a `SQLDescribeCol` step passes a null `ColumnName` pointer. The
+/// capture records `"null"` for a null pointer and `"buffer"` for a real one.
+fn describe_col_null_name(step: &Step) -> Result<bool, String> {
+    match step.args.get("columnName") {
+        None | Some(serde_json::Value::Null) => Ok(false),
+        Some(serde_json::Value::String(name)) if name == "null" => Ok(true),
+        Some(serde_json::Value::String(name)) if name == "buffer" => Ok(false),
+        Some(other) => Err(format!(
+            "step '{}': unknown columnName kind {other:?}",
+            step.id
+        )),
+    }
+}
+
+/// The captured symbol for an ODBC concise SQL type.
+fn data_type_symbol(code: SQLSMALLINT) -> Result<&'static str, String> {
+    match code {
+        -10 => Ok("SQL_WLONGVARCHAR"),
+        -9 => Ok("SQL_WVARCHAR"),
+        -8 => Ok("SQL_WCHAR"),
+        -7 => Ok("SQL_BIT"),
+        -6 => Ok("SQL_TINYINT"),
+        -5 => Ok("SQL_BIGINT"),
+        -4 => Ok("SQL_BINARY"),
+        -3 => Ok("SQL_VARBINARY"),
+        -2 => Ok("SQL_LONGVARBINARY"),
+        -1 => Ok("SQL_LONGVARCHAR"),
+        1 => Ok("SQL_CHAR"),
+        2 => Ok("SQL_NUMERIC"),
+        3 => Ok("SQL_DECIMAL"),
+        4 => Ok("SQL_INTEGER"),
+        5 => Ok("SQL_SMALLINT"),
+        6 => Ok("SQL_FLOAT"),
+        7 => Ok("SQL_REAL"),
+        8 => Ok("SQL_DOUBLE"),
+        12 => Ok("SQL_VARCHAR"),
+        91 => Ok("SQL_TYPE_DATE"),
+        92 => Ok("SQL_TYPE_TIME"),
+        93 => Ok("SQL_TYPE_TIMESTAMP"),
+        other => Err(format!("unknown SQL data type code {other}")),
+    }
+}
+
 fn arg_str<'a>(step: &'a Step, key: &str) -> Result<&'a str, String> {
     step.args
         .get(key)
@@ -966,6 +1078,23 @@ mod tests {
                 "close_cursor_without_cursor",
                 "connect_reconnect",
                 "connect_truncated_output",
+                "describe_col_after_close_cursor",
+                "describe_col_after_disconnect",
+                "describe_col_after_free_stmt_close",
+                "describe_col_after_non_query",
+                "describe_col_before_execute",
+                "describe_col_bit",
+                "describe_col_bookmark_zero",
+                "describe_col_column_out_of_range",
+                "describe_col_double",
+                "describe_col_identity",
+                "describe_col_name",
+                "describe_col_name_truncated",
+                "describe_col_null_name_buffer",
+                "describe_col_nullable",
+                "describe_col_size",
+                "describe_col_timestamp",
+                "describe_col_type",
                 "disconnect_when_closed",
                 "disconnect_with_live_desc",
                 "exec_direct_before_connect",
