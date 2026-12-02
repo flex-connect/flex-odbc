@@ -173,7 +173,7 @@ conformance test pins them:
   `"SQLGetFunctions"` to `SUPPORTED_CALLS` and an `execute_step` arm when the
   entrypoint lands; this fixture commit already lists it in `KNOWN_CALLS`.
 - **`PENDING_REPLAY`.** No explicit entries are added. `SQLGetFunctions` is in
-  `KNOWN_CALLS` but not `SUPPORTED_CALLS`, so the six flex/portable scenarios
+  `KNOWN_CALLS` but not `SUPPORTED_CALLS`, so the four flex/portable scenarios
   are auto-pending on the missing mapping and the harness tests stay green.
 - **Mock/sidecar.** The call is host-local, so the mock sidecar needs no
   change.

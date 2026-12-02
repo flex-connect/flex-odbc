@@ -40,6 +40,7 @@ pub const ANSI_EXPORTS: &[&str] = &[
     "SQLColAttribute",
     "SQLRowCount",
     "SQLGetInfo",
+    "SQLGetFunctions",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -62,6 +63,7 @@ const DISPATCH_CALLS: &[&str] = &[
     "SQLGetData",
     "SQLGetInfo",
     "SQLGetInfoW",
+    "SQLGetFunctions",
 ];
 
 /// Whether direct replay implements a captured call. Wide calls count as
@@ -257,8 +259,20 @@ impl Backend for DirectBackend {
         }
     }
 
-    fn get_functions(&mut self, _dbc: Handle, _function_id: i32) -> (SQLRETURN, i64) {
-        unreachable!("direct replay dispatches SQLGetFunctions only when supported")
+    fn get_functions(&mut self, dbc: Handle, function_id: i32) -> (SQLRETURN, i64) {
+        let Ok(function_id) = u16::try_from(function_id) else {
+            return (flex_odbc_test_harness::SQL_ERROR, 0);
+        };
+        // The fixture asks for individual ids. The array selectors (0 and 999)
+        // are not modeled here; fail rather than report a bitmap word as a
+        // scalar answer.
+        if function_id == 0 || function_id == 999 {
+            return (flex_odbc_test_harness::SQL_ERROR, 0);
+        }
+        let (code, words) = self.api.get_functions(dbc, function_id);
+        // An individual id's one-word answer is its support value.
+        let value = words.first().copied().unwrap_or(0);
+        (code, i64::from(value))
     }
 
     fn more_results(&mut self, _stmt: Handle) -> SQLRETURN {
@@ -283,9 +297,13 @@ mod tests {
     }
 
     #[test]
+    fn sql_get_functions_is_now_dispatched() {
+        assert!(supports_call("SQLGetFunctions"));
+    }
+
+    #[test]
     fn missing_functions_are_not_supported() {
         for call in [
-            "SQLGetFunctions",
             "SQLSetConnectAttrW",
             "SQLSetStmtAttrW",
             "SQLMoreResults",

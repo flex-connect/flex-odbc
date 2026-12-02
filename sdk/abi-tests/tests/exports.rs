@@ -72,6 +72,7 @@ type FreeStmtFn = unsafe extern "system" fn(SqlHandle, u16) -> SqlReturn;
 type CloseCursorFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 type RowCountFn = unsafe extern "system" fn(SqlHandle, *mut isize) -> SqlReturn;
 type GetInfoFn = unsafe extern "system" fn(SqlHandle, u16, *mut c_void, i16, *mut i16) -> SqlReturn;
+type GetFunctionsFn = unsafe extern "system" fn(SqlHandle, u16, *mut u16) -> SqlReturn;
 
 const SQL_HANDLE_ENV: i16 = 1;
 const SQL_HANDLE_DBC: i16 = 2;
@@ -101,7 +102,19 @@ const SQL_DESC_CONCISE_TYPE: u16 = 2;
 const SQL_DESC_COUNT: u16 = 1001;
 const SQL_DESC_NAME: u16 = 1011;
 
-const EXPORTED: [&str; 25] = [
+// SQLGetFunctions selectors and answers (`um/sql.h`, `um/sqlext.h`).
+const SQL_API_ALL_FUNCTIONS: u16 = 0;
+const SQL_API_ODBC3_ALL_FUNCTIONS: u16 = 999;
+const SQL_API_ODBC3_ALL_FUNCTIONS_SIZE: usize = 250;
+const SQL_API_ALL_FUNCTIONS_SIZE: usize = 100;
+const SQL_API_SQLFETCH: u16 = 13;
+const SQL_API_SQLCANCELHANDLE: u16 = 1550;
+const SQL_API_SQLGETFUNCTIONS: u16 = 44;
+const SQL_API_SQLDRIVERS: u16 = 71;
+const SQL_TRUE: u16 = 1;
+const SQL_FALSE: u16 = 0;
+
+const EXPORTED: [&str; 26] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -125,6 +138,7 @@ const EXPORTED: [&str; 25] = [
     "SQLColAttribute",
     "SQLRowCount",
     "SQLGetInfo",
+    "SQLGetFunctions",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -690,6 +704,140 @@ fn row_count_through_the_dll() {
         // SQLDisconnect invalidates live statement handles.
         assert_eq!(disconnect(dbc), SQL_SUCCESS);
         assert_eq!(row_count(stmt, &mut count), SQL_INVALID_HANDLE);
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // SAFETY: cleanup matches the set above.
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+}
+
+#[test]
+fn get_functions_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let get_functions: Symbol<'_, GetFunctionsFn> =
+        unsafe { library.get(b"SQLGetFunctions\0") }.expect("SQLGetFunctions");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut supported: u16 = 0;
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+
+        // Individual selector: SQLFetch is exported, SQLCancelHandle is not.
+        assert_eq!(
+            get_functions(dbc, SQL_API_SQLFETCH, &mut supported),
+            SQL_SUCCESS
+        );
+        assert_eq!(supported, SQL_TRUE);
+        assert_eq!(
+            get_functions(dbc, SQL_API_SQLCANCELHANDLE, &mut supported),
+            SQL_SUCCESS
+        );
+        assert_eq!(supported, SQL_FALSE);
+
+        // An undefined id is HY095.
+        assert_eq!(get_functions(dbc, 9999, &mut supported), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HY095"
+        );
+
+        // The ODBC3 bitmap reports the exported and DM-implemented functions.
+        let mut bitmap = vec![0u16; SQL_API_ODBC3_ALL_FUNCTIONS_SIZE];
+        assert_eq!(
+            get_functions(dbc, SQL_API_ODBC3_ALL_FUNCTIONS, bitmap.as_mut_ptr()),
+            SQL_SUCCESS
+        );
+        assert!(sql_func_exists(&bitmap, SQL_API_SQLFETCH));
+        assert!(sql_func_exists(&bitmap, SQL_API_SQLGETFUNCTIONS));
+        assert!(sql_func_exists(&bitmap, SQL_API_SQLDRIVERS));
+        assert!(!sql_func_exists(&bitmap, SQL_API_SQLCANCELHANDLE));
+
+        // The ODBC2 array is indexed directly by the function id.
+        let mut array = vec![0u16; SQL_API_ALL_FUNCTIONS_SIZE];
+        assert_eq!(
+            get_functions(dbc, SQL_API_ALL_FUNCTIONS, array.as_mut_ptr()),
+            SQL_SUCCESS
+        );
+        assert_eq!(array[usize::from(SQL_API_SQLFETCH)], SQL_TRUE);
+        assert_eq!(array[usize::from(SQL_API_SQLGETFUNCTIONS)], SQL_TRUE);
+        assert_eq!(array[usize::from(SQL_API_SQLDRIVERS)], SQL_TRUE);
+        assert_eq!(array[24], SQL_FALSE); // SQL_API_SQLBULKOPERATIONS
+
+        // A null handle is invalid; a null output pointer is guarded.
+        assert_eq!(
+            get_functions(std::ptr::null_mut(), SQL_API_SQLFETCH, &mut supported),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            get_functions(dbc, SQL_API_SQLFETCH, std::ptr::null_mut()),
+            SQL_SUCCESS
+        );
 
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
@@ -1994,6 +2142,14 @@ fn execute_through_the_dll() {
 
     // SAFETY: cleanup matches the set above.
     unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+}
+
+/// The `SQL_FUNC_EXISTS` macro over a 250-word ODBC3 bitmap.
+fn sql_func_exists(bitmap: &[u16], function_id: u16) -> bool {
+    let word = usize::from(function_id >> 4);
+    bitmap
+        .get(word)
+        .is_some_and(|value| value & (1 << (function_id & 0x000F)) != 0)
 }
 
 /// The SQLSTATE of the first diagnostic record.

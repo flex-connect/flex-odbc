@@ -22,6 +22,10 @@ use flex_odbc::odbc::convert::types::{
 };
 
 use crate::function_baselines::{ActualOutcome, BaselineDocument, Scenario, Step, step_matches};
+use crate::functions::{
+    SQL_API_ALL_FUNCTIONS, SQL_API_ODBC3_ALL_FUNCTIONS, SQL_API_ODBC3_ALL_FUNCTIONS_SIZE,
+    SQL_FALSE, SQL_TRUE, sql_func_exists,
+};
 use crate::{
     BoundValue, DriverApi, SQL_CLOSE, SQL_COLUMN_LENGTH, SQL_COLUMN_PRECISION, SQL_COLUMN_SCALE,
     SQL_DESC_AUTO_UNIQUE_VALUE, SQL_DESC_BASE_COLUMN_NAME, SQL_DESC_BASE_TABLE_NAME,
@@ -63,6 +67,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLColAttribute",
     "SQLRowCount",
     "SQLGetInfo",
+    "SQLGetFunctions",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -722,6 +727,46 @@ fn execute_step(
                 result,
             })
         }
+        "SQLGetFunctions" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let function_id = arg_i64(step, "functionId")?;
+            let function_id = SQLUSMALLINT::try_from(function_id).map_err(|_| {
+                format!(
+                    "step '{}': functionId {function_id} is outside SQLUSMALLINT",
+                    step.id
+                )
+            })?;
+            // The numeric id is authoritative; the symbol is validated when
+            // the capture records one.
+            if let Some(name) = step
+                .args
+                .get("functionName")
+                .and_then(serde_json::Value::as_str)
+            {
+                let named = function_id_code(name)?;
+                if named != function_id {
+                    return Err(format!(
+                        "step '{}': functionName '{name}' is {named}, but functionId is {function_id}",
+                        step.id
+                    ));
+                }
+            }
+            let (return_code, words) = driver.get_functions(handle, function_id);
+            let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                .then(|| get_functions_result(function_id, &words));
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_DBC, handle, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
+        }
         "SQLGetDiagRec" => {
             let handle_type_name = arg_str(step, "handleType")?;
             let handle_type = handle_type_code(handle_type_name)?;
@@ -1146,6 +1191,73 @@ fn get_info_result(
                 "text": crate::decode_ansi(&bytes[..length]),
                 "stringLength": string_length,
             })
+        }
+    }
+}
+
+/// Map a captured `SQLGetFunctions` id symbol onto its numeric value. The two
+/// array selectors have their own symbols; `FunctionId(n)` records an id the
+/// capture has no symbol for.
+fn function_id_code(name: &str) -> Result<SQLUSMALLINT, String> {
+    match name {
+        "SQL_API_ALL_FUNCTIONS" => Ok(SQL_API_ALL_FUNCTIONS),
+        "SQL_API_ODBC3_ALL_FUNCTIONS" => Ok(SQL_API_ODBC3_ALL_FUNCTIONS),
+        other => {
+            if let Some(id) = crate::functions::id(other) {
+                return Ok(id);
+            }
+            let number = other
+                .strip_prefix("FunctionId(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .ok_or_else(|| format!("unknown function id '{other}'"))?;
+            number
+                .parse::<SQLUSMALLINT>()
+                .map_err(|_| format!("function id '{other}' is outside SQLUSMALLINT"))
+        }
+    }
+}
+
+/// The ODBC symbol for a function id, or its numeric form.
+fn function_symbol(function_id: SQLUSMALLINT) -> String {
+    crate::functions::name(function_id)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("FunctionId({function_id})"))
+}
+
+/// Build the recorded `result` shape for a `SQLGetFunctions` step. The capture
+/// matches only the return code, so this is documentation, not an assertion.
+fn get_functions_result(function_id: SQLUSMALLINT, words: &[SQLUSMALLINT]) -> serde_json::Value {
+    match function_id {
+        SQL_API_ALL_FUNCTIONS => {
+            let supported: Vec<String> = words
+                .iter()
+                .enumerate()
+                .filter(|(_, value)| **value != 0)
+                .map(|(id, _)| function_symbol(id as SQLUSMALLINT))
+                .collect();
+            serde_json::json!({
+                "supportedFunctions": supported,
+                "supportedCount": supported.len(),
+            })
+        }
+        SQL_API_ODBC3_ALL_FUNCTIONS => {
+            let supported: Vec<String> = (0..SQL_API_ODBC3_ALL_FUNCTIONS_SIZE * 16)
+                .filter(|id| sql_func_exists(words, *id as SQLUSMALLINT))
+                .map(|id| function_symbol(id as SQLUSMALLINT))
+                .collect();
+            serde_json::json!({
+                "supportedFunctions": supported,
+                "supportedCount": supported.len(),
+            })
+        }
+        _ => {
+            let value = words.first().copied().unwrap_or(SQL_FALSE);
+            let name = if value == SQL_TRUE {
+                "SQL_TRUE"
+            } else {
+                "SQL_FALSE"
+            };
+            serde_json::json!({ "supported": value, "supportedName": name })
         }
     }
 }
@@ -1610,6 +1722,10 @@ mod tests {
                 "get_data_truncation",
                 "get_data_varchar_to_wchar",
                 "get_data_wvarchar_wchar_truncation",
+                "get_functions_all",
+                "get_functions_odbc3_all",
+                "get_functions_supported",
+                "get_functions_unsupported",
                 "get_info_active_statements",
                 "get_info_buffer_length_zero",
                 "get_info_dbms_name",

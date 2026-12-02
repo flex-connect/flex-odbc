@@ -452,6 +452,17 @@ pub trait DriverApi {
         null_value: bool,
     ) -> (SQLRETURN, Vec<u8>, SQLSMALLINT);
 
+    /// `SQLGetFunctions`: the return code and the raw output buffer.
+    ///
+    /// The buffer is one element for an individual id,
+    /// `SQL_API_ALL_FUNCTIONS_SIZE` for `SQL_API_ALL_FUNCTIONS`, and
+    /// `SQL_API_ODBC3_ALL_FUNCTIONS_SIZE` for `SQL_API_ODBC3_ALL_FUNCTIONS`.
+    fn get_functions(
+        &self,
+        dbc: SQLHDBC,
+        function_id: SQLUSMALLINT,
+    ) -> (SQLRETURN, Vec<SQLUSMALLINT>);
+
     /// `SQLGetData` for ANSI character data. Returns the return code, the
     /// decoded text (`None` for `SQL_NULL_DATA`), and the indicator.
     fn get_data(
@@ -653,6 +664,14 @@ impl DriverApi for LibraryDriver {
         get_info(dbc, info_type, buffer_length, null_value)
     }
 
+    fn get_functions(
+        &self,
+        dbc: SQLHDBC,
+        function_id: SQLUSMALLINT,
+    ) -> (SQLRETURN, Vec<SQLUSMALLINT>) {
+        get_functions(dbc, function_id)
+    }
+
     fn get_data(
         &self,
         stmt: SQLHSTMT,
@@ -775,6 +794,8 @@ type GetInfoFn = unsafe extern "system" fn(
     SQLSMALLINT,
     *mut SQLSMALLINT,
 ) -> SQLRETURN;
+type GetFunctionsFn =
+    unsafe extern "system" fn(SQLHDBC, SQLUSMALLINT, *mut SQLUSMALLINT) -> SQLRETURN;
 type GetDataFn = unsafe extern "system" fn(
     SQLHSTMT,
     SQLUSMALLINT,
@@ -825,6 +846,7 @@ pub struct DllDriver {
     col_attribute: ColAttributeFn,
     row_count: RowCountFn,
     get_info: GetInfoFn,
+    get_functions: GetFunctionsFn,
     get_data: GetDataFn,
     free_stmt: FreeStmtFn,
     close_cursor: CloseCursorFn,
@@ -871,6 +893,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLRowCount: {error}"))?;
         let get_info = *unsafe { library.get::<GetInfoFn>(b"SQLGetInfo\0") }
             .map_err(|error| format!("missing SQLGetInfo: {error}"))?;
+        let get_functions = *unsafe { library.get::<GetFunctionsFn>(b"SQLGetFunctions\0") }
+            .map_err(|error| format!("missing SQLGetFunctions: {error}"))?;
         let get_data = *unsafe { library.get::<GetDataFn>(b"SQLGetData\0") }
             .map_err(|error| format!("missing SQLGetData: {error}"))?;
         let free_stmt = *unsafe { library.get::<FreeStmtFn>(b"SQLFreeStmt\0") }
@@ -901,6 +925,7 @@ impl DllDriver {
             col_attribute,
             row_count,
             get_info,
+            get_functions,
             get_data,
             free_stmt,
             close_cursor,
@@ -1191,6 +1216,18 @@ impl DriverApi for DllDriver {
         let return_code =
             unsafe { (self.get_info)(dbc, info_type, pointer, buffer_length, &mut length) };
         (return_code, buffer, length)
+    }
+
+    fn get_functions(
+        &self,
+        dbc: SQLHDBC,
+        function_id: SQLUSMALLINT,
+    ) -> (SQLRETURN, Vec<SQLUSMALLINT>) {
+        let mut buffer = function_buffer(function_id);
+        // SAFETY: the connection handle is live and the buffer is sized for the
+        // selector's array (or one element for an individual id).
+        let return_code = unsafe { (self.get_functions)(dbc, function_id, buffer.as_mut_ptr()) };
+        (return_code, buffer)
     }
 
     fn get_data(
@@ -1731,6 +1768,25 @@ pub fn get_info(
     // InfoType's C width (or null) and the length pointer is valid.
     let return_code = unsafe { SQLGetInfo(dbc, info_type, pointer, buffer_length, &mut length) };
     (return_code, buffer, length)
+}
+
+/// The `SQLGetFunctions` output buffer size for a selector.
+fn function_buffer(function_id: SQLUSMALLINT) -> Vec<SQLUSMALLINT> {
+    let size = match function_id {
+        SQL_API_ALL_FUNCTIONS => SQL_API_ALL_FUNCTIONS_SIZE,
+        SQL_API_ODBC3_ALL_FUNCTIONS => SQL_API_ODBC3_ALL_FUNCTIONS_SIZE,
+        _ => 1,
+    };
+    vec![0; size]
+}
+
+/// `SQLGetFunctions`: the return code and the raw output buffer.
+pub fn get_functions(dbc: SQLHDBC, function_id: SQLUSMALLINT) -> (SQLRETURN, Vec<SQLUSMALLINT>) {
+    let mut buffer = function_buffer(function_id);
+    // SAFETY: the connection handle is live and the buffer is sized for the
+    // selector's array (or one element for an individual id).
+    let return_code = unsafe { SQLGetFunctions(dbc, function_id, buffer.as_mut_ptr()) };
+    (return_code, buffer)
 }
 
 /// Decode a character attribute from its ANSI buffer. A null buffer or a

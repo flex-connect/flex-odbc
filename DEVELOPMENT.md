@@ -54,7 +54,9 @@ artifact rather than the Rust API, so it must run after the driver is built.
   `odbc/result_set.rs` (`ResultSet`/`Cursor`) and the ARD in
   `odbc/descriptor.rs`, and SQL-to-C conversion lives under `odbc/convert/`.
   `SQLGetInfo` is exported from `ffi/connection.rs` and resolves its
-  information types in `odbc/info.rs`.
+  information types in `odbc/info.rs`; `SQLGetFunctions` shares
+  `ffi/connection.rs` and reads the single supported-function table in
+  `odbc/functions.rs`.
 - Exported functions keep the exact ODBC name (`SQLFetch`, `SQLGetData`).
   Internal wrappers and helpers drop the `SQL` prefix and are named for what
   they do (`connect`, `release_connection`, `alloc_env`).
@@ -130,11 +132,12 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 141 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 149 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 29 | CSV backend, data parsing, and envelope handling |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 13 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 14 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
+| SDK conformance | `test-harness/tests/connection_get_functions.rs` | 1 | Host supported-function table, both array shapes, and direct-FFI state errors |
 | SDK conformance | `test-harness/tests/descriptor_handles.rs` | 1 | Explicit `SQL_HANDLE_DESC` lifetime and host-local behavior |
 | SDK conformance | `test-harness/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
 | SDK conformance | `test-harness/tests/statement_free_stmt.rs` | 1 | `SQLFreeStmt(SQL_DROP)` and the `free_stmt` notification |
@@ -150,14 +153,14 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
 | SDK conformance | `test-harness/tests/function_baseline_replay.rs` | 2 | Captured function baselines replayed against the mock |
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
-| Client simulator | `tools/client-simulator/src/**` | 25 | Trace parsing, fixture building, dispatch, classification, report |
+| Client simulator | `tools/client-simulator/src/**` | 26 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
-| C# sample | `samples/csharp-sample/test` | 40 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 36 | Envelope routing and `CsvBackend` |
+| C# sample | `samples/csharp-sample/test` | 41 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 37 | Envelope routing and `CsvBackend` |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (52),
-`odbc/descriptor.rs` (14), `odbc/diag.rs` (3), `odbc/info.rs` (3),
-`odbc/ffi/` (16: common 2,
+`odbc/descriptor.rs` (14), `odbc/diag.rs` (3), `odbc/functions.rs` (8),
+`odbc/info.rs` (3), `odbc/ffi/` (16: common 2,
 diagnostics 2, env 2, strings 10), `odbc/handles/` (19: registry 12,
 statement 7), `odbc/result_set.rs` (11), `platform.rs` (7).
 

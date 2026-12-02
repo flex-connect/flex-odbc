@@ -80,12 +80,12 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
         "unexpected differences: {:?}",
         diffs(&report)
     );
-    assert_eq!(counts.pass, 218, "the documented PASS count drifted");
+    assert_eq!(counts.pass, 220, "the documented PASS count drifted");
     assert_eq!(
         counts.unasserted, 53,
         "the documented unasserted count drifted"
     );
-    assert_eq!(counts.pending, 10, "the documented PENDING count drifted");
+    assert_eq!(counts.pending, 8, "the documented PENDING count drifted");
 
     // Wide calls that replay through ANSI are labelled with the thunk.
     assert!(
@@ -135,9 +135,11 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
     }
 
     // The PENDING set is the known missing surface for these two sessions.
+    // SQLGetFunctions now dispatches through the direct backend, so the
+    // remaining PENDING surface is the unimplemented attributes and
+    // SQLMoreResults, plus the DM-only connection-pooling attribute.
     let pending: BTreeSet<String> = report.pending_functions().into_keys().collect();
     let expected: BTreeSet<String> = [
-        "SQLGetFunctions",
         "SQLMoreResults",
         "SQLSetConnectAttrW",
         "SQLSetEnvAttr",
@@ -147,9 +149,29 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
     .map(str::to_owned)
     .collect();
     assert_eq!(pending, expected);
+    assert!(
+        report.outcomes.iter().any(|outcome| {
+            outcome.status == Status::Pass
+                && outcome.call == "SQLGetFunctions"
+                && outcome.id.contains("get_functions")
+        }),
+        "SQLGetFunctions did not execute through the direct backend"
+    );
+    assert!(
+        report.outcomes.iter().any(|outcome| {
+            outcome.status == Status::Pending
+                && outcome.call == "SQLSetEnvAttr"
+                && outcome
+                    .note
+                    .as_deref()
+                    .is_some_and(|note| note.contains("DM-managed"))
+        }),
+        "SQL_ATTR_CONNECTION_POOLING must stay DM-only"
+    );
 
-    // The fixture documents the wider missing surface observed in the trace,
-    // including the catalog probes on other Power BI threads.
+    // The fixture documents the wider missing surface observed at extraction
+    // time, including the catalog probes on other Power BI threads. The replay
+    // report filters out functions that have since landed.
     for function in [
         "SQLColumnsW",
         "SQLForeignKeysW",

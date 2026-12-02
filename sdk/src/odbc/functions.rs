@@ -1,0 +1,385 @@
+//! The driver's supported-function surface (`SQLGetFunctions`).
+//!
+//! Host-local: the table below is the single source of truth for which
+//! `SQL_API_*` identifiers the ODBC SDK defines and which of them this driver
+//! supports. The FFI adapter only marshals the answer into the shape the caller
+//! selected; it owns no policy (ADR 0003).
+//!
+//! The supported column is the driver's real surface: every exported
+//! entrypoint (including `SQLGetFunctions`) plus the two always-supported
+//! Driver Manager functions `SQLDataSources` and `SQLDrivers`. A defined
+//! function that is not exported is reported `SQL_FALSE`; only an undefined
+//! identifier is `HY095` (a Driver Manager answer the host enforces for
+//! direct-FFI callers too).
+
+use crate::odbc::*;
+
+/// `SQL_API_ALL_FUNCTIONS`: the ODBC 2.x selector. `SupportedPtr` points at a
+/// 100-element `SQLUSMALLINT` array indexed directly by the function id.
+pub const SQL_API_ALL_FUNCTIONS: SQLUSMALLINT = 0;
+
+/// The number of words in the `SQL_API_ALL_FUNCTIONS` array.
+pub const SQL_API_ALL_FUNCTIONS_SIZE: usize = 100;
+
+/// `SQL_API_ODBC3_ALL_FUNCTIONS`: the ODBC 3.x selector. `SupportedPtr` points
+/// at a `SQL_API_ODBC3_ALL_FUNCTIONS_SIZE`-word, 4,000-bit bitmap read with
+/// [`sql_func_exists`].
+pub const SQL_API_ODBC3_ALL_FUNCTIONS: SQLUSMALLINT = 999;
+
+/// The number of `SQLUSMALLINT` words in the ODBC3 bitmap.
+pub const SQL_API_ODBC3_ALL_FUNCTIONS_SIZE: usize = 250;
+
+/// The `SQLGetFunctions` answer for a supported function.
+pub const SQL_TRUE: SQLUSMALLINT = 1;
+
+/// The `SQLGetFunctions` answer for a defined but unsupported function.
+pub const SQL_FALSE: SQLUSMALLINT = 0;
+
+/// One `SQL_API_*` function identifier and whether this driver supports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Function {
+    /// The `SQL_API_*` value, as defined by `um/sql.h` and `um/sqlext.h`.
+    pub id: SQLUSMALLINT,
+    /// The ODBC symbol for the identifier.
+    pub name: &'static str,
+    /// Whether the driver exports (or the Driver Manager always implements)
+    /// the function.
+    pub supported: bool,
+}
+
+/// Generate the `SQL_API_*` identifier constants and the one function table
+/// from a single list, so the ids, symbols, and supported flags cannot drift
+/// apart.
+macro_rules! function_table {
+    ($( $constant:ident = $id:literal, $name:literal, $supported:literal; )*) => {
+        $(
+            #[doc = concat!("`", $name, "`.")]
+            pub const $constant: SQLUSMALLINT = $id;
+        )*
+
+        /// Every function identifier defined by the ODBC SDK headers, in id
+        /// order.
+        ///
+        /// Excludes the two array selectors (0 and 999) and
+        /// `SQL_API_LOADBYORDINAL` (199), which is a loader ordinal rather than
+        /// a function id.
+        const FUNCTIONS: &[Function] = &[
+            $(
+                Function {
+                    id: $constant,
+                    name: $name,
+                    supported: $supported,
+                },
+            )*
+        ];
+    };
+}
+
+function_table! {
+    SQL_API_SQLALLOCCONNECT = 1, "SQL_API_SQLALLOCCONNECT", true;
+    SQL_API_SQLALLOCENV = 2, "SQL_API_SQLALLOCENV", true;
+    SQL_API_SQLALLOCSTMT = 3, "SQL_API_SQLALLOCSTMT", false;
+    SQL_API_SQLBINDCOL = 4, "SQL_API_SQLBINDCOL", true;
+    SQL_API_SQLCANCEL = 5, "SQL_API_SQLCANCEL", false;
+    SQL_API_SQLCOLATTRIBUTE = 6, "SQL_API_SQLCOLATTRIBUTE", true;
+    SQL_API_SQLCONNECT = 7, "SQL_API_SQLCONNECT", true;
+    SQL_API_SQLDESCRIBECOL = 8, "SQL_API_SQLDESCRIBECOL", true;
+    SQL_API_SQLDISCONNECT = 9, "SQL_API_SQLDISCONNECT", true;
+    SQL_API_SQLERROR = 10, "SQL_API_SQLERROR", false;
+    SQL_API_SQLEXECDIRECT = 11, "SQL_API_SQLEXECDIRECT", true;
+    SQL_API_SQLEXECUTE = 12, "SQL_API_SQLEXECUTE", true;
+    SQL_API_SQLFETCH = 13, "SQL_API_SQLFETCH", true;
+    SQL_API_SQLFREECONNECT = 14, "SQL_API_SQLFREECONNECT", true;
+    SQL_API_SQLFREEENV = 15, "SQL_API_SQLFREEENV", true;
+    SQL_API_SQLFREESTMT = 16, "SQL_API_SQLFREESTMT", true;
+    SQL_API_SQLGETCURSORNAME = 17, "SQL_API_SQLGETCURSORNAME", false;
+    SQL_API_SQLNUMRESULTCOLS = 18, "SQL_API_SQLNUMRESULTCOLS", true;
+    SQL_API_SQLPREPARE = 19, "SQL_API_SQLPREPARE", true;
+    SQL_API_SQLROWCOUNT = 20, "SQL_API_SQLROWCOUNT", true;
+    SQL_API_SQLSETCURSORNAME = 21, "SQL_API_SQLSETCURSORNAME", false;
+    SQL_API_SQLSETPARAM = 22, "SQL_API_SQLSETPARAM", false;
+    SQL_API_SQLTRANSACT = 23, "SQL_API_SQLTRANSACT", false;
+    SQL_API_SQLBULKOPERATIONS = 24, "SQL_API_SQLBULKOPERATIONS", false;
+    SQL_API_SQLCOLUMNS = 40, "SQL_API_SQLCOLUMNS", false;
+    SQL_API_SQLDRIVERCONNECT = 41, "SQL_API_SQLDRIVERCONNECT", true;
+    SQL_API_SQLGETCONNECTOPTION = 42, "SQL_API_SQLGETCONNECTOPTION", false;
+    SQL_API_SQLGETDATA = 43, "SQL_API_SQLGETDATA", true;
+    SQL_API_SQLGETFUNCTIONS = 44, "SQL_API_SQLGETFUNCTIONS", true;
+    SQL_API_SQLGETINFO = 45, "SQL_API_SQLGETINFO", true;
+    SQL_API_SQLGETSTMTOPTION = 46, "SQL_API_SQLGETSTMTOPTION", false;
+    SQL_API_SQLGETTYPEINFO = 47, "SQL_API_SQLGETTYPEINFO", false;
+    SQL_API_SQLPARAMDATA = 48, "SQL_API_SQLPARAMDATA", false;
+    SQL_API_SQLPUTDATA = 49, "SQL_API_SQLPUTDATA", false;
+    SQL_API_SQLSETCONNECTOPTION = 50, "SQL_API_SQLSETCONNECTOPTION", false;
+    SQL_API_SQLSETSTMTOPTION = 51, "SQL_API_SQLSETSTMTOPTION", false;
+    SQL_API_SQLSPECIALCOLUMNS = 52, "SQL_API_SQLSPECIALCOLUMNS", false;
+    SQL_API_SQLSTATISTICS = 53, "SQL_API_SQLSTATISTICS", false;
+    SQL_API_SQLTABLES = 54, "SQL_API_SQLTABLES", false;
+    SQL_API_SQLBROWSECONNECT = 55, "SQL_API_SQLBROWSECONNECT", false;
+    SQL_API_SQLCOLUMNPRIVILEGES = 56, "SQL_API_SQLCOLUMNPRIVILEGES", false;
+    // The Driver Manager implements SQLDataSources and SQLDrivers, so the
+    // reference requires reporting them as supported even though they are not
+    // exported by the driver DLL.
+    SQL_API_SQLDATASOURCES = 57, "SQL_API_SQLDATASOURCES", true;
+    SQL_API_SQLDESCRIBEPARAM = 58, "SQL_API_SQLDESCRIBEPARAM", false;
+    SQL_API_SQLEXTENDEDFETCH = 59, "SQL_API_SQLEXTENDEDFETCH", false;
+    SQL_API_SQLFOREIGNKEYS = 60, "SQL_API_SQLFOREIGNKEYS", false;
+    SQL_API_SQLMORERESULTS = 61, "SQL_API_SQLMORERESULTS", false;
+    SQL_API_SQLNATIVESQL = 62, "SQL_API_SQLNATIVESQL", false;
+    SQL_API_SQLNUMPARAMS = 63, "SQL_API_SQLNUMPARAMS", false;
+    SQL_API_SQLPARAMOPTIONS = 64, "SQL_API_SQLPARAMOPTIONS", false;
+    SQL_API_SQLPRIMARYKEYS = 65, "SQL_API_SQLPRIMARYKEYS", false;
+    SQL_API_SQLPROCEDURECOLUMNS = 66, "SQL_API_SQLPROCEDURECOLUMNS", false;
+    SQL_API_SQLPROCEDURES = 67, "SQL_API_SQLPROCEDURES", false;
+    SQL_API_SQLSETPOS = 68, "SQL_API_SQLSETPOS", false;
+    SQL_API_SQLSETSCROLLOPTIONS = 69, "SQL_API_SQLSETSCROLLOPTIONS", false;
+    SQL_API_SQLTABLEPRIVILEGES = 70, "SQL_API_SQLTABLEPRIVILEGES", false;
+    SQL_API_SQLDRIVERS = 71, "SQL_API_SQLDRIVERS", true;
+    SQL_API_SQLBINDPARAMETER = 72, "SQL_API_SQLBINDPARAMETER", false;
+    SQL_API_SQLALLOCHANDLESTD = 73, "SQL_API_SQLALLOCHANDLESTD", false;
+    SQL_API_SQLPRIVATEDRIVERS = 79, "SQL_API_SQLPRIVATEDRIVERS", false;
+    SQL_API_SQLALLOCHANDLE = 1001, "SQL_API_SQLALLOCHANDLE", true;
+    SQL_API_SQLBINDPARAM = 1002, "SQL_API_SQLBINDPARAM", false;
+    SQL_API_SQLCLOSECURSOR = 1003, "SQL_API_SQLCLOSECURSOR", true;
+    SQL_API_SQLCOPYDESC = 1004, "SQL_API_SQLCOPYDESC", false;
+    SQL_API_SQLENDTRAN = 1005, "SQL_API_SQLENDTRAN", false;
+    SQL_API_SQLFREEHANDLE = 1006, "SQL_API_SQLFREEHANDLE", true;
+    SQL_API_SQLGETCONNECTATTR = 1007, "SQL_API_SQLGETCONNECTATTR", false;
+    SQL_API_SQLGETDESCFIELD = 1008, "SQL_API_SQLGETDESCFIELD", false;
+    SQL_API_SQLGETDESCREC = 1009, "SQL_API_SQLGETDESCREC", false;
+    SQL_API_SQLGETDIAGFIELD = 1010, "SQL_API_SQLGETDIAGFIELD", true;
+    SQL_API_SQLGETDIAGREC = 1011, "SQL_API_SQLGETDIAGREC", true;
+    SQL_API_SQLGETENVATTR = 1012, "SQL_API_SQLGETENVATTR", false;
+    SQL_API_SQLGETSTMTATTR = 1014, "SQL_API_SQLGETSTMTATTR", false;
+    SQL_API_SQLSETCONNECTATTR = 1016, "SQL_API_SQLSETCONNECTATTR", false;
+    SQL_API_SQLSETDESCFIELD = 1017, "SQL_API_SQLSETDESCFIELD", false;
+    SQL_API_SQLSETDESCREC = 1018, "SQL_API_SQLSETDESCREC", false;
+    SQL_API_SQLSETENVATTR = 1019, "SQL_API_SQLSETENVATTR", true;
+    SQL_API_SQLSETSTMTATTR = 1020, "SQL_API_SQLSETSTMTATTR", false;
+    SQL_API_SQLFETCHSCROLL = 1021, "SQL_API_SQLFETCHSCROLL", false;
+    SQL_API_SQLCANCELHANDLE = 1550, "SQL_API_SQLCANCELHANDLE", false;
+    SQL_API_SQLCOMPLETEASYNC = 1551, "SQL_API_SQLCOMPLETEASYNC", false;
+}
+
+/// The table entry for an individual function id.
+pub fn entry(function_id: SQLUSMALLINT) -> Option<&'static Function> {
+    FUNCTIONS.iter().find(|entry| entry.id == function_id)
+}
+
+/// The id for an ODBC `SQL_API_*` symbol.
+pub fn id(name: &str) -> Option<SQLUSMALLINT> {
+    FUNCTIONS
+        .iter()
+        .find(|entry| entry.name == name)
+        .map(|entry| entry.id)
+}
+
+/// The ODBC symbol for an individual function id.
+pub fn name(function_id: SQLUSMALLINT) -> Option<&'static str> {
+    entry(function_id).map(|entry| entry.name)
+}
+
+/// Whether `function_id` names a defined ODBC function.
+///
+/// The array selectors are not individual ids and are handled separately.
+pub fn is_defined(function_id: SQLUSMALLINT) -> bool {
+    entry(function_id).is_some()
+}
+
+/// Whether the driver supports a defined function.
+pub fn is_supported(function_id: SQLUSMALLINT) -> bool {
+    entry(function_id).is_some_and(|entry| entry.supported)
+}
+
+/// The individual-selector answer for a defined function id.
+pub fn individual(function_id: SQLUSMALLINT) -> SQLUSMALLINT {
+    if is_supported(function_id) {
+        SQL_TRUE
+    } else {
+        SQL_FALSE
+    }
+}
+
+/// The `SQL_API_ALL_FUNCTIONS` entry at `function_id`.
+///
+/// The ODBC 2.x array is indexed directly by the id, so ids at or above its
+/// length cannot be represented and are always `SQL_FALSE`.
+pub fn all_functions_entry(function_id: SQLUSMALLINT) -> SQLUSMALLINT {
+    if usize::from(function_id) < SQL_API_ALL_FUNCTIONS_SIZE && is_supported(function_id) {
+        SQL_TRUE
+    } else {
+        SQL_FALSE
+    }
+}
+
+/// Build one word of the `SQL_API_ODBC3_ALL_FUNCTIONS` bitmap.
+pub fn odbc3_all_functions_word(word: usize) -> SQLUSMALLINT {
+    let mut value = 0;
+    for entry in FUNCTIONS {
+        if entry.supported && usize::from(entry.id >> 4) == word {
+            value |= 1 << (entry.id & 0x000F);
+        }
+    }
+    value
+}
+
+/// The `SQL_FUNC_EXISTS` macro over a 250-word ODBC3 bitmap.
+pub fn sql_func_exists(bitmap: &[SQLUSMALLINT], function_id: SQLUSMALLINT) -> bool {
+    let word = usize::from(function_id >> 4);
+    bitmap
+        .get(word)
+        .is_some_and(|value| value & (1 << (function_id & 0x000F)) != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn function_ids_are_sorted_and_unique() {
+        for pair in FUNCTIONS.windows(2) {
+            assert!(
+                pair[0].id < pair[1].id,
+                "function table is not sorted: {} then {}",
+                pair[0].id,
+                pair[1].id
+            );
+        }
+    }
+
+    #[test]
+    fn selectors_and_loader_ordinal_are_not_individual_ids() {
+        assert!(!is_defined(SQL_API_ALL_FUNCTIONS));
+        assert!(!is_defined(SQL_API_ODBC3_ALL_FUNCTIONS));
+        assert!(!is_defined(199));
+        assert!(!is_defined(9999));
+    }
+
+    #[test]
+    fn exported_entrypoints_are_supported() {
+        for name in [
+            "SQL_API_SQLALLOCCONNECT",
+            "SQL_API_SQLALLOCENV",
+            "SQL_API_SQLBINDCOL",
+            "SQL_API_SQLCOLATTRIBUTE",
+            "SQL_API_SQLCONNECT",
+            "SQL_API_SQLDESCRIBECOL",
+            "SQL_API_SQLDISCONNECT",
+            "SQL_API_SQLDRIVERCONNECT",
+            "SQL_API_SQLEXECDIRECT",
+            "SQL_API_SQLEXECUTE",
+            "SQL_API_SQLFETCH",
+            "SQL_API_SQLFREECONNECT",
+            "SQL_API_SQLFREEENV",
+            "SQL_API_SQLFREESTMT",
+            "SQL_API_SQLGETDATA",
+            "SQL_API_SQLGETFUNCTIONS",
+            "SQL_API_SQLGETINFO",
+            "SQL_API_SQLNUMRESULTCOLS",
+            "SQL_API_SQLPREPARE",
+            "SQL_API_SQLROWCOUNT",
+            "SQL_API_SQLALLOCHANDLE",
+            "SQL_API_SQLCLOSECURSOR",
+            "SQL_API_SQLFREEHANDLE",
+            "SQL_API_SQLGETDIAGFIELD",
+            "SQL_API_SQLGETDIAGREC",
+            "SQL_API_SQLSETENVATTR",
+        ] {
+            let id = id(name).unwrap_or_else(|| panic!("{name} is not in the table"));
+            assert!(is_supported(id), "{name} must be supported");
+        }
+    }
+
+    #[test]
+    fn driver_manager_functions_are_supported() {
+        for name in [
+            "SQL_API_SQLGETFUNCTIONS",
+            "SQL_API_SQLDATASOURCES",
+            "SQL_API_SQLDRIVERS",
+        ] {
+            let id = id(name).unwrap();
+            assert!(is_supported(id), "{name} is always supported");
+        }
+    }
+
+    #[test]
+    fn defined_but_unimplemented_functions_are_not_supported() {
+        for name in [
+            "SQL_API_SQLCANCEL",
+            "SQL_API_SQLCANCELHANDLE",
+            "SQL_API_SQLMORERESULTS",
+            "SQL_API_SQLBINDPARAMETER",
+            "SQL_API_SQLALLOCHANDLESTD",
+            "SQL_API_SQLPRIVATEDRIVERS",
+            "SQL_API_SQLSETCONNECTATTR",
+        ] {
+            let id = id(name).unwrap();
+            assert!(is_defined(id), "{name} is a defined id");
+            assert!(!is_supported(id), "{name} must be reported unsupported");
+        }
+    }
+
+    #[test]
+    fn individual_answers_distinguish_defined_and_supported() {
+        assert_eq!(individual(id("SQL_API_SQLFETCH").unwrap()), SQL_TRUE);
+        assert_eq!(
+            individual(id("SQL_API_SQLCANCELHANDLE").unwrap()),
+            SQL_FALSE
+        );
+    }
+
+    #[test]
+    fn odbc2_array_is_indexed_by_id() {
+        assert_eq!(
+            all_functions_entry(id("SQL_API_SQLFETCH").unwrap()),
+            SQL_TRUE
+        );
+        assert_eq!(
+            all_functions_entry(id("SQL_API_SQLGETFUNCTIONS").unwrap()),
+            SQL_TRUE
+        );
+        assert_eq!(
+            all_functions_entry(id("SQL_API_SQLPRIVATEDRIVERS").unwrap()),
+            SQL_FALSE
+        );
+        assert_eq!(
+            all_functions_entry(id("SQL_API_SQLCANCELHANDLE").unwrap()),
+            SQL_FALSE
+        );
+    }
+
+    #[test]
+    fn odbc3_bitmap_sets_the_documented_bits() {
+        let mut bitmap = vec![0; SQL_API_ODBC3_ALL_FUNCTIONS_SIZE];
+        for (word, value) in bitmap.iter_mut().enumerate() {
+            *value = odbc3_all_functions_word(word);
+        }
+
+        for supported in [
+            "SQL_API_SQLFETCH",
+            "SQL_API_SQLGETFUNCTIONS",
+            "SQL_API_SQLDATASOURCES",
+            "SQL_API_SQLDRIVERS",
+            "SQL_API_SQLALLOCHANDLE",
+            "SQL_API_SQLSETENVATTR",
+        ] {
+            assert!(
+                sql_func_exists(&bitmap, id(supported).unwrap()),
+                "{supported} bit must be set"
+            );
+        }
+        assert!(!sql_func_exists(
+            &bitmap,
+            id("SQL_API_SQLCANCELHANDLE").unwrap()
+        ));
+        assert!(!sql_func_exists(
+            &bitmap,
+            id("SQL_API_SQLMORERESULTS").unwrap()
+        ));
+
+        // SQL_API_SQLFETCH is 13: word 0, bit 13.
+        assert_eq!(bitmap[0] & (1 << 13), 1 << 13);
+        // SQL_API_SQLCANCELHANDLE is 1550: word 96, bit 14, which is clear.
+        assert_eq!(bitmap[96] & (1 << 14), 0);
+    }
+}

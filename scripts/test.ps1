@@ -87,6 +87,7 @@ try {
             'SQLColAttribute',
             'SQLRowCount',
             'SQLGetInfo',
+            'SQLGetFunctions',
             'SQLGetDiagRec', 'SQLGetDiagField'
         )
         $exports = (& $Dumpbin /nologo /exports $Dll) -join "`n"
