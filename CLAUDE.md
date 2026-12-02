@@ -322,9 +322,10 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   `BufferLength - 1` bytes plus a terminator, and is
   `SQL_SUCCESS_WITH_INFO`/`01004` on truncation; `BufferLength` 0 writes no
   text and is `SQL_SUCCESS`. Numeric output ignores `BufferLength` and writes
-  the C width the InfoType names. A negative `BufferLength` is `HY090`; a
-  transport failure is `08S01` and shuts the sidecar down; a malformed reply is
-  `HY000`. The wide entrypoint is Phase 5.
+  the C width the InfoType names. A negative `BufferLength` is `HY090` for
+  character output with a non-null `InfoValuePtr`; numeric output and a null
+  `InfoValuePtr` ignore it. A transport failure is `08S01` and shuts the
+  sidecar down; a malformed reply is `HY000`. The wide entrypoint is Phase 5.
 - `SQLGetData` reads the buffered `Page` without IPC. A never-executed/no-result
   statement is `HY010`; an executed statement without a fetched row (nothing
   fetched, or the cursor ran past the end) is `24000`; a column outside

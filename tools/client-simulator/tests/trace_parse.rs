@@ -532,8 +532,8 @@ fn missing_enter_and_exit_calls_survive_with_the_available_expectation() {
 #[test]
 fn unsupported_functions_are_documented_in_the_fixture() {
     let fixture = build();
-    // SQLGetInfoW is dispatched through the ANSI export now, so it is no
-    // longer an extracted missing function.
+    // SQLGetInfoW dispatches through the ANSI export, so the extractor does
+    // not list it as a missing function.
     assert!(
         !fixture
             .known_missing_functions

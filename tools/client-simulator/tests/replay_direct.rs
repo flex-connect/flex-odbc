@@ -100,7 +100,7 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
         "W→ANSI thunk note is missing from the report"
     );
 
-    // SQLGetInfoW now thunks to the ANSI export and passes.
+    // SQLGetInfoW thunks to the ANSI export and passes.
     assert!(
         report.outcomes.iter().any(|outcome| {
             outcome.status == Status::Pass
