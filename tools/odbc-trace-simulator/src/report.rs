@@ -48,6 +48,9 @@ pub struct Report {
     pub outcomes: Vec<StepOutcome>,
     /// Set when DM mode could not start because the DSN/driver is missing.
     pub skipped: Option<String>,
+    /// Number of sessions in the capture; >1 means the source trace interleaved
+    /// concurrent connections even though replay is sequential.
+    pub captured_sessions: usize,
     pub known_missing_functions: Vec<String>,
 }
 
@@ -69,6 +72,7 @@ impl Report {
             backend: backend.into(),
             outcomes: Vec::new(),
             skipped: None,
+            captured_sessions: 0,
             known_missing_functions: Vec::new(),
         }
     }
@@ -153,6 +157,12 @@ impl Report {
         let counts = self.counts();
         println!("\n=== summary ===");
         println!("backend: {}", self.backend);
+        if self.captured_sessions > 1 {
+            println!(
+                "capture: {} sessions replayed sequentially (the source trace interleaves them)",
+                self.captured_sessions
+            );
+        }
         println!(
             "PASS {} ({} unasserted: captured EXIT lost)  DIFF {}  PENDING {}  FAIL {}",
             counts.pass, counts.unasserted, counts.diff, counts.pending, counts.fail
@@ -166,7 +176,7 @@ impl Report {
         }
         if !self.known_missing_functions.is_empty() {
             println!(
-                "known missing functions observed in the trace: {}",
+                "known missing or undispatched functions observed in the trace: {}",
                 self.known_missing_functions.join(", ")
             );
         }

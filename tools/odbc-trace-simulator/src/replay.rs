@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 
 use flex_odbc_test_harness::{
-    SQL_C_CHAR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQLRETURN,
+    SQL_C_CHAR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NO_DATA, SQLRETURN,
 };
 
 use crate::backend::{Backend, Handle, success};
@@ -26,6 +26,7 @@ pub struct Options {
 /// Replay every session in fixture order.
 pub fn run(fixture: &Fixture, backend: &mut dyn Backend, options: &Options) -> Report {
     let mut report = Report::new(backend.label());
+    report.captured_sessions = fixture.sessions.len();
     report.known_missing_functions = fixture.known_missing_functions.clone();
 
     for session in &fixture.sessions {
@@ -136,6 +137,15 @@ fn run_step(
             if let Some(reason) = backend.skip_reason() {
                 outcome.status = Status::Pending;
                 outcome.note = Some(format!("DM session skipped: {reason}"));
+            } else if !is_dm(backend) {
+                let ansi = direct::ansi_name(&step.call);
+                if ansi != step.call {
+                    let thunk = format!("W→ANSI thunk: {ansi}");
+                    outcome.note = Some(match outcome.note.take() {
+                        Some(note) => format!("{note}; {thunk}"),
+                        None => thunk,
+                    });
+                }
             }
         }
         Err(reason) => {
@@ -157,6 +167,8 @@ fn pending_reason(call: &str) -> String {
         "W entrypoint not dispatched by direct replay (the ANSI export exists; Phase 5 lands the wide form)".to_owned()
     } else if wide {
         format!("not exported by flex-odbc (W entrypoint deferred to Phase 5): {call}")
+    } else if direct::ANSI_EXPORTS.contains(&call) {
+        format!("exported by flex-odbc but not dispatched by the simulator: {call}")
     } else {
         format!("not exported by flex-odbc: {call}")
     }
@@ -454,7 +466,16 @@ fn diagnostic_target<'a>(call: &str, step: &'a Step) -> Option<(i32, &'a str)> {
 
 fn classify(step: &Step, actual: &Actual, options: &Options) -> (Status, String, Option<String>) {
     let mut matched = match step.expect.return_code {
-        None => success(actual.return_code),
+        // An incomplete capture cannot assert the return; accept success and
+        // the legitimate end-of-data returns for the fetch family.
+        None => {
+            success(actual.return_code)
+                || (actual.return_code == SQL_NO_DATA
+                    && matches!(
+                        step.call.as_str(),
+                        "SQLFetch" | "SQLGetData" | "SQLMoreResults"
+                    ))
+        }
         Some(expected) => codes_match(expected as SQLRETURN, actual.return_code),
     };
     let mut notes = Vec::new();

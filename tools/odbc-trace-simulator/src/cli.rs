@@ -254,7 +254,9 @@ fn replay(args: ReplayArgs) -> Result<(), String> {
         let report = replay::run(&fixture, &mut backend, &options);
         report.print(args.summary);
         if report.skipped.is_some() {
-            return Ok(());
+            // A pre-connect FAIL is still a fixture/defect failure; DIFF and
+            // PENDING do not fail a skipped DM session.
+            return finish(report.counts().fail > 0, args.strict);
         }
         return finish(report.has_failures(args.strict), args.strict);
     }

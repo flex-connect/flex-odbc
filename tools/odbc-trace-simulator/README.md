@@ -204,9 +204,13 @@ Known limits:
   can contain more calls than the application visibly issued.
 - The checked-in Import fixture reconstructs 228 calls; 51 supported calls have
   no captured return because the interleaved trace lost their `ENTER`/`EXIT`
-  record (for example 7 of 40 `SQLColAttributeW` exits per connection and the
-  orders connect exit). They execute but are not asserted, and the summary
-  prints `PASS 204 (51 unasserted: captured EXIT lost)`.
+  record (for example 12 of 45 `SQLColAttributeW` per connection, 11/8
+  `SQLGetData`, 2/1 `SQLFetch`, and the orders connect). They execute but are
+  not asserted, and the summary prints
+  `PASS 204 (51 unasserted: captured EXIT lost)`.
+- DLL mode uses the harness's fixed symbol table, so a DLL missing an expected
+  export fails at load rather than reporting that call PENDING. All 22 current
+  exports are present.
 - Row-value comparison is opt-in (`--check-data`) and only covers the values
   the trace prints; fixed-target values are reported as bytes/described values.
 - Catalog functions are not replayed (no fixture includes them yet); they are

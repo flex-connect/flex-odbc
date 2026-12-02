@@ -48,7 +48,7 @@ one connection, and one statement:
 8. `SQLAllocHandle(SQL_HANDLE_STMT)`.
 9. `SQLExecDirectW` with Power BI's quoted, three-part SQL.
 10. `SQLNumResultCols` (7).
-11. About 40 `SQLColAttributeW` probes per connection
+11. 45 `SQLColAttributeW` probes per connection
     (`SQL_DESC_CONCISE_TYPE`, `SQL_DESC_UNSIGNED`, `SQL_DESC_NAME`,
     `SQL_DESC_TYPE_NAME`, `SQL_DESC_LENGTH`, `SQL_DESC_NULLABLE`,
     `SQL_DESC_SCALE`, `SQL_DESC_OCTET_LENGTH`, `SQL_DESC_NUM_PREC_RADIX`).
@@ -64,7 +64,8 @@ one connection, and one statement:
 
 The trace is lossy: `ENTER`/`EXIT` lines and whole calls can be missing (the
 customers DBC allocation is completely absent). The extractor pairs calls per
-process/thread in file order, synthesizes unpaired calls, and rejects nothing
+thread in file order (the process prefix can be truncated), synthesizes
+unpaired calls, and rejects nothing
 that can still be replayed. A synthesized step is marked `"synthesized": true`;
 a call with a missing `EXIT` has no captured return.
 
@@ -104,8 +105,8 @@ failures:
   `SQLForeignKeysW`, `SQLGetTypeInfo` (the catalog calls are on Power BI's
   metadata threads, not the two data sessions, so they appear in the fixture's
   `knownMissingFunctions`, not as steps).
-- The wide forms of `SQLDriverConnect`, `SQLExecDirect`, `SQLColAttribute`, and
-  `SQLGetDiagRec` (Phase 5).
+- The wide form of `SQLGetDiagRec` (Phase 5). `SQLDriverConnectW`,
+  `SQLExecDirectW`, and `SQLColAttributeW` are normalized to ANSI and replayed.
 
 The fixture's `knownMissingFunctions` records the whole observed list:
 `SQLColumnsW`, `SQLForeignKeysW`, `SQLGetDiagRecW`, `SQLGetFunctions`,
@@ -136,9 +137,11 @@ sidecar reports:
 - 204 PASS, of which 153 are asserted and 51 are **unasserted**: the captured
   alloc/env/connect/exec/num-cols/col-attribute/fetch/get-data/free/disconnect
   sequence, including the `SQL_C_WCHAR` reads. The 51 unasserted calls lost
-  their `ENTER`/`EXIT` record in the interleaved trace (for example 7 of 40
-  `SQLColAttributeW` exits per connection, 7 and 3 `SQLGetData` exits, and the
-  orders connect exit); they execute but are not compared. The summary prints
+  their `ENTER`/`EXIT` record in the interleaved trace (for example 12 of 45
+  `SQLColAttributeW` per connection, 11/8 `SQLGetData`, and 2/1 `SQLFetch`; the
+  rest are the orders connect, two `SQLSetEnvAttr` calls, the synthesized
+  customers DBC allocation, and the customers `SQLNumResultCols`). They execute
+  but are not compared. The summary prints
   `PASS 204 (51 unasserted: captured EXIT lost)`.
 - 0 DIFF and 0 FAIL.
 - 24 PENDING: 14 `SQLGetInfoW`, 2 `SQLGetFunctions`, 2 `SQLSetConnectAttrW`,

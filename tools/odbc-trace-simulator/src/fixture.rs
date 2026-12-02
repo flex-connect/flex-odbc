@@ -266,8 +266,8 @@ impl Fixture {
                     ));
                 }
                 if let Some(connection_string) = &step.args.connection_string
-                    && !connection_string.starts_with("******")
                     && !connection_string.is_empty()
+                    && connection_string != "******"
                 {
                     return Err(format!(
                         "session '{}' step '{}' stores an unredacted connection string",
