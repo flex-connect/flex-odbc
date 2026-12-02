@@ -141,7 +141,9 @@ mod tests {
     use super::*;
     use crate::odbc::convert::SqlValue;
     use crate::odbc::convert::types::{
-        SQL_C_BIT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP,
+        SQL_C_BINARY, SQL_C_BIT, SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID,
+        SQL_C_INTERVAL_MINUTE_TO_SECOND, SQL_C_INTERVAL_YEAR, SQL_C_NUMERIC, SQL_C_SLONG,
+        SQL_C_TYPE_TIMESTAMP,
     };
 
     fn column(type_code: i16, decimal_digits: i32) -> Column {
@@ -180,7 +182,14 @@ mod tests {
 
     #[test]
     fn deferred_targets_are_hyc00() {
-        for target in [99, 2, -2, -11, -80, -92] {
+        for target in [
+            SQL_C_DEFAULT,
+            SQL_C_NUMERIC,
+            SQL_C_BINARY,
+            SQL_C_GUID,
+            SQL_C_INTERVAL_YEAR,
+            SQL_C_INTERVAL_MINUTE_TO_SECOND,
+        ] {
             let error = convert(&SqlValue::Integer(1), &column(4, 0), target, 64).unwrap_err();
             assert_eq!(error.sql_state, "HYC00", "target {target}");
         }
