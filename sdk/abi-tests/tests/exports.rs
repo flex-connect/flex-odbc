@@ -66,6 +66,7 @@ type GetDataFn =
     unsafe extern "system" fn(SqlHandle, u16, i16, *mut c_void, isize, *mut isize) -> SqlReturn;
 type FreeStmtFn = unsafe extern "system" fn(SqlHandle, u16) -> SqlReturn;
 type CloseCursorFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
+type RowCountFn = unsafe extern "system" fn(SqlHandle, *mut isize) -> SqlReturn;
 
 const SQL_HANDLE_ENV: i16 = 1;
 const SQL_HANDLE_DBC: i16 = 2;
@@ -95,7 +96,7 @@ const SQL_DESC_CONCISE_TYPE: u16 = 2;
 const SQL_DESC_COUNT: u16 = 1001;
 const SQL_DESC_NAME: u16 = 1011;
 
-const EXPORTED: [&str; 20] = [
+const EXPORTED: [&str; 21] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -114,6 +115,7 @@ const EXPORTED: [&str; 20] = [
     "SQLNumResultCols",
     "SQLDescribeCol",
     "SQLColAttribute",
+    "SQLRowCount",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -537,6 +539,149 @@ fn num_result_cols_through_the_dll() {
         assert_eq!(count, 0);
 
         assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // SAFETY: cleanup matches the set above.
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+}
+
+#[test]
+fn row_count_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+    let close_cursor: Symbol<'_, CloseCursorFn> =
+        unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+    let row_count: Symbol<'_, RowCountFn> =
+        unsafe { library.get(b"SQLRowCount\0") }.expect("SQLRowCount");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut count: isize = 0;
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        // Before any execution the call is a function-sequence error.
+        assert_eq!(row_count(stmt, &mut count), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY010"
+        );
+
+        // A non-empty SELECT reports -1; fetching to the end does not change
+        // the count cached at execute time.
+        let mut text = b"select customer_id from customers order by customer_id\0".to_vec();
+        assert_eq!(exec_direct(stmt, text.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(row_count(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, -1);
+        loop {
+            match fetch(stmt) {
+                SQL_SUCCESS => {}
+                SQL_NO_DATA => break,
+                other => panic!("SQLFetch returned {other}"),
+            }
+        }
+        assert_eq!(row_count(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, -1);
+
+        // A zero-row SELECT reports 0; a successful non-query reports -1.
+        let mut empty = b"select customer_id from customers where 1 = 0\0".to_vec();
+        assert_eq!(exec_direct(stmt, empty.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(row_count(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 0);
+
+        let mut non_query = b"set nocount on\0".to_vec();
+        assert_eq!(exec_direct(stmt, non_query.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(row_count(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, -1);
+
+        // A null output pointer is not dereferenced.
+        let mut text = b"select customer_id from customers order by customer_id\0".to_vec();
+        assert_eq!(exec_direct(stmt, text.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(row_count(stmt, std::ptr::null_mut()), SQL_SUCCESS);
+
+        // Closing the cursor resets the statement to unexecuted.
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(row_count(stmt, &mut count), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY010"
+        );
+
+        // SQLDisconnect invalidates live statement handles.
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(row_count(stmt, &mut count), SQL_INVALID_HANDLE);
+
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }

@@ -1,0 +1,131 @@
+//! SDK conformance: host-local `SQLRowCount`.
+//!
+//! The captured `row_count_*` scenarios replay through the golden suite. This
+//! file keeps the host-defined output contract the mock can exercise directly:
+//! a non-empty SELECT and a successful non-query report `-1`, an empty initial
+//! result page reports `0`, an unexecuted or closed statement is `HY010`, a
+//! stale or disconnected statement is `SQL_INVALID_HANDLE`, the count is fixed
+//! at execute time across fetches, and a null output pointer is not
+//! dereferenced.
+
+use flex_odbc_test_harness::*;
+
+const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
+
+const CUSTOMER_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
+const EMPTY_QUERY: &[u8] = b"select customer_id from customers where 1 = 0\0";
+const NON_QUERY: &[u8] = b"set nocount on\0";
+
+fn connect(dbc: SQLHDBC) {
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(
+        connected,
+        SQL_SUCCESS,
+        "connect: {}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+}
+
+fn execute(stmt: SQLHSTMT, query: &[u8]) {
+    let mut text = query.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(text.as_mut_slice()), NTS),
+        SQL_SUCCESS
+    );
+}
+
+fn expect_hy010(stmt: SQLHSTMT, context: &str) {
+    assert_eq!(row_count(stmt).0, SQL_ERROR, "{context}");
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY010", context);
+}
+
+#[test]
+fn statement_row_count() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+
+    // A never-executed statement is a function-sequence error.
+    expect_hy010(stmt, "row_count before execute");
+
+    // A non-empty SELECT reports "not available", and fetching to the end does
+    // not change the count cached at execute time.
+    execute(stmt, CUSTOMER_QUERY);
+    assert_eq!(row_count(stmt), (SQL_SUCCESS, -1));
+    loop {
+        match fetch(stmt) {
+            SQL_SUCCESS => {}
+            SQL_NO_DATA => break,
+            other => panic!("fetch returned {other}"),
+        }
+    }
+    assert_eq!(row_count(stmt), (SQL_SUCCESS, -1));
+
+    // A zero-row SELECT reports 0.
+    execute(stmt, EMPTY_QUERY);
+    assert_eq!(row_count(stmt), (SQL_SUCCESS, 0));
+    assert_eq!(fetch(stmt), SQL_NO_DATA);
+    assert_eq!(row_count(stmt), (SQL_SUCCESS, 0));
+
+    // A successful non-query reports -1.
+    execute(stmt, NON_QUERY);
+    assert_eq!(row_count(stmt), (SQL_SUCCESS, -1));
+
+    // A failed execute leaves the statement unexecuted.
+    let mut failing = b"select * from missing_table /* FAIL */\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(failing.as_mut_slice()), NTS),
+        SQL_ERROR
+    );
+    expect_hy010(stmt, "row_count after failed execute");
+
+    // SQLCloseCursor discards the result state.
+    execute(stmt, CUSTOMER_QUERY);
+    expect_success(close_cursor(stmt), "SQLCloseCursor");
+    expect_hy010(stmt, "row_count after close cursor");
+
+    // SQLFreeStmt(SQL_CLOSE) behaves like SQLCloseCursor.
+    execute(stmt, CUSTOMER_QUERY);
+    expect_success(free_stmt(stmt, SQL_CLOSE), "SQLFreeStmt(SQL_CLOSE)");
+    expect_hy010(stmt, "row_count after free_stmt close");
+
+    // A null output pointer is not dereferenced; the executed statement
+    // succeeds. The capture is Driver-Manager/undefined and never replayed.
+    execute(stmt, CUSTOMER_QUERY);
+    // SAFETY: the statement is live and the driver must not write through the
+    // null pointer.
+    assert_eq!(
+        unsafe { SQLRowCount(stmt, std::ptr::null_mut()) },
+        SQL_SUCCESS
+    );
+
+    // A stale handle is invalid, as is a live statement after SQLDisconnect.
+    let (stale_return, stale) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stale_return, SQL_SUCCESS);
+    expect_success(
+        free_handle(SQL_HANDLE_STMT, stale),
+        "free the stale statement",
+    );
+    assert_eq!(row_count(stale).0, SQL_INVALID_HANDLE);
+
+    expect_success(disconnect(dbc), "SQLDisconnect");
+    assert_eq!(row_count(stmt).0, SQL_INVALID_HANDLE);
+
+    expect_success(
+        free_handle(SQL_HANDLE_DBC, dbc),
+        "free DBC after disconnect",
+    );
+    expect_success(
+        free_handle(SQL_HANDLE_ENV, env),
+        "free ENV after disconnect",
+    );
+}

@@ -264,6 +264,9 @@ pub trait DriverApi {
         null_buffer: bool,
     ) -> (SQLRETURN, Option<String>, SQLSMALLINT);
 
+    /// `SQLRowCount`: the return code and the cached row count.
+    fn row_count(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLLEN);
+
     /// `SQLGetData` for ANSI character data. Returns the return code, the
     /// decoded text (`None` for `SQL_NULL_DATA`), and the indicator.
     fn get_data(
@@ -402,6 +405,10 @@ impl DriverApi for LibraryDriver {
         col_attribute_character(stmt, column, field, buffer_length, null_buffer)
     }
 
+    fn row_count(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLLEN) {
+        row_count(stmt)
+    }
+
     fn get_data(
         &self,
         stmt: SQLHSTMT,
@@ -499,6 +506,7 @@ type ColAttributeFn = unsafe extern "system" fn(
     *mut SQLSMALLINT,
     *mut SQLLEN,
 ) -> SQLRETURN;
+type RowCountFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLLEN) -> SQLRETURN;
 type GetDataFn = unsafe extern "system" fn(
     SQLHSTMT,
     SQLUSMALLINT,
@@ -543,6 +551,7 @@ pub struct DllDriver {
     num_result_cols: NumResultColsFn,
     describe_col: DescribeColFn,
     col_attribute: ColAttributeFn,
+    row_count: RowCountFn,
     get_data: GetDataFn,
     free_stmt: FreeStmtFn,
     close_cursor: CloseCursorFn,
@@ -579,6 +588,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLDescribeCol: {error}"))?;
         let col_attribute = *unsafe { library.get::<ColAttributeFn>(b"SQLColAttribute\0") }
             .map_err(|error| format!("missing SQLColAttribute: {error}"))?;
+        let row_count = *unsafe { library.get::<RowCountFn>(b"SQLRowCount\0") }
+            .map_err(|error| format!("missing SQLRowCount: {error}"))?;
         let get_data = *unsafe { library.get::<GetDataFn>(b"SQLGetData\0") }
             .map_err(|error| format!("missing SQLGetData: {error}"))?;
         let free_stmt = *unsafe { library.get::<FreeStmtFn>(b"SQLFreeStmt\0") }
@@ -603,6 +614,7 @@ impl DllDriver {
             num_result_cols,
             describe_col,
             col_attribute,
+            row_count,
             get_data,
             free_stmt,
             close_cursor,
@@ -812,6 +824,13 @@ impl DriverApi for DllDriver {
         };
         let text = attribute_text(return_code, null_buffer, &buffer);
         (return_code, text, string_length)
+    }
+
+    fn row_count(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLLEN) {
+        let mut count: SQLLEN = 0;
+        // SAFETY: the statement handle is live and the output pointer is valid.
+        let return_code = unsafe { (self.row_count)(stmt, &mut count) };
+        (return_code, count)
     }
 
     fn get_data(
@@ -1286,6 +1305,14 @@ pub fn col_attribute_character(
     };
     let text = attribute_text(return_code, null_buffer, &buffer);
     (return_code, text, string_length)
+}
+
+/// `SQLRowCount`: the return code and the cached row count.
+pub fn row_count(stmt: SQLHSTMT) -> (SQLRETURN, SQLLEN) {
+    let mut count: SQLLEN = 0;
+    // SAFETY: the statement handle is live and the output pointer is valid.
+    let return_code = unsafe { SQLRowCount(stmt, &mut count) };
+    (return_code, count)
 }
 
 /// Decode a character attribute from its ANSI buffer. A null buffer or a

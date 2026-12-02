@@ -57,6 +57,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLNumResultCols",
     "SQLDescribeCol",
     "SQLColAttribute",
+    "SQLRowCount",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -586,6 +587,24 @@ fn execute_step(
 
             // Truncation is a warning (`SQL_SUCCESS_WITH_INFO`/`01004`), so
             // resolve the SQLSTATE for every non-success return.
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_STMT, handle, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
+        }
+        "SQLRowCount" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let (return_code, row_count) = driver.row_count(handle);
+            let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                .then(|| serde_json::json!({ "rowCount": row_count }));
             let sql_state = if return_code != SQL_SUCCESS {
                 resolve_sql_state(driver, SQL_HANDLE_STMT, handle, pick)
             } else {
@@ -1284,6 +1303,14 @@ mod tests {
                 "num_result_cols_after_non_query",
                 "num_result_cols_before_execute",
                 "num_result_cols_country_revenue",
+                "row_count_after_close_cursor",
+                "row_count_after_disconnect",
+                "row_count_after_failed_execute",
+                "row_count_after_free_stmt_close",
+                "row_count_after_non_query",
+                "row_count_before_execute",
+                "row_count_empty_result_set",
+                "row_count_for_select",
                 "set_env_attr_after_alloc_connect",
                 "set_env_attr_invalid_value",
                 "set_env_attr_valid_odbc3",
