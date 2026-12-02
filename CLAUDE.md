@@ -438,7 +438,7 @@ Guardrails:
   and the SDK conformance tests (`tests/`)
 - `tools/sqlserver-baseline/` — console app that captures query and
   function-level baselines from the SQL Server driver
-- `tools/odbc-trace-simulator/` — extracts a compact, credential-free fixture
+- `tools/client-simulator/` — extracts a compact, credential-free fixture
   from a Windows Driver Manager `SQL.LOG` and replays the captured application
   call sequence against flex-odbc (direct library/DLL or opt-in `--dm`). The
   checked-in Power BI Import fixture is

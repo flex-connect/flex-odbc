@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "capturedWith": {
-    "tool": "odbc-trace-simulator/1",
+    "tool": "client-simulator/1",
     "application": "Power BI Desktop",
     "mode": "import",
     "driver": "SQLSRV32.DLL",

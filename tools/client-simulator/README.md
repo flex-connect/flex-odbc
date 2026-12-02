@@ -1,4 +1,4 @@
-# odbc-trace-simulator
+# client-simulator
 
 Replay a captured ODBC application trace against flex-odbc without writing a
 new test program for each application.
@@ -29,7 +29,7 @@ commands.
 5. Extract the fixture:
 
    ```powershell
-   cargo run -p odbc-trace-simulator -- extract `
+   cargo run -p client-simulator -- extract `
        --trace "$env:TEMP\SQL.LOG" `
        --out test-data\power-bi\import\power-bi-import.json
    ```
@@ -42,14 +42,14 @@ the table in the executed statement.
 ## CLI
 
 ```text
-odbc-trace-simulator extract --trace <SQL.LOG> [--thread <id>]... \
+client-simulator extract --trace <SQL.LOG> [--thread <id>]... \
     [--sessions last-import] [--application <name>] [--mode <name>] --out <fixture.json>
 
-odbc-trace-simulator replay --fixture <fixture.json> \
+client-simulator replay --fixture <fixture.json> \
     (--direct --library | --direct --dll <dll>) [--sidecar <cmd>]... \
     [--summary] [--strict] [--check-data]
 
-odbc-trace-simulator replay --fixture <fixture.json> --dm --dsn <name> \
+client-simulator replay --fixture <fixture.json> --dm --dsn <name> \
     [--summary] [--strict]
 ```
 
@@ -71,7 +71,7 @@ runs once per command and fails if any run does.
 {
   "schemaVersion": 1,
   "capturedWith": {
-    "tool": "odbc-trace-simulator/1",
+    "tool": "client-simulator/1",
     "application": "Power BI Desktop",
     "mode": "import",
     "driver": "SQLSRV32.DLL",
@@ -180,7 +180,7 @@ a 64-bit DSN named `flex-odbc-trace` pointing at the built `flex_odbc.dll` and
 the Rust sample. Run:
 
 ```powershell
-cargo run -p odbc-trace-simulator -- replay `
+cargo run -p client-simulator -- replay `
     --fixture test-data\power-bi\import\power-bi-import.json `
     --dm --dsn flex-odbc-trace --summary
 ```
@@ -221,7 +221,7 @@ Known limits:
 ## Tests
 
 ```powershell
-cargo test -p odbc-trace-simulator -- --test-threads=1
+cargo test -p client-simulator -- --test-threads=1
 ```
 
 - `src/**` unit tests cover the parser (interleaving, escapes, wrapped lines,

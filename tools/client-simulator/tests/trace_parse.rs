@@ -1,7 +1,7 @@
 //! Fixture-building tests over a synthetic interleaved trace.
 
-use odbc_trace_simulator::fixture::{self, CUSTOMERS_SAMPLE_SQL, Fixture, ORDERS_SAMPLE_SQL};
-use odbc_trace_simulator::trace::Trace;
+use client_simulator::fixture::{self, CUSTOMERS_SAMPLE_SQL, Fixture, ORDERS_SAMPLE_SQL};
+use client_simulator::trace::Trace;
 
 const ORDERS: &str = "1111-aaaa";
 const CUSTOMERS: &str = "2222-bbbb";

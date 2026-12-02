@@ -426,7 +426,7 @@ pub fn captured_with(trace: &Trace, application: Option<&str>, mode: Option<&str
         .join(" ");
 
     CapturedWith {
-        tool: "odbc-trace-simulator/1".to_owned(),
+        tool: "client-simulator/1".to_owned(),
         application,
         mode: mode.unwrap_or("import").to_owned(),
         driver,

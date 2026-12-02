@@ -3,12 +3,12 @@
 The first captured real-application trace: Power BI Desktop's Import-mode load
 of `customers` and `orders` through the Windows ODBC Driver Manager
 (`odbc32.dll`). The raw 11.5 MB `%TEMP%\SQL.LOG` is not checked in;
-`tools/odbc-trace-simulator` extracts a compact fixture from it.
+`tools/client-simulator` extracts a compact fixture from it.
 
 ## Artifacts
 
 - Fixture: `test-data/power-bi/import/power-bi-import.json` (schema version 1).
-- Extractor/replay: `tools/odbc-trace-simulator` (`extract` and `replay`).
+- Extractor/replay: `tools/client-simulator` (`extract` and `replay`).
 - Capture tool: the Windows ODBC Data Source Administrator trace, driven by
   Power BI Desktop and the SQL Server ODBC driver (`SQLSRV32.DLL`, 10.00.26100,
   SQL Server 16.00.4245).
@@ -16,7 +16,7 @@ of `customers` and `orders` through the Windows ODBC Driver Manager
 Regenerate the fixture with:
 
 ```powershell
-cargo run -p odbc-trace-simulator -- extract `
+cargo run -p client-simulator -- extract `
     --trace "$env:TEMP\SQL.LOG" `
     --out test-data\power-bi\import\power-bi-import.json
 ```

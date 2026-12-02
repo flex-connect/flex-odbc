@@ -23,7 +23,7 @@ test-harness/              shared harness (lib + CLI) and SDK conformance tests
   tests/                   SDK conformance against the mock sidecar
   src/bin/mock_sidecar.rs  protocol-speaking test double (binary)
 tools/sqlserver-baseline/  captures query and function baselines from SQL Server
-tools/odbc-trace-simulator/ extracts a compact fixture from an ODBC DM trace and
+tools/client-simulator/ extracts a compact fixture from an ODBC DM trace and
                            replays it against flex-odbc (direct or DM mode)
 sdk/abi-tests/             loads the built DLL and checks the C ABI (SDK)
 samples/                   sidecar samples, each with its own source and tests
@@ -146,8 +146,8 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
 | SDK conformance | `test-harness/tests/function_baseline_replay.rs` | 2 | Captured function baselines replayed against the mock |
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
-| Trace simulator | `tools/odbc-trace-simulator/src/**` | 25 | Trace parsing, fixture building, dispatch, classification, report |
-| Trace simulator | `tools/odbc-trace-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
+| Client simulator | `tools/client-simulator/src/**` | 25 | Trace parsing, fixture building, dispatch, classification, report |
+| Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
 | C# sample | `samples/csharp-sample/test` | 28 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 24 | Envelope routing and `CsvBackend` |
 
@@ -186,9 +186,9 @@ so the CSV-backed samples read `test-data/customers.csv` and
 `test-harness/tests` against the mock, whose hard-coded rows mirror the JSON;
 drift fails that test.
 
-The trace simulator (`tools/odbc-trace-simulator`) is a separate workspace
+The client simulator (`tools/client-simulator`) is a separate workspace
 member. `extract` turns a Windows DM `SQL.LOG` into a compact,
-credential-free fixture (see `tools/odbc-trace-simulator/README.md` and
+credential-free fixture (see `tools/client-simulator/README.md` and
 `docs/test-specs/phase-4/power-bi-import-trace.md`); `replay` drives the
 captured sequence directly (linked library or `flex_odbc.dll`) or through
 `odbc32.dll`. Direct replay is hermetic and reuses `SidecarConfig`; missing
@@ -196,7 +196,7 @@ functions and DM-screened calls are PENDING, not failures. The checked-in
 fixture is `test-data/power-bi/import/power-bi-import.json`;
 `tests/replay_direct.rs` replays it against the mock. DM mode is opt-in, needs
 a pre-registered DSN, and is not in CI. Run the crate tests with
-`cargo test -p odbc-trace-simulator -- --test-threads=1`.
+`cargo test -p client-simulator -- --test-threads=1`.
 
 - The SDK conformance test (`test-harness/tests`) runs that scenario against the
   mock with its report/pid assertions, then covers `fail`, `close`, `garbage`,

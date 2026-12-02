@@ -9,11 +9,11 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use client_simulator::direct::DirectBackend;
+use client_simulator::fixture::Fixture;
+use client_simulator::replay::{self, Options};
+use client_simulator::report::Status;
 use flex_odbc_test_harness::SidecarConfig;
-use odbc_trace_simulator::direct::DirectBackend;
-use odbc_trace_simulator::fixture::Fixture;
-use odbc_trace_simulator::replay::{self, Options};
-use odbc_trace_simulator::report::Status;
 
 fn mock_sidecar() -> PathBuf {
     let path = flex_odbc_test_harness::target_dir()
@@ -161,7 +161,7 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
 }
 
 fn has_status(
-    report: &odbc_trace_simulator::report::Report,
+    report: &client_simulator::report::Report,
     session: &str,
     call: &str,
     status: Status,
@@ -171,7 +171,7 @@ fn has_status(
     })
 }
 
-fn failures(report: &odbc_trace_simulator::report::Report) -> Vec<String> {
+fn failures(report: &client_simulator::report::Report) -> Vec<String> {
     report
         .outcomes
         .iter()
@@ -180,7 +180,7 @@ fn failures(report: &odbc_trace_simulator::report::Report) -> Vec<String> {
         .collect()
 }
 
-fn diffs(report: &odbc_trace_simulator::report::Report) -> Vec<String> {
+fn diffs(report: &client_simulator::report::Report) -> Vec<String> {
     report
         .outcomes
         .iter()
