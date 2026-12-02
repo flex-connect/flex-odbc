@@ -25,9 +25,34 @@ namespace FlexOdbc.Sidecar.CSharp.Model
                 QueryKind.CustomerTypes => CustomerTypeRows(),
                 QueryKind.OrderTypes => OrderTypeRows(),
                 QueryKind.CountryRevenue => CountryRevenueRows(),
+                QueryKind.CreditLimits => SingleCustomerColumn(customer => DataCell.FromDecimal(customer.CreditLimit)),
+                QueryKind.Ratings => SingleCustomerColumn(customer => DataCell.FromDouble(customer.Rating)),
+                QueryKind.ActiveFlags => SingleCustomerColumn(customer => DataCell.FromBit(customer.Active)),
+                QueryKind.CreatedAtValues => SingleCustomerColumn(customer => DataCell.FromTimestamp(customer.CreatedAt)),
+                QueryKind.Countries => SingleCustomerColumn(customer => DataCell.FromText(customer.Country)),
+                QueryKind.CustomerMetadata => CustomerMetadataRows(),
                 _ => new List<DataRow>(),
             };
             return new QuerySelection(spec.Schema, rows);
+        }
+
+        private List<DataRow> SingleCustomerColumn(System.Func<Customer, DataCell> cell)
+        {
+            return data.Customers
+                .OrderBy(customer => customer.CustomerId)
+                .Select(customer => Row(cell(customer)))
+                .ToList();
+        }
+
+        private List<DataRow> CustomerMetadataRows()
+        {
+            return data.Customers
+                .OrderBy(customer => customer.CustomerId)
+                .Select(customer => Row(
+                    DataCell.FromTimestamp(customer.CreatedAt),
+                    DataCell.FromBit(customer.Active),
+                    DataCell.FromDouble(customer.Rating)))
+                .ToList();
         }
 
         private List<DataRow> CustomerIdRows()

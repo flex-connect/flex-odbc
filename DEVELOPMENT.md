@@ -44,8 +44,9 @@ artifact rather than the Rust API, so it must run after the driver is built.
   `ffi/connection.rs`, `ffi/statement.rs`, `ffi/allocation.rs`,
   `handles/env.rs`, `handles/connection.rs`, and `handles/statement.rs`.
   Statement-scoped entrypoints (`SQLExecDirect`, `SQLFetch`, `SQLGetData`,
-  `SQLFreeStmt`, `SQLCloseCursor`) share `ffi/statement.rs`; there is no
-  `fetch.rs` or `get_data.rs`.
+  `SQLFreeStmt`, `SQLCloseCursor`) are exported from `ffi/statement.rs`; the
+  `SQLGetData` read state and part-read logic live in `odbc/get_data.rs`, and
+  SQL-to-C conversion lives under `odbc/convert/`.
 - Exported functions keep the exact ODBC name (`SQLFetch`, `SQLGetData`).
   Internal wrappers and helpers drop the `SQL` prefix and are named for what
   they do (`connect`, `release_connection`, `alloc_env`).
@@ -359,11 +360,13 @@ cargo clippy --workspace --all-targets -- -D warnings
   is sent today.
 - `Cell` carries a typed `Value` at field 4 (integer, `DecimalValue`,
   double, bit, text, `TimestampValue`, or binary); fields 2/3 are reserved. The
-  host validates the variant against the column's SQL type family and, in this
-  phase, renders the interim `SQL_C_CHAR` text exactly as the sidecars used to
-  send it (bit `true`/`false`, ISO timestamps with a literal `Z`, and
-  fixed-scale decimals). Canonical ODBC text and the other C target types are a
-  later change.
+  host validates the variant against the column's SQL type family and converts
+  it to the C target `SQLGetData` requests under `sdk/src/odbc/convert/`.
+  `SQL_C_CHAR`/`SQL_C_WCHAR` text is canonical ODBC (bit `0`/`1`, decimals at
+  their exact scale, doubles in shortest round-trip form, and
+  `YYYY-MM-DD HH:MM:SS[.f...]` timestamps using the column's fractional digits);
+  the fixed integer, float/double, bit, and date/time/timestamp targets are
+  range- and truncation-checked.
 - **Synchronization is a host choice, not a Driver Manager rule.** The DM
   enforces per-handle function-sequence rules (`HY010`) but explicitly permits
   out-of-band `SQLCancel`/`SQLCancelHandle`; different connection handles may run
@@ -372,8 +375,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 - Fetch is pull/unary: the host sends a fetch request only from `SQLFetch` when
   the buffered `Page` reports `has_more`, with no server streaming or prefetch.
   The cursor advances over the `Page` buffered by `SQLExecDirect`, keeping the
-  statement's `Result` metadata; `SQLGetData` reads unbound character columns
-  from that page, and no other column data is exposed until `SQLBindCol` lands.
+  statement's `Result` metadata; `SQLGetData` reads unbound columns from that
+  page in the supported C target types, and no column data is bound until
+  `SQLBindCol` lands.
   Bulk reads are host-driven: the host asks for `PAGE_SIZE` (100) rows per page
   in `ExecDirectRequest`/`FetchRequest`.
 - There is no empty-frame disconnect; a zero-length frame is a protocol error.

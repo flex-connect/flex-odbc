@@ -12,6 +12,12 @@ pub enum QueryKind {
     CustomerTypes,
     OrderTypes,
     CountryRevenue,
+    CreditLimits,
+    Ratings,
+    ActiveFlags,
+    CreatedAtValues,
+    Countries,
+    CustomerMetadata,
 }
 
 /// A matched query's kind and result descriptor.
@@ -69,6 +75,30 @@ impl QueryCatalog {
                     schema: country_revenue_result(),
                 }
             }
+            "select credit_limit from customers order by customer_id" => QuerySpec {
+                kind: QueryKind::CreditLimits,
+                schema: credit_limit_result(),
+            },
+            "select rating from customers order by customer_id" => QuerySpec {
+                kind: QueryKind::Ratings,
+                schema: rating_result(),
+            },
+            "select active from customers order by customer_id" => QuerySpec {
+                kind: QueryKind::ActiveFlags,
+                schema: active_result(),
+            },
+            "select created_at from customers order by customer_id" => QuerySpec {
+                kind: QueryKind::CreatedAtValues,
+                schema: created_at_result(),
+            },
+            "select country from customers order by customer_id" => QuerySpec {
+                kind: QueryKind::Countries,
+                schema: country_result(),
+            },
+            "select created_at, active, rating from customers order by customer_id" => QuerySpec {
+                kind: QueryKind::CustomerMetadata,
+                schema: customer_metadata_result(),
+            },
             _ => return None,
         };
         Some(spec)
@@ -122,5 +152,33 @@ fn country_revenue_result() -> ResultSchema {
     ResultSchema::new(vec![
         ColumnSpec::new("country", 12, 2, 0, false),
         ColumnSpec::new("revenue", 3, 10, 2, false),
+    ])
+}
+
+fn credit_limit_result() -> ResultSchema {
+    ResultSchema::new(vec![ColumnSpec::new("credit_limit", 3, 10, 2, false)])
+}
+
+fn rating_result() -> ResultSchema {
+    ResultSchema::new(vec![ColumnSpec::new("rating", 6, 53, 0, false)])
+}
+
+fn active_result() -> ResultSchema {
+    ResultSchema::new(vec![ColumnSpec::new("active", -7, 1, 0, false)])
+}
+
+fn created_at_result() -> ResultSchema {
+    ResultSchema::new(vec![ColumnSpec::new("created_at", 93, 23, 3, false)])
+}
+
+fn country_result() -> ResultSchema {
+    ResultSchema::new(vec![ColumnSpec::new("country", 12, 2, 0, false)])
+}
+
+fn customer_metadata_result() -> ResultSchema {
+    ResultSchema::new(vec![
+        ColumnSpec::new("created_at", 93, 23, 3, false),
+        ColumnSpec::new("active", -7, 1, 0, false),
+        ColumnSpec::new("rating", 6, 53, 0, false),
     ])
 }

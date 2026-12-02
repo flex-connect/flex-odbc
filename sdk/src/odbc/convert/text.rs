@@ -1,16 +1,32 @@
-//! The interim `SQL_C_CHAR` rendering of a typed value.
+//! Character renderings of a typed value.
 //!
-//! This reproduces the producer text that the text-only wire carried, so the
-//! captured goldens do not change when the wire becomes typed: decimals keep
-//! their exact scale, doubles use Rust's shortest round-trip form, bits render
-//! `true`/`false`, and timestamps are ISO-8601 with a literal `Z`. Canonical
-//! ODBC text (bit `0`/`1`, `YYYY-MM-DD HH:MM:SS`) lands with the SQL-to-C
-//! conversion matrix.
+//! [`render_sql_c_char`] reproduces the producer text that the text-only wire
+//! carried, so the captured query views do not change when the wire becomes
+//! typed: decimals keep their exact scale, doubles use Rust's shortest
+//! round-trip form, bits render `true`/`false`, and timestamps are ISO-8601
+//! with a literal `Z`.
+//!
+//! The `render_*` canonical helpers produce the ODBC SQL-to-C character forms:
+//! bit `0`/`1`, a fixed-scale decimal, and `YYYY-MM-DD HH:MM:SS[.f...]` with
+//! the column's declared fractional precision.
 
 use flex_odbc_proto::{Cell, TimestampValue};
 
 use super::ConvertError;
 use super::value::SqlValue;
+
+/// Converted-character SQLSTATE categories that shape the buffer-length rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CharacterSource {
+    /// Character data: any truncation is `01004`.
+    Character,
+    /// Exact or approximate numeric: losing a whole digit is `22003`.
+    Numeric,
+    /// Bit data renders `"0"`/`"1"` and needs room for the terminator.
+    Bit,
+    /// Timestamp text has a 19-character whole form plus optional fraction.
+    Timestamp,
+}
 
 /// Render a non-NULL value as the text the sidecars emitted before the wire
 /// became typed.
@@ -46,6 +62,77 @@ pub fn cell_text(cell: &Cell) -> Result<String, ConvertError> {
     };
     let value = SqlValue::from_value(value)?;
     render_sql_c_char(&value)
+}
+
+/// Render a non-NULL value as canonical ODBC character text and name the
+/// source category that governs the buffer-length rules.
+pub fn render_character_text(
+    value: &SqlValue,
+    column: &flex_odbc_proto::Column,
+) -> Result<(String, CharacterSource), ConvertError> {
+    match value {
+        SqlValue::Null => Err(ConvertError::protocol(
+            "a NULL value has no character form".to_owned(),
+        )),
+        SqlValue::Integer(integer) => Ok((integer.to_string(), CharacterSource::Numeric)),
+        SqlValue::Decimal { unscaled, scale } => {
+            Ok((render_decimal(*unscaled, *scale)?, CharacterSource::Numeric))
+        }
+        SqlValue::Double(double) => Ok((double.to_string(), CharacterSource::Numeric)),
+        SqlValue::Bit(bit) => Ok((
+            if *bit { "1" } else { "0" }.to_owned(),
+            CharacterSource::Bit,
+        )),
+        SqlValue::Text(text) => Ok((text.clone(), CharacterSource::Character)),
+        SqlValue::Timestamp(timestamp) => Ok((
+            render_timestamp_text(timestamp, column.decimal_digits)?,
+            CharacterSource::Timestamp,
+        )),
+        SqlValue::Binary(_) => Err(ConvertError::restricted(
+            "SQL_C_CHAR conversion for binary data is not implemented",
+        )),
+    }
+}
+
+/// The canonical timestamp text: `YYYY-MM-DD HH:MM:SS` followed by a dot and
+/// exactly `scale` fractional digits when the column declares a fractional
+/// precision. Nanoseconds beyond `scale` are truncated (not rounded).
+pub fn render_timestamp_text(
+    timestamp: &TimestampValue,
+    scale: i32,
+) -> Result<String, ConvertError> {
+    if !(1..=9999).contains(&timestamp.year)
+        || !(1..=12).contains(&timestamp.month)
+        || !(1..=31).contains(&timestamp.day)
+    {
+        return Err(ConvertError::protocol(
+            "a timestamp has an invalid calendar field".to_owned(),
+        ));
+    }
+
+    let mut text = format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        timestamp.year,
+        timestamp.month,
+        timestamp.day,
+        timestamp.hour,
+        timestamp.minute,
+        timestamp.second
+    );
+    let scale = scale.clamp(0, 9);
+    if scale > 0 {
+        let fraction = format!("{:09}", timestamp.nanosecond);
+        text.push('.');
+        text.push_str(&fraction[..scale as usize]);
+    }
+    Ok(text)
+}
+
+/// Number of whole-value characters (sign plus integer digits) before the
+/// decimal point. ODBC's numeric-to-character rule rejects a buffer that
+/// cannot hold all of them.
+pub fn whole_digit_count(text: &str) -> usize {
+    text.split('.').next().unwrap_or(text).chars().count()
 }
 
 fn render_decimal(unscaled: i64, scale: i32) -> Result<String, ConvertError> {

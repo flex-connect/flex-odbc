@@ -15,6 +15,12 @@ public final class QueryCatalog {
         CUSTOMER_TYPES,
         ORDER_TYPES,
         COUNTRY_REVENUE,
+        CREDIT_LIMITS,
+        RATINGS,
+        ACTIVE_FLAGS,
+        CREATED_AT_VALUES,
+        COUNTRIES,
+        CUSTOMER_METADATA,
     }
 
     /** A matched query's kind and result descriptor. */
@@ -45,6 +51,18 @@ public final class QueryCatalog {
                 return new Spec(Kind.ORDER_TYPES, orderTypesResult());
             case "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country":
                 return new Spec(Kind.COUNTRY_REVENUE, countryRevenueResult());
+            case "select credit_limit from customers order by customer_id":
+                return new Spec(Kind.CREDIT_LIMITS, creditLimitResult());
+            case "select rating from customers order by customer_id":
+                return new Spec(Kind.RATINGS, ratingResult());
+            case "select active from customers order by customer_id":
+                return new Spec(Kind.ACTIVE_FLAGS, activeResult());
+            case "select created_at from customers order by customer_id":
+                return new Spec(Kind.CREATED_AT_VALUES, createdAtResult());
+            case "select country from customers order by customer_id":
+                return new Spec(Kind.COUNTRIES, countryResult());
+            case "select created_at, active, rating from customers order by customer_id":
+                return new Spec(Kind.CUSTOMER_METADATA, customerMetadataResult());
             default:
                 return null;
         }
@@ -98,5 +116,32 @@ public final class QueryCatalog {
         return result(
             new ColumnSpec("country", 12, 2, 0, false),
             new ColumnSpec("revenue", 3, 10, 2, false));
+    }
+
+    private static ResultSchema creditLimitResult() {
+        return result(new ColumnSpec("credit_limit", 3, 10, 2, false));
+    }
+
+    private static ResultSchema ratingResult() {
+        return result(new ColumnSpec("rating", 6, 53, 0, false));
+    }
+
+    private static ResultSchema activeResult() {
+        return result(new ColumnSpec("active", -7, 1, 0, false));
+    }
+
+    private static ResultSchema createdAtResult() {
+        return result(new ColumnSpec("created_at", 93, 23, 3, false));
+    }
+
+    private static ResultSchema countryResult() {
+        return result(new ColumnSpec("country", 12, 2, 0, false));
+    }
+
+    private static ResultSchema customerMetadataResult() {
+        return result(
+            new ColumnSpec("created_at", 93, 23, 3, false),
+            new ColumnSpec("active", -7, 1, 0, false),
+            new ColumnSpec("rating", 6, 53, 0, false));
     }
 }

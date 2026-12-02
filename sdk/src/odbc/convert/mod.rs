@@ -5,13 +5,22 @@
 //! the text `SQL_C_CHAR` returned before the wire became typed. The full
 //! SQL-to-C conversion matrix builds on these types in a later change.
 
+pub mod numeric;
+pub mod temporal;
 pub mod text;
+pub mod to_c;
 pub mod types;
 pub mod value;
 
 pub use text::{cell_text, render_sql_c_char};
+pub use to_c::{Conversion, TargetData, convert};
 pub use types::SQL_C_CHAR;
 pub use value::{SqlValue, value_from_cell};
+
+/// The warning SQLSTATE for a conversion that discarded a fractional part.
+pub const SQL_STATE_FRACTIONAL_TRUNCATION: &str = "01S07";
+/// The warning SQLSTATE for character data right-truncated in a part read.
+pub const SQL_STATE_STRING_TRUNCATION: &str = "01004";
 
 /// A conversion or protocol failure with the SQLSTATE the entrypoint reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +42,30 @@ impl ConvertError {
     pub fn unsupported(message: impl Into<String>) -> Self {
         Self {
             sql_state: "HYC00",
+            message: message.into(),
+        }
+    }
+
+    /// An identifier that is not a known C data type: `HY003`.
+    pub fn invalid_target(c_type: super::SQLSMALLINT) -> Self {
+        Self {
+            sql_state: "HY003",
+            message: format!("Invalid application buffer type: C type {c_type}"),
+        }
+    }
+
+    /// The value cannot be represented in the target: `22003`.
+    pub fn out_of_range(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: "22003",
+            message: message.into(),
+        }
+    }
+
+    /// The source and target families have no defined conversion: `07006`.
+    pub fn restricted(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: "07006",
             message: message.into(),
         }
     }

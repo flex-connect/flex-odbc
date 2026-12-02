@@ -4,14 +4,26 @@
 //! value before fetch, NULL cell, consumed column) replay through the golden
 //! suite. This file keeps the host-defined output semantics the capture does
 //! not match: indicator/text part reads, zero-length buffers, target-type and
-//! length validation, and statement invalidation after a disconnect.
+//! length validation, the C target-type matrix, and statement invalidation
+//! after a disconnect.
 
+use flex_odbc::odbc::convert::types::{
+    SQL_C_BIT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT,
+    SQL_C_TYPE_DATE, SQL_C_TYPE_TIMESTAMP, SQL_C_UBIGINT, SQL_C_ULONG, SQL_C_USHORT,
+    SQL_C_UTINYINT, SQL_C_WCHAR,
+};
 use flex_odbc_test_harness::*;
 
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 
 const CUSTOMER_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
 const NAME_QUERY: &[u8] = b"select name from customers order by customer_id\0";
+const DECIMAL_QUERY: &[u8] = b"select credit_limit from customers order by customer_id\0";
+const RATING_QUERY: &[u8] = b"select rating from customers order by customer_id\0";
+const ACTIVE_QUERY: &[u8] = b"select active from customers order by customer_id\0";
+const COUNTRY_QUERY: &[u8] = b"select country from customers order by customer_id\0";
+const CREATED_AT_QUERY: &[u8] = b"select created_at from customers order by customer_id\0";
+const NULL_QUERY: &[u8] = b"select cast(null as int) as nullable_value\0";
 
 fn connect(dbc: SQLHDBC) {
     let mut input = b"DSN=mock;\0".to_vec();
@@ -31,6 +43,15 @@ fn execute(stmt: SQLHSTMT, query: &[u8]) {
         exec_direct(stmt, Some(text.as_mut_slice()), NTS),
         SQL_SUCCESS
     );
+}
+
+fn positioned(stmt: SQLHSTMT, query: &[u8]) {
+    execute(stmt, query);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+}
+
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
 
 #[test]
@@ -54,13 +75,35 @@ fn statement_get_data() {
     execute(stmt, CUSTOMER_QUERY);
     assert_eq!(fetch(stmt), SQL_SUCCESS);
 
-    // Only SQL_C_CHAR is implemented.
+    // An unknown C identifier is HY003; a known-but-deferred target is HYC00.
     assert_eq!(get_data(stmt, 1, 4, 64).0, SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "non-character target");
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY003", "unknown target");
+    assert_eq!(get_data(stmt, 1, 99, 64).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "SQL_C_DEFAULT is deferred");
 
     // A negative buffer length is a length error, not truncation.
     assert_eq!(get_data(stmt, 1, SQL_C_CHAR, -1).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY090", "negative buffer length");
+
+    // A fixed target always needs a non-null pointer, even with BufferLength
+    // zero (the length is ignored).
+    let mut indicator: SQLLEN = 0;
+    // SAFETY: the statement is live; the target pointer is intentionally null
+    // with a fixed target, which the driver rejects before writing.
+    assert_eq!(
+        unsafe {
+            SQLGetData(
+                stmt,
+                1,
+                SQL_C_SLONG,
+                std::ptr::null_mut(),
+                0,
+                &mut indicator,
+            )
+        },
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY009", "null fixed target");
 
     // A full read returns the value and its length. The consumed-column
     // `SQL_NO_DATA` case is covered by `get_data_no_data_after_read`.
@@ -71,8 +114,7 @@ fn statement_get_data() {
 
     // Partial reads continue from the prior offset and report the remaining
     // ANSI length before each call's truncation.
-    execute(stmt, NAME_QUERY);
-    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    positioned(stmt, NAME_QUERY);
     let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 3);
     assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "truncated read");
@@ -84,13 +126,162 @@ fn statement_get_data() {
     assert_eq!(indicator, Some(3));
 
     // A zero-length buffer is legal and truncates the whole value.
-    execute(stmt, NAME_QUERY);
-    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    positioned(stmt, NAME_QUERY);
     let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 0);
     assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "zero-length buffer");
     assert_eq!(text.as_deref(), Some(""));
     assert_eq!(indicator, Some(5));
+
+    // --- The C target matrix ------------------------------------------------
+
+    // SQL_INTEGER -> every fixed family, with BufferLength ignored.
+    positioned(stmt, CUSTOMER_QUERY);
+    let (return_code, indicator, bytes) = get_data_raw(stmt, 1, SQL_C_STINYINT, 0);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 1));
+    assert_eq!(bytes, [1]);
+    // The fixed target is consumed after one successful read.
+    assert_eq!(get_data_raw(stmt, 1, SQL_C_STINYINT, 0).0, SQL_NO_DATA);
+
+    for (target, expected) in [
+        (SQL_C_UTINYINT, vec![1u8]),
+        (SQL_C_SSHORT, 1_i16.to_le_bytes().to_vec()),
+        (SQL_C_USHORT, 1_u16.to_le_bytes().to_vec()),
+        (SQL_C_SLONG, 1_i32.to_le_bytes().to_vec()),
+        (SQL_C_ULONG, 1_u32.to_le_bytes().to_vec()),
+        (SQL_C_SBIGINT, 1_i64.to_le_bytes().to_vec()),
+        (SQL_C_UBIGINT, 1_u64.to_le_bytes().to_vec()),
+        (SQL_C_FLOAT, 1.0_f32.to_le_bytes().to_vec()),
+        (SQL_C_DOUBLE, 1.0_f64.to_le_bytes().to_vec()),
+        (SQL_C_BIT, vec![1u8]),
+    ] {
+        positioned(stmt, CUSTOMER_QUERY);
+        let (return_code, indicator, bytes) = get_data_raw(stmt, 1, target, 0);
+        assert_eq!(return_code, SQL_SUCCESS, "target {target}");
+        assert_eq!(indicator, expected.len() as SQLLEN, "target {target}");
+        assert_eq!(bytes, expected, "target {target}");
+    }
+
+    // SQL_INTEGER -> WCHAR is UTF-16LE with a byte indicator.
+    positioned(stmt, CUSTOMER_QUERY);
+    let (return_code, indicator, bytes) = get_data_raw(stmt, 1, SQL_C_WCHAR, 64);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(indicator, 2);
+    assert_eq!(&bytes[..4], [b'1', 0, 0, 0]);
+
+    // SQL_DECIMAL(10,2) 5000.00 -> exact decimal text, double, and integer.
+    positioned(stmt, DECIMAL_QUERY);
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(
+        (return_code, text.as_deref()),
+        (SQL_SUCCESS, Some("5000.00"))
+    );
+    assert_eq!(indicator, Some(7));
+
+    positioned(stmt, DECIMAL_QUERY);
+    let (return_code, indicator, bytes) = get_data_raw(stmt, 1, SQL_C_DOUBLE, 0);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 8));
+    assert_eq!(bytes, 5000.0_f64.to_le_bytes());
+
+    positioned(stmt, DECIMAL_QUERY);
+    let (return_code, indicator, bytes) = get_data_raw(stmt, 1, SQL_C_SLONG, 0);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 4));
+    assert_eq!(bytes, 5000_i32.to_le_bytes());
+
+    // SQL_FLOAT 4.5: a fractional integer target is 01S07, and a buffer too
+    // small for the whole part is 22003.
+    positioned(stmt, RATING_QUERY);
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!((return_code, text.as_deref()), (SQL_SUCCESS, Some("4.5")));
+    assert_eq!(indicator, Some(3));
+
+    positioned(stmt, RATING_QUERY);
+    let (return_code, indicator, bytes) = get_data_raw(stmt, 1, SQL_C_SLONG, 0);
+    assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S07", "fractional truncation");
+    assert_eq!((indicator, bytes), (4, 4_i32.to_le_bytes().to_vec()));
+
+    positioned(stmt, RATING_QUERY);
+    let (return_code, _, _) = get_data(stmt, 1, SQL_C_CHAR, 1);
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "22003", "whole part lost");
+
+    // SQL_BIT -> bit, integer, and character.
+    positioned(stmt, ACTIVE_QUERY);
+    let (return_code, indicator, bytes) = get_data_raw(stmt, 1, SQL_C_BIT, 0);
+    assert_eq!((return_code, indicator, bytes), (SQL_SUCCESS, 1, vec![1]));
+    positioned(stmt, ACTIVE_QUERY);
+    let (return_code, indicator, bytes) = get_data_raw(stmt, 1, SQL_C_SSHORT, 0);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 2));
+    assert_eq!(bytes, 1_i16.to_le_bytes());
+    positioned(stmt, ACTIVE_QUERY);
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 2);
+    assert_eq!((return_code, text.as_deref()), (SQL_SUCCESS, Some("1")));
+    assert_eq!(indicator, Some(1));
+    positioned(stmt, ACTIVE_QUERY);
+    assert_eq!(get_data(stmt, 1, SQL_C_CHAR, 1).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "22003", "bit needs a terminator");
+
+    // SQL_VARCHAR -> SQL_C_WCHAR.
+    positioned(stmt, COUNTRY_QUERY);
+    let (return_code, indicator, bytes) = get_data_raw(stmt, 1, SQL_C_WCHAR, 64);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(indicator, 4);
+    assert_eq!(&bytes[..6], [b'U', 0, b'S', 0, 0, 0]);
+
+    // SQL_WVARCHAR -> SQL_C_WCHAR part reads: 4 bytes holds "A" plus the
+    // two-byte terminator, and the indicator is the remaining byte count.
+    positioned(stmt, NAME_QUERY);
+    let (return_code, indicator, bytes) = get_data_raw(stmt, 1, SQL_C_WCHAR, 4);
+    assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "wide truncation");
+    assert_eq!(indicator, 10);
+    assert_eq!(&bytes[..4], &[b'A', 0, 0, 0]);
+    let (return_code, indicator, bytes) = get_data_raw(stmt, 1, SQL_C_WCHAR, 64);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(indicator, 8);
+    assert_eq!(&bytes[..8], utf16("lice").as_slice());
+    assert_eq!(&bytes[8..10], [0, 0]);
+
+    // SQL_TYPE_TIMESTAMP: canonical text, struct, date (01S07), and an
+    // undefined numeric conversion (07006).
+    positioned(stmt, CREATED_AT_QUERY);
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("2023-01-15 10:30:00.000"));
+    assert_eq!(indicator, Some(23));
+
+    positioned(stmt, CREATED_AT_QUERY);
+    let (return_code, indicator, bytes) = get_data_raw(stmt, 1, SQL_C_TYPE_TIMESTAMP, 0);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 16));
+    assert_eq!(
+        bytes,
+        [
+            0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00, 0x0a, 0x00, 0x1e, 0x00, 0, 0, 0, 0, 0, 0
+        ]
+    );
+
+    positioned(stmt, CREATED_AT_QUERY);
+    let (return_code, indicator, bytes) = get_data_raw(stmt, 1, SQL_C_TYPE_DATE, 0);
+    assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S07", "date truncates time");
+    assert_eq!(
+        (indicator, bytes),
+        (6, vec![0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00])
+    );
+
+    positioned(stmt, CREATED_AT_QUERY);
+    let (return_code, _, _) = get_data_raw(stmt, 1, SQL_C_SLONG, 0);
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "07006", "timestamp to integer");
+
+    // NULL: the indicator is SQL_NULL_DATA for fixed and character targets.
+    positioned(stmt, NULL_QUERY);
+    let (return_code, indicator, _) = get_data_raw(stmt, 1, SQL_C_SLONG, 0);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, SQL_NULL_DATA));
+    positioned(stmt, NULL_QUERY);
+    let (return_code, indicator, _) = get_data_raw(stmt, 1, SQL_C_WCHAR, 64);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, SQL_NULL_DATA));
 
     // A null target with a positive length is HY009.
     let mut indicator: SQLLEN = 0;

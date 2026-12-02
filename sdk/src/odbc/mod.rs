@@ -9,6 +9,7 @@ use std::ffi::c_void;
 pub mod convert;
 pub mod diag;
 pub mod ffi;
+pub(crate) mod get_data;
 pub mod handles;
 
 pub type SQLCHAR = u8;

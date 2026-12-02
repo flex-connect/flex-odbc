@@ -42,6 +42,24 @@ public final class QueryEvaluator {
             case COUNTRY_REVENUE:
                 rows = countryRevenueRows();
                 break;
+            case CREDIT_LIMITS:
+                rows = singleCustomerColumn(customer -> DataCell.decimal(customer.creditLimit()));
+                break;
+            case RATINGS:
+                rows = singleCustomerColumn(customer -> DataCell.real(customer.rating()));
+                break;
+            case ACTIVE_FLAGS:
+                rows = singleCustomerColumn(customer -> DataCell.bit(customer.active()));
+                break;
+            case CREATED_AT_VALUES:
+                rows = singleCustomerColumn(customer -> DataCell.timestamp(customer.createdAt()));
+                break;
+            case COUNTRIES:
+                rows = singleCustomerColumn(customer -> DataCell.text(customer.country()));
+                break;
+            case CUSTOMER_METADATA:
+                rows = customerMetadataRows();
+                break;
             default:
                 rows = new ArrayList<>();
                 break;
@@ -53,6 +71,26 @@ public final class QueryEvaluator {
         List<Customer> sorted = new ArrayList<>(data.customers());
         sorted.sort(Comparator.comparingLong(customer -> customer.customerId()));
         return sorted;
+    }
+
+    private List<DataRow> singleCustomerColumn(
+            java.util.function.Function<Customer, DataCell> cell) {
+        List<DataRow> rows = new ArrayList<>();
+        for (Customer customer : sortedCustomers()) {
+            rows.add(DataRow.of(cell.apply(customer)));
+        }
+        return rows;
+    }
+
+    private List<DataRow> customerMetadataRows() {
+        List<DataRow> rows = new ArrayList<>();
+        for (Customer customer : sortedCustomers()) {
+            rows.add(DataRow.of(
+                DataCell.timestamp(customer.createdAt()),
+                DataCell.bit(customer.active()),
+                DataCell.real(customer.rating())));
+        }
+        return rows;
     }
 
     private List<DataRow> customerIdRows() {

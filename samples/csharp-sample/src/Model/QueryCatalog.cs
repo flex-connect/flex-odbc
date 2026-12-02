@@ -12,6 +12,12 @@ namespace FlexOdbc.Sidecar.CSharp.Model
         CustomerTypes,
         OrderTypes,
         CountryRevenue,
+        CreditLimits,
+        Ratings,
+        ActiveFlags,
+        CreatedAtValues,
+        Countries,
+        CustomerMetadata,
     }
 
     /// <summary>A matched query's kind and result descriptor.</summary>
@@ -43,6 +49,18 @@ namespace FlexOdbc.Sidecar.CSharp.Model
                     return new QuerySpec(QueryKind.OrderTypes, OrderTypesResult());
                 case "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country":
                     return new QuerySpec(QueryKind.CountryRevenue, CountryRevenueResult());
+                case "select credit_limit from customers order by customer_id":
+                    return new QuerySpec(QueryKind.CreditLimits, CreditLimitResult());
+                case "select rating from customers order by customer_id":
+                    return new QuerySpec(QueryKind.Ratings, RatingResult());
+                case "select active from customers order by customer_id":
+                    return new QuerySpec(QueryKind.ActiveFlags, ActiveResult());
+                case "select created_at from customers order by customer_id":
+                    return new QuerySpec(QueryKind.CreatedAtValues, CreatedAtResult());
+                case "select country from customers order by customer_id":
+                    return new QuerySpec(QueryKind.Countries, CountryResult());
+                case "select created_at, active, rating from customers order by customer_id":
+                    return new QuerySpec(QueryKind.CustomerMetadata, CustomerMetadataResult());
                 default:
                     return null;
             }
@@ -104,6 +122,39 @@ namespace FlexOdbc.Sidecar.CSharp.Model
             return ResultWith(
                 new ColumnSpec("country", 12, 2, 0, false),
                 new ColumnSpec("revenue", 3, 10, 2, false));
+        }
+
+        private static ResultSchema CreditLimitResult()
+        {
+            return ResultWith(new ColumnSpec("credit_limit", 3, 10, 2, false));
+        }
+
+        private static ResultSchema RatingResult()
+        {
+            return ResultWith(new ColumnSpec("rating", 6, 53, 0, false));
+        }
+
+        private static ResultSchema ActiveResult()
+        {
+            return ResultWith(new ColumnSpec("active", -7, 1, 0, false));
+        }
+
+        private static ResultSchema CreatedAtResult()
+        {
+            return ResultWith(new ColumnSpec("created_at", 93, 23, 3, false));
+        }
+
+        private static ResultSchema CountryResult()
+        {
+            return ResultWith(new ColumnSpec("country", 12, 2, 0, false));
+        }
+
+        private static ResultSchema CustomerMetadataResult()
+        {
+            return ResultWith(
+                new ColumnSpec("created_at", 93, 23, 3, false),
+                new ColumnSpec("active", -7, 1, 0, false),
+                new ColumnSpec("rating", 6, 53, 0, false));
         }
     }
 }

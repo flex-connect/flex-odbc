@@ -66,6 +66,18 @@ behavior to resolve an item silently.
 
 ## SQLGetData (Phase 2)
 
+### 2026-12-02 — Query tier has a temporary timestamp tolerance — open
+- Found by: coder, while implementing the `SQLGetData` C target types (Phase 2)
+- Observed: the checked-in `query-baselines.json` timestamps were captured
+  through .NET formatting (`YYYY-MM-DDTHH:MM:SSZ`), while the host now returns
+  canonical ODBC text (`YYYY-MM-DD HH:MM:SS[.f...]`) for `SQL_C_CHAR`.
+  `test-harness/src/query_baselines.rs::cells_equal` temporarily compares the
+  two forms by timestamp component.
+- Expected: the query oracle is re-captured through `SQLGetData(SQL_C_CHAR)`,
+  which also turns BIT cells into `"0"`/`"1"` and timestamps into the canonical
+  form.
+- Needed: remove the temporary tolerance in the oracle-migration commit.
+
 ### 2026-12-02 — SQL_C_WCHAR indicators are bytes in the capture, characters in the reference — resolved
 - Found by: tester, while capturing the `SQLGetData` C target types (Phase 2)
 - Observed: `get_data_integer_targets` returns indicator 2 for `"1"`,
@@ -85,7 +97,7 @@ behavior to resolve an item silently.
   "characters" wording is not adopted. The fixture's wide steps match only the
   return, so replay does not pin the unit.
 
-### 2026-12-02 — Approximate-numeric-to-character text is driver-specific — open
+### 2026-12-02 — Approximate-numeric-to-character text is driver-specific — resolved
 - Found by: tester, while capturing the `SQLGetData` C target types (Phase 2)
 - Observed: `get_data_double_targets` reads 4.5 with `SQL_C_CHAR` and captures
   `"4.5"`. During iteration, reading the second row (3.8) produced
@@ -94,8 +106,9 @@ behavior to resolve an item silently.
   not the exact text format.
 - Expected: [SQL to C: Numeric](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-numeric?view=sql-server-ver17)
   and the SQL Server capture.
-- Needed: choose the host's `SQL_C_FLOAT`/`SQL_C_DOUBLE` to character format;
-  the fixture records the captured text but matches only the return.
+- Decision (architect): the host renders `SQL_C_FLOAT`/`SQL_C_DOUBLE` with the
+  shortest round-trip form (`4.5`, `3.8`). The fixture records the captured
+  text but matches only the return, so the driver-specific text is not pinned.
 
 ### 2026-12-02 — Malformed typed cells have no transport-level test — open
 - Found by: reviewer, while reviewing the typed result-value wire foundation
