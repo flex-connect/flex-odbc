@@ -82,7 +82,7 @@ pub fn integer_to_fixed(value: i64, target: i16) -> Result<Conversion, ConvertEr
             other => Err(range_error(other)),
         },
         _ => Err(ConvertError::restricted(format!(
-            "SQL_C_BIT conversion from a SQL integer to C type {target} is not defined"
+            "SQL integer to C type {target} is not defined"
         ))),
     }
 }
@@ -119,7 +119,7 @@ pub fn decimal_to_fixed(
         SQL_C_DOUBLE => Ok(fixed(as_f64.to_le_bytes().to_vec(), None)),
         SQL_C_BIT => decimal_to_bit(unscaled, scale),
         _ => Err(ConvertError::restricted(format!(
-            "SQL_C_BIT conversion from a SQL decimal to C type {target} is not defined"
+            "SQL decimal to C type {target} is not defined"
         ))),
     }
 }
@@ -152,7 +152,7 @@ pub fn double_to_fixed(value: f64, target: i16) -> Result<Conversion, ConvertErr
         SQL_C_DOUBLE => Ok(fixed(value.to_le_bytes().to_vec(), None)),
         SQL_C_BIT => bit_from_number(value),
         _ => Err(ConvertError::restricted(format!(
-            "SQL_C_BIT conversion from a SQL approximate number to C type {target} is not defined"
+            "SQL approximate number to C type {target} is not defined"
         ))),
     }
 }
@@ -174,14 +174,11 @@ pub fn bit_to_fixed(bit: bool, target: i16) -> Result<Conversion, ConvertError> 
         )),
         SQL_C_BIT => Ok(fixed(vec![u8::from(bit)], None)),
         _ => Err(ConvertError::restricted(format!(
-            "SQL_C_BIT conversion from a SQL bit to C type {target} is not defined"
+            "SQL bit to C type {target} is not defined"
         ))),
     }
 }
 
-/// SQL numeric to `SQL_C_BIT`: `0`/`1` are exact, a value strictly between
-/// them truncates with `01S07`, and a negative value or one at least 2 is out
-/// of range.
 /// SQL exact numeric to `SQL_C_BIT`, compared exactly rather than through
 /// `f64` so a value just below 2 does not round to 2.
 fn decimal_to_bit(unscaled: i64, scale: i32) -> Result<Conversion, ConvertError> {
@@ -207,6 +204,9 @@ fn decimal_to_bit(unscaled: i64, scale: i32) -> Result<Conversion, ConvertError>
     Err(range_error(format!("{unscaled}e-{scale}")))
 }
 
+/// SQL numeric to `SQL_C_BIT`: `0`/`1` are exact, a value strictly between
+/// them truncates with `01S07`, and a negative value or one at least 2 is out
+/// of range.
 fn bit_from_number(value: f64) -> Result<Conversion, ConvertError> {
     if !(0.0..2.0).contains(&value) {
         return Err(range_error(value));

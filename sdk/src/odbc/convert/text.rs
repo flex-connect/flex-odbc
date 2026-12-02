@@ -27,8 +27,8 @@ pub enum CharacterSource {
     Timestamp,
 }
 
-/// Render a non-NULL value as the text the sidecars emitted before the wire
-/// became typed.
+/// Render a non-NULL value as the fixture/producer text shape used by the
+/// harness's typed page comparison.
 pub fn render_sql_c_char(value: &SqlValue) -> Result<String, ConvertError> {
     match value {
         SqlValue::Null => Err(ConvertError::protocol(
