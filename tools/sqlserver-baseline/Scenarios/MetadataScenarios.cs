@@ -137,6 +137,100 @@ internal static partial class Scenarios
             // The Driver Manager screens a null statement handle.
             context.NumResultCols(IntPtr.Zero, out _, ["return"]);
         }),
+        new("describe_col_bookmark_zero", 1, "flex", "portable", context =>
+        {
+            // ColumnNumber 0 is the bookmark column; SQL_ATTR_USE_BOOKMARKS is
+            // SQL_UB_OFF by default, so the reference's 07009 applies.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomers);
+            context.DescribeCol(stmt, 0, out _, match: ["return", "sql_state"]);
+        }),
+        new("describe_col_column_out_of_range", 1, "flex", "portable", context =>
+        {
+            // ColumnNumber greater than the result column count is an invalid
+            // descriptor index (the reference's 07009).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomers);
+            context.DescribeCol(stmt, 3, out _, match: ["return", "sql_state"]);
+        }),
+        new("describe_col_before_execute", 1, "flex", "portable", context =>
+        {
+            // The reference permits SQLDescribeCol only after prepare/execute
+            // or a catalog function; an unexecuted statement is a sequence
+            // error.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.DescribeCol(stmt, 1, out _, match: ["return", "sql_state"]);
+        }),
+        new("describe_col_after_close_cursor", 1, "flex", "portable", context =>
+        {
+            // Closing the cursor discards the result metadata; describing a
+            // column afterwards is a sequence error.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.CloseCursor(stmt, ["return"]);
+            context.DescribeCol(stmt, 1, out _, match: ["return", "sql_state"]);
+        }),
+        new("describe_col_after_free_stmt_close", 1, "flex", "portable", context =>
+        {
+            // SQLFreeStmt(SQL_CLOSE) discards the cursor like SQLCloseCursor.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FreeStmt(stmt, Odbc.SQL_CLOSE);
+            context.DescribeCol(stmt, 1, out _, match: ["return", "sql_state"]);
+        }),
+        new("describe_col_after_non_query", 1, "flex", "portable", context =>
+        {
+            // A statement that returned no result set has no columns to
+            // describe.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, NonQuerySql);
+            context.DescribeCol(stmt, 1, out _, match: ["return", "sql_state"]);
+        }),
+        new("describe_col_after_disconnect", 1, "flex", "portable", context =>
+        {
+            // D1: SQLDisconnect invalidates the connection's live statements.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Disconnect(dbc);
+            context.DescribeCol(stmt, 1, out _, match: ["return", "sql_state"]);
+        }),
+        new("describe_col_name_truncated", 1, "flex", "portable", context =>
+        {
+            // "name" is four characters; a three-character buffer keeps two
+            // plus the terminator, reports four as the untruncated length, and
+            // returns SQL_SUCCESS_WITH_INFO/01004. Match the SQLSTATE too so
+            // replay verifies the truncation warning and not just the values.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomers);
+            context.DescribeCol(
+                stmt,
+                2,
+                out _,
+                nameBufferLength: 3,
+                match: ["return", "result", "sql_state"]);
+        }),
+        new("describe_col_null_name_buffer", 1, "flex", "portable", context =>
+        {
+            // The reference defines a null ColumnName: the name is not
+            // returned, but NameLengthPtr still receives its length.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomers);
+            context.DescribeCol(stmt, 2, out _, nullNameBuffer: true);
+        }),
+        new("describe_col_null_handle", 1, "flex", "dm", context =>
+        {
+            // The Driver Manager screens a null statement handle.
+            context.DescribeCol(IntPtr.Zero, 1, out _, match: ["return"]);
+        }),
+        new("describe_col_after_free_stmt_drop", 1, "flex", "dm", context =>
+        {
+            // SQL_DROP frees the statement; a describe on the stale handle is
+            // screened by the Driver Manager (use after free).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FreeStmt(stmt, Odbc.SQL_DROP);
+            context.DescribeCol(stmt, 1, out _, match: ["return"]);
+        }),
     ];
 
     // `set nocount on` returns no result set, exercising the reference's

@@ -140,6 +140,22 @@ internal static class Odbc
         out short decimalDigits,
         out short nullable);
 
+    /// <summary>
+    /// Pass a null ColumnName buffer. The reference defines this: no name is
+    /// returned, but NameLengthPtr still receives the length.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi, EntryPoint = "SQLDescribeCol")]
+    internal static extern short SQLDescribeColNullName(
+        IntPtr statementHandle,
+        ushort columnNumber,
+        IntPtr columnName,
+        short bufferLength,
+        out short nameLength,
+        out short dataType,
+        out nuint columnSize,
+        out short decimalDigits,
+        out short nullable);
+
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLRowCount(IntPtr statementHandle, out nint rowCount);
 
