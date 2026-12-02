@@ -153,6 +153,10 @@ behavior to resolve an item silently.
   `%TEMP%\flex-trace\SQL.LOG.timestamp-c-type-11`; the pre-connect probe trace
   is `%TEMP%\flex-trace\SQL.LOG.getinfo-relax`; the demo source is
   `%TEMP%\flex-trace\demo` on the developer machine (not checked in).
+- Decision (user, 2026-12-02): **defer the DM 3.x classification path.** Keep
+  the reference-faithful `08003` and the DM's 2.x behavior until the 3.x path
+  below is understood and a broader 3.x surface exists. No driver change is
+  made for it in the `SQLGetInfo` PR; revisit after Phase 4/5 surface work.
 
 ### 2026-12-02 — The DM's 3.x path faults at SQLExecDirect before the driver is entered — open
 - Found by: architect, while validating the SQLGetInfo DM classification
@@ -175,6 +179,10 @@ behavior to resolve an item silently.
   Phase 4 attributes/`SQLGetFunctions` and/or Phase 5 wide entrypoints; do not
   ship the pre-connect relaxation alone. Out of scope for the ANSI `SQLGetInfo`
   PR.
+- Decision (user, 2026-12-02): **deferred.** Do not pursue the DM 3.x path in
+  the current Phase 4 slices; keep this item open as the prerequisite for the
+  DM tier. Revisit when the attribute/wide-entrypoint surface is wider, or when
+  a debugger is available to identify the faulting entrypoint.
 
 ### 2026-12-02 — The DM screens cursor sequencing before the driver — open
 - Found by: architect, while running the first DM-mediated end-to-end demo

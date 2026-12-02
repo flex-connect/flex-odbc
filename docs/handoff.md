@@ -134,8 +134,9 @@ DM compatibility findings (details in `docs/deferred.md`, traces in
    `SQLSetConnectAttr`/`SQLSetStmtAttr`, a `SQLMoreResults` returning
    `SQL_NO_DATA`, and the catalog functions. The DM's 2.x classification is
    **not** yet fixed: the pre-connect probe and the 3.x-path `SQLExecDirect`
-   crash are open in `docs/deferred.md` and need a decision before the DM tier
-   can go green.
+   crash are **deferred** in `docs/deferred.md` (user decision), so the DM tier
+   stays diagnostic and flex-odbc remains classified 2.x until the wider
+   Phase 4/5 surface lands.
 2. **Capture Power BI DirectQuery** with the ODBC connector and replay it with
    `client-simulator`; this reveals whether prepare/execute/parameters are
    needed.
