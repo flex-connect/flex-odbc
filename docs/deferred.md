@@ -25,7 +25,7 @@ behavior to resolve an item silently.
 ## Driver Manager compatibility (DM tier)
 
 ### 2026-12-02 — Power BI Import trace pins the Phase 4/5 gap as PENDING, not failure — open
-- Found by: coder, while implementing `tools/odbc-trace-simulator`
+- Found by: coder, while implementing `tools/client-simulator`
 - Observed: the captured Power BI Desktop Import sessions
   (`test-data/power-bi/import/power-bi-import.json`, threads `7250-48a4` and
   `18f4-66cc`) call the wide entrypoints and `SQLGetInfoW`, `SQLGetFunctions`,
@@ -45,7 +45,7 @@ behavior to resolve an item silently.
   missing functions in the simulator.
 
 ### 2026-12-02 — DirectQuery trace and fixture are not captured yet — open
-- Found by: coder, while implementing the Power BI trace simulator
+- Found by: coder, while implementing the client simulator
 - Observed: only Import mode is captured. The simulator and fixture schema are
   generic, but there is no DirectQuery `SQL.LOG`, fixture, or expected call
   sequence.

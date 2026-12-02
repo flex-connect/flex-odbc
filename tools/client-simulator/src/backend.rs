@@ -21,7 +21,7 @@ pub fn success(return_code: SQLRETURN) -> bool {
     return_code == 0 || return_code == 1
 }
 
-/// The operations the trace simulator can replay.
+/// The operations the client simulator can replay.
 ///
 /// A backend answers `supports` before any call; an unsupported call is
 /// classified PENDING and never dispatched. `direct.rs` implements the ANSI

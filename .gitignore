@@ -56,7 +56,7 @@
 # 📡 ODBC traces
 # ==========================================
 # Raw Driver Manager traces are large and machine-specific; extract a compact
-# fixture with tools/odbc-trace-simulator instead of committing them.
+# fixture with tools/client-simulator instead of committing them.
 SQL.LOG
 *.SQL.LOG
 

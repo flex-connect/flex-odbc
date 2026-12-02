@@ -1,5 +1,5 @@
 [package]
-name = "odbc-trace-simulator"
+name = "client-simulator"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,11 +8,11 @@ publish = false
 description = "Replay captured ODBC application traces against flex-odbc"
 
 [lib]
-name = "odbc_trace_simulator"
+name = "client_simulator"
 path = "src/lib.rs"
 
 [[bin]]
-name = "odbc-trace-simulator"
+name = "client-simulator"
 path = "src/main.rs"
 
 [dependencies]

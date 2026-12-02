@@ -6,7 +6,7 @@ members = [
     "samples/rust-sample",
     "sdk/abi-tests",
     "test-harness",
-    "tools/odbc-trace-simulator",
+    "tools/client-simulator",
 ]
 
 [workspace.package]

@@ -341,7 +341,7 @@ entrypoints (Phase 5); until then the tier is diagnostic, not a gate.
 
 The first real-application evidence is Power BI Desktop's Import trace,
 documented in `docs/test-specs/phase-4/power-bi-import-trace.md` and replayed by
-`tools/odbc-trace-simulator` (`replay --dm --dsn <name>`). It records the
+`tools/client-simulator` (`replay --dm --dsn <name>`). It records the
 Unicode-first call sequence, the `SQLGetInfo`/`SQLGetFunctions` gap, and the
 missing catalog functions; it is the diagnostic starting point for this tier.
 

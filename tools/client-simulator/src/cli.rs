@@ -11,19 +11,19 @@ use crate::replay::{self, Options};
 use crate::trace::Trace;
 
 const USAGE: &str = "\
-odbc-trace-simulator — replay captured ODBC application traces against flex-odbc
+client-simulator — replay captured ODBC application traces against flex-odbc
 
 Extract a compact fixture from a Windows Driver Manager trace:
-  odbc-trace-simulator extract --trace <SQL.LOG> [--thread <id>]... \
+  client-simulator extract --trace <SQL.LOG> [--thread <id>]... \
 [--sessions last-import] [--application <name>] [--mode <name>] --out <fixture.json>
 
 Replay directly against flex-odbc (no Driver Manager):
-  odbc-trace-simulator replay --fixture <fixture.json> \
+  client-simulator replay --fixture <fixture.json> \
 (--direct --library | --direct --dll <dll>) [--sidecar <cmd>]... \
 [--summary] [--strict] [--check-data]
 
 Replay through the Windows Driver Manager (opt-in, needs a registered DSN):
-  odbc-trace-simulator replay --fixture <fixture.json> --dm --dsn <name> \
+  client-simulator replay --fixture <fixture.json> --dm --dsn <name> \
 [--summary] [--strict]
 
 Direct mode is hermetic. `--sidecar` defaults to the Rust sample sidecar in
