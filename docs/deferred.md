@@ -22,6 +22,64 @@ Spec-vs-capture conflicts are recorded the same way and escalated to the user
 before any behavior or capture changes. Never change a capture or driver
 behavior to resolve an item silently.
 
+## SQLGetInfo (Phase 4)
+
+### 2026-12-02 — Unimplemented InfoTypes return HYC00 instead of the reference default values — open
+- Found by: tester, while capturing `SQLGetInfo` (Phase 4)
+- Observed: the host slice implements only SQL_DRIVER_NAME, SQL_DRIVER_VER,
+  SQL_DBMS_NAME, SQL_DBMS_VER, SQL_DRIVER_ODBC_VER, SQL_GETDATA_EXTENSIONS,
+  SQL_MAX_CONCURRENT_ACTIVITIES, and SQL_ACTIVE_STATEMENTS, and answers every
+  other InfoType with SQL_ERROR/HYC00. The capture shows the SQL Server driver
+  returns SQL_SUCCESS with the reference's defaults for defined-but-
+  unimplemented types (e.g. SQL_ALTER_DOMAIN, SQL_CURSOR_COMMIT_BEHAVIOR).
+- Expected: the [SQLGetInfo
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
+  "Default Values for Unsupported/Inapplicable InfoTypes" requires a driver to
+  return empty string, 0, or 0L for every information type defined by the
+  supported ODBC version when it does not apply.
+- Decision (architect): the first slice returns HYC00 for every unimplemented
+  InfoType. HYC00 is the reference's answer for driver-specific values and
+  matches the captured InfoType 9999; `get_info_invalid_info_type` therefore
+  replays green. The reference defaults and the HY096 case for
+  ODBC-reserved-undefined values are deferred together.
+- Needed: implement the ODBC 3.5-defined InfoTypes (with their defaults) in a
+  later slice; capture the default values before pinning them.
+
+### 2026-12-02 — Invalid InfoType 9999 returns HYC00, not the planned HY096 — resolved
+- Found by: tester, while capturing `get_info_invalid_info_type` (Phase 4)
+- Observed: InfoType 9999 returns SQL_ERROR/HYC00 from the SQL Server driver.
+  Probes of the ODBC-reserved gaps (16, 150, 155, 160, 165, 173) returned
+  SQL_SUCCESS with defaults; 200, 1000, and 9999 returned HYC00. The capture
+  therefore cannot pin HY096. The host slice plan said every unimplemented
+  InfoType returns HY096.
+- Expected: the [SQLGetInfo
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
+  reserves HY096 for values in the ODBC-reserved range that the supported
+  version does not define, and HYC00 for driver-specific values it does not
+  support.
+- Decision (architect): follow the capture and the reference — unsupported
+  InfoTypes return HYC00 in this slice, so the scenario replays green. The host
+  does not yet distinguish ODBC-reserved-undefined values (HY096); that and the
+  default-value rule are recorded in the item above.
+- Needed: none for this slice.
+
+### 2026-12-02 — Character StringLengthPtr is wide bytes on the DM truncation paths — open
+- Found by: tester, while capturing `get_info_name_truncated`,
+  `get_info_buffer_length_zero`, and `get_info_null_info_value` (Phase 4)
+- Observed: SQL_DRIVER_NAME is 12 ANSI bytes ("SQLSRV32.DLL"), but the
+  truncation path (`BufferLength` 4), the zero buffer, and the null
+  `InfoValuePtr` path all report `StringLengthPtr` 24, the UTF-16 byte count
+  left behind by the Driver Manager's ANSI-to-Unicode thunk. A full 256-byte
+  read reports 12.
+- Expected: the [SQLGetInfo
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
+  defines `StringLengthPtr` as the ANSI byte count excluding the terminator.
+  This is the same DM artifact recorded for SQLColAttribute.
+- Needed: the host should implement the reference's ANSI byte count (12). The
+  fixture matches only `return`/`sql_state`, not `result`, so the captured 24 is
+  not pinned; a host-only conformance test should assert the untruncated ANSI
+  length. No decision is needed beyond the existing SQLColAttribute precedent.
+
 ## Driver Manager compatibility (DM tier)
 
 ### 2026-12-02 — Power BI Import trace pins the Phase 4/5 gap as PENDING, not failure — open

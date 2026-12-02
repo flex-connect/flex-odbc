@@ -88,6 +88,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLDescribeCol",
     "SQLColAttribute",
     "SQLRowCount",
+    "SQLGetInfo",
 ];
 
 /// Every `SQLGetData` target type symbol the capture catalog may contain. A

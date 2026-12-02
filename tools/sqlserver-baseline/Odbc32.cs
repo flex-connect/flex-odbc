@@ -99,10 +99,19 @@ internal static class Odbc
     internal const ushort SQL_COLUMN_PRECISION = 4;
     internal const ushort SQL_COLUMN_SCALE = 5;
 
+    // SQLGetInfo information types, from um/sql.h and um/sqlext.h in the
+    // Windows SDK. SQL_ACTIVE_STATEMENTS is the ODBC 2.0 name that ODBC 3.0
+    // renamed to SQL_MAX_CONCURRENT_ACTIVITIES; the rename kept the X/Open
+    // value, so both are 1 and both are SQLUSMALLINT outputs.
+    // SQL_GETDATA_EXTENSIONS is an SQLUINTEGER bitmask.
+    internal const ushort SQL_ACTIVE_STATEMENTS = 1;
+    internal const ushort SQL_MAX_CONCURRENT_ACTIVITIES = 1;
     internal const ushort SQL_DRIVER_NAME = 6;
     internal const ushort SQL_DRIVER_VER = 7;
     internal const ushort SQL_DBMS_NAME = 17;
     internal const ushort SQL_DBMS_VER = 18;
+    internal const ushort SQL_DRIVER_ODBC_VER = 77;
+    internal const ushort SQL_GETDATA_EXTENSIONS = 81;
 
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLAllocHandle(
