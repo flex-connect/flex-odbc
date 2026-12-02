@@ -34,6 +34,7 @@ pub(super) fn guard_with_handle(
                         (SQL_HANDLE_ENV, HandleObject::Env(env)) => Some(&env.diags),
                         (SQL_HANDLE_DBC, HandleObject::Dbc(dbc)) => Some(&dbc.diags),
                         (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)) => Some(&stmt.diags),
+                        (SQL_HANDLE_DESC, HandleObject::Desc(desc)) => Some(&desc.diags),
                         _ => None,
                     };
                     if let Some(diags) = diags {

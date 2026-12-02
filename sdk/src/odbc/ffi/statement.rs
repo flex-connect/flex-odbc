@@ -4,7 +4,8 @@ use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{ExecDirectRequest, FetchRequest, FreeStmtRequest, request, response};
 
-use crate::odbc::handles::{self, CursorStep};
+use crate::odbc::handles;
+use crate::odbc::result_set::{CursorStep, ResultSet};
 use crate::odbc::*;
 
 use super::common::{guard_with_handle, handle_operation};
@@ -84,7 +85,9 @@ pub unsafe extern "system" fn SQLExecDirect(
             return SQL_ERROR;
         };
 
-        *handles::lock(&stmt.cursor) = None;
+        // A new execution replaces the previous result state.
+        *handles::lock(&stmt.result) = None;
+        stmt.ird.clear_records();
 
         let request = request::Body::ExecDirect(ExecDirectRequest {
             connection_id: dbc.connection_id,
@@ -96,10 +99,16 @@ pub unsafe extern "system" fn SQLExecDirect(
         match env.request(request) {
             Ok(response::Body::Operation(operation)) if operation.success => {
                 let result = operation.result.unwrap_or_default();
-                let cursor = operation
-                    .page
-                    .map(|page| handles::Cursor::new(result, page));
-                *handles::lock(&stmt.cursor) = cursor;
+                match operation.page {
+                    Some(page) => {
+                        // The IRD is the host's column-metadata source and is
+                        // materialized from the result the sidecar returned.
+                        stmt.ird.materialize(&result.columns);
+                        *handles::lock(&stmt.result) = Some(ResultSet::new(result, page));
+                    }
+                    // A successful statement without a page has no result set.
+                    None => *handles::lock(&stmt.result) = None,
+                }
                 SQL_SUCCESS
             }
             Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
@@ -141,8 +150,8 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
         stmt.diags.clear();
 
         let step = {
-            let mut cursor = handles::lock(&stmt.cursor);
-            match cursor.as_mut() {
+            let mut result_set = handles::lock(&stmt.result);
+            match result_set.as_mut() {
                 None => {
                     stmt.diags.set(
                         "HY010",
@@ -151,7 +160,7 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
                     );
                     return SQL_ERROR;
                 }
-                Some(cursor) => cursor.advance(),
+                Some(result_set) => result_set.cursor.advance(),
             }
         };
         match step {
@@ -202,15 +211,16 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
             }
         };
 
-        let mut cursor = handles::lock(&stmt.cursor);
-        match cursor.as_mut() {
-            Some(cursor) => match cursor.replace_page(page) {
+        let mut result_set = handles::lock(&stmt.result);
+        match result_set.as_mut() {
+            Some(result_set) => match result_set.cursor.replace_page(page) {
                 CursorStep::Row => SQL_SUCCESS,
                 // An empty page, or one that cannot carry another row.
                 CursorStep::More | CursorStep::NoData => SQL_NO_DATA,
             },
-            // The cursor disappears if a concurrent execute or free raced this
-            // fetch; direct-FFI callers must not race a statement operation.
+            // The result set disappears if a concurrent execute or free raced
+            // this fetch; direct-FFI callers must not race a statement
+            // operation.
             None => {
                 stmt.diags.set(
                     "HY010",
@@ -253,8 +263,8 @@ pub unsafe extern "system" fn SQLGetData(
         }
         stmt.diags.clear();
 
-        let mut cursor = handles::lock(&stmt.cursor);
-        let Some(cursor) = cursor.as_mut() else {
+        let mut result_set = handles::lock(&stmt.result);
+        let Some(result_set) = result_set.as_mut() else {
             stmt.diags.set(
                 "HY010",
                 0,
@@ -267,8 +277,7 @@ pub unsafe extern "system" fn SQLGetData(
         // target the driver selects and `length_or_indicator` is null or
         // writable, as documented on the export.
         unsafe {
-            crate::odbc::get_data::get_data(
-                cursor,
+            result_set.get_data(
                 &stmt.diags,
                 column_number,
                 target_type,
@@ -304,7 +313,7 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
         }
         stmt.diags.clear();
 
-        if handles::lock(&stmt.cursor).take().is_none() {
+        if handles::lock(&stmt.result).take().is_none() {
             stmt.diags.set(
                 "24000",
                 0,
@@ -344,7 +353,7 @@ pub unsafe extern "system" fn SQLFreeStmt(
             SQL_CLOSE => {
                 // Closing discards pending results; a later SQLFetch finds no
                 // open cursor (`HY010`).
-                *handles::lock(&stmt.cursor) = None;
+                *handles::lock(&stmt.result) = None;
                 SQL_SUCCESS
             }
             // No column buffers are bound yet, so there is nothing to release.

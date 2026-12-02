@@ -14,7 +14,7 @@ The host layer is written in Rust: safe handle management, bounded frame parsing
 
 * **Contract-First Design:** Defined by the flat `proto/*.proto` set (`driver.proto` envelope plus domain files). All communication is typed and validated.
 * **Polyglot Sidecar Support:** Write your data-fetching logic in the language of your choice (Rust, C#, Java, ...).
-* **Result + Page Contract:** `Result`/`Column` messages carry column metadata and `Page`/`Row`/`Cell` messages carry bounded batches with explicit NULLs and typed values (integer, decimal, double, bit, text, timestamp, binary); `SQLExecDirect` returns the first page, `SQLFetch` advances a cursor over it, `SQLGetData` converts unbound column values to character (`SQL_C_CHAR`/`SQL_C_WCHAR`), integer, float/double, bit, and date/time/timestamp C targets, `SQLFreeStmt` closes the cursor or drops the statement handle, and `SQLCloseCursor` closes an open cursor (`24000` when no cursor is open).
+* **Result + Page Contract:** `Result`/`Column` messages carry column metadata and `Page`/`Row`/`Cell` messages carry bounded batches with explicit NULLs and typed values (integer, decimal, double, bit, text, timestamp, binary); `SQLExecDirect` returns the first page, `SQLFetch` advances a cursor over it, `SQLGetData` converts unbound column values to character (`SQL_C_CHAR`/`SQL_C_WCHAR`), integer, float/double, bit, and date/time/timestamp C targets, `SQLFreeStmt` closes the cursor or drops the statement handle, and `SQLCloseCursor` closes an open cursor (`24000` when no cursor is open). Explicit connection-scoped descriptors can be allocated and freed with `SQLAllocHandle`/`SQLFreeHandle` (`SQL_HANDLE_DESC`); descriptor field access and binding are not implemented yet.
 * **Real CSV Backend and Query Tier:** the Rust, C#, and Java samples load `customers.csv`/`orders.csv` from `FLEX_ODBC_SAMPLE_DATA`; the harness `--queries` tier drives execute → fetch → get-data and compares the rows with the SQL Server-captured `query-baselines.json`.
 * **Memory-Safe Host:** Opaque handle registry, bounded framing, and no unwinding across the ODBC C ABI.
 * **Cross-Platform Ready:** Windows (MSVC) today; the transport and platform layers are isolated for a Linux/unixODBC port.
@@ -77,7 +77,7 @@ commands from `FLEX_ODBC_CONFORMANCE_SIDECARS`. It currently covers the
 implemented lifecycle (environment/connection allocation, connect/disconnect,
 diagnostics, reconnect, truncation, non-ASCII, and free/reap); `--replay` also
 drives the captured `SQLExecDirect`, `SQLFetch`, `SQLGetData`, `SQLFreeStmt`,
-and `SQLCloseCursor` scenarios, and `--queries` compares the samples'
+`SQLCloseCursor`, and descriptor alloc/free scenarios, and `--queries` compares the samples'
 execute/fetch/get-data results with `query-baselines.json`. It does not yet
 cover hung sidecars, cancellation, or idle reuse (see #1 and #22).
 

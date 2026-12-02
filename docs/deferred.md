@@ -22,6 +22,25 @@ Spec-vs-capture conflicts are recorded the same way and escalated to the user
 before any behavior or capture changes. Never change a capture or driver
 behavior to resolve an item silently.
 
+## Descriptor handles (Phase 1)
+
+### 2026-12-02 — A freed connection handle as an SQL_HANDLE_DESC parent cannot be captured — open
+- Found by: tester, while capturing `SQLAllocHandle(SQL_HANDLE_DESC, ...)`
+  parent cases (Phase 1 descriptor foundation)
+- Observed: `SQLAllocHandle(SQL_HANDLE_DESC, freed_dbc, ptr)` access-violates
+  (`0xC0000005`) inside the Windows Driver Manager: the stale handle is
+  dereferenced before the driver sees the call. The catalog therefore pins a
+  valid environment handle and a null handle as the invalid-parent cases
+  (`alloc_desc_from_env_parent`, `alloc_desc_from_null_parent`), both
+  `SQL_INVALID_HANDLE`.
+- Expected: the [SQLAllocHandle reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlallochandle-function?view=sql-server-ver17)
+  requires a connection handle as `InputHandle` and states that an application
+  must not use a handle after it is freed; the Driver Manager does not validate
+  handles, so this is undefined behavior rather than a defined SQLSTATE.
+- Needed: no driver behavior change. Keep the defined invalid-parent cases; if
+  the freed-connection path matters later, exercise it below the Driver Manager
+  (direct FFI) and pin the host's `SQL_INVALID_HANDLE` result.
+
 ## SQLExecDirect (Phase 0)
 
 ### 2026-12-01 — OperationResponse cannot represent SQL_NO_DATA or success-with-info — open

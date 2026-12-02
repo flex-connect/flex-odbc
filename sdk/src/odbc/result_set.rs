@@ -1,0 +1,503 @@
+//! Result-set state: the result metadata, the cursor over the buffered page,
+//! and the `SQLGetData` state machine.
+//!
+//! The generated protobuf payloads (`Result`, `Page`, `Row`, `Cell`, `Column`)
+//! are the transport shape, so the result set owns them directly and adds the
+//! cursor behavior on top.
+
+use flex_odbc_proto::{Column, Page, Result as ResultMeta, Row};
+
+use crate::odbc::SQLSMALLINT;
+use crate::odbc::convert::TargetData;
+use crate::odbc::convert::types::{c_type_size, is_deferred_c_type, is_known_c_type};
+use crate::odbc::convert::{SQL_STATE_STRING_TRUNCATION, SqlValue, convert, value_from_cell};
+use crate::odbc::diag::DiagSink;
+use crate::odbc::*;
+use crate::platform::encode_ansi;
+
+/// The progress of a `SQLGetData` read on the current row. A read is keyed by
+/// the column and the C target type, so changing either starts over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadState {
+    /// The 0-based column being read.
+    pub column: usize,
+    /// The C target type the application requested.
+    pub target_type: SQLSMALLINT,
+    /// Bytes of the encoded target already returned.
+    pub offset: usize,
+    /// All data for the column was returned; the next read is `SQL_NO_DATA`.
+    pub consumed: bool,
+}
+
+/// The position of the cursor within the current page.
+pub struct Cursor {
+    /// The page the cursor is positioned in.
+    pub page: Page,
+    /// Number of rows already returned from `page`.
+    pub next_row: usize,
+    /// No more rows can be returned from this result set.
+    pub exhausted: bool,
+    /// The partial `SQLGetData` read for the current row, if any.
+    pub read_state: Option<ReadState>,
+}
+
+/// Outcome of advancing the cursor without a sidecar round-trip.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CursorStep {
+    /// A row was consumed; `SQLFetch` returns `SQL_SUCCESS`.
+    Row,
+    /// The page is consumed and the sidecar reported more rows.
+    More,
+    /// The result set is exhausted; `SQLFetch` returns `SQL_NO_DATA`.
+    NoData,
+}
+
+impl Cursor {
+    pub fn new(page: Page) -> Self {
+        Self {
+            page,
+            next_row: 0,
+            exhausted: false,
+            read_state: None,
+        }
+    }
+
+    /// The row the cursor is positioned on, if `SQLFetch` has returned one and
+    /// the cursor has not run past the result set.
+    pub fn current_row(&self) -> Option<&Row> {
+        if self.exhausted || self.next_row == 0 {
+            return None;
+        }
+        self.page.rows.get(self.next_row - 1)
+    }
+
+    /// Forget the partial `SQLGetData` read for the previous row.
+    pub fn reset_read_position(&mut self) {
+        self.read_state = None;
+    }
+
+    /// Advance within the buffered page.
+    pub fn advance(&mut self) -> CursorStep {
+        if self.exhausted {
+            return CursorStep::NoData;
+        }
+        if self.next_row < self.page.rows.len() {
+            self.next_row += 1;
+            self.reset_read_position();
+            return CursorStep::Row;
+        }
+        if self.page.has_more {
+            return CursorStep::More;
+        }
+        self.exhausted = true;
+        CursorStep::NoData
+    }
+
+    /// Replace the buffered page with one returned by the sidecar and consume
+    /// its first row. An empty reply means no rows are left.
+    pub fn replace_page(&mut self, page: Page) -> CursorStep {
+        self.page = page;
+        self.next_row = 0;
+        self.exhausted = false;
+        self.reset_read_position();
+        if self.page.rows.is_empty() {
+            self.exhausted = true;
+            return CursorStep::NoData;
+        }
+        self.advance()
+    }
+}
+
+/// A result set: the column metadata from the most recent successful execute
+/// plus the cursor over its buffered page.
+pub struct ResultSet {
+    /// The column metadata; it survives across fetched pages.
+    pub result: ResultMeta,
+    /// The cursor over the current page.
+    pub cursor: Cursor,
+}
+
+impl ResultSet {
+    pub fn new(result: ResultMeta, page: Page) -> Self {
+        Self {
+            result,
+            cursor: Cursor::new(page),
+        }
+    }
+
+    /// Read one unbound column of the current row. The caller has validated the
+    /// statement and connection handles; this method owns the cursor-state and
+    /// buffer checks.
+    ///
+    /// # Safety
+    ///
+    /// `target_value` must be writable for the bytes the chosen C target writes
+    /// (the C type's size for fixed targets, `buffer_length` for character
+    /// targets), and `length_or_indicator` must be null or writable.
+    pub(crate) unsafe fn get_data(
+        &mut self,
+        diags: &DiagSink,
+        column_number: SQLUSMALLINT,
+        target_type: SQLSMALLINT,
+        target_value: SQLPOINTER,
+        buffer_length: SQLLEN,
+        length_or_indicator: *mut SQLLEN,
+    ) -> SQLRETURN {
+        let Some(row) = self.cursor.current_row() else {
+            diags.set(
+                "24000",
+                0,
+                "Invalid cursor state: SQLFetch has not positioned the cursor on a row",
+            );
+            return SQL_ERROR;
+        };
+
+        let column = usize::from(column_number);
+        if column == 0 || column > self.result.columns.len() {
+            diags.set("07009", 0, "Invalid descriptor index");
+            return SQL_ERROR;
+        }
+
+        if !is_known_c_type(target_type) {
+            diags.set(
+                "HY003",
+                0,
+                format!("Invalid application buffer type: C type {target_type}"),
+            );
+            return SQL_ERROR;
+        }
+        if is_deferred_c_type(target_type) {
+            diags.set(
+                "HYC00",
+                0,
+                format!("Optional feature not implemented: C type {target_type} is not supported"),
+            );
+            return SQL_ERROR;
+        }
+        if buffer_length < 0 {
+            diags.set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+
+        let fixed_size = c_type_size(target_type);
+        if fixed_size.is_some() {
+            // A fixed target writes the C type's size regardless of BufferLength,
+            // so a NULL pointer is never safe.
+            if target_value.is_null() {
+                diags.set("HY009", 0, "Invalid use of null pointer");
+                return SQL_ERROR;
+            }
+        } else if target_value.is_null() && buffer_length > 0 {
+            diags.set("HY009", 0, "Invalid use of null pointer");
+            return SQL_ERROR;
+        }
+
+        // The column bounds check above guarantees this metadata entry exists.
+        let column_metadata: &Column = &self.result.columns[column - 1];
+        let Some(cell) = row.cells.get(column - 1) else {
+            diags.set("HY000", 0, "The sidecar returned a row with too few cells");
+            return SQL_ERROR;
+        };
+
+        let value = match value_from_cell(column_metadata, cell) {
+            Ok(value) => value,
+            Err(error) => {
+                diags.set(error.sql_state, 0, error.message);
+                return SQL_ERROR;
+            }
+        };
+
+        if value == SqlValue::Null {
+            if !length_or_indicator.is_null() {
+                // SAFETY: the caller supplies a writable SQLLEN when the pointer
+                // is non-null.
+                unsafe { *length_or_indicator = SQL_NULL_DATA };
+            }
+            return SQL_SUCCESS;
+        }
+
+        let conversion = match convert(&value, column_metadata, target_type, buffer_length) {
+            Ok(conversion) => conversion,
+            Err(error) => {
+                diags.set(error.sql_state, 0, error.message);
+                return SQL_ERROR;
+            }
+        };
+
+        let fresh =
+            !self.cursor.read_state.as_ref().is_some_and(|state| {
+                state.column == column - 1 && state.target_type == target_type
+            });
+        if fresh {
+            self.cursor.read_state = Some(ReadState {
+                column: column - 1,
+                target_type,
+                offset: 0,
+                consumed: false,
+            });
+        } else if self
+            .cursor
+            .read_state
+            .as_ref()
+            .is_some_and(|state| state.consumed)
+        {
+            return SQL_NO_DATA;
+        }
+
+        match conversion.data {
+            TargetData::Fixed(bytes) => {
+                // SAFETY: the caller guarantees the fixed target is writable for
+                // the C type's size, and the pointer was checked non-null.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        bytes.as_ptr(),
+                        target_value as *mut u8,
+                        bytes.len(),
+                    );
+                }
+                if !length_or_indicator.is_null() {
+                    // SAFETY: as above.
+                    unsafe { *length_or_indicator = bytes.len() as SQLLEN };
+                }
+                if let Some(state) = self.cursor.read_state.as_mut() {
+                    state.consumed = true;
+                }
+                if let Some(warning) = conversion.warning {
+                    diags.push(warning, 0, "Fractional truncation");
+                    return SQL_SUCCESS_WITH_INFO;
+                }
+                SQL_SUCCESS
+            }
+            TargetData::Char(text) => {
+                // SAFETY: the caller guarantees the character target is writable
+                // for `buffer_length` bytes.
+                unsafe {
+                    write_character(
+                        &mut self.cursor,
+                        diags,
+                        target_value,
+                        buffer_length,
+                        length_or_indicator,
+                        encode_ansi(&text),
+                        1,
+                        conversion.warning,
+                        fresh,
+                    )
+                }
+            }
+            TargetData::Wchar(text) => {
+                let mut bytes = Vec::with_capacity(text.len() * 2);
+                for unit in text.encode_utf16() {
+                    bytes.extend_from_slice(&unit.to_le_bytes());
+                }
+                // SAFETY: as above, with UTF-16LE units.
+                unsafe {
+                    write_character(
+                        &mut self.cursor,
+                        diags,
+                        target_value,
+                        buffer_length,
+                        length_or_indicator,
+                        bytes,
+                        2,
+                        conversion.warning,
+                        fresh,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// Copy the next part of an encoded character target and report its
+/// indicator, truncation warning, and consumption.
+#[allow(clippy::too_many_arguments)]
+unsafe fn write_character(
+    cursor: &mut Cursor,
+    diags: &DiagSink,
+    target_value: SQLPOINTER,
+    buffer_length: SQLLEN,
+    length_or_indicator: *mut SQLLEN,
+    encoded: Vec<u8>,
+    unit: usize,
+    warning: Option<&'static str>,
+    fresh: bool,
+) -> SQLRETURN {
+    let Some(state) = cursor.read_state.as_mut() else {
+        // The caller always installs the state before dispatching here.
+        diags.set("HY000", 0, "Internal error: no SQLGetData read state");
+        return SQL_ERROR;
+    };
+    if state.offset > encoded.len() {
+        // A malformed stream or a changed target cannot walk past the value.
+        state.offset = encoded.len();
+    }
+    if !fresh && state.offset >= encoded.len() {
+        state.consumed = true;
+        return SQL_NO_DATA;
+    }
+
+    let offset = state.offset;
+    let remaining = encoded.len() - offset;
+    let capacity_units = if buffer_length >= unit as SQLLEN {
+        (buffer_length as usize / unit) - 1
+    } else {
+        0
+    };
+    let capacity_bytes = capacity_units * unit;
+    let copied = capacity_bytes.min(remaining);
+
+    if copied > 0 {
+        // SAFETY: the caller guarantees the target buffer is writable for
+        // `buffer_length` bytes, and `copied <= buffer_length`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                encoded.as_ptr().add(offset),
+                target_value as *mut u8,
+                copied,
+            );
+        }
+    }
+    if buffer_length >= unit as SQLLEN {
+        // SAFETY: `copied <= capacity_bytes <= buffer_length - unit`, so the
+        // terminator fits.
+        unsafe {
+            std::ptr::write_bytes((target_value as *mut u8).add(copied), 0, unit);
+        }
+    }
+    state.offset += copied;
+    if copied == remaining {
+        state.consumed = true;
+    }
+
+    if !length_or_indicator.is_null() {
+        // SAFETY: as above.
+        unsafe { *length_or_indicator = remaining as SQLLEN };
+    }
+
+    // Warning precedence: fractional truncation (a conversion warning) is more
+    // specific than right truncation.
+    if let Some(warning) = warning {
+        diags.push(warning, 0, "Fractional truncation");
+        return SQL_SUCCESS_WITH_INFO;
+    }
+    if remaining > capacity_bytes || buffer_length < unit as SQLLEN {
+        diags.push(
+            SQL_STATE_STRING_TRUNCATION,
+            0,
+            "String data, right truncated",
+        );
+        return SQL_SUCCESS_WITH_INFO;
+    }
+    SQL_SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use flex_odbc_proto::{Column, Page, Result as ResultMeta, Row};
+
+    use super::{CursorStep, ReadState, ResultSet};
+
+    fn result() -> ResultMeta {
+        ResultMeta {
+            columns: vec![Column {
+                name: "customer_id".to_owned(),
+                ..Default::default()
+            }],
+        }
+    }
+
+    fn page(rows: usize, has_more: bool) -> Page {
+        Page {
+            rows: (0..rows).map(|_| Row::default()).collect(),
+            has_more,
+        }
+    }
+
+    #[test]
+    fn returns_every_buffered_row_then_no_data() {
+        let mut result_set = ResultSet::new(result(), page(2, false));
+
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+    }
+
+    #[test]
+    fn asks_for_more_rows_at_the_end_of_a_page() {
+        let mut result_set = ResultSet::new(result(), page(1, true));
+
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::More);
+        assert_eq!(result_set.cursor.advance(), CursorStep::More);
+    }
+
+    #[test]
+    fn an_empty_page_is_exhausted() {
+        let mut result_set = ResultSet::new(result(), page(0, false));
+
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+    }
+
+    #[test]
+    fn replacing_a_page_consumes_its_first_row_and_keeps_the_result() {
+        let mut result_set = ResultSet::new(result(), page(1, true));
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+
+        assert_eq!(
+            result_set.cursor.replace_page(page(2, false)),
+            CursorStep::Row
+        );
+        assert_eq!(result_set.cursor.next_row, 1);
+        assert_eq!(result_set.result.columns.len(), 1);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+    }
+
+    #[test]
+    fn replacing_with_an_empty_page_is_no_data() {
+        let mut result_set = ResultSet::new(result(), page(1, true));
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+
+        assert_eq!(
+            result_set.cursor.replace_page(page(0, true)),
+            CursorStep::NoData
+        );
+        assert!(result_set.cursor.exhausted);
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+    }
+
+    fn read_state() -> ReadState {
+        ReadState {
+            column: 0,
+            target_type: 1,
+            offset: 3,
+            consumed: false,
+        }
+    }
+
+    #[test]
+    fn advancing_to_a_new_row_resets_the_get_data_offset() {
+        let mut result_set = ResultSet::new(result(), page(2, false));
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        result_set.cursor.read_state = Some(read_state());
+
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.read_state, None);
+    }
+
+    #[test]
+    fn replacing_a_page_resets_the_get_data_offset() {
+        let mut result_set = ResultSet::new(result(), page(1, true));
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        result_set.cursor.read_state = Some(read_state());
+
+        assert_eq!(
+            result_set.cursor.replace_page(page(1, false)),
+            CursorStep::Row
+        );
+        assert_eq!(result_set.cursor.read_state, None);
+    }
+}

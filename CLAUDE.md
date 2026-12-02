@@ -90,9 +90,9 @@ process.
   parent with live children returns `SQL_ERROR`/`HY010`.
 - The environment owns the sidecar process; a connection holds the
   sidecar-assigned `connection_id` and a connected flag.
-- Parent handles track children in `Environment.connections` and
-  `Connection.statements`; freeing a parent with live children is
-  `SQL_ERROR`/`HY010`. Concurrent child allocation against a parent free is
+- Parent handles track children in `Environment.connections`,
+  `Connection.statements`, and `Connection.descriptors`; freeing a parent with
+  live children is `SQL_ERROR`/`HY010`. Concurrent child allocation against a parent free is
   expected to be gated by the Driver Manager; direct-FFI callers must not race a
   parent free until the future transport close marker lands.
 - Never hold the registry lock while taking an object lock or doing I/O.
@@ -189,10 +189,11 @@ in `docs/roadmap.md`).
   configuration or handshake fails (details on stderr, since there is no handle
   yet); empty connection string → `08001`; reconnect while open → `08002`;
   disconnect when closed → `08003`; empty `SQLConnect` DSN → `IM002`.
-  `SQLAllocHandle(SQL_HANDLE_STMT)` requires an open connection
-  (`SQL_ERROR`/`08003` otherwise).
-- `SQLDisconnect` invalidates a connection's live statement handles (D1); a
-  statement call on one afterwards returns `SQL_INVALID_HANDLE`.
+  `SQLAllocHandle(SQL_HANDLE_STMT)` and `SQLAllocHandle(SQL_HANDLE_DESC)`
+  require an open connection (`SQL_ERROR`/`08003` otherwise).
+- `SQLDisconnect` invalidates a connection's live statement and explicit
+  descriptor handles (D1); a statement or descriptor call on one afterwards
+  returns `SQL_INVALID_HANDLE`.
 - `SQLExecDirect` validates the text pointer and length before the round trip:
   a null `StatementText` is `HY009`, and a `TextLength` that is zero or negative
   other than `SQL_NTS` is `HY090` (the length is `SQLINTEGER`, so lengths above
@@ -215,6 +216,14 @@ in `docs/roadmap.md`).
 - `SQLFreeHandle(SQL_HANDLE_STMT)` sends the same best-effort `free_stmt` with
   the connection and statement ids before the local free; the reply and any IPC
   error are ignored.
+- Descriptors: `SQLAllocHandle(SQL_HANDLE_DESC, dbc, &desc)` allocates an
+  explicit connection-scoped descriptor and `SQLFreeHandle(SQL_HANDLE_DESC,
+  desc)` frees it; the operations are host-local. Descriptors are connection
+  children, so freeing the DBC while descriptors remain is
+  `SQL_ERROR`/`HY010`. The four implicit statement descriptors (ARD/APD/IRD/
+  IPD) are not registry handles; the IRD is materialized from result columns.
+  Descriptor field access, binding, and statement attributes are not
+  implemented.
 - `SQLFetch` advances the cursor over the `Page` buffered by the last
   successful execute, keeping the statement's `Result` metadata. No open cursor
   (nothing executed, or a statement with no result set) → `SQL_ERROR`/`HY010`; a

@@ -12,6 +12,8 @@ pub struct Connection {
     pub connection_id: u64,
     /// Statements allocated under this connection.
     pub statements: Mutex<HashSet<usize>>,
+    /// Explicit descriptors allocated under this connection.
+    pub descriptors: Mutex<HashSet<usize>>,
     pub connected: AtomicBool,
     pub diags: DiagSink,
 }
@@ -22,6 +24,7 @@ impl Connection {
             env,
             connection_id,
             statements: Mutex::new(HashSet::new()),
+            descriptors: Mutex::new(HashSet::new()),
             connected: AtomicBool::new(false),
             diags: DiagSink::new(),
         }

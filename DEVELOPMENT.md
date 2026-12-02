@@ -45,8 +45,9 @@ artifact rather than the Rust API, so it must run after the driver is built.
   `handles/env.rs`, `handles/connection.rs`, and `handles/statement.rs`.
   Statement-scoped entrypoints (`SQLExecDirect`, `SQLFetch`, `SQLGetData`,
   `SQLFreeStmt`, `SQLCloseCursor`) are exported from `ffi/statement.rs`; the
-  `SQLGetData` read state and part-read logic live in `odbc/get_data.rs`, and
-  SQL-to-C conversion lives under `odbc/convert/`.
+  `SQLGetData` read state and part-read logic live on
+  `odbc/result_set.rs` (`ResultSet`/`Cursor`), descriptor objects live in
+  `odbc/descriptor.rs`, and SQL-to-C conversion lives under `odbc/convert/`.
 - Exported functions keep the exact ODBC name (`SQLFetch`, `SQLGetData`).
   Internal wrappers and helpers drop the `SQL` prefix and are named for what
   they do (`connect`, `release_connection`, `alloc_env`).
@@ -122,10 +123,11 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 58 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 115 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 16 | CSV backend, data parsing, and envelope handling |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 3 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 5 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
+| SDK conformance | `test-harness/tests/descriptor_handles.rs` | 1 | Explicit `SQL_HANDLE_DESC` lifetime and host-local behavior |
 | SDK conformance | `test-harness/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
 | SDK conformance | `test-harness/tests/statement_free_stmt.rs` | 1 | `SQLFreeStmt(SQL_DROP)` and the `free_stmt` notification |
 | SDK conformance | `test-harness/tests/statement_exec_direct.rs` | 1 | Host input validation, sidecar errors, and disconnect invalidation |
@@ -137,9 +139,10 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 27 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 23 | Envelope routing and `CsvBackend` |
 
-Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/diag.rs` (3),
-`odbc/ffi/` (16: common 2, diagnostics 2, env 2, strings 10), `odbc/handles/`
-(16: registry 9, statement 7), `platform.rs` (7).
+Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (51),
+`odbc/descriptor.rs` (3), `odbc/diag.rs` (3), `odbc/ffi/` (16: common 2,
+diagnostics 2, env 2, strings 10), `odbc/handles/` (12: registry 12),
+`odbc/result_set.rs` (7), `platform.rs` (7).
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`
 write a temporary `driver.properties`, set `FLEX_ODBC_CONFIG`, provide the ODBC
@@ -173,6 +176,13 @@ drift fails that test.
   mock with its report/pid assertions, then covers `fail`, `close`, `garbage`,
   `bad-version`, `die-after-env`, `die-after-connect`, and the ODBC 2.x
   wrappers.
+- `descriptor_handles` covers explicit `SQL_HANDLE_DESC` allocation and free:
+  the `08003` gate on an unopened or disconnected connection, the `HY010`
+  parent rule when the DBC is freed with a live descriptor, disconnect
+  invalidation, wrong-type/stale handles, and the absence of any sidecar frame
+  (the mock's report file is unchanged by host-local descriptor calls). The
+  captured `alloc_desc_*`, `free_desc_handle`, `free_dbc_with_live_desc`, and
+  `disconnect_with_live_desc` scenarios are replay-covered.
 - `statement_free` covers `SQLFreeHandle(SQL_HANDLE_STMT)`: the mock records the
   best-effort `free_stmt` notification, a double free and a null handle return
   `SQL_INVALID_HANDLE`, and a sidecar `free_stmt` failure (`free-stmt-fail`) is
