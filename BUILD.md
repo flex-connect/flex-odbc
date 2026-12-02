@@ -52,7 +52,7 @@ first and the current directory only as a last resort.
 
 That script builds the driver and the mock sidecar, runs
 `cargo test --workspace -- --test-threads=1`, and verifies with
-`dumpbin /exports` that all 20 ODBC entrypoints are exported. It then builds the
+`dumpbin /exports` that all 21 ODBC entrypoints are exported. It then builds the
 Rust, C#, and Java samples and runs the harness tiers against them (the fixed
 lifecycle against the Rust sample; `--replay` and `--queries` against all three).
 
@@ -92,13 +92,14 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
   allocation, connect/disconnect, SQLSTATE diagnostics, reconnect, truncation,
   non-ASCII values, and free/reap. `--replay` also drives the captured
   `SQLExecDirect`, `SQLFreeStmt`, `SQLCloseCursor`, `SQLFetch`, `SQLGetData`,
-  `SQLNumResultCols`, `SQLDescribeCol`, and `SQLColAttribute` function
-  scenarios (fetch advances
-  the page `SQLExecDirect` returned, get-data
-  reads its cells and reports `SQL_NO_DATA` at the end, free-stmt closes the
-  cursor or drops the statement, close-cursor reports `24000` when no
-  cursor is open, and describe-col/col-attribute report descriptor metadata,
-  `01004` truncation, and the state errors). It does not yet cover hung sidecars, cancellation, or idle
+  `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, and `SQLRowCount`
+  function scenarios (fetch advances the page `SQLExecDirect` returned,
+  get-data reads its cells and reports `SQL_NO_DATA` at the end, free-stmt
+  closes the cursor or drops the statement, close-cursor reports `24000` when
+  no cursor is open, describe-col/col-attribute report descriptor metadata,
+  `01004` truncation, and the state errors, and row-count reports the count
+  cached at execute time: `0` for an empty result and `-1` otherwise). It does
+  not yet cover hung sidecars, cancellation, or idle
   reuse (see #1 and #22).
 
 The repository's cross-implementation check builds the Rust, C#, and Java

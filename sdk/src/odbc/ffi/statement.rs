@@ -101,6 +101,14 @@ pub unsafe extern "system" fn SQLExecDirect(
         match env.request(request) {
             Ok(response::Body::Operation(operation)) if operation.success => {
                 let result = operation.result.unwrap_or_default();
+                // The row count is fixed when the result is installed: an empty
+                // initial page is a zero-row result set, and every other
+                // successful execute (a non-empty result set or a non-query
+                // with no page) reports "not available".
+                let row_count = match operation.page.as_ref() {
+                    Some(page) if page.rows.is_empty() && !page.has_more => 0,
+                    _ => handles::UNKNOWN_ROW_COUNT,
+                };
                 match operation.page {
                     Some(page) => {
                         // The IRD is the host's column-metadata source and is
@@ -113,7 +121,7 @@ pub unsafe extern "system" fn SQLExecDirect(
                 }
                 // The statement is now in the executed state even when it
                 // produced no result set.
-                stmt.mark_executed();
+                stmt.mark_executed(row_count);
                 SQL_SUCCESS
             }
             Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
@@ -591,6 +599,54 @@ pub unsafe extern "system" fn SQLColAttribute(
             stmt.diags.set("01004", 0, "String data, right truncated");
         }
         return_code
+    })
+}
+
+/// Report the row count cached by the last successful execute.
+///
+/// This is host-local: the count is fixed when the result is installed and no
+/// request is sent to the sidecar. A statement that has not completed a
+/// successful execute, or whose cursor was closed, is `SQL_ERROR`/`HY010`.
+/// The count is `0` for an empty initial result page (a zero-row SELECT) and
+/// otherwise `-1`, including a non-empty SELECT and a successful non-query.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLRowCount(
+    statement_handle: SQLHSTMT,
+    row_count_ptr: *mut SQLLEN,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        let Some(row_count) = stmt.row_count() else {
+            stmt.diags.set(
+                "HY010",
+                0,
+                "Function sequence error: the statement has not been executed",
+            );
+            return SQL_ERROR;
+        };
+
+        // The reference does not define a null RowCountPtr; guard it rather
+        // than dereferencing it.
+        if !row_count_ptr.is_null() {
+            // SAFETY: the caller supplies a writable SQLLEN output buffer.
+            unsafe { *row_count_ptr = row_count };
+        }
+        SQL_SUCCESS
     })
 }
 

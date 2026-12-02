@@ -274,6 +274,16 @@ in `docs/roadmap.md`).
   aliases, and the informational fields) follow the captured table in
   `docs/test-specs/phase-1/sql-col-attribute.md`; BIT is treated as exact
   numeric. Null output pointers are guarded. The wide entrypoint is Phase 5.
+- `SQLRowCount` is host-local and reads the count cached by the last successful
+  execute; it sends nothing to the sidecar. The count is fixed when the result is
+  installed: `0` when the initial result page is empty (a zero-row SELECT) and
+  `-1` for a non-empty SELECT or a successful non-query. A never-executed or
+  failed execute, and a statement whose open cursor was closed with
+  `SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)`, is `SQL_ERROR`/`HY010`; a stale
+  handle or disconnected connection is `SQL_INVALID_HANDLE`. Later fetches do
+  not change the cached count. A null `RowCountPtr` is guarded, never
+  dereferenced. Searched-DML counts wait for the `OperationResponse` status
+  shape.
 - `SQLGetData` reads the buffered `Page` without IPC. A never-executed/no-result
   statement is `HY010`; an executed statement without a fetched row (nothing
   fetched, or the cursor ran past the end) is `24000`; a column outside
