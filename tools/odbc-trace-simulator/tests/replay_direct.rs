@@ -80,6 +80,25 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
         "unexpected differences: {:?}",
         diffs(&report)
     );
+    assert_eq!(counts.pass, 204, "the documented PASS count drifted");
+    assert_eq!(
+        counts.unasserted, 51,
+        "the documented unasserted count drifted"
+    );
+    assert_eq!(counts.pending, 24, "the documented PENDING count drifted");
+
+    // Wide calls that replay through ANSI are labelled with the thunk.
+    assert!(
+        report.outcomes.iter().any(|outcome| {
+            outcome.status == Status::Pass
+                && outcome.call == "SQLExecDirectW"
+                && outcome
+                    .note
+                    .as_deref()
+                    .is_some_and(|note| note.contains("W→ANSI thunk"))
+        }),
+        "W→ANSI thunk note is missing from the report"
+    );
 
     // The two mapped sample queries reach execute, metadata, fetch, and
     // get-data.

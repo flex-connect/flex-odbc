@@ -3,9 +3,10 @@
 //! The trace is line-oriented but deeply interleaved: blocks from many
 //! process/thread pairs appear between a session's calls, lines can wrap, and
 //! an `ENTER` or `EXIT` line can be missing entirely. Calls are therefore
-//! keyed by `(process, thread)` and paired in file order; an unpaired `ENTER`
-//! becomes a call without an observed return, and an unpaired `EXIT` becomes a
-//! call without observed inputs.
+//! keyed by thread (the process prefix can be truncated by the trace
+//! formatter) and paired in file order; an unpaired `ENTER` becomes a call
+//! without an observed return, and an unpaired `EXIT` becomes a call without
+//! observed inputs.
 //!
 //! Text arguments are the DM's display form. It escapes bytes as `\` followed
 //! by two hexadecimal digits, with a space standing in for a leading zero:
