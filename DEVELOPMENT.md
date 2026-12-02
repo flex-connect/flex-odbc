@@ -126,7 +126,7 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 133 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 134 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 18 | CSV backend, data parsing, and envelope handling |
 | Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 9 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
@@ -147,7 +147,7 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 28 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 24 | Envelope routing and `CsvBackend` |
 
-Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (51),
+Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (52),
 `odbc/descriptor.rs` (14), `odbc/diag.rs` (3), `odbc/ffi/` (16: common 2,
 diagnostics 2, env 2, strings 10), `odbc/handles/` (15: registry 12,
 statement 3), `odbc/result_set.rs` (11), `platform.rs` (7).
