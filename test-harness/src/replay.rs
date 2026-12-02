@@ -1,6 +1,6 @@
 //! Replays captured function baselines against a driver through `DriverApi`.
 //!
-//! The checked-in captures (`data/expected/function-baselines.json`) describe
+//! The checked-in captures (`test-data/expected/function-baselines.json`) describe
 //! call sequences as steps. This module turns a scenario back into the same
 //! calls against flex-odbc — the linked library or a built DLL — and asserts
 //! the outcomes with [`step_matches`].

@@ -16,7 +16,7 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference
 
 The checked-in SQL Server captures are the concrete test oracle:
 `test-data/expected/function-baselines.json` and
-`test-data/expected/query-baselines.json`. The `data/expected/*.csv`
+`test-data/expected/query-baselines.json`. The `test-data/expected/*.csv`
 files are generated human-readable views of the query baselines; tests read the
 JSON, never the CSVs. A query case is authored in `expected/<case>.csv` with
 `# name:` and `# query:` metadata lines. If the reference and a capture
@@ -26,7 +26,7 @@ resolve it silently.
 ## Non-negotiables
 
 - Never hand-edit `function-baselines.json`, `query-baselines.json`, or the
-  `data/expected/*.csv` rows.
+  `test-data/expected/*.csv` rows.
 - Do not edit `sdk/`, `proto/`, `samples/`, or `scripts/`; those belong to the
   coder. You may edit `tools/sqlserver-baseline/` — the `Scenarios/` domain
   files, and, when the architect's plan for the phase requires it, the P/Invoke
@@ -136,7 +136,6 @@ knows which `PENDING_REPLAY` entries to move out when implementing.
 7. Validate the checked-in fixture, including the replay classification:
 
    ```powershell
-   cargo test -p flex-odbc-test-harness -- --test-threads=1
    cargo test -p flex-odbc-test-harness -- --test-threads=1
    git diff --stat test-data
    ```
