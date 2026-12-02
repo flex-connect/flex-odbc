@@ -79,6 +79,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLExecute",
     "SQLFreeStmt",
     "SQLFetch",
+    "SQLBindCol",
     "SQLGetData",
     "SQLCloseCursor",
     "SQLNumResultCols",
