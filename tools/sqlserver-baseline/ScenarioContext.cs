@@ -694,26 +694,36 @@ internal sealed class ScenarioContext
         }
     }
 
-    internal short RowCount(IntPtr statement, out long rows)
+    internal short RowCount(IntPtr statement, out long rows, string[]? match = null)
     {
         long value = 0;
+        bool succeeded = false;
         short rc = Run(
             "row_count",
             "SQLRowCount",
-            Args(("handle", "stmt")),
+            Args(("handle", NameOf(statement))),
             "assert",
-            ["return"],
+            match ?? ["return"],
             () =>
             {
                 short code = Odbc.SQLRowCount(statement, out nint count);
                 value = (long)count;
+                succeeded = Succeeded(code);
                 return code;
             },
             Odbc.SQL_HANDLE_STMT,
             statement,
-            step => step.Result = new Dictionary<string, object?>
+            // RowCountPtr is an output; it is undefined when the call fails,
+            // so record the count only for a successful call.
+            step =>
             {
-                ["rowCount"] = value,
+                if (succeeded)
+                {
+                    step.Result = new Dictionary<string, object?>
+                    {
+                        ["rowCount"] = value,
+                    };
+                }
             });
         rows = value;
         return rc;
