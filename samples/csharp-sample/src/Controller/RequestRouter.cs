@@ -104,7 +104,11 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                 case Request.BodyOneofCase.Execute:
                     return Operation(
                         request.RequestId,
-                        StatementHandler.Unsupported());
+                        StatementHandler.Execute(
+                            backend,
+                            request.Execute.ConnectionId,
+                            request.Execute.StatementId,
+                            request.Execute.MaxRows));
                 default:
                     return new RoutingResult(
                         ResponseFactory.Operation(

@@ -239,6 +239,104 @@ class CsvBackendTest {
     }
 
     @Test
+    void executeRunsThePreparedQuery() {
+        Connected fixture = connected();
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(),
+            1,
+            "select customer_id, name from customers order by customer_id").getSuccess());
+
+        OperationResponse response = fixture.backend().execute(fixture.connectionId(), 1, 0);
+
+        assertTrue(response.getSuccess());
+        assertEquals(2, response.getResult().getColumnsCount());
+        assertEquals("customer_id", response.getResult().getColumns(0).getName());
+        assertEquals(2, response.getPage().getRowsCount());
+        assertTrue(response.getPage().getHasMore());
+        assertEquals(1L, response.getPage().getRows(0).getCells(0).getValue().getInteger());
+    }
+
+    @Test
+    void executeCanRunThePreparedQueryAgain() {
+        Connected fixture = connected();
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(),
+            1,
+            "select customer_id from customers order by customer_id").getSuccess());
+
+        assertTrue(fixture.backend().execute(fixture.connectionId(), 1, 0).getSuccess());
+        OperationResponse second = fixture.backend().execute(fixture.connectionId(), 1, 0);
+
+        assertTrue(second.getSuccess());
+        assertEquals(2, second.getPage().getRowsCount());
+        assertEquals(1L, second.getPage().getRows(0).getCells(0).getValue().getInteger());
+    }
+
+    @Test
+    void executeSucceedsWithoutAResultForNonQueryOrEmptyStatement() {
+        Connected fixture = connected();
+
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(), 1, "set nocount on").getSuccess());
+        OperationResponse nonQuery = fixture.backend().execute(fixture.connectionId(), 1, 0);
+        assertTrue(nonQuery.getSuccess());
+        assertFalse(nonQuery.hasResult());
+        assertFalse(nonQuery.hasPage());
+        // A non-query has no cursor, so it executes again.
+        assertTrue(fixture.backend().execute(fixture.connectionId(), 1, 0).getSuccess());
+
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(), 2, "").getSuccess());
+        OperationResponse empty = fixture.backend().execute(fixture.connectionId(), 2, 0);
+        assertTrue(empty.getSuccess());
+        assertFalse(empty.hasResult());
+        assertFalse(empty.hasPage());
+    }
+
+    @Test
+    void executeRequiresAPreparedStatement() {
+        Connected fixture = connected();
+
+        assertEquals("HY010", fixture.backend()
+            .execute(fixture.connectionId(), 1, 0).getSqlState());
+
+        // Unknown SQL prepares and surfaces its deferred error at execute.
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(), 1, "select * from missing_table").getSuccess());
+        OperationResponse response = fixture.backend().execute(fixture.connectionId(), 1, 0);
+        assertFalse(response.getSuccess());
+        assertEquals("HY000", response.getSqlState());
+    }
+
+    @Test
+    void executeRequiresConnectedConnection() {
+        CsvBackend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+
+        assertEquals("08003", backend.execute(connectionId, 1, 0).getSqlState());
+        assertEquals("08003", backend.execute(99, 1, 0).getSqlState());
+    }
+
+    @Test
+    void preparedStateIsDroppedByFreeStmtAndDisconnect() {
+        Connected fixture = connected();
+
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(), 1,
+            "select customer_id from customers order by customer_id").getSuccess());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 1).getSuccess());
+        assertEquals("HY010", fixture.backend()
+            .execute(fixture.connectionId(), 1, 0).getSqlState());
+
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(), 2, "set nocount on").getSuccess());
+        assertTrue(fixture.backend().disconnect(fixture.connectionId()).getSuccess());
+        assertTrue(fixture.backend().connect(fixture.connectionId(), "DSN=mock").getSuccess());
+        assertEquals("HY010", fixture.backend()
+            .execute(fixture.connectionId(), 2, 0).getSqlState());
+    }
+
+    @Test
     void freesAStatementAndItsCursor() {
         Connected fixture = connected();
         assertTrue(fixture.backend().execDirect(

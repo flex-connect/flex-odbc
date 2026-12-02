@@ -3,6 +3,8 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
+use flex_odbc_proto::Column;
+
 use super::lock;
 use crate::odbc::descriptor::{Descriptor, DescriptorKind};
 use crate::odbc::diag::DiagSink;
@@ -29,9 +31,13 @@ pub struct Statement {
     /// A successful prepare installed the query and its IRD; no cursor or row
     /// count exists until an execute runs it.
     prepared: AtomicBool,
-    /// The SQL text installed by the last successful prepare. `SQLExecute`
-    /// reads it to run the prepared statement.
+    /// The SQL text installed by the last successful prepare. The sidecar
+    /// stores the query that `SQLExecute` re-runs; the host keeps the text as
+    /// part of the statement's prepared state.
     prepared_query: Mutex<Option<String>>,
+    /// The column metadata the prepare reply installed. Closing an executed
+    /// prepared statement's cursor restores the IRD from these columns.
+    prepared_columns: Mutex<Vec<Column>>,
     /// Application row descriptor.
     pub ard: Descriptor,
     /// Application parameter descriptor.
@@ -52,6 +58,7 @@ impl Statement {
             row_count: AtomicIsize::new(UNKNOWN_ROW_COUNT),
             prepared: AtomicBool::new(false),
             prepared_query: Mutex::new(None),
+            prepared_columns: Mutex::new(Vec::new()),
             ard: Descriptor::implicit(DescriptorKind::Ard, handle),
             apd: Descriptor::implicit(DescriptorKind::Apd, handle),
             ird: Descriptor::implicit(DescriptorKind::Ird, handle),
@@ -83,11 +90,12 @@ impl Statement {
         Some(self.row_count.load(Ordering::Acquire))
     }
 
-    /// Record a successful prepare: the query text and the IRD installed from
-    /// the sidecar's metadata. Preparing replaces the statement, so any prior
+    /// Record a successful prepare: the query text and the columns the prepare
+    /// reply installed. Preparing replaces the statement, so any prior
     /// execution state is cleared.
-    pub fn mark_prepared(&self, query: String) {
+    pub fn mark_prepared(&self, query: String, columns: Vec<Column>) {
         *lock(&self.prepared_query) = Some(query);
+        *lock(&self.prepared_columns) = columns;
         self.prepared.store(true, Ordering::Release);
         self.reset_execution();
     }
@@ -95,11 +103,27 @@ impl Statement {
     /// Discard the prepared query, returning the statement to the idle state.
     pub fn clear_prepared(&self) {
         *lock(&self.prepared_query) = None;
+        *lock(&self.prepared_columns) = Vec::new();
         self.prepared.store(false, Ordering::Release);
     }
 
+    /// Return the statement to the state a cursor close leaves it in. A
+    /// prepared statement goes back to the prepared state with its prepare-time
+    /// IRD restored, so it can be executed again; a directly executed
+    /// statement becomes idle with no IRD.
+    pub fn close_cursor(&self) {
+        self.reset_execution();
+        if self.is_prepared() {
+            let columns = lock(&self.prepared_columns);
+            self.ird.materialize(&columns);
+        } else {
+            self.ird.clear_records();
+        }
+    }
+
     /// Whether a successful prepare installed a query that has not been
-    /// replaced or executed.
+    /// replaced. Executing a prepared statement keeps this true so it can be
+    /// re-executed after its cursor is closed.
     pub fn is_prepared(&self) -> bool {
         self.prepared.load(Ordering::Acquire)
     }
@@ -172,7 +196,19 @@ mod tests {
             },
         ]);
 
-        statement.mark_prepared("select customer_id, name".to_owned());
+        statement.mark_prepared(
+            "select customer_id, name".to_owned(),
+            vec![
+                flex_odbc_proto::Column {
+                    name: "customer_id".to_owned(),
+                    ..Default::default()
+                },
+                flex_odbc_proto::Column {
+                    name: "name".to_owned(),
+                    ..Default::default()
+                },
+            ],
+        );
 
         assert!(statement.is_prepared());
         assert_eq!(
@@ -193,10 +229,61 @@ mod tests {
         let statement = Statement::new(1, 2);
         statement.mark_executed(UNKNOWN_ROW_COUNT);
 
-        statement.mark_prepared("select 1".to_owned());
+        statement.mark_prepared("select 1".to_owned(), Vec::new());
 
         assert_eq!(statement.row_count(), None);
         assert_eq!(statement.prepared_query().as_deref(), Some("select 1"));
+    }
+
+    #[test]
+    fn closing_a_prepared_cursor_restores_the_prepare_time_ird() {
+        let statement = Statement::new(1, 2);
+        let prepared = vec![
+            flex_odbc_proto::Column {
+                name: "customer_id".to_owned(),
+                ..Default::default()
+            },
+            flex_odbc_proto::Column {
+                name: "name".to_owned(),
+                ..Default::default()
+            },
+        ];
+        statement.ird.materialize(&prepared);
+        statement.mark_prepared("select customer_id, name".to_owned(), prepared);
+
+        // An execution installs the executed IRD and a row count.
+        statement.ird.clear_records();
+        statement.ird.materialize(&[flex_odbc_proto::Column {
+            name: "customer_id".to_owned(),
+            ..Default::default()
+        }]);
+        statement.mark_executed(UNKNOWN_ROW_COUNT);
+        assert_eq!(statement.num_result_cols(), Some(1));
+        assert_eq!(statement.row_count(), Some(UNKNOWN_ROW_COUNT));
+
+        statement.close_cursor();
+
+        // The prepared state is restored: the prepare-time IRD is back, the
+        // execution state is cleared, and the statement can run again.
+        assert!(statement.is_prepared());
+        assert_eq!(statement.num_result_cols(), Some(2));
+        assert_eq!(statement.row_count(), None);
+    }
+
+    #[test]
+    fn closing_a_direct_cursor_clears_the_ird() {
+        let statement = Statement::new(1, 2);
+        statement.ird.materialize(&[flex_odbc_proto::Column {
+            name: "customer_id".to_owned(),
+            ..Default::default()
+        }]);
+        statement.mark_executed(UNKNOWN_ROW_COUNT);
+
+        statement.close_cursor();
+
+        assert!(!statement.is_prepared());
+        assert_eq!(statement.num_result_cols(), None);
+        assert_eq!(statement.row_count(), None);
     }
 
     #[test]

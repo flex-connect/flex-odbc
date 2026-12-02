@@ -169,6 +169,39 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 ResultProjection.ToPage(page));
         }
 
+        public OperationResponse Execute(ulong connectionId, ulong statementId, uint maxRows)
+        {
+            if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
+            {
+                return ResponseFactory.Failure("08003", "connection not open");
+            }
+            if (!prepared.TryGetValue((connectionId, statementId), out string? query))
+            {
+                return ResponseFactory.Failure("HY010", "statement is not prepared");
+            }
+
+            QuerySpec? spec = QueryCatalog.Lookup(QueryNormalizer.Normalize(query));
+            if (spec is null)
+            {
+                return ResponseFactory.Failure("HY000", "unknown query");
+            }
+            // A non-query and an empty statement succeed without a result or
+            // page; the prepared query is kept for a later re-execution.
+            if (spec.Kind == QueryKind.NonQuery || spec.Kind == QueryKind.Empty)
+            {
+                return ResponseFactory.Success(connectionId);
+            }
+
+            QuerySelection selection = evaluator.Evaluate(spec);
+            var cursor = new RowCursor(selection.Rows);
+            DataPage page = cursor.TakePage(maxRows);
+            cursors[(connectionId, statementId)] = cursor;
+            return ResponseFactory.Success(
+                connectionId,
+                ResultProjection.ToResult(selection.Schema),
+                ResultProjection.ToPage(page));
+        }
+
         public OperationResponse Fetch(ulong connectionId, ulong statementId, uint maxRows)
         {
             if (!connections.TryGetValue(connectionId, out bool connected) || !connected)

@@ -41,6 +41,7 @@ type DriverConnectFn = unsafe extern "system" fn(
 type DisconnectFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 type PrepareFn = unsafe extern "system" fn(SqlHandle, *mut u8, i32) -> SqlReturn;
 type ExecDirectFn = unsafe extern "system" fn(SqlHandle, *mut u8, i32) -> SqlReturn;
+type ExecuteFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 type FetchFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 type NumResultColsFn = unsafe extern "system" fn(SqlHandle, *mut i16) -> SqlReturn;
 type DescribeColFn = unsafe extern "system" fn(
@@ -100,7 +101,7 @@ const SQL_DESC_CONCISE_TYPE: u16 = 2;
 const SQL_DESC_COUNT: u16 = 1001;
 const SQL_DESC_NAME: u16 = 1011;
 
-const EXPORTED: [&str; 24] = [
+const EXPORTED: [&str; 25] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -113,6 +114,7 @@ const EXPORTED: [&str; 24] = [
     "SQLDisconnect",
     "SQLPrepare",
     "SQLExecDirect",
+    "SQLExecute",
     "SQLFreeStmt",
     "SQLCloseCursor",
     "SQLFetch",
@@ -1867,6 +1869,125 @@ fn prepare_through_the_dll() {
             SQL_INVALID_HANDLE
         );
 
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // SAFETY: cleanup matches the set above.
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+}
+
+/// `SQLExecute` through the real DLL: the prepared gate, the open-cursor gate,
+/// and re-execution after `SQLCloseCursor`.
+#[test]
+fn execute_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let prepare: Symbol<'_, PrepareFn> =
+        unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+    let execute: Symbol<'_, ExecuteFn> =
+        unsafe { library.get(b"SQLExecute\0") }.expect("SQLExecute");
+    let num_result_cols: Symbol<'_, NumResultColsFn> =
+        unsafe { library.get(b"SQLNumResultCols\0") }.expect("SQLNumResultCols");
+    let close_cursor: Symbol<'_, CloseCursorFn> =
+        unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut count: i16 = -1;
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        // Executing before a prepare is a function-sequence error.
+        assert_eq!(execute(stmt), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY010"
+        );
+
+        // A prepared SELECT executes and reports its prepared columns.
+        let mut select = b"select customer_id, name from customers order by customer_id\0".to_vec();
+        assert_eq!(prepare(stmt, select.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(execute(stmt), SQL_SUCCESS);
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 2);
+
+        // A second execute without closing the cursor is 24000; closing it
+        // returns the statement to the prepared state.
+        assert_eq!(execute(stmt), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"24000"
+        );
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(execute(stmt), SQL_SUCCESS);
+
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }

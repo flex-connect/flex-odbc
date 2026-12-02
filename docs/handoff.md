@@ -26,17 +26,16 @@ ledger/docs updates, the first DM compatibility findings (#57), the
 `client-simulator` tool and Power BI Import fixture (#58), and the rename to
 `client-simulator` (#59).
 
-**Implemented surface:** 24 exports — lifecycle, connect/disconnect,
-`SQLSetEnvAttr`, `SQLPrepare`, `SQLExecDirect`, `SQLFetch`, `SQLBindCol`,
-`SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`,
-`SQLRowCount`, `SQLGetInfo`, `SQLCloseCursor`, `SQLFreeStmt`, diagnostics.
-ANSI entrypoints only; `SQL_C_WCHAR` is a supported C target. Phase 1 and
-Phase 2 are **done** in the roadmap ledger; Phase 4 has `SQLGetInfo` landed.
-The function replay against the mock is 154 passed, 9 pending, 0 failed.
+**Implemented surface:** 25 exports — lifecycle, connect/disconnect,
+`SQLSetEnvAttr`, `SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFetch`,
+`SQLBindCol`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
+`SQLColAttribute`, `SQLRowCount`, `SQLGetInfo`, `SQLCloseCursor`,
+`SQLFreeStmt`, diagnostics. ANSI entrypoints only; `SQL_C_WCHAR` is a supported
+C target. Phase 0, Phase 1, and Phase 2 are **done** in the roadmap ledger;
+Phase 4 has `SQLGetInfo` landed. The function replay against the mock is
+172 passed, 4 pending, 0 failed.
 
 **Not implemented / explicitly deferred:**
-- `SQLExecute` (the remainder of the user's #7) — do **not** start without the
-  user's explicit go.
 - `SQLGetFunctions`, `SQLSetConnectAttr`, `SQLSetStmtAttr`,
   `SQLMoreResults`, `SQLTables`, `SQLColumns`, `SQLPrimaryKeys`,
   `SQLForeignKeys`, `SQLGetTypeInfo`.
@@ -47,8 +46,8 @@ The function replay against the mock is 154 passed, 9 pending, 0 failed.
 ## Read first
 
 - `CLAUDE.md` — roles, spec precedence (ODBC 3.5), invariants, guardrails
-- `docs/roadmap.md` — D1–D19, phases, orchestration protocol, ledger (Phase 0
-  still has `SQLExecute`; Phases 3–5 remain)
+- `docs/roadmap.md` — D1–D19, phases, orchestration protocol, ledger (Phases
+  0–2 done; Phase 3 planned, Phase 4 partial, Phase 5 remains)
 - `docs/adr/0001-sidecar-per-environment.md`,
   `0002-ipc-concurrency-cancellation.md`,
   `0003-odbc-object-model.md`
@@ -144,9 +143,8 @@ DM compatibility findings (details in `docs/deferred.md`, traces in
 3. **DM tier** (`scripts/test-dm.ps1`, provisioned CI) after
    `SQLGetFunctions`; re-run the Power BI fixtures with
    `--dm --dsn flex-odbc-trace`.
-4. **Wide `SQL...W` entrypoints** (Phase 5) and `SQLExecute` (the remainder of
-   the user's #7) only after the DM/Power BI path is green and the user
-   approves.
+4. **Wide `SQL...W` entrypoints** (Phase 5) only after the DM/Power BI path is
+   green and the user approves.
 
 ## Guardrails / process
 

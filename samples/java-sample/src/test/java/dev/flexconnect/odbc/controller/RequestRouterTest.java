@@ -3,6 +3,7 @@ package dev.flexconnect.odbc.controller;
 import dev.flexconnect.odbc.backend.CsvBackend;
 import dev.flexconnect.odbc.proto.AllocEnvRequest;
 import dev.flexconnect.odbc.proto.ExecDirectRequest;
+import dev.flexconnect.odbc.proto.ExecuteRequest;
 import dev.flexconnect.odbc.proto.FetchRequest;
 import dev.flexconnect.odbc.proto.FreeEnvRequest;
 import dev.flexconnect.odbc.proto.GetInfoRequest;
@@ -146,6 +147,32 @@ class RequestRouterTest {
         assertEquals(Response.BodyCase.GET_INFO, result.response().getBodyCase());
         assertTrue(result.response().getGetInfo().getSuccess());
         assertFalse(result.response().getGetInfo().getText().isEmpty());
+    }
+
+    @Test
+    void dispatchesExecute() {
+        CsvBackend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+        assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
+        assertTrue(backend.prepare(
+            connectionId,
+            1,
+            "select customer_id from customers order by customer_id").getSuccess());
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(13)
+            .setExecute(ExecuteRequest.newBuilder()
+                .setConnectionId(connectionId)
+                .setStatementId(1)
+                .setMaxRows(0))
+            .build();
+
+        RoutingResult result = RequestRouter.route(request, backend);
+
+        assertFalse(result.close());
+        assertTrue(result.response().getOperation().getSuccess());
+        assertEquals(1, result.response().getOperation().getResult().getColumnsCount());
+        assertEquals(2, result.response().getOperation().getPage().getRowsCount());
     }
 
     @Test

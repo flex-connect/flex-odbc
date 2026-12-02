@@ -3,7 +3,8 @@
 use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{
-    ExecDirectRequest, FetchRequest, FreeStmtRequest, PrepareRequest, request, response,
+    ExecDirectRequest, ExecuteRequest, FetchRequest, FreeStmtRequest, PrepareRequest, request,
+    response,
 };
 
 use crate::odbc::convert::types::is_known_c_type;
@@ -245,8 +246,10 @@ pub unsafe extern "system" fn SQLPrepare(
                 // The IRD is the host's column-metadata source; a non-query or
                 // an unknown statement returns no result and therefore no
                 // columns. Server-side validation stays deferred to execute.
+                // The columns are retained so a later cursor close restores
+                // the prepared IRD.
                 stmt.ird.materialize(&result.columns);
-                stmt.mark_prepared(query);
+                stmt.mark_prepared(query, result.columns);
                 SQL_SUCCESS
             }
             Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
@@ -255,6 +258,125 @@ pub unsafe extern "system" fn SQLPrepare(
                     "HY000",
                     0,
                     "The sidecar returned an unexpected response to prepare",
+                );
+                SQL_ERROR
+            }
+            Err(error) => {
+                stmt.diags
+                    .set("08S01", 0, format!("Sidecar communication failed: {error}"));
+                env.shutdown();
+                SQL_ERROR
+            }
+        }
+    })
+}
+
+/// Execute the statement prepared by `SQLPrepare`.
+///
+/// The handle and connection are validated like `SQLExecDirect`: a stale token
+/// or a disconnected connection is `SQL_INVALID_HANDLE`. A statement that has
+/// not been prepared (a `SQLExecDirect` handle or a failed prepare) is
+/// `SQL_ERROR`/`HY010`, and an open cursor is `SQL_ERROR`/`24000`; both are
+/// checked before any request so direct-FFI callers see the Driver Manager's
+/// sequencing rules. The request re-runs the query the sidecar stored at
+/// prepare; a successful reply installs the result and first page like
+/// `SQLExecDirect` while keeping the prepared state, so the statement can be
+/// executed again after its cursor is closed. The row count is fixed at
+/// execute: `0` for an empty initial page and for a prepared non-query with no
+/// page, and `-1` otherwise. A sidecar failure is mapped from the operation
+/// reply, an unexpected response is `HY000`, and a transport failure is
+/// `08S01` with the sidecar shut down.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        // The reference requires a successful prepare; the check comes before
+        // the cursor check so a directly executed SELECT (which has an open
+        // cursor but no prepared query) reports HY010, as captured.
+        if !stmt.is_prepared() {
+            stmt.diags.set(
+                "HY010",
+                0,
+                "Function sequence error: the statement has not been prepared",
+            );
+            return SQL_ERROR;
+        }
+
+        // A SELECT's cursor must be closed before it is executed again; a
+        // non-query opens no cursor, so a second execute is not this path.
+        if handles::lock(&stmt.result).is_some() {
+            stmt.diags.set(
+                "24000",
+                0,
+                "Invalid cursor state: the statement has an open cursor",
+            );
+            return SQL_ERROR;
+        }
+
+        let Some(env) = handles::get_env(dbc.env) else {
+            stmt.diags
+                .set("08001", 0, "The environment is not available");
+            return SQL_ERROR;
+        };
+
+        // A new execution clears the previous execution state but keeps the
+        // prepared query and its IRD, so the statement stays re-executable.
+        stmt.reset_execution();
+        *handles::lock(&stmt.result) = None;
+
+        let request = request::Body::Execute(ExecuteRequest {
+            connection_id: dbc.connection_id,
+            statement_id: stmt_id as u64,
+            // The host drives bulk reads with a bounded page size.
+            max_rows: PAGE_SIZE,
+        });
+        match env.request(request) {
+            Ok(response::Body::Operation(operation)) if operation.success => {
+                let result = operation.result.unwrap_or_default();
+                // The row count is fixed when the result is installed: an empty
+                // initial page is a zero-row result set, a prepared non-query
+                // with no page is 0 (the captured prepared path differs from
+                // SQLExecDirect's -1), and every other successful execute
+                // reports "not available".
+                let row_count = match operation.page.as_ref() {
+                    Some(page) if page.rows.is_empty() && !page.has_more => 0,
+                    Some(_) => handles::UNKNOWN_ROW_COUNT,
+                    None => 0,
+                };
+                match operation.page {
+                    Some(page) => {
+                        stmt.ird.materialize(&result.columns);
+                        *handles::lock(&stmt.result) = Some(ResultSet::new(result, page));
+                    }
+                    // A successful statement without a page has no result set.
+                    None => *handles::lock(&stmt.result) = None,
+                }
+                // The prepared state is retained so the statement can be
+                // executed again after its cursor is closed.
+                stmt.mark_executed(row_count);
+                SQL_SUCCESS
+            }
+            Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+            Ok(_) => {
+                stmt.diags.set(
+                    "HY000",
+                    0,
+                    "The sidecar returned an unexpected response to execute",
                 );
                 SQL_ERROR
             }
@@ -903,9 +1025,9 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
             );
             return SQL_ERROR;
         }
-        // Closing the cursor returns the statement to its initial state.
-        stmt.reset_execution();
-        stmt.ird.clear_records();
+        // Closing the cursor returns the statement to its prepared state (with
+        // the prepare-time IRD) or, for a direct execute, to idle.
+        stmt.close_cursor();
         SQL_SUCCESS
     })
 }
@@ -937,12 +1059,12 @@ pub unsafe extern "system" fn SQLFreeStmt(
         match option {
             SQL_CLOSE => {
                 // Closing an open cursor discards pending results; a later
-                // SQLFetch finds no open cursor (`HY010`) and the metadata
-                // count is `HY010`. With no cursor open (a successful
-                // non-query) the option has no effect.
+                // SQLFetch finds no open cursor (`HY010`). A prepared
+                // statement keeps its query and returns to the prepared IRD.
+                // With no cursor open (a successful non-query) the option has
+                // no effect.
                 if handles::lock(&stmt.result).take().is_some() {
-                    stmt.reset_execution();
-                    stmt.ird.clear_records();
+                    stmt.close_cursor();
                 }
                 SQL_SUCCESS
             }

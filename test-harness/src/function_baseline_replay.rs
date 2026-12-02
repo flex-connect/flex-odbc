@@ -52,6 +52,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLFreeHandle",
     "SQLPrepare",
     "SQLExecDirect",
+    "SQLExecute",
     "SQLFreeStmt",
     "SQLCloseCursor",
     "SQLFetch",
@@ -450,6 +451,11 @@ fn execute_step(
                 state.stmt,
                 pick,
             ))
+        }
+        "SQLExecute" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let return_code = driver.execute(handle);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLFreeStmt" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
@@ -1508,6 +1514,7 @@ mod tests {
                 "close_cursor_without_cursor",
                 "col_attribute_after_close_cursor",
                 "col_attribute_after_disconnect",
+                "col_attribute_after_execute_close",
                 "col_attribute_after_free_stmt_close",
                 "col_attribute_after_non_query",
                 "col_attribute_after_prepare",
@@ -1533,6 +1540,7 @@ mod tests {
                 "connect_truncated_output",
                 "describe_col_after_close_cursor",
                 "describe_col_after_disconnect",
+                "describe_col_after_execute_close",
                 "describe_col_after_free_stmt_close",
                 "describe_col_after_non_query",
                 "describe_col_after_prepare",
@@ -1551,11 +1559,22 @@ mod tests {
                 "describe_col_type",
                 "disconnect_when_closed",
                 "disconnect_with_live_desc",
+                "disconnect_with_live_statement",
+                "double_execute_after_prepare",
                 "exec_direct_after_prepare",
                 "exec_direct_before_connect",
                 "exec_direct_empty_string",
                 "exec_direct_explicit_length",
                 "exec_direct_valid_select",
+                "execute_after_close_cursor",
+                "execute_after_close_fetched",
+                "execute_after_exec_direct",
+                "execute_after_exec_direct_non_query",
+                "execute_after_free_stmt_close",
+                "execute_before_prepare",
+                "execute_empty_string_prepared",
+                "execute_non_query_twice",
+                "fetch_after_execute_prepared",
                 "fetch_before_exec_direct",
                 "fetch_before_execute",
                 "fetch_empty_result_set",
@@ -1605,6 +1624,7 @@ mod tests {
                 "num_result_cols_after_close_cursor",
                 "num_result_cols_after_disconnect",
                 "num_result_cols_after_execute",
+                "num_result_cols_after_execute_close",
                 "num_result_cols_after_failed_execute",
                 "num_result_cols_after_free_stmt_close",
                 "num_result_cols_after_non_query",
@@ -1614,12 +1634,16 @@ mod tests {
                 "num_result_cols_country_revenue",
                 "prepare_after_close_cursor",
                 "prepare_empty_string",
+                "prepare_execute_valid_select",
                 "prepare_explicit_length",
                 "prepare_null_string",
                 "prepare_on_disconnected_connection",
                 "prepare_twice",
                 "row_count_after_close_cursor",
                 "row_count_after_disconnect",
+                "row_count_after_execute",
+                "row_count_after_execute_empty_result",
+                "row_count_after_execute_non_query",
                 "row_count_after_failed_execute",
                 "row_count_after_free_stmt_close",
                 "row_count_after_non_query",

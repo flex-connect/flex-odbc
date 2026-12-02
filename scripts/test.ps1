@@ -76,6 +76,7 @@ try {
             'SQLConnect', 'SQLDriverConnect', 'SQLDisconnect',
             'SQLPrepare',
             'SQLExecDirect',
+            'SQLExecute',
             'SQLFreeStmt',
             'SQLCloseCursor',
             'SQLFetch',

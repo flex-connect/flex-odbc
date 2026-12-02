@@ -372,6 +372,9 @@ pub trait DriverApi {
     fn exec_direct(&self, stmt: SQLHSTMT, text: Option<&mut [u8]>, length: SQLINTEGER)
     -> SQLRETURN;
 
+    /// `SQLExecute`: execute the query stored by `SQLPrepare`.
+    fn execute(&self, stmt: SQLHSTMT) -> SQLRETURN;
+
     /// `SQLFetch`.
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN;
 
@@ -546,6 +549,10 @@ impl DriverApi for LibraryDriver {
         length: SQLINTEGER,
     ) -> SQLRETURN {
         exec_direct(stmt, text, length)
+    }
+
+    fn execute(&self, stmt: SQLHSTMT) -> SQLRETURN {
+        execute(stmt)
     }
 
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN {
@@ -729,6 +736,7 @@ type SqlConnectFn = unsafe extern "system" fn(
 ) -> SQLRETURN;
 type DisconnectFn = unsafe extern "system" fn(SQLHDBC) -> SQLRETURN;
 type ExecDirectFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLCHAR, SQLINTEGER) -> SQLRETURN;
+type ExecuteFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
 type FetchFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
 type BindColFn = unsafe extern "system" fn(
     SQLHSTMT,
@@ -808,6 +816,7 @@ pub struct DllDriver {
     disconnect: DisconnectFn,
     prepare: ExecDirectFn,
     exec_direct: ExecDirectFn,
+    execute: ExecuteFn,
     fetch: FetchFn,
     bind_col: BindColFn,
     bound: BoundBuffers,
@@ -846,6 +855,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLPrepare: {error}"))?;
         let exec_direct = *unsafe { library.get::<ExecDirectFn>(b"SQLExecDirect\0") }
             .map_err(|error| format!("missing SQLExecDirect: {error}"))?;
+        let execute = *unsafe { library.get::<ExecuteFn>(b"SQLExecute\0") }
+            .map_err(|error| format!("missing SQLExecute: {error}"))?;
         let fetch = *unsafe { library.get::<FetchFn>(b"SQLFetch\0") }
             .map_err(|error| format!("missing SQLFetch: {error}"))?;
         let bind_col = *unsafe { library.get::<BindColFn>(b"SQLBindCol\0") }
@@ -881,6 +892,7 @@ impl DllDriver {
             disconnect,
             prepare,
             exec_direct,
+            execute,
             fetch,
             bind_col,
             bound: BoundBuffers::default(),
@@ -981,6 +993,11 @@ impl DriverApi for DllDriver {
         // SAFETY: the statement handle is live and the text buffer (when
         // present) is readable for the supplied length or NUL-terminated.
         unsafe { (self.exec_direct)(stmt, pointer, length) }
+    }
+
+    fn execute(&self, stmt: SQLHSTMT) -> SQLRETURN {
+        // SAFETY: the statement handle is live.
+        unsafe { (self.execute)(stmt) }
     }
 
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN {
@@ -1524,6 +1541,12 @@ pub fn exec_direct(stmt: SQLHSTMT, text: Option<&mut [u8]>, length: SQLINTEGER) 
     // SAFETY: the statement handle is live and the text buffer (when present)
     // is readable for the supplied length or NUL-terminated.
     unsafe { SQLExecDirect(stmt, pointer, length) }
+}
+
+/// `SQLExecute`: execute the query stored by `SQLPrepare`.
+pub fn execute(stmt: SQLHSTMT) -> SQLRETURN {
+    // SAFETY: the statement handle is live.
+    unsafe { SQLExecute(stmt) }
 }
 
 /// `SQLFetch`.
