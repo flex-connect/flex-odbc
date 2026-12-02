@@ -54,19 +54,19 @@ pub const SQL_C_NUMERIC: SQLSMALLINT = 2;
 pub const SQL_C_DEFAULT: SQLSMALLINT = 99;
 pub const SQL_C_BINARY: SQLSMALLINT = -2;
 pub const SQL_C_GUID: SQLSMALLINT = -11;
-pub const SQL_C_INTERVAL_YEAR: SQLSMALLINT = -80;
-pub const SQL_C_INTERVAL_MONTH: SQLSMALLINT = -81;
-pub const SQL_C_INTERVAL_DAY: SQLSMALLINT = -82;
-pub const SQL_C_INTERVAL_HOUR: SQLSMALLINT = -83;
-pub const SQL_C_INTERVAL_MINUTE: SQLSMALLINT = -84;
-pub const SQL_C_INTERVAL_SECOND: SQLSMALLINT = -85;
-pub const SQL_C_INTERVAL_YEAR_TO_MONTH: SQLSMALLINT = -86;
-pub const SQL_C_INTERVAL_DAY_TO_HOUR: SQLSMALLINT = -87;
-pub const SQL_C_INTERVAL_DAY_TO_MINUTE: SQLSMALLINT = -88;
-pub const SQL_C_INTERVAL_DAY_TO_SECOND: SQLSMALLINT = -89;
-pub const SQL_C_INTERVAL_HOUR_TO_MINUTE: SQLSMALLINT = -90;
-pub const SQL_C_INTERVAL_HOUR_TO_SECOND: SQLSMALLINT = -91;
-pub const SQL_C_INTERVAL_MINUTE_TO_SECOND: SQLSMALLINT = -92;
+pub const SQL_C_INTERVAL_YEAR: SQLSMALLINT = 101;
+pub const SQL_C_INTERVAL_MONTH: SQLSMALLINT = 102;
+pub const SQL_C_INTERVAL_DAY: SQLSMALLINT = 103;
+pub const SQL_C_INTERVAL_HOUR: SQLSMALLINT = 104;
+pub const SQL_C_INTERVAL_MINUTE: SQLSMALLINT = 105;
+pub const SQL_C_INTERVAL_SECOND: SQLSMALLINT = 106;
+pub const SQL_C_INTERVAL_YEAR_TO_MONTH: SQLSMALLINT = 107;
+pub const SQL_C_INTERVAL_DAY_TO_HOUR: SQLSMALLINT = 108;
+pub const SQL_C_INTERVAL_DAY_TO_MINUTE: SQLSMALLINT = 109;
+pub const SQL_C_INTERVAL_DAY_TO_SECOND: SQLSMALLINT = 110;
+pub const SQL_C_INTERVAL_HOUR_TO_MINUTE: SQLSMALLINT = 111;
+pub const SQL_C_INTERVAL_HOUR_TO_SECOND: SQLSMALLINT = 112;
+pub const SQL_C_INTERVAL_MINUTE_TO_SECOND: SQLSMALLINT = 113;
 
 /// Whether `c_type` is a C target identifier this driver knows, implemented or
 /// deferred. An identifier outside this set is `HY003` (invalid application
@@ -151,5 +151,49 @@ pub fn c_type_size(c_type: SQLSMALLINT) -> Option<usize> {
         SQL_C_TYPE_DATE | SQL_C_TYPE_TIME => Some(6),
         SQL_C_TYPE_TIMESTAMP => Some(16),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn odbc3_interval_c_types_use_the_concise_interval_codes() {
+        assert_eq!(SQL_C_INTERVAL_YEAR, 101);
+        assert_eq!(SQL_C_INTERVAL_MONTH, 102);
+        assert_eq!(SQL_C_INTERVAL_DAY, 103);
+        assert_eq!(SQL_C_INTERVAL_HOUR, 104);
+        assert_eq!(SQL_C_INTERVAL_MINUTE, 105);
+        assert_eq!(SQL_C_INTERVAL_SECOND, 106);
+        assert_eq!(SQL_C_INTERVAL_YEAR_TO_MONTH, 107);
+        assert_eq!(SQL_C_INTERVAL_DAY_TO_HOUR, 108);
+        assert_eq!(SQL_C_INTERVAL_DAY_TO_MINUTE, 109);
+        assert_eq!(SQL_C_INTERVAL_DAY_TO_SECOND, 110);
+        assert_eq!(SQL_C_INTERVAL_HOUR_TO_MINUTE, 111);
+        assert_eq!(SQL_C_INTERVAL_HOUR_TO_SECOND, 112);
+        assert_eq!(SQL_C_INTERVAL_MINUTE_TO_SECOND, 113);
+
+        for c_type in [
+            SQL_C_INTERVAL_YEAR,
+            SQL_C_INTERVAL_MONTH,
+            SQL_C_INTERVAL_DAY,
+            SQL_C_INTERVAL_HOUR,
+            SQL_C_INTERVAL_MINUTE,
+            SQL_C_INTERVAL_SECOND,
+            SQL_C_INTERVAL_YEAR_TO_MONTH,
+            SQL_C_INTERVAL_DAY_TO_HOUR,
+            SQL_C_INTERVAL_DAY_TO_MINUTE,
+            SQL_C_INTERVAL_DAY_TO_SECOND,
+            SQL_C_INTERVAL_HOUR_TO_MINUTE,
+            SQL_C_INTERVAL_HOUR_TO_SECOND,
+            SQL_C_INTERVAL_MINUTE_TO_SECOND,
+        ] {
+            assert!(is_known_c_type(c_type));
+            assert!(is_deferred_c_type(c_type));
+        }
+
+        // The ODBC 2.x interval block is not an ODBC 3.x C target.
+        assert!(!is_known_c_type(-80));
     }
 }
