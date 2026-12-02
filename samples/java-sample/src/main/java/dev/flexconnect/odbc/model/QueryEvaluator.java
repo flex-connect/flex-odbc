@@ -18,6 +18,7 @@ public final class QueryEvaluator {
         List<DataRow> rows;
         switch (spec.kind()) {
             case EMPTY:
+            case NON_QUERY:
             case NO_ROWS:
                 rows = new ArrayList<>();
                 break;

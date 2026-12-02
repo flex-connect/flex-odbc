@@ -47,6 +47,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLCloseCursor",
     "SQLFetch",
     "SQLGetData",
+    "SQLNumResultCols",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -464,6 +465,24 @@ fn execute_step(
                 .then(|| get_data_result(target_type, indicator, &bytes));
             let sql_state = if return_code != SQL_SUCCESS {
                 resolve_sql_state(driver, SQL_HANDLE_STMT, state.stmt, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
+        }
+        "SQLNumResultCols" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let (return_code, count) = driver.num_result_cols(handle);
+            let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                .then(|| serde_json::json!({ "columnCount": count }));
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_STMT, handle, pick)
             } else {
                 None
             };
@@ -984,6 +1003,14 @@ mod tests {
                 "get_data_truncation",
                 "get_data_varchar_to_wchar",
                 "get_data_wvarchar_wchar_truncation",
+                "num_result_cols_after_close_cursor",
+                "num_result_cols_after_disconnect",
+                "num_result_cols_after_execute",
+                "num_result_cols_after_failed_execute",
+                "num_result_cols_after_free_stmt_close",
+                "num_result_cols_after_non_query",
+                "num_result_cols_before_execute",
+                "num_result_cols_country_revenue",
                 "set_env_attr_after_alloc_connect",
                 "set_env_attr_invalid_value",
                 "set_env_attr_valid_odbc3",

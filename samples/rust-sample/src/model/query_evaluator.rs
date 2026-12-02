@@ -17,7 +17,7 @@ impl QueryEvaluator {
 
     pub fn evaluate(&self, spec: &QuerySpec) -> QuerySelection {
         let rows = match spec.kind {
-            QueryKind::Empty | QueryKind::NoRows => Vec::new(),
+            QueryKind::Empty | QueryKind::NonQuery | QueryKind::NoRows => Vec::new(),
             QueryKind::CustomerIds => self.customer_id_rows(),
             QueryKind::CustomerNames => self.name_rows(),
             QueryKind::CustomerIdAndName => self.customer_id_name_rows(),

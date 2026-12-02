@@ -17,7 +17,7 @@ namespace FlexOdbc.Sidecar.CSharp.Model
         {
             IReadOnlyList<DataRow> rows = spec.Kind switch
             {
-                QueryKind.Empty or QueryKind.NoRows => new List<DataRow>(),
+                QueryKind.Empty or QueryKind.NonQuery or QueryKind.NoRows => new List<DataRow>(),
                 QueryKind.CustomerIds => CustomerIdRows(),
                 QueryKind.CustomerNames => NameRows(),
                 QueryKind.CustomerIdAndName => CustomerIdNameRows(),

@@ -41,6 +41,32 @@ behavior to resolve an item silently.
   the freed-connection path matters later, exercise it below the Driver Manager
   (direct FFI) and pin the host's `SQL_INVALID_HANDLE` result.
 
+## SQLNumResultCols (Phase 1)
+
+### 2026-12-02 — SQLNumResultCols in the prepared state is deferred — open
+- Found by: coder, while implementing `SQLNumResultCols` (Phase 1)
+- Observed: the host reports the IRD count only after a successful
+  `SQLExecDirect`; `SQLPrepare`/`SQLExecute` do not exist yet, so a
+  prepared-but-not-executed statement cannot report a count. The capture
+  catalog has no prepared-state scenario.
+- Expected: the
+  [SQLNumResultCols reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnumresultcols-function?view=sql-server-ver17)
+  allows the prepared, executed, or positioned state (the prepared-state
+  scenario belongs to the `SQLPrepare`/`SQLExecute` PR per ADR 0003 sequencing
+  step 3).
+- Needed: implement prepared-state support with `SQLPrepare`/`SQLExecute` and
+  capture the prepared-but-not-executed scenario before pinning it.
+
+### 2026-12-02 — SQLNumResultCols with a null ColumnCountPtr is undefined — open
+- Found by: coder, while implementing `SQLNumResultCols` (Phase 1)
+- Observed: `num_result_cols_null_output` records `SQL_SUCCESS` with no write
+  through the Windows Driver Manager; the reference defines no behavior for a
+  null output pointer. The scenario is `dm` and never replayed.
+- Expected: an application error, not driver behavior; the host leaves a null
+  `ColumnCountPtr` untouched rather than inventing an error path.
+- Needed: no behavior change. If a direct-FFI policy is ever wanted, capture it
+  below the Driver Manager and pin it in a new scenario.
+
 ## SQLExecDirect (Phase 0)
 
 ### 2026-12-01 — OperationResponse cannot represent SQL_NO_DATA or success-with-info — open

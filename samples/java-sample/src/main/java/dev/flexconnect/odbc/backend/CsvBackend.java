@@ -119,6 +119,10 @@ public final class CsvBackend implements SidecarBackend {
         if (selected == null) {
             return ResponseFactory.failure("HY000", "unknown query");
         }
+        // A non-query succeeds without a result set or page.
+        if (selected.kind() == QueryCatalog.Kind.NON_QUERY) {
+            return ResponseFactory.success(connectionId);
+        }
         QuerySelection selection = evaluator.evaluate(selected);
         RowCursor cursor = new RowCursor(selection.rows());
         DataPage page = cursor.takePage(maxRows);

@@ -7,6 +7,7 @@ public final class QueryCatalog {
     /** The fixture queries the sample answers. */
     public enum Kind {
         EMPTY,
+        NON_QUERY,
         CUSTOMER_IDS,
         CUSTOMER_NAMES,
         CUSTOMER_ID_AND_NAME,
@@ -35,6 +36,8 @@ public final class QueryCatalog {
             case "":
             case "select 1":
                 return new Spec(Kind.EMPTY, ResultSchema.empty());
+            case "set nocount on":
+                return new Spec(Kind.NON_QUERY, ResultSchema.empty());
             case "select customer_id from customers order by customer_id":
                 return new Spec(Kind.CUSTOMER_IDS, customerIdResult());
             case "select name from customers order by customer_id":

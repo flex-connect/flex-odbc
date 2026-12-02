@@ -4,6 +4,7 @@ namespace FlexOdbc.Sidecar.CSharp.Model
     public enum QueryKind
     {
         Empty,
+        NonQuery,
         CustomerIds,
         CustomerNames,
         CustomerIdAndName,
@@ -33,6 +34,8 @@ namespace FlexOdbc.Sidecar.CSharp.Model
                 case "":
                 case "select 1":
                     return new QuerySpec(QueryKind.Empty, ResultSchema.Empty);
+                case "set nocount on":
+                    return new QuerySpec(QueryKind.NonQuery, ResultSchema.Empty);
                 case "select customer_id from customers order by customer_id":
                     return new QuerySpec(QueryKind.CustomerIds, CustomerIdResult());
                 case "select name from customers order by customer_id":

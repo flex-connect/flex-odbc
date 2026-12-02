@@ -1,4 +1,4 @@
-//! Statement entrypoints: execute, fetch, get-data, and free.
+//! Statement entrypoints: execute, fetch, get-data, metadata, and close/free.
 
 use std::sync::atomic::Ordering;
 
@@ -85,7 +85,9 @@ pub unsafe extern "system" fn SQLExecDirect(
             return SQL_ERROR;
         };
 
-        // A new execution replaces the previous result state.
+        // A new execution replaces the previous result state. A failed
+        // execution leaves the statement unexecuted.
+        stmt.reset_execution();
         *handles::lock(&stmt.result) = None;
         stmt.ird.clear_records();
 
@@ -109,6 +111,9 @@ pub unsafe extern "system" fn SQLExecDirect(
                     // A successful statement without a page has no result set.
                     None => *handles::lock(&stmt.result) = None,
                 }
+                // The statement is now in the executed state even when it
+                // produced no result set.
+                stmt.mark_executed();
                 SQL_SUCCESS
             }
             Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
@@ -289,6 +294,54 @@ pub unsafe extern "system" fn SQLGetData(
     })
 }
 
+/// Report the number of columns in the statement's result set.
+///
+/// This is host-local: the count is the implementation row descriptor's record
+/// count and no request is sent to the sidecar. A statement that has not
+/// completed a successful execute, or whose cursor was closed, is
+/// `SQL_ERROR`/`HY010`; a successful non-query execute reports 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLNumResultCols(
+    statement_handle: SQLHSTMT,
+    column_count_ptr: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        let Some(count) = stmt.num_result_cols() else {
+            stmt.diags.set(
+                "HY010",
+                0,
+                "Function sequence error: the statement has not been executed",
+            );
+            return SQL_ERROR;
+        };
+
+        // The reference does not define a null ColumnCountPtr, and the Driver
+        // Manager/SQL Server capture returns SQL_SUCCESS without writing, so a
+        // null pointer is left untouched.
+        if !column_count_ptr.is_null() {
+            // SAFETY: the caller supplies a writable SQLSMALLINT output buffer.
+            unsafe { *column_count_ptr = count };
+        }
+        SQL_SUCCESS
+    })
+}
+
 /// Close the cursor opened on the statement and discard pending results.
 ///
 /// This is host-local and sends nothing to the sidecar. Closing when no cursor
@@ -321,6 +374,9 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
             );
             return SQL_ERROR;
         }
+        // Closing the cursor returns the statement to its initial state.
+        stmt.reset_execution();
+        stmt.ird.clear_records();
         SQL_SUCCESS
     })
 }
@@ -352,8 +408,10 @@ pub unsafe extern "system" fn SQLFreeStmt(
         match option {
             SQL_CLOSE => {
                 // Closing discards pending results; a later SQLFetch finds no
-                // open cursor (`HY010`).
+                // open cursor (`HY010`) and the metadata count is `HY010`.
                 *handles::lock(&stmt.result) = None;
+                stmt.reset_execution();
+                stmt.ird.clear_records();
                 SQL_SUCCESS
             }
             // No column buffers are bound yet, so there is nothing to release.

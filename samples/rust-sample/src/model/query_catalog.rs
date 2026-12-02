@@ -4,6 +4,7 @@ use crate::model::{ColumnSpec, ResultSchema};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueryKind {
     Empty,
+    NonQuery,
     CustomerIds,
     CustomerNames,
     CustomerIdAndName,
@@ -35,6 +36,10 @@ impl QueryCatalog {
         let spec = match query {
             "" | "select 1" => QuerySpec {
                 kind: QueryKind::Empty,
+                schema: ResultSchema::default(),
+            },
+            "set nocount on" => QuerySpec {
+                kind: QueryKind::NonQuery,
                 schema: ResultSchema::default(),
             },
             "select customer_id from customers order by customer_id" => QuerySpec {

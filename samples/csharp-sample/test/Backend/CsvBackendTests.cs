@@ -153,6 +153,22 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void NonQuerySucceedsWithoutAResultOrPage()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse response = backend.ExecDirect(
+                connectionId,
+                1,
+                "set nocount on",
+                0);
+
+            Assert.True(response.Success);
+            Assert.Null(response.Result);
+            Assert.Null(response.Page);
+        }
+
+        [Fact]
         public void QueryCasesReturnTheExpectedShapes()
         {
             (CsvBackend backend, ulong connectionId) = Connected();
