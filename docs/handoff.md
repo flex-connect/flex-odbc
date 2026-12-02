@@ -116,7 +116,11 @@ per roadmap D19: it advances the cursor over the `Page` buffered by
 with reference indicator semantics. The CSV backend and the query tier
 (`--queries`) landed: the samples read the fixture CSVs from
 `FLEX_ODBC_SAMPLE_DATA`, and the tier compares their execute/fetch/get-data
-rows with `query-baselines.json`. The next Phase 2 work is the metadata functions
-(`SQLNumResultCols`, `SQLDescribeCol`, `SQLRowCount`) and `SQLBindCol`.
-`SQLPrepare` and `SQLExecute` also remain; `SQLPrepare` is the next function
-requested by the user, followed by `SQLExecute`.
+rows with `query-baselines.json`. Work proceeds vertically along the query
+path, not horizontally across execution entrypoints: per ADR 0003, the
+foundation PR (extract `ResultSet`/`Cursor` and add the implicit descriptor
+objects) comes first, then the metadata functions
+(`SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, then `SQLRowCount`
+returning `-1`), one function per PR, then `SQLBindCol`. `SQLPrepare` and
+`SQLExecute` are the horizontal counterpart to `SQLExecDirect` and come after
+the metadata and binding slices.
