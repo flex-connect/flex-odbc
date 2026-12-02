@@ -80,6 +80,7 @@ try {
             'SQLFetch',
             'SQLGetData',
             'SQLNumResultCols',
+            'SQLDescribeCol',
             'SQLGetDiagRec', 'SQLGetDiagField'
         )
         $exports = (& $Dumpbin /nologo /exports $Dll) -join "`n"

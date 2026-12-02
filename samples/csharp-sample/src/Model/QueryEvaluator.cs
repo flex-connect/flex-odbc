@@ -24,6 +24,7 @@ namespace FlexOdbc.Sidecar.CSharp.Model
                 QueryKind.NullableValue => new List<DataRow> { DataRow.Of(DataCell.Null) },
                 QueryKind.CustomerTypes => CustomerTypeRows(),
                 QueryKind.OrderTypes => OrderTypeRows(),
+                QueryKind.OrderRevenues => OrderRevenueRows(),
                 QueryKind.CountryRevenue => CountryRevenueRows(),
                 QueryKind.CreditLimits => SingleCustomerColumn(customer => DataCell.FromDecimal(customer.CreditLimit)),
                 QueryKind.Ratings => SingleCustomerColumn(customer => DataCell.FromDouble(customer.Rating)),
@@ -108,6 +109,14 @@ namespace FlexOdbc.Sidecar.CSharp.Model
                     DataCell.FromDouble(order.DiscountRate),
                     DataCell.FromInteger(order.Quantity),
                     DataCell.FromBit(order.Paid)))
+                .ToList();
+        }
+
+        private List<DataRow> OrderRevenueRows()
+        {
+            return data.Orders
+                .OrderBy(order => order.OrderId)
+                .Select(order => Row(DataCell.FromDecimal(order.Revenue)))
                 .ToList();
         }
 

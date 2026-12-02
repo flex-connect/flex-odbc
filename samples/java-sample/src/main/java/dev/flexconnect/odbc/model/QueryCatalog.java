@@ -15,6 +15,7 @@ public final class QueryCatalog {
         NO_ROWS,
         CUSTOMER_TYPES,
         ORDER_TYPES,
+        ORDER_REVENUES,
         COUNTRY_REVENUE,
         CREDIT_LIMITS,
         RATINGS,
@@ -52,6 +53,8 @@ public final class QueryCatalog {
                 return new Spec(Kind.CUSTOMER_TYPES, customerTypesResult());
             case "select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id":
                 return new Spec(Kind.ORDER_TYPES, orderTypesResult());
+            case "select revenue from orders order by order_id":
+                return new Spec(Kind.ORDER_REVENUES, revenueResult());
             case "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country":
                 return new Spec(Kind.COUNTRY_REVENUE, countryRevenueResult());
             case "select credit_limit from customers order by customer_id":
@@ -123,6 +126,10 @@ public final class QueryCatalog {
 
     private static ResultSchema creditLimitResult() {
         return result(new ColumnSpec("credit_limit", 3, 10, 2, false));
+    }
+
+    private static ResultSchema revenueResult() {
+        return result(new ColumnSpec("revenue", 3, 10, 2, false));
     }
 
     private static ResultSchema ratingResult() {

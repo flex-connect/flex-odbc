@@ -9,7 +9,7 @@ use crate::odbc::result_set::{CursorStep, ResultSet};
 use crate::odbc::*;
 
 use super::common::{guard_with_handle, handle_operation};
-use super::strings::read_string;
+use super::strings::{read_string, write_output_string};
 
 /// Best-effort `free_stmt` notification for a statement that is being dropped.
 ///
@@ -340,6 +340,129 @@ pub unsafe extern "system" fn SQLNumResultCols(
         }
         SQL_SUCCESS
     })
+}
+
+/// Report one result column's name, concise type, size, decimal digits, and
+/// nullability.
+///
+/// This is host-local: the values come from the statement's implementation row
+/// descriptor and no request is sent to the sidecar. A statement that has not
+/// completed a successful execute, or whose cursor was closed, is
+/// `SQL_ERROR`/`HY010`; a successful non-query execute is `SQL_ERROR`/`07005`
+/// (no result set); column 0 (bookmarks off) and numbers past the end are
+/// `SQL_ERROR`/`07009`; a negative `BufferLength` is `SQL_ERROR`/`HY090`.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLDescribeCol(
+    statement_handle: SQLHSTMT,
+    column_number: SQLUSMALLINT,
+    column_name: *mut SQLCHAR,
+    buffer_length: SQLSMALLINT,
+    name_length_ptr: *mut SQLSMALLINT,
+    data_type_ptr: *mut SQLSMALLINT,
+    column_size_ptr: *mut SQLULEN,
+    decimal_digits_ptr: *mut SQLSMALLINT,
+    nullable_ptr: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        let Some(count) = stmt.num_result_cols() else {
+            stmt.diags.set(
+                "HY010",
+                0,
+                "Function sequence error: the statement has not been executed",
+            );
+            return SQL_ERROR;
+        };
+
+        // A successful non-query execute has no result set; report that before
+        // the descriptor-index check so `set nocount on` is `07005`.
+        if count == 0 {
+            stmt.diags.set(
+                "07005",
+                0,
+                "Prepared statement is not a cursor-specification",
+            );
+            return SQL_ERROR;
+        }
+
+        let count = SQLUSMALLINT::try_from(count).unwrap_or(SQLUSMALLINT::MAX);
+        if column_number == 0 || column_number > count {
+            stmt.diags.set("07009", 0, "Invalid descriptor index");
+            return SQL_ERROR;
+        }
+
+        if buffer_length < 0 {
+            stmt.diags
+                .set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+
+        let Some(record) = stmt.ird.record(column_number) else {
+            stmt.diags.set("07009", 0, "Invalid descriptor index");
+            return SQL_ERROR;
+        };
+        let column = record.column;
+
+        // The reference does not define null output pointers; guard each one so
+        // a null is never dereferenced. A null `ColumnName` writes no name but
+        // still receives the full `NameLengthPtr`.
+        // SAFETY: the caller guarantees `column_name` is writable for
+        // `buffer_length` bytes and each non-null output pointer is writable.
+        let return_code = unsafe {
+            write_output_string(column_name, buffer_length, &column.name, name_length_ptr)
+        };
+
+        if !data_type_ptr.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe { *data_type_ptr = narrow(column.type_code) };
+        }
+        if !column_size_ptr.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe {
+                *column_size_ptr = SQLULEN::try_from(column.column_size).unwrap_or(SQLULEN::MAX);
+            }
+        }
+        if !decimal_digits_ptr.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe { *decimal_digits_ptr = narrow(column.decimal_digits) };
+        }
+        if !nullable_ptr.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe {
+                *nullable_ptr = if column.nullable {
+                    SQL_NULLABLE
+                } else {
+                    SQL_NO_NULLS
+                };
+            }
+        }
+
+        if return_code == SQL_SUCCESS_WITH_INFO {
+            stmt.diags.set("01004", 0, "String data, right truncated");
+        }
+        return_code
+    })
+}
+
+/// Narrow a wire `int32` metadata value to `SQLSMALLINT`, clamping rather than
+/// wrapping values the descriptor can never hold.
+fn narrow(value: i32) -> SQLSMALLINT {
+    value.clamp(SQLSMALLINT::MIN as i32, SQLSMALLINT::MAX as i32) as SQLSMALLINT
 }
 
 /// Close the cursor opened on the statement and discard pending results.

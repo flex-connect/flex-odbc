@@ -244,6 +244,19 @@ in `docs/roadmap.md`).
   has no effect on the count (`SQLFreeStmt(SQL_CLOSE)` succeeds;
   `SQLCloseCursor` reports `24000`). A null `ColumnCountPtr` is not dereferenced
   (the captured behavior is undefined/reference-only).
+- `SQLDescribeCol` is host-local and reads the statement's IRD record; it sends
+  nothing to the sidecar. It maps `name`/`type_code`/`column_size`/
+  `decimal_digits`/`nullable` to `ColumnName`/`NameLengthPtr`, `DataTypePtr`,
+  `ColumnSizePtr`, `DecimalDigitsPtr`, and `NullablePtr` (`SQL_NO_NULLS` 0 /
+  `SQL_NULLABLE` 1). A never-executed or closed statement is `HY010`; a
+  successful non-query is `07005` (checked before the column index); column 0
+  (bookmarks off) and a number past the result columns are `07009`; a negative
+  `BufferLength` is `HY090`; a stale handle or disconnected connection is
+  `SQL_INVALID_HANDLE`. The ANSI name is encoded in the active code page, at
+  most `BufferLength` bytes including the NUL, and `NameLengthPtr` is the
+  untruncated byte length; truncation is `SQL_SUCCESS_WITH_INFO`/`01004`. A null
+  `ColumnName` writes no name but still sets `NameLengthPtr`. Null output
+  pointers are guarded, never dereferenced. The wide entrypoint is Phase 5.
 - `SQLGetData` reads the buffered `Page` without IPC. A never-executed/no-result
   statement is `HY010`; an executed statement without a fetched row (nothing
   fetched, or the cursor ran past the end) is `24000`; a column outside

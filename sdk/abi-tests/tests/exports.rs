@@ -42,6 +42,17 @@ type DisconnectFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 type ExecDirectFn = unsafe extern "system" fn(SqlHandle, *mut u8, i32) -> SqlReturn;
 type FetchFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 type NumResultColsFn = unsafe extern "system" fn(SqlHandle, *mut i16) -> SqlReturn;
+type DescribeColFn = unsafe extern "system" fn(
+    SqlHandle,
+    u16,
+    *mut u8,
+    i16,
+    *mut i16,
+    *mut i16,
+    *mut usize,
+    *mut i16,
+    *mut i16,
+) -> SqlReturn;
 type GetDataFn =
     unsafe extern "system" fn(SqlHandle, u16, i16, *mut c_void, isize, *mut isize) -> SqlReturn;
 type FreeStmtFn = unsafe extern "system" fn(SqlHandle, u16) -> SqlReturn;
@@ -71,7 +82,7 @@ const SQL_NO_DATA: i16 = 100;
 const SQL_ERROR: i16 = -1;
 const SQL_INVALID_HANDLE: i16 = -2;
 
-const EXPORTED: [&str; 18] = [
+const EXPORTED: [&str; 19] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -88,6 +99,7 @@ const EXPORTED: [&str; 18] = [
     "SQLFetch",
     "SQLGetData",
     "SQLNumResultCols",
+    "SQLDescribeCol",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -509,6 +521,204 @@ fn num_result_cols_through_the_dll() {
         assert_eq!(exec_direct(stmt, non_query.as_mut_ptr(), -3), SQL_SUCCESS);
         assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
         assert_eq!(count, 0);
+
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // SAFETY: cleanup matches the set above.
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+}
+
+#[test]
+fn describe_col_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let describe_col: Symbol<'_, DescribeColFn> =
+        unsafe { library.get(b"SQLDescribeCol\0") }.expect("SQLDescribeCol");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut name = [0u8; 64];
+    let mut name_length: i16 = 0;
+    let mut data_type: i16 = 0;
+    let mut column_size: usize = 0;
+    let mut decimal_digits: i16 = 0;
+    let mut nullable: i16 = -1;
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        // Before any execution the call is a function-sequence error.
+        assert_eq!(
+            describe_col(
+                stmt,
+                1,
+                name.as_mut_ptr(),
+                name.len() as i16,
+                &mut name_length,
+                &mut data_type,
+                &mut column_size,
+                &mut decimal_digits,
+                &mut nullable,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY010"
+        );
+
+        // The second column of the two-column select describes its metadata.
+        let mut text = b"select customer_id, name from customers order by customer_id\0".to_vec();
+        assert_eq!(exec_direct(stmt, text.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(
+            describe_col(
+                stmt,
+                2,
+                name.as_mut_ptr(),
+                name.len() as i16,
+                &mut name_length,
+                &mut data_type,
+                &mut column_size,
+                &mut decimal_digits,
+                &mut nullable,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(name_length, 4);
+        assert_eq!(&name[..5], b"name\0");
+        assert_eq!(data_type, -9);
+        assert_eq!(column_size, 64);
+        assert_eq!(decimal_digits, 0);
+        assert_eq!(nullable, 0);
+
+        // A three-byte buffer truncates to "na" with 01004 and the full length.
+        let mut small = [0u8; 3];
+        assert_eq!(
+            describe_col(
+                stmt,
+                2,
+                small.as_mut_ptr(),
+                small.len() as i16,
+                &mut name_length,
+                &mut data_type,
+                &mut column_size,
+                &mut decimal_digits,
+                &mut nullable,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(name_length, 4);
+        assert_eq!(&small[..], b"na\0");
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"01004"
+        );
+
+        // Bookmark 0 and a column past the end are invalid descriptor indexes.
+        assert_eq!(
+            describe_col(
+                stmt,
+                0,
+                name.as_mut_ptr(),
+                name.len() as i16,
+                &mut name_length,
+                &mut data_type,
+                &mut column_size,
+                &mut decimal_digits,
+                &mut nullable,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"07009"
+        );
+        assert_eq!(
+            describe_col(
+                stmt,
+                3,
+                name.as_mut_ptr(),
+                name.len() as i16,
+                &mut name_length,
+                &mut data_type,
+                &mut column_size,
+                &mut decimal_digits,
+                &mut nullable,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"07009"
+        );
 
         assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);

@@ -12,6 +12,7 @@ pub enum QueryKind {
     NoRows,
     CustomerTypes,
     OrderTypes,
+    OrderRevenues,
     CountryRevenue,
     CreditLimits,
     Ratings,
@@ -74,6 +75,10 @@ impl QueryCatalog {
                     schema: order_types_result(),
                 }
             }
+            "select revenue from orders order by order_id" => QuerySpec {
+                kind: QueryKind::OrderRevenues,
+                schema: revenue_result(),
+            },
             "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country" => {
                 QuerySpec {
                     kind: QueryKind::CountryRevenue,
@@ -162,6 +167,10 @@ fn country_revenue_result() -> ResultSchema {
 
 fn credit_limit_result() -> ResultSchema {
     ResultSchema::new(vec![ColumnSpec::new("credit_limit", 3, 10, 2, false)])
+}
+
+fn revenue_result() -> ResultSchema {
+    ResultSchema::new(vec![ColumnSpec::new("revenue", 3, 10, 2, false)])
 }
 
 fn rating_result() -> ResultSchema {
