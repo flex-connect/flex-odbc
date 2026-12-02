@@ -222,6 +222,27 @@ behavior to resolve an item silently.
   wire currently carries only a string name, so the derivation is the only
   signal available.
 
+## Connection (Phase 0)
+
+### 2026-12-02 — SQLDriverConnect ignores DriverCompletion and the window handle — open
+- Found by: architect, while reviewing the implemented connection surface
+- Observed: `SQLDriverConnect` in `sdk/src/odbc/ffi/connection.rs` binds
+  `_window_handle` and `_driver_completion` and never uses them. It always
+  reads the input connection string and calls the sidecar, so
+  `SQL_DRIVER_PROMPT`, `SQL_DRIVER_COMPLETE`, and
+  `SQL_DRIVER_COMPLETE_REQUIRED` behave like `SQL_DRIVER_NOPROMPT`: no dialog,
+  no completion of missing fields, and the input string is echoed back. The
+  captured function scenarios use `SQL_DRIVER_NO_PROMPT`.
+- Expected: the [SQLDriverConnect
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldriverconnect-function?view=sql-server-ver17)
+  defines `DriverCompletion` as selecting whether the driver prompts or
+  completes the connection string; `SQL_DRIVER_PROMPT` requires a dialog using
+  the window handle.
+- Needed: decide whether the driver hosts a connection dialog (and uses the
+  HWND) or leaves DSN/setup configuration to a separate setup DLL; capture the
+  completion-mode behavior before implementing. Out of scope for the current
+  phases; listed in the roadmap's "Explicitly out of scope / future".
+
 ## Descriptor handles (Phase 1)
 
 ### 2026-12-02 — `disconnect_with_live_desc` can crash a full function capture — resolved

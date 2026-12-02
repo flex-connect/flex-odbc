@@ -290,6 +290,21 @@ Phase 4 is the one place a deterministic `Workflow` pipeline (implement →
 review per function) is likely cheaper than sequential driver work, because the
 functions share an identical shape.
 
+### Explicitly out of scope / future
+
+These are not phases and have no implementation or capture today:
+
+- **Scrollable and positioned fetch/updates** — `SQLFetchScroll`,
+  `SQLExtendedFetch`, `SQLSetPos`, and `SQLBulkOperations`.
+- **Multiple result sets** — `SQLMoreResults` and multiple-result batches.
+- **Bookmarks** — `SQL_ATTR_USE_BOOKMARKS`, `SQL_C_BOOKMARK`/
+  `SQL_C_VARBOOKMARK`, and binding column 0 (currently `07006`).
+- **`SQLDriverConnect` prompting and the setup/DSN dialog** —
+  `SQL_DRIVER_PROMPT`/`COMPLETE`/`COMPLETE_REQUIRED` and the `HWND` are ignored;
+  the driver always behaves as no-prompt and echoes the input string. A
+  Windows setup DLL is tracked separately below, but the connect-prompt
+  behavior is not implemented.
+
 Tracked separately, not in this plan: read timeouts and out-of-band cancellation
 (#1; ADR 0002), sidecar reuse and idle shutdown (#22), ODBCINST.INI configuration
 (#3), Linux/unixODBC (#4), a Windows setup DLL, ODBC asynchronous execution
