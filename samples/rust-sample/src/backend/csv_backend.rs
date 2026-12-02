@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use flex_odbc_proto::OperationResponse;
+use flex_odbc_proto::{GetInfoResponse, OperationResponse};
 
 use crate::data::CsvDataSource;
 use crate::model::{
@@ -143,11 +143,22 @@ impl Backend for CsvBackend {
         self.cursors.remove(&(connection_id, statement_id));
         ResponseFactory::success(connection_id)
     }
+
+    fn get_info(&mut self, connection_id: u64, info_type: u32) -> GetInfoResponse {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return ResponseFactory::info_failure("08003", "connection not open");
+        }
+        match info_type {
+            17 => ResponseFactory::info_text("flex-odbc CSV sample"),
+            18 => ResponseFactory::info_text("0.1.0"),
+            _ => ResponseFactory::info_failure("HYC00", "unsupported information type"),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use flex_odbc_proto::{Cell, DecimalValue, value};
+    use flex_odbc_proto::{Cell, DecimalValue, get_info_response, value};
 
     use super::{Backend, SQL_ATTR_ODBC_VERSION};
     use crate::test_support::{backend, connected};
@@ -352,5 +363,34 @@ mod tests {
         assert!(response.success);
         assert_eq!(response.connection_id, id);
         assert!(backend.fetch(id, 7, 0).page.expect("page").rows.is_empty());
+    }
+
+    #[test]
+    fn answers_connection_information() {
+        let (mut backend, id) = connected();
+
+        let name = backend.get_info(id, 17);
+        assert!(name.success);
+        assert!(matches!(
+            name.value,
+            Some(get_info_response::Value::Text(_))
+        ));
+
+        let version = backend.get_info(id, 18);
+        assert!(version.success);
+        assert!(matches!(
+            version.value,
+            Some(get_info_response::Value::Text(_))
+        ));
+
+        assert_eq!(backend.get_info(id, 9999).sql_state, "HYC00");
+    }
+
+    #[test]
+    fn get_info_requires_a_connected_connection() {
+        let mut backend = backend();
+        let id = backend.alloc_connect().connection_id;
+        assert_eq!(backend.get_info(id, 17).sql_state, "08003");
+        assert_eq!(backend.get_info(99, 17).sql_state, "08003");
     }
 }

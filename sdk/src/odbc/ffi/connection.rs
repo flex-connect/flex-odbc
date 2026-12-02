@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use flex_odbc_proto::{ConnectRequest, DisconnectRequest, FreeConnectRequest, request, response};
 
 use crate::odbc::handles::{self, Connection};
+use crate::odbc::info::{self, InfoError, InfoValue};
 use crate::odbc::*;
 
 use super::common::{guard, guard_with_handle, handle_operation};
@@ -130,6 +131,138 @@ pub unsafe extern "system" fn SQLDriverConnect(
         }
         write_return
     })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLGetInfo(
+    connection_handle: SQLHDBC,
+    info_type: SQLUSMALLINT,
+    info_value: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+        let Some(dbc_id) = handles::from_handle(connection_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(dbc_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        dbc.diags.clear();
+
+        if !dbc.connected.load(Ordering::Acquire) {
+            dbc.diags.set("08003", 0, "Connection not open");
+            return SQL_ERROR;
+        }
+
+        match info::get_info(&dbc, info_type) {
+            Ok(InfoValue::Text(text)) => {
+                // `BufferLength` applies only to character output with a real
+                // value pointer; the reference ignores it for numeric output
+                // and for a null `InfoValuePtr`.
+                if !info_value.is_null() && buffer_length < 0 {
+                    dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+                    return SQL_ERROR;
+                }
+                let effective_length = if info_value.is_null() {
+                    0
+                } else {
+                    buffer_length
+                };
+                // SAFETY: the caller guarantees `info_value` is writable for
+                // `buffer_length` bytes (or null) and `string_length` is a
+                // writable SQLSMALLINT (or null).
+                let return_code = unsafe {
+                    write_output_string(
+                        info_value.cast::<SQLCHAR>(),
+                        effective_length,
+                        &text,
+                        string_length,
+                    )
+                };
+                if return_code == SQL_SUCCESS_WITH_INFO {
+                    dbc.diags.push("01004", 0, "String data, right truncated");
+                }
+                return_code
+            }
+            Ok(value) => {
+                // SAFETY: numeric output ignores `BufferLength`; the caller
+                // guarantees the C width the InfoType names is writable (or
+                // `info_value` is null).
+                unsafe { write_number(info_value, value, string_length) }
+            }
+            Err(InfoError::Unsupported) => {
+                dbc.diags
+                    .set("HYC00", 0, "Optional feature not implemented");
+                SQL_ERROR
+            }
+            Err(InfoError::NoEnvironment) => {
+                dbc.diags
+                    .set("08001", 0, "The environment is not available");
+                SQL_ERROR
+            }
+            Err(InfoError::Sidecar { state, message }) => {
+                let state = if state.is_empty() { "HY000" } else { &state };
+                let message = if message.is_empty() {
+                    "The sidecar rejected the information request"
+                } else {
+                    &message
+                };
+                dbc.diags.set(state, 0, message);
+                SQL_ERROR
+            }
+            Err(InfoError::Malformed) => {
+                dbc.diags.set(
+                    "HY000",
+                    0,
+                    "The sidecar returned a malformed information response",
+                );
+                SQL_ERROR
+            }
+            Err(InfoError::Transport(error)) => {
+                dbc.diags
+                    .set("08S01", 0, format!("Sidecar communication failed: {error}"));
+                if let Some(env) = handles::get_env(dbc.env) {
+                    env.shutdown();
+                }
+                SQL_ERROR
+            }
+        }
+    })
+}
+
+/// Write a numeric information value and its C width.
+///
+/// # Safety
+///
+/// When `destination` is non-null it must be writable for the width the value
+/// names; when `length_pointer` is non-null it must be a writable
+/// `SQLSMALLINT`.
+unsafe fn write_number(
+    destination: SQLPOINTER,
+    value: InfoValue,
+    length_pointer: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    let width = value.numeric_width().unwrap_or(0) as SQLSMALLINT;
+    if !length_pointer.is_null() {
+        // SAFETY: checked non-null; the caller guarantees a writable cell.
+        unsafe { *length_pointer = width };
+    }
+    if !destination.is_null() {
+        match value {
+            InfoValue::SmallInt(value) => {
+                // SAFETY: forwarded from the caller; unaligned writes tolerate
+                // application buffers that are not naturally aligned.
+                unsafe { destination.cast::<SQLUSMALLINT>().write_unaligned(value) };
+            }
+            InfoValue::Integer(value) => {
+                // SAFETY: as above.
+                unsafe { destination.cast::<SQLUINTEGER>().write_unaligned(value) };
+            }
+            InfoValue::Text(_) => {}
+        }
+    }
+    SQL_SUCCESS
 }
 
 #[unsafe(no_mangle)]

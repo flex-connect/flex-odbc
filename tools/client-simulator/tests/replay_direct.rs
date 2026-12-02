@@ -80,12 +80,12 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
         "unexpected differences: {:?}",
         diffs(&report)
     );
-    assert_eq!(counts.pass, 204, "the documented PASS count drifted");
+    assert_eq!(counts.pass, 218, "the documented PASS count drifted");
     assert_eq!(
-        counts.unasserted, 51,
+        counts.unasserted, 53,
         "the documented unasserted count drifted"
     );
-    assert_eq!(counts.pending, 24, "the documented PENDING count drifted");
+    assert_eq!(counts.pending, 10, "the documented PENDING count drifted");
 
     // Wide calls that replay through ANSI are labelled with the thunk.
     assert!(
@@ -98,6 +98,19 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
                     .is_some_and(|note| note.contains("W→ANSI thunk"))
         }),
         "W→ANSI thunk note is missing from the report"
+    );
+
+    // SQLGetInfoW now thunks to the ANSI export and passes.
+    assert!(
+        report.outcomes.iter().any(|outcome| {
+            outcome.status == Status::Pass
+                && outcome.call == "SQLGetInfoW"
+                && outcome
+                    .note
+                    .as_deref()
+                    .is_some_and(|note| note.contains("W→ANSI thunk"))
+        }),
+        "SQLGetInfoW did not pass through the W→ANSI thunk"
     );
 
     // The two mapped sample queries reach execute, metadata, fetch, and
@@ -125,7 +138,6 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
     let pending: BTreeSet<String> = report.pending_functions().into_keys().collect();
     let expected: BTreeSet<String> = [
         "SQLGetFunctions",
-        "SQLGetInfoW",
         "SQLMoreResults",
         "SQLSetConnectAttrW",
         "SQLSetEnvAttr",

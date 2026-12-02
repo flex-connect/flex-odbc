@@ -1,5 +1,6 @@
 use flex_odbc_proto::{
-    HelloResponse, OperationResponse, Page, Response, Result as ResultMeta, response,
+    GetInfoResponse, HelloResponse, OperationResponse, Page, Response, Result as ResultMeta,
+    get_info_response, response,
 };
 
 use crate::PROTOCOL_VERSION;
@@ -56,6 +57,28 @@ impl ResponseFactory {
             request_id,
             body: Some(body),
         }
+    }
+
+    pub fn info_text(text: &str) -> GetInfoResponse {
+        GetInfoResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            value: Some(get_info_response::Value::Text(text.to_owned())),
+        }
+    }
+
+    pub fn info_failure(sql_state: &str, message: &str) -> GetInfoResponse {
+        GetInfoResponse {
+            success: false,
+            sql_state: sql_state.to_owned(),
+            error_message: message.to_owned(),
+            value: None,
+        }
+    }
+
+    pub fn info_response(request_id: u64, info: GetInfoResponse) -> Response {
+        Self::response(request_id, response::Body::GetInfo(info))
     }
 
     pub fn hello(implementation: &str) -> HelloResponse {

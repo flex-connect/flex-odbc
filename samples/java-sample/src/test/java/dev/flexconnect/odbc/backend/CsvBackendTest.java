@@ -1,5 +1,6 @@
 package dev.flexconnect.odbc.backend;
 
+import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.Page;
 import dev.flexconnect.odbc.support.TestData;
@@ -211,6 +212,30 @@ class CsvBackendTest {
         assertEquals(fixture.connectionId(), response.getConnectionId());
         assertTrue(fixture.backend().fetch(fixture.connectionId(), 7, 0)
             .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
+    void answersConnectionInformation() {
+        Connected fixture = connected();
+
+        GetInfoResponse name = fixture.backend().getInfo(fixture.connectionId(), 17);
+        assertTrue(name.getSuccess());
+        assertFalse(name.getText().isEmpty());
+
+        GetInfoResponse version = fixture.backend().getInfo(fixture.connectionId(), 18);
+        assertTrue(version.getSuccess());
+        assertFalse(version.getText().isEmpty());
+
+        assertEquals("HYC00", fixture.backend().getInfo(fixture.connectionId(), 9999).getSqlState());
+    }
+
+    @Test
+    void getInfoRequiresConnectedConnection() {
+        CsvBackend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+
+        assertEquals("08003", backend.getInfo(connectionId, 17).getSqlState());
+        assertEquals("08003", backend.getInfo(99, 17).getSqlState());
     }
 
     @Test

@@ -434,6 +434,17 @@ pub trait DriverApi {
     /// `SQLRowCount`: the return code and the cached row count.
     fn row_count(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLLEN);
 
+    /// `SQLGetInfo`: the return code, the output buffer (read as the
+    /// InfoType's C width), and `StringLengthPtr`. `null_value` passes a null
+    /// `InfoValuePtr`.
+    fn get_info(
+        &self,
+        dbc: SQLHDBC,
+        info_type: SQLUSMALLINT,
+        buffer_length: SQLSMALLINT,
+        null_value: bool,
+    ) -> (SQLRETURN, Vec<u8>, SQLSMALLINT);
+
     /// `SQLGetData` for ANSI character data. Returns the return code, the
     /// decoded text (`None` for `SQL_NULL_DATA`), and the indicator.
     fn get_data(
@@ -617,6 +628,16 @@ impl DriverApi for LibraryDriver {
         row_count(stmt)
     }
 
+    fn get_info(
+        &self,
+        dbc: SQLHDBC,
+        info_type: SQLUSMALLINT,
+        buffer_length: SQLSMALLINT,
+        null_value: bool,
+    ) -> (SQLRETURN, Vec<u8>, SQLSMALLINT) {
+        get_info(dbc, info_type, buffer_length, null_value)
+    }
+
     fn get_data(
         &self,
         stmt: SQLHSTMT,
@@ -731,6 +752,13 @@ type ColAttributeFn = unsafe extern "system" fn(
     *mut SQLLEN,
 ) -> SQLRETURN;
 type RowCountFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLLEN) -> SQLRETURN;
+type GetInfoFn = unsafe extern "system" fn(
+    SQLHDBC,
+    SQLUSMALLINT,
+    SQLPOINTER,
+    SQLSMALLINT,
+    *mut SQLSMALLINT,
+) -> SQLRETURN;
 type GetDataFn = unsafe extern "system" fn(
     SQLHSTMT,
     SQLUSMALLINT,
@@ -778,6 +806,7 @@ pub struct DllDriver {
     describe_col: DescribeColFn,
     col_attribute: ColAttributeFn,
     row_count: RowCountFn,
+    get_info: GetInfoFn,
     get_data: GetDataFn,
     free_stmt: FreeStmtFn,
     close_cursor: CloseCursorFn,
@@ -818,6 +847,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLColAttribute: {error}"))?;
         let row_count = *unsafe { library.get::<RowCountFn>(b"SQLRowCount\0") }
             .map_err(|error| format!("missing SQLRowCount: {error}"))?;
+        let get_info = *unsafe { library.get::<GetInfoFn>(b"SQLGetInfo\0") }
+            .map_err(|error| format!("missing SQLGetInfo: {error}"))?;
         let get_data = *unsafe { library.get::<GetDataFn>(b"SQLGetData\0") }
             .map_err(|error| format!("missing SQLGetData: {error}"))?;
         let free_stmt = *unsafe { library.get::<FreeStmtFn>(b"SQLFreeStmt\0") }
@@ -845,6 +876,7 @@ impl DllDriver {
             describe_col,
             col_attribute,
             row_count,
+            get_info,
             get_data,
             free_stmt,
             close_cursor,
@@ -1102,6 +1134,27 @@ impl DriverApi for DllDriver {
         // SAFETY: the statement handle is live and the output pointer is valid.
         let return_code = unsafe { (self.row_count)(stmt, &mut count) };
         (return_code, count)
+    }
+
+    fn get_info(
+        &self,
+        dbc: SQLHDBC,
+        info_type: SQLUSMALLINT,
+        buffer_length: SQLSMALLINT,
+        null_value: bool,
+    ) -> (SQLRETURN, Vec<u8>, SQLSMALLINT) {
+        let mut buffer = info_buffer(info_type, buffer_length, null_value);
+        let pointer = if null_value {
+            std::ptr::null_mut()
+        } else {
+            buffer.as_mut_ptr().cast()
+        };
+        let mut length: SQLSMALLINT = 0;
+        // SAFETY: the connection handle is live; the buffer is writable for the
+        // InfoType's C width (or null) and the length pointer is valid.
+        let return_code =
+            unsafe { (self.get_info)(dbc, info_type, pointer, buffer_length, &mut length) };
+        (return_code, buffer, length)
     }
 
     fn get_data(
@@ -1592,6 +1645,41 @@ pub fn row_count(stmt: SQLHSTMT) -> (SQLRETURN, SQLLEN) {
     // SAFETY: the statement handle is live and the output pointer is valid.
     let return_code = unsafe { SQLRowCount(stmt, &mut count) };
     (return_code, count)
+}
+
+/// The output buffer for a `SQLGetInfo` call: numeric InfoTypes use the C
+/// width the type names, character InfoTypes use `BufferLength`, and a null
+/// `InfoValuePtr` allocates nothing.
+fn info_buffer(info_type: SQLUSMALLINT, buffer_length: SQLSMALLINT, null_value: bool) -> Vec<u8> {
+    if null_value {
+        return Vec::new();
+    }
+    let width = match info_type {
+        SQL_MAX_CONCURRENT_ACTIVITIES => std::mem::size_of::<SQLUSMALLINT>(),
+        SQL_GETDATA_EXTENSIONS => std::mem::size_of::<SQLUINTEGER>(),
+        _ => usize::try_from(buffer_length).unwrap_or(0),
+    };
+    vec![0u8; width]
+}
+
+/// `SQLGetInfo`: the return code, the output bytes, and `StringLengthPtr`.
+pub fn get_info(
+    dbc: SQLHDBC,
+    info_type: SQLUSMALLINT,
+    buffer_length: SQLSMALLINT,
+    null_value: bool,
+) -> (SQLRETURN, Vec<u8>, SQLSMALLINT) {
+    let mut buffer = info_buffer(info_type, buffer_length, null_value);
+    let pointer = if null_value {
+        std::ptr::null_mut()
+    } else {
+        buffer.as_mut_ptr().cast()
+    };
+    let mut length: SQLSMALLINT = 0;
+    // SAFETY: the connection handle is live; the buffer is writable for the
+    // InfoType's C width (or null) and the length pointer is valid.
+    let return_code = unsafe { SQLGetInfo(dbc, info_type, pointer, buffer_length, &mut length) };
+    (return_code, buffer, length)
 }
 
 /// Decode a character attribute from its ANSI buffer. A null buffer or a

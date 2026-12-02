@@ -1,5 +1,6 @@
 package dev.flexconnect.odbc.view;
 
+import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.HelloResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.Page;
@@ -60,6 +61,29 @@ public final class ResponseFactory {
             .setHello(HelloResponse.newBuilder()
                 .setVersion(PROTOCOL_VERSION)
                 .setImplementation(implementation))
+            .build();
+    }
+
+    public static GetInfoResponse infoText(String text) {
+        return GetInfoResponse.newBuilder()
+            .setSuccess(true)
+            .setText(text)
+            .build();
+    }
+
+    public static GetInfoResponse infoFailure(String sqlState, String message) {
+        return GetInfoResponse.newBuilder()
+            .setSuccess(false)
+            .setSqlState(sqlState)
+            .setErrorMessage(message)
+            .build();
+    }
+
+    public static Response getInfo(long requestId, GetInfoResponse info) {
+        return Response.newBuilder()
+            .setProtocolVersion(PROTOCOL_VERSION)
+            .setRequestId(requestId)
+            .setGetInfo(info)
             .build();
     }
 }

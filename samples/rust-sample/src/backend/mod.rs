@@ -3,7 +3,7 @@
 
 mod csv_backend;
 
-use flex_odbc_proto::OperationResponse;
+use flex_odbc_proto::{GetInfoResponse, OperationResponse};
 
 use crate::view::ResponseFactory;
 
@@ -48,4 +48,7 @@ pub trait Backend {
 
     /// Release a statement and any pending results it owns.
     fn free_stmt(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse;
+
+    /// Answer a backend-specific connection information type (`SQLGetInfo`).
+    fn get_info(&mut self, connection_id: u64, info_type: u32) -> GetInfoResponse;
 }

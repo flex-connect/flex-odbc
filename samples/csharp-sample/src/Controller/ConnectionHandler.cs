@@ -28,5 +28,13 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
         {
             return backend.FreeConnect(connectionId);
         }
+
+        public static GetInfoResponse GetInfo(
+            ISidecarBackend backend,
+            ulong connectionId,
+            uint infoType)
+        {
+            return backend.GetInfo(connectionId, infoType);
+        }
     }
 }

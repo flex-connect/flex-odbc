@@ -8,6 +8,7 @@ import dev.flexconnect.odbc.model.QueryNormalizer;
 import dev.flexconnect.odbc.model.QuerySelection;
 import dev.flexconnect.odbc.model.RowCursor;
 import dev.flexconnect.odbc.model.SampleData;
+import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.view.ResponseFactory;
 import dev.flexconnect.odbc.view.ResultProjection;
@@ -141,6 +142,18 @@ public final class CsvBackend implements SidecarBackend {
         RowCursor cursor = cursors.get(new Key(connectionId, statementId));
         DataPage page = cursor == null ? DataPage.EMPTY : cursor.takePage(maxRows);
         return ResponseFactory.successWithPage(connectionId, ResultProjection.toPage(page));
+    }
+
+    @Override
+    public GetInfoResponse getInfo(long connectionId, int infoType) {
+        if (!Boolean.TRUE.equals(connections.get(connectionId))) {
+            return ResponseFactory.infoFailure("08003", "connection not open");
+        }
+        return switch (infoType) {
+            case 17 -> ResponseFactory.infoText("flex-odbc CSV sample");
+            case 18 -> ResponseFactory.infoText("0.1.0");
+            default -> ResponseFactory.infoFailure("HYC00", "unsupported information type");
+        };
     }
 
     private void dropCursors(long connectionId) {

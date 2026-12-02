@@ -70,6 +70,14 @@ public final class RequestRouter {
                     ConnectionHandler.freeConnect(
                         backend, request.getFreeConnect().getConnectionId()));
                 break;
+            case GET_INFO:
+                response = ResponseFactory.getInfo(
+                    request.getRequestId(),
+                    ConnectionHandler.getInfo(
+                        backend,
+                        request.getGetInfo().getConnectionId(),
+                        request.getGetInfo().getInfoType()));
+                break;
             case FREE_STMT:
                 response = ResponseFactory.response(
                     request.getRequestId(),

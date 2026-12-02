@@ -1,6 +1,7 @@
 package dev.flexconnect.odbc.controller;
 
 import dev.flexconnect.odbc.backend.SidecarBackend;
+import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
 
 /** Connection-level operations. */
@@ -23,5 +24,10 @@ public final class ConnectionHandler {
 
     public static OperationResponse freeConnect(SidecarBackend backend, long connectionId) {
         return backend.freeConnect(connectionId);
+    }
+
+    public static GetInfoResponse getInfo(
+            SidecarBackend backend, long connectionId, int infoType) {
+        return backend.getInfo(connectionId, infoType);
     }
 }

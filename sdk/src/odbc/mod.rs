@@ -11,6 +11,7 @@ pub mod descriptor;
 pub mod diag;
 pub mod ffi;
 pub mod handles;
+pub mod info;
 pub mod result_set;
 
 pub type SQLCHAR = u8;
@@ -113,3 +114,21 @@ pub const SQL_NULL_DATA: SQLLEN = -1;
 /// page and reports `has_more`; `SQLFetch` requests the next page only when the
 /// cursor reaches the end of the buffered one.
 pub const PAGE_SIZE: u32 = 100;
+
+/// `SQLGetInfo` information types implemented by the host and the sidecar.
+///
+/// `SQL_MAX_CONCURRENT_ACTIVITIES` and its ODBC 2.0 alias
+/// `SQL_ACTIVE_STATEMENTS` share one value (roadmap D17).
+pub const SQL_MAX_CONCURRENT_ACTIVITIES: SQLUSMALLINT = 1;
+pub const SQL_ACTIVE_STATEMENTS: SQLUSMALLINT = 1;
+pub const SQL_DRIVER_NAME: SQLUSMALLINT = 6;
+pub const SQL_DRIVER_VER: SQLUSMALLINT = 7;
+pub const SQL_DBMS_NAME: SQLUSMALLINT = 17;
+pub const SQL_DBMS_VER: SQLUSMALLINT = 18;
+pub const SQL_DRIVER_ODBC_VER: SQLUSMALLINT = 77;
+pub const SQL_GETDATA_EXTENSIONS: SQLUSMALLINT = 81;
+
+/// `SQL_GETDATA_EXTENSIONS` bits the host implements: an `SQLGetData` call may
+/// read any result column in any order.
+pub const SQL_GD_ANY_COLUMN: SQLUINTEGER = 0x1;
+pub const SQL_GD_ANY_ORDER: SQLUINTEGER = 0x2;

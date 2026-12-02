@@ -15,5 +15,6 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
         OperationResponse FreeStmt(ulong connectionId, ulong statementId);
         OperationResponse ExecDirect(ulong connectionId, ulong statementId, string query, uint maxRows);
         OperationResponse Fetch(ulong connectionId, ulong statementId, uint maxRows);
+        GetInfoResponse GetInfo(ulong connectionId, uint infoType);
     }
 }

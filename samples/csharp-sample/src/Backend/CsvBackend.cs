@@ -156,6 +156,20 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 ResultProjection.ToPage(page));
         }
 
+        public GetInfoResponse GetInfo(ulong connectionId, uint infoType)
+        {
+            if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
+            {
+                return ResponseFactory.InfoFailure("08003", "connection not open");
+            }
+            return infoType switch
+            {
+                17 => ResponseFactory.InfoText("flex-odbc CSV sample"),
+                18 => ResponseFactory.InfoText("0.1.0"),
+                _ => ResponseFactory.InfoFailure("HYC00", "unsupported information type"),
+            };
+        }
+
         private void DropCursors(ulong connectionId)
         {
             foreach (var key in cursors.Keys.Where(key => key.Connection == connectionId).ToList())

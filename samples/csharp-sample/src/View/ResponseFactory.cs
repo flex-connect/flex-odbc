@@ -70,5 +70,34 @@ namespace FlexOdbc.Sidecar.CSharp.View
                 },
             };
         }
+
+        public static GetInfoResponse InfoText(string text)
+        {
+            return new GetInfoResponse
+            {
+                Success = true,
+                Text = text,
+            };
+        }
+
+        public static GetInfoResponse InfoFailure(string sqlState, string message)
+        {
+            return new GetInfoResponse
+            {
+                Success = false,
+                SqlState = sqlState,
+                ErrorMessage = message,
+            };
+        }
+
+        public static Response GetInfo(ulong requestId, GetInfoResponse info)
+        {
+            return new Response
+            {
+                ProtocolVersion = ProtocolVersion,
+                RequestId = requestId,
+                GetInfo = info,
+            };
+        }
     }
 }

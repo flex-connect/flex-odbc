@@ -1,5 +1,6 @@
 package dev.flexconnect.odbc.backend;
 
+import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
 
 /** The implementer surface for the versioned sidecar protocol. */
@@ -23,4 +24,6 @@ public interface SidecarBackend {
     OperationResponse execDirect(long connectionId, long statementId, String query, int maxRows);
 
     OperationResponse fetch(long connectionId, long statementId, int maxRows);
+
+    GetInfoResponse getInfo(long connectionId, int infoType);
 }

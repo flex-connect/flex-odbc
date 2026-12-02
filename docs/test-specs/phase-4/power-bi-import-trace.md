@@ -82,9 +82,10 @@ flex-odbc has no wide entrypoints yet (Phase 5). The simulator therefore:
 
 - normalizes a wide call to its ANSI export **when that export exists and the
   simulator dispatches it** (`SQLDriverConnectW`, `SQLExecDirectW`,
-  `SQLColAttributeW`), decodes the captured UTF-16 text, and notes the thunk;
+  `SQLColAttributeW`, and `SQLGetInfoW` since Phase 4 added `SQLGetInfo`),
+  decodes the captured UTF-16 text, and notes the thunk;
 - reports a wide call whose ANSI export does not exist as PENDING
-  (`SQLGetInfoW`, `SQLSetConnectAttrW`, `SQLSetStmtAttrW`, catalog functions);
+  (`SQLSetConnectAttrW`, `SQLSetStmtAttrW`, catalog functions);
 - reports `SQLGetDiagRecW` as a Phase 5 wide-entrypoint gap even though the ANSI
   `SQLGetDiagRec` is exported, because direct replay does not dispatch it.
 
@@ -97,7 +98,6 @@ result buffer and records the byte indicator.
 Direct replay does not implement these functions, so they are PENDING, not
 failures:
 
-- `SQLGetInfoW` (and no `SQLGetInfo` ANSI export).
 - `SQLGetFunctions`.
 - `SQLSetConnectAttrW` / `SQLSetStmtAttrW` (no ANSI attribute exports).
 - `SQLMoreResults`.
@@ -106,7 +106,12 @@ failures:
   metadata threads, not the two data sessions, so they appear in the fixture's
   `knownMissingFunctions`, not as steps).
 - The wide form of `SQLGetDiagRec` (Phase 5). `SQLDriverConnectW`,
-  `SQLExecDirectW`, and `SQLColAttributeW` are normalized to ANSI and replayed.
+  `SQLExecDirectW`, `SQLColAttributeW`, and `SQLGetInfoW` are normalized to
+  ANSI and replayed.
+
+`SQLGetInfoW` was in this set when the trace was captured; Phase 4 added the
+ANSI `SQLGetInfo`, so its 14 calls now PASS through the W→ANSI thunk. It stays
+in the fixture's historical `knownMissingFunctions` record.
 
 The fixture's `knownMissingFunctions` records the whole observed list:
 `SQLColumnsW`, `SQLForeignKeysW`, `SQLGetDiagRecW`, `SQLGetFunctions`,
@@ -134,27 +139,29 @@ change is part of this work.
 Direct replay of the checked-in fixture against the Rust sample or the mock
 sidecar reports:
 
-- 204 PASS, of which 153 are asserted and 51 are **unasserted**: the captured
-  alloc/env/connect/exec/num-cols/col-attribute/fetch/get-data/free/disconnect
-  sequence, including the `SQL_C_WCHAR` reads. The 51 unasserted calls lost
-  their `ENTER`/`EXIT` record in the interleaved trace (for example 12 of 45
-  `SQLColAttributeW` per connection, 11/8 `SQLGetData`, and 2/1 `SQLFetch`; the
-  rest are the orders connect, two `SQLSetEnvAttr` calls, the synthesized
-  customers DBC allocation, and the customers `SQLNumResultCols`). They execute
-  but are not compared. The summary prints
-  `PASS 204 (51 unasserted: captured EXIT lost)`.
+- 218 PASS, of which 165 are asserted and 53 are **unasserted**: the captured
+  alloc/env/connect/exec/num-cols/col-attribute/get-info/fetch/get-data/free/
+  disconnect sequence, including the `SQL_C_WCHAR` reads. The unasserted calls
+  lost their `ENTER`/`EXIT` record in the interleaved trace (for example 12 of
+  45 `SQLColAttributeW` per connection, 11/8 `SQLGetData`, 2/1 `SQLFetch`, and
+  2 `SQLGetInfoW`; the rest are the orders connect, two `SQLSetEnvAttr` calls,
+  the synthesized customers DBC allocation, and the customers
+  `SQLNumResultCols`). They execute but are not compared. The summary prints
+  `PASS 218 (53 unasserted: captured EXIT lost)`.
 - 0 DIFF and 0 FAIL.
-- 24 PENDING: 14 `SQLGetInfoW`, 2 `SQLGetFunctions`, 2 `SQLSetConnectAttrW`,
-  2 `SQLSetStmtAttrW`, 2 `SQLMoreResults`, and 2 `SQLSetEnvAttr` (only the
-  `SQL_ATTR_CONNECTION_POOLING` step, which the DM screens).
+- 10 PENDING: 2 `SQLGetFunctions`, 2 `SQLSetConnectAttrW`, 2
+  `SQLSetStmtAttrW`, 2 `SQLMoreResults`, and 2 `SQLSetEnvAttr` (only the
+  `SQL_ATTR_CONNECTION_POOLING` step, which the DM screens). The 14
+  `SQLGetInfoW` calls moved from PENDING to PASS when Phase 4 added
+  `SQLGetInfo`.
 
 `--check-data` also passes: the captured row values are the sample fixture
 values. The comparison remains opt-in.
 
 ## DM decision
 
-Implementing any wide entrypoint, `SQLGetInfo`, `SQLGetFunctions`, the
-attribute calls, `SQLMoreResults`, or the catalog functions is Phase 4/5 work;
-this fixture is evidence, not a driver change. The DM tier can consume the same
+Implementing any wide entrypoint, `SQLGetFunctions`, the attribute calls,
+`SQLMoreResults`, or the catalog functions is Phase 4/5 work; Phase 4 has since
+added the ANSI `SQLGetInfo`. This fixture is evidence, not a driver change. The DM tier can consume the same
 fixture later with `--dm --dsn <name>`; until Phase 4/5 land, that run is
 diagnostic and skips when the DSN is not registered.
