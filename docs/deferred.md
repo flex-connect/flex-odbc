@@ -22,6 +22,96 @@ Spec-vs-capture conflicts are recorded the same way and escalated to the user
 before any behavior or capture changes. Never change a capture or driver
 behavior to resolve an item silently.
 
+## SQLBindCol (Phase 2)
+
+### 2026-12-02 — SQLBindCol column out of range: reference 07009 vs capture SQL_SUCCESS — resolved
+- Found by: tester, while capturing `SQLBindCol` (Phase 2)
+- Observed: `bind_col_column_out_of_range` binds column 3 of the two-column
+  `select customer_id, name from customers order by customer_id` and SQL Server
+  returns `SQL_SUCCESS`; the capture shows the ARD count is extended rather
+  than rejected.
+- Expected: the
+  [SQLBindCol reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17)
+  lists `07009` (invalid descriptor index) for `ColumnNumber` exceeding the
+  maximum number of columns in the result set.
+- Decision (architect): follow the reference. The host returns
+  `SQL_ERROR`/`07009` for a `ColumnNumber` past the result column count.
+  SQL Server's captured `SQL_SUCCESS` is a server deviation, not host
+  behavior. The scenario stays named `bind_col_column_out_of_range` and keeps
+  its capture but is reclassified `flex`/`dm` (reference-only, never
+  replayed); `docs/test-specs/phase-2/sql-bind-col.md` states the host rule.
+- Needed: none; the implementation adds the `07009` check.
+
+### 2026-12-02 — SQLGetData on a bound column is Driver-Manager-screened — resolved
+- Found by: tester, while capturing `SQLBindCol` (Phase 2)
+- Observed: `bind_col_get_data_after_fetch` binds column 1, fetches, then calls
+  `SQLGetData` for column 1; it returns `SQL_ERROR`/`07009`. SQL Server does
+  not advertise `SQL_GD_BOUND` for `SQL_GETDATA_EXTENSIONS`, so the Driver
+  Manager applies the bound-column restriction before the driver.
+- Expected: the
+  [SQLGetData reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17)
+  marks the bound-column `07009` `(DM)` and permits bound-column reads only
+  with `SQL_GD_BOUND`.
+- Decision (architect): keep the host's existing `SQLGetData` behavior — it
+  reads the buffered cell for the current row regardless of whether the column
+  is also bound. The captured `07009` is a Driver-Manager/SQL Server
+  restriction, so `bind_col_get_data_after_fetch` stays `flex`/`dm` and
+  reference-only; the host adds no bound-column check.
+- Needed: none.
+
+### 2026-12-02 — Row-wise and array binding are not captured — open
+- Found by: tester, while capturing `SQLBindCol` (Phase 2)
+- Observed: the fixture covers column-wise, single-row binding only.
+  `SQLSetStmtAttr` (`SQL_ATTR_ROW_BIND_TYPE`, `SQL_ATTR_ROW_ARRAY_SIZE`,
+  `SQL_ATTR_ROW_BIND_OFFSET_PTR`, `SQL_ATTR_APP_ROW_DESC`), the binding-offset
+  rules, row-wise structs, and the `SQL*Desc*` field API do not exist.
+- Expected: the
+  [SQLBindCol reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17)
+  "Binding Offsets", "Binding Arrays", "Column-Wise Binding", and "Row-Wise
+  Binding" sections; ADR 0003 sequencing step 3 assigns them to the
+  `SQLSetStmtAttr`/descriptor work.
+- Needed: capture row-wise/array behavior from SQL Server before implementing
+  it; keep this slice column-wise and single-row.
+
+### 2026-12-02 — SQLBindCol deferred C targets are captured only at bind time — open
+- Found by: tester, while capturing `SQLBindCol` (Phase 2)
+- Observed: `bind_col_deferred_c_types` shows SQL Server accepts
+  `SQL_C_DEFAULT`, `SQL_C_BINARY`, `SQL_C_NUMERIC`, `SQL_C_GUID`, and
+  `SQL_C_INTERVAL_YEAR` on an INTEGER column. No fetch follows them, and their
+  conversions are not implemented in the host.
+- Expected: [SQLBindCol
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17)
+  and the C data-type appendices.
+- Needed: capture the fetch conversions (and the required buffer layouts, for
+  example `SQL_NUMERIC_STRUCT` and interval structs) when those C targets land;
+  the current scenarios pin only that the bind itself succeeds.
+
+### 2026-12-02 — Bound SQL_C_CHAR truncation indicator is a SQL Server source length — resolved
+- Found by: tester, while capturing `SQLBindCol` (Phase 2)
+- Observed: `bind_col_char_truncation` binds `"Alice"` with a 3-byte
+  `SQL_C_CHAR` buffer; the fetch is `SQL_SUCCESS_WITH_INFO`/`01004` with text
+  `"Al"` and indicator 8. The reference defines the indicator as the length of
+  the data available to return after conversion and before truncation (5).
+- Expected: the [SQLBindCol
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17)
+  and the SQL-to-C Character table.
+- Decision (architect): follow the reference. The host reports the converted
+  length before this call's truncation (5 for `"Alice"` into a 3-byte buffer),
+  not SQL Server's captured 8. The fixture records 8 but matches only the
+  return and `01004`, so no capture change is needed.
+- Needed: none; the implementation uses the same converted-length rule as
+  SQLGetData.
+
+### 2026-12-02 — Bound SQL_C_WCHAR indicators are bytes in the capture — resolved
+- Found by: tester, while capturing `SQLBindCol` (Phase 2)
+- Observed: `bind_col_wchar_target` reports indicator 10 for `"Alice"` on the
+  bound path, the same UTF-16 byte count as the SQLGetData capture; the SQL-to-C
+  Character table says the indicator is a length in characters.
+- Expected: same decision as SQLGetData.
+- Decision (architect): bytes. `BufferLength` is byte-oriented and the SQL
+  Server driver reports bytes; the fixture records the indicator but matches
+  only the return, so replay does not pin the unit.
+
 ## SQLRowCount (Phase 1)
 
 ### 2026-12-02 — A zero-row SELECT reports a row count of 0, not -1 — resolved

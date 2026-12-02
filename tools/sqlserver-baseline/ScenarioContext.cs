@@ -13,6 +13,10 @@ internal sealed class ScenarioContext
     private readonly List<StepRecord> steps = new();
     private readonly Dictionary<string, int> counters = new();
     private readonly List<(IntPtr Handle, string Name)> names = new();
+    // Application buffers bound with SQLBindCol. They outlive the bind call
+    // (the driver writes them during SQLFetch), so they are freed by Cleanup.
+    private readonly Dictionary<ushort, ColumnBinding> bindings = new();
+    private readonly List<IntPtr> allocations = new();
     private IntPtr env;
     private IntPtr dbc;
     private IntPtr stmt;
@@ -351,6 +355,12 @@ internal sealed class ScenarioContext
             () => Odbc.SQLFreeStmt(statement, option),
             Odbc.SQL_HANDLE_STMT,
             statement);
+        if (Succeeded(rc) && option is Odbc.SQL_UNBIND or Odbc.SQL_DROP)
+        {
+            // SQL_UNBIND drops every ARD binding and SQL_DROP frees the
+            // statement; neither leaves a buffer the driver will write again.
+            bindings.Clear();
+        }
         if (option == Odbc.SQL_DROP && Succeeded(rc) && statement == stmt)
         {
             stmt = IntPtr.Zero;
@@ -729,17 +739,100 @@ internal sealed class ScenarioContext
         return rc;
     }
 
-    internal short Fetch(IntPtr statement, string? id = null)
+    /// <summary>
+    /// Bind a column with SQLBindCol. A <paramref name="nullTarget"/> call
+    /// passes a null <c>TargetValuePtr</c> (the reference's unbind) and keeps
+    /// the length/indicator buffer; a <paramref name="nullIndicator"/> call
+    /// passes a null <c>StrLen_or_IndPtr</c>, which makes a later fetch of a
+    /// NULL value an error. The data buffer is sized for the C target: the
+    /// authored byte length for character targets, the C type size for
+    /// fixed-length targets.
+    /// </summary>
+    internal short BindCol(
+        IntPtr statement,
+        ushort column,
+        short targetType,
+        int bufferLength,
+        bool nullTarget = false,
+        bool nullIndicator = false,
+        string[]? match = null)
     {
+        int allocation = BindingAllocation(targetType, bufferLength);
+        IntPtr data = IntPtr.Zero;
+        if (!nullTarget)
+        {
+            data = AllocateZeroed(allocation);
+            allocations.Add(data);
+        }
+        IntPtr indicator = IntPtr.Zero;
+        if (!nullIndicator)
+        {
+            indicator = AllocateZeroed(IntPtr.Size);
+            allocations.Add(indicator);
+        }
+        short rc = Run(
+            "bind_col",
+            "SQLBindCol",
+            Args(
+                ("handle", NameOf(statement)),
+                ("column", (int)column),
+                ("targetType", TargetTypeName(targetType)),
+                ("bufferLength", bufferLength),
+                ("target", nullTarget ? "null" : "buffer"),
+                ("indicator", nullIndicator ? "null" : "buffer")),
+            "assert",
+            match ?? ["return"],
+            () => Odbc.SQLBindCol(statement, column, targetType, data, bufferLength, indicator),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+        if (Succeeded(rc))
+        {
+            // A null target unbinds the column (the reference says it stays
+            // SQL_SUCCESS even for an already-unbound column). A failed bind
+            // leaves the descriptor undefined, so the tracked state is kept.
+            if (nullTarget)
+            {
+                bindings.Remove(column);
+            }
+            else
+            {
+                bindings[column] = new ColumnBinding(
+                    column,
+                    targetType,
+                    allocation,
+                    data,
+                    indicator,
+                    !nullIndicator);
+            }
+        }
+        return rc;
+    }
+
+    /// <summary>
+    /// Fetch the next row. When columns are bound, the step records what the
+    /// driver wrote into each bound buffer and its length/indicator value, in
+    /// column order. The buffers are undefined on a failed fetch, so the
+    /// result is recorded only for SQL_SUCCESS / SQL_SUCCESS_WITH_INFO.
+    /// </summary>
+    internal short Fetch(IntPtr statement, string? id = null, string[]? match = null)
+    {
+        short returnCode = Odbc.SQL_SUCCESS;
         return Run(
             id ?? "fetch",
             "SQLFetch",
             Args(("handle", "stmt")),
             "assert",
-            ["return"],
-            () => Odbc.SQLFetch(statement),
+            match ?? ["return"],
+            () => returnCode = Odbc.SQLFetch(statement),
             Odbc.SQL_HANDLE_STMT,
-            statement);
+            statement,
+            step =>
+            {
+                if (bindings.Count > 0 && Succeeded(returnCode))
+                {
+                    step.Result = BindingResult();
+                }
+            });
     }
 
     internal short CloseCursor(IntPtr statement, string[]? match = null)
@@ -804,6 +897,114 @@ internal sealed class ScenarioContext
         {
             Marshal.FreeHGlobal(buffer);
         }
+    }
+
+    /// <summary>
+    /// Record every bound column's fetched value. The indicator is the
+    /// captured length/indicator value (null when no indicator buffer was
+    /// bound); character targets record text, fixed-length targets record the
+    /// raw C bytes in lowercase hex. A NULL cell records only the indicator
+    /// (and <c>text: null</c> for character targets).
+    /// </summary>
+    private Dictionary<string, object?> BindingResult()
+    {
+        List<Dictionary<string, object?>> values = new();
+        foreach (ColumnBinding binding in bindings.Values.OrderBy(binding => binding.Column))
+        {
+            Dictionary<string, object?> entry = new()
+            {
+                ["column"] = (int)binding.Column,
+            };
+            long? indicator = binding.HasIndicator
+                ? Marshal.ReadIntPtr(binding.Indicator).ToInt64()
+                : null;
+            entry["indicator"] = indicator;
+            if (indicator == Odbc.SQL_NULL_DATA)
+            {
+                if (IsVariableLengthTarget(binding.TargetType))
+                {
+                    entry["text"] = null;
+                }
+            }
+            else if (binding.TargetType == Odbc.SQL_C_CHAR)
+            {
+                entry["text"] = ReadNullTerminatedAnsi(binding.Data, binding.Allocation);
+            }
+            else if (binding.TargetType == Odbc.SQL_C_WCHAR)
+            {
+                entry["text"] = ReadWideText(binding.Data, binding.Allocation);
+            }
+            else
+            {
+                int size = CTypeSizeOrZero(binding.TargetType);
+                if (size > 0)
+                {
+                    byte[] bytes = new byte[size];
+                    Marshal.Copy(binding.Data, bytes, 0, size);
+                    entry["hex"] = Convert.ToHexString(bytes).ToLowerInvariant();
+                }
+            }
+            values.Add(entry);
+        }
+        return new Dictionary<string, object?>
+        {
+            ["bindings"] = values,
+        };
+    }
+
+    /// <summary>
+    /// The allocation for a bound data buffer. Character targets use the
+    /// authored byte length (at least one byte so the pointer is valid);
+    /// fixed-length targets ignore BufferLength and need the C type's size.
+    /// Types the conversion layer defers get a small placeholder buffer: the
+    /// capture never reads it because those binds are not followed by a fetch.
+    /// </summary>
+    private static int BindingAllocation(short targetType, int bufferLength)
+    {
+        if (IsVariableLengthTarget(targetType))
+        {
+            return Math.Max(bufferLength, 1);
+        }
+        return Math.Max(bufferLength, Math.Max(CTypeSizeOrZero(targetType), 64));
+    }
+
+    private static int CTypeSizeOrZero(short targetType)
+    {
+        try
+        {
+            return Odbc.CTypeSize(targetType);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return 0;
+        }
+    }
+
+    private static IntPtr AllocateZeroed(int size)
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(size);
+        Marshal.Copy(new byte[size], 0, buffer, size);
+        return buffer;
+    }
+
+    /// <summary>
+    /// Read an ANSI character buffer up to its NUL terminator. Bound
+    /// character buffers are always NUL-terminated by the driver (truncating
+    /// when the data does not fit), so the scan is bounded by the allocation.
+    /// </summary>
+    private static string ReadNullTerminatedAnsi(IntPtr buffer, int allocation)
+    {
+        int length = 0;
+        while (length < allocation && Marshal.ReadByte(buffer, length) != 0)
+        {
+            length++;
+        }
+        byte[] bytes = new byte[length];
+        if (length > 0)
+        {
+            Marshal.Copy(buffer, bytes, 0, length);
+        }
+        return AnsiString(bytes, length);
     }
 
     /// <summary>
@@ -959,6 +1160,12 @@ internal sealed class ScenarioContext
     /// <summary>Release anything the scenario did not free, without recording steps.</summary>
     internal void Cleanup()
     {
+        foreach (IntPtr allocation in allocations)
+        {
+            Marshal.FreeHGlobal(allocation);
+        }
+        allocations.Clear();
+        bindings.Clear();
         if (desc != IntPtr.Zero)
         {
             Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_DESC, desc);
@@ -1250,6 +1457,11 @@ internal sealed class ScenarioContext
             Odbc.SQL_C_TYPE_DATE => "SQL_C_TYPE_DATE",
             Odbc.SQL_C_TYPE_TIME => "SQL_C_TYPE_TIME",
             Odbc.SQL_C_TYPE_TIMESTAMP => "SQL_C_TYPE_TIMESTAMP",
+            Odbc.SQL_C_DEFAULT => "SQL_C_DEFAULT",
+            Odbc.SQL_C_BINARY => "SQL_C_BINARY",
+            Odbc.SQL_C_NUMERIC => "SQL_C_NUMERIC",
+            Odbc.SQL_C_GUID => "SQL_C_GUID",
+            Odbc.SQL_C_INTERVAL_YEAR => "SQL_C_INTERVAL_YEAR",
             _ => $"SQL_C({targetType})",
         };
     }
@@ -1336,6 +1548,19 @@ internal sealed record DescribeColumn(
     ulong ColumnSize,
     short DecimalDigits,
     short Nullable);
+
+/// <summary>
+/// One SQLBindCol binding: the C target, the allocated data buffer, and the
+/// length/indicator buffer (absent when the application passed a null
+/// indicator pointer).
+/// </summary>
+internal sealed record ColumnBinding(
+    ushort Column,
+    short TargetType,
+    int Allocation,
+    IntPtr Data,
+    IntPtr Indicator,
+    bool HasIndicator);
 
 /// <summary>Which diagnostic record carries the state a step asserts.</summary>
 internal enum DiagnosticSelection

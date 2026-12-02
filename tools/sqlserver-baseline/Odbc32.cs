@@ -48,6 +48,13 @@ internal static class Odbc
     internal const short SQL_C_TYPE_DATE = 91;
     internal const short SQL_C_TYPE_TIME = 92;
     internal const short SQL_C_TYPE_TIMESTAMP = 93;
+    // Valid C types the host does not implement yet: captured so the bind and
+    // fetch behavior is pinned before the conversion slices land.
+    internal const short SQL_C_DEFAULT = 99;
+    internal const short SQL_C_BINARY = -2;
+    internal const short SQL_C_NUMERIC = 2; // SQL_NUMERIC
+    internal const short SQL_C_GUID = -11;
+    internal const short SQL_C_INTERVAL_YEAR = 101; // 100 + SQL_CODE_YEAR
 
     internal const long SQL_NULL_DATA = -1;
     internal const long SQL_NO_TOTAL = -4;
@@ -217,6 +224,21 @@ internal static class Odbc
 
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLFetch(IntPtr statementHandle);
+
+    /// <summary>
+    /// Bind a result-set column to an application buffer and length/indicator
+    /// buffer. Both pointers are marshalled by the caller so a null
+    /// <c>TargetValuePtr</c> (the reference's unbind) and a null
+    /// <c>StrLen_or_IndPtr</c> can be passed.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLBindCol(
+        IntPtr statementHandle,
+        ushort columnNumber,
+        short targetType,
+        IntPtr targetValuePtr,
+        nint bufferLength,
+        IntPtr strLenOrIndPtr);
 
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLGetData(
