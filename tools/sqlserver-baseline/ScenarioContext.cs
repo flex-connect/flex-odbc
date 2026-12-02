@@ -16,6 +16,7 @@ internal sealed class ScenarioContext
     private IntPtr env;
     private IntPtr dbc;
     private IntPtr stmt;
+    private IntPtr desc;
 
     internal ScenarioContext(string connectionString)
     {
@@ -114,6 +115,53 @@ internal sealed class ScenarioContext
             "assert",
             ["return", "sql_state"],
             () => Odbc.SQLAllocHandle(Odbc.SQL_HANDLE_STMT, connection, IntPtr.Zero),
+            Odbc.SQL_HANDLE_DBC,
+            connection);
+    }
+
+    /// <summary>
+    /// Allocate an explicit descriptor from a connection. The descriptor is
+    /// connection-scoped, so diagnostics live on the input handle; the invalid
+    /// parent scenarios pass a non-connection input and name its type.
+    /// </summary>
+    internal IntPtr AllocDesc(
+        IntPtr connection,
+        string role = "setup",
+        string[]? match = null,
+        short parentHandleType = Odbc.SQL_HANDLE_DBC,
+        string parentName = "dbc")
+    {
+        IntPtr handle = IntPtr.Zero;
+        short rc = Run(
+            "alloc_desc",
+            "SQLAllocHandle",
+            Args(("handleType", "SQL_HANDLE_DESC"), ("input", parentName)),
+            role,
+            match ?? ["return"],
+            () =>
+            {
+                handle = AllocHandleOut(Odbc.SQL_HANDLE_DESC, connection, out short code);
+                return code;
+            },
+            parentHandleType,
+            connection);
+        if (Succeeded(rc))
+        {
+            desc = handle;
+            Remember(handle, "desc");
+        }
+        return handle;
+    }
+
+    internal short AllocDescNullOutput(IntPtr connection)
+    {
+        return Run(
+            "alloc_desc_null_output",
+            "SQLAllocHandle",
+            Args(("handleType", "SQL_HANDLE_DESC"), ("input", "dbc"), ("output", "null")),
+            "assert",
+            ["return", "sql_state"],
+            () => Odbc.SQLAllocHandle(Odbc.SQL_HANDLE_DESC, connection, IntPtr.Zero),
             Odbc.SQL_HANDLE_DBC,
             connection);
     }
@@ -317,6 +365,10 @@ internal sealed class ScenarioContext
             if (handle == stmt)
             {
                 stmt = IntPtr.Zero;
+            }
+            if (handle == desc)
+            {
+                desc = IntPtr.Zero;
             }
             if (handle == dbc)
             {
@@ -655,6 +707,11 @@ internal sealed class ScenarioContext
     /// <summary>Release anything the scenario did not free, without recording steps.</summary>
     internal void Cleanup()
     {
+        if (desc != IntPtr.Zero)
+        {
+            Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_DESC, desc);
+            desc = IntPtr.Zero;
+        }
         if (stmt != IntPtr.Zero)
         {
             Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
@@ -892,6 +949,7 @@ internal sealed class ScenarioContext
             Odbc.SQL_HANDLE_ENV => "SQL_HANDLE_ENV",
             Odbc.SQL_HANDLE_DBC => "SQL_HANDLE_DBC",
             Odbc.SQL_HANDLE_STMT => "SQL_HANDLE_STMT",
+            Odbc.SQL_HANDLE_DESC => "SQL_HANDLE_DESC",
             _ => $"SQL_HANDLE({handleType})",
         };
     }
@@ -903,6 +961,7 @@ internal sealed class ScenarioContext
             Odbc.SQL_HANDLE_ENV => "env",
             Odbc.SQL_HANDLE_DBC => "dbc",
             Odbc.SQL_HANDLE_STMT => "stmt",
+            Odbc.SQL_HANDLE_DESC => "desc",
             _ => "handle",
         };
     }

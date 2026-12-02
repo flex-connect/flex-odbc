@@ -115,6 +115,30 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "get_data_null_repeated",
         "known host deviation: SQLGetData does not consume a NULL column, so the second read returns SQL_NULL_DATA instead of SQL_NO_DATA (docs/deferred.md)",
     ),
+    (
+        "alloc_desc_on_connected_connection",
+        "descriptor handle allocation/free lands with the foundation implementation",
+    ),
+    (
+        "alloc_desc_on_allocated_connection",
+        "descriptor handle allocation/free lands with the foundation implementation",
+    ),
+    (
+        "alloc_desc_after_disconnect",
+        "descriptor handle allocation/free lands with the foundation implementation",
+    ),
+    (
+        "free_desc_handle",
+        "descriptor handle allocation/free lands with the foundation implementation",
+    ),
+    (
+        "free_dbc_with_live_desc",
+        "descriptor handle allocation/free lands with the foundation implementation",
+    ),
+    (
+        "disconnect_with_live_desc",
+        "descriptor handle allocation/free lands with the foundation implementation",
+    ),
 ];
 
 /// Whether the replay policy admits a scenario.

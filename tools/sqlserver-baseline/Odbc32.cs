@@ -20,6 +20,7 @@ internal static class Odbc
     internal const short SQL_HANDLE_ENV = 1;
     internal const short SQL_HANDLE_DBC = 2;
     internal const short SQL_HANDLE_STMT = 3;
+    internal const short SQL_HANDLE_DESC = 4;
 
     internal const int SQL_ATTR_ODBC_VERSION = 200;
     internal const int SQL_OV_ODBC3 = 3;

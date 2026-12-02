@@ -112,6 +112,16 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "get_data_timestamp_targets",
     "get_data_null_targets",
     "get_data_null_repeated",
+    "alloc_desc_on_connected_connection",
+    "alloc_desc_on_allocated_connection",
+    "alloc_desc_after_disconnect",
+    "alloc_desc_null_output",
+    "free_desc_handle",
+    "free_desc_handle_twice",
+    "free_dbc_with_live_desc",
+    "disconnect_with_live_desc",
+    "alloc_desc_from_env_parent",
+    "alloc_desc_from_null_parent",
 ];
 
 #[derive(Debug, Deserialize)]

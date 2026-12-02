@@ -15,5 +15,6 @@ internal static class Catalog
         .. Scenarios.Statement,
         .. Scenarios.Metadata,
         .. Scenarios.Fetch,
+        .. Scenarios.Descriptor,
     ];
 }
