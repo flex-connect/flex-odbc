@@ -19,6 +19,11 @@ You are the reviewer for flex-odbc.
   exception: only `SQL_DROP` is mapped, so it must stay exported once it lands
   (roadmap D10).
 - Check wire neutrality when proto files move or change.
+- Verify placement and object ownership (ADR 0003): FFI entrypoints are thin
+  adapters; behavior lives on the handle/domain object that owns the state; no
+  module-per-function or object-per-function was added; no parallel domain
+  type duplicates protobuf fields. The samples keep the documented layout and
+  the tests follow D16.
 - Run `cargo fmt --check`, `cargo clippy -D warnings`, and the relevant tests
   with PowerShell (Git Bash breaks cargo builds on Windows: its `link` is
   coreutils). The architect decides whether you run in a worktree (roadmap D5).

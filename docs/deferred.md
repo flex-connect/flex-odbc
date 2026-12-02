@@ -322,3 +322,38 @@ behavior to resolve an item silently.
 - Fetch is pull/unary: the host sends a fetch request only from `SQLFetch`
   when the buffered `Page` reports `has_more`, with no server streaming or
   prefetch.
+
+## ODBC object model and host query pipeline (future)
+
+### 2026-12-02 — Host SQL parsing, rewriting, and optimization — open
+- Found by: architect, while designing the object model (ADR 0003)
+- Observed: the host sends the SQL text verbatim to the sidecar; there is no
+  parser, rewriter, or optimizer, and no `Query` object yet. The project owner
+  has decided the host will eventually parse/rewrite/optimize and re-emit SQL
+  text to the sidecar; a serialized protobuf plan/AST is a later alternative.
+- Expected: ADR 0003 section 7. Parser errors must be retained in the `Query`
+  and surfaced at `SQLExecute`, matching the captured prepare/execute timing.
+- Needed: choose and pin a parser, define the rewrite rules and the dialect
+  boundary, keep the protocol on SQL text for the first form, and treat the
+  protobuf plan (with sidecar plan execution) as a separate future ADR.
+
+### 2026-12-02 — Sidecar query catalogs must accept host-rewritten SQL — open
+- Found by: architect, while designing the object model (ADR 0003)
+- Observed: the Rust, C#, and Java samples normalize SQL and match exact
+  catalog strings; host-side rewriting will change the text they receive.
+- Expected: the golden `--queries` tier compares the samples against the SQL
+  Server oracle, so a catalog mismatch fails immediately.
+- Needed: either constrain the host's re-emission to text the catalogs already
+  accept, or teach the samples the rewritten forms; resolve with the host SQL
+  pipeline work.
+
+### 2026-12-02 — SQLRowCount for searched DML needs the response status shape — open
+- Found by: architect, while designing the metadata slice (ADR 0003)
+- Observed: the interim `SQLRowCount` returns `-1` for the current SELECT path.
+  Searched-DML counts need `SQL_NO_DATA`/`SQL_SUCCESS_WITH_INFO`, which
+  `OperationResponse` cannot represent (see the existing SQLExecDirect item
+  above).
+- Expected: [SQLRowCount reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlrowcount-function?view=sql-server-ver17).
+- Needed: extend the response with an explicit status/return code, then capture
+  searched-DML row counts from SQL Server; the SELECT `-1` behavior stands in
+  the meantime.

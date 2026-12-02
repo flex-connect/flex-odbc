@@ -63,4 +63,6 @@
 **/.vscode-test/
 **/.vscode/storage/
 **/*.swp
+# Solutions are local; each .NET project builds from its .csproj.
+*.sln
 *.sln.docstates

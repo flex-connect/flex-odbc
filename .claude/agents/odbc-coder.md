@@ -12,6 +12,27 @@ You are the coder for flex-odbc.
   for semantics, arguments, and return codes.
 - Follow ODBC function names: drop the `SQL` prefix for entrypoint wrappers
   (`SQLDriverConnect` → `driver_connect`); do not invent names.
+- Place code by domain and object, not by ODBC function (ADR 0003):
+  - `sdk/src/odbc/ffi/` is only the C ABI: handle validation, pointer
+    marshalling, `guard_with_handle`, and a call into the owning object. Do not
+    put policy, state machines, or domain types there.
+  - Handle objects live in `sdk/src/odbc/handles/` and own identity, lifetime,
+    and their per-handle `DiagSink`; children hold parent tokens, not owning
+    references.
+  - Domain objects own behavior and state: `Query`, `ResultSet`, `Cursor`,
+    `Descriptor` (ADR 0003). Statement-scoped entrypoints share
+    `ffi/statement.rs`; allocation entrypoints share `ffi/allocation.rs`.
+  - Do not add a module per ODBC entrypoint or an object per function. A new
+    function adds a method to the object that owns the state plus a thin FFI
+    adapter.
+  - Reuse the existing conversion (`convert/`), handle registry, diagnostics,
+    and string helpers. Do not introduce a parallel domain type or duplicate
+    protobuf fields.
+  - Keep the sample layout (`model`/`data`/`view`/`backend`/`controller`/
+    `transport`/`server`), name harness modules for the fixture they handle,
+    and keep tests flat and domain-named (D16).
+  - A new shared abstraction or object requires the architect's plan or a new
+    ADR; raise it instead of inventing it locally.
 - Do not add the fully mapped 2.x allocation/free entrypoints (`SQLAllocEnv`,
   `SQLAllocConnect`, `SQLAllocStmt`, `SQLFreeEnv`, `SQLFreeConnect`); the Driver
   Manager maps them. When `SQLFreeStmt` lands it must stay exported because only

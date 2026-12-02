@@ -226,6 +226,10 @@ serialization (D11) is unrelated. `SQLAllocHandle(SQL_HANDLE_STMT)` returns
 11. Before implementation, the tester extends the domain scenario catalog,
     captures SQL Server responses, and writes the test spec; the coder adds the
     replay test and implementation.
+12. Placement follows ADR 0003: behavior lives on the owning handle/domain
+    object, `ffi/` stays a thin adapter, and no module-per-entrypoint or
+    object-per-function is introduced. The samples keep their documented
+    layout and tests follow D16.
 
 ## Phases
 

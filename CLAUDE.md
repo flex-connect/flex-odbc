@@ -381,6 +381,15 @@ Guardrails:
   name without the `SQL` prefix (`SQLDriverConnect` → `driver_connect`,
   `SQLAllocHandle` → `alloc_handle`); do not invent prefixes or suffixes such as
   `try_` or `_raw`. Helpers that are not entrypoints are named for what they do.
+- Place host code by object and domain, not by ODBC function (ADR 0003):
+  `sdk/src/odbc/ffi/` is a thin C-ABI adapter; handle objects
+  (`Env`/`Dbc`/`Stmt`/`Desc`) own identity, lifetime, and per-handle
+  diagnostics; domain objects (`Query`/`ResultSet`/`Cursor`) own behavior; value
+  conversion lives in `sdk/src/odbc/convert/`. Do not add a module per
+  entrypoint or an object per function; a new function adds a method to the
+  object that owns the state plus a thin FFI adapter. The samples keep the
+  documented `model`/`data`/`view`/`backend`/`controller`/`transport`/`server`
+  layout, and tests stay flat and domain-named (D16).
 - Do not add the fully mapped ODBC 2.x allocation/free entrypoints
   (`SQLAllocEnv`, `SQLAllocConnect`, `SQLAllocStmt`, `SQLFreeEnv`,
   `SQLFreeConnect`) to the DLL; the Driver Manager maps them to
