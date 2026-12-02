@@ -34,15 +34,10 @@
       "WebFetch(domain:learn.microsoft.com)"
     ],
     "deny": [
-      "Bash(git push:*)",
       "Bash(git merge:*)",
       "Bash(git rebase:*)",
       "Bash(git reset:*)",
       "Bash(git clean:*)",
-      "Bash(gh pr create:*)",
-      "Bash(gh pr merge:*)",
-      "Bash(gh pr close:*)",
-      "Bash(gh pr review:*)",
       "Bash(gh issue create:*)",
       "PowerShell(git merge:*)",
       "PowerShell(git rebase:*)",
