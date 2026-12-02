@@ -122,6 +122,12 @@ internal static class Odbc
         IntPtr statementHandle,
         out short columnCount);
 
+    /// <summary>Pass a null ColumnCountPtr (undefined by the reference) to capture what the Driver Manager does.</summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi, EntryPoint = "SQLNumResultCols")]
+    internal static extern short SQLNumResultCols(
+        IntPtr statementHandle,
+        IntPtr columnCountPtr);
+
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLDescribeCol(
         IntPtr statementHandle,

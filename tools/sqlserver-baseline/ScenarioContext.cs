@@ -382,29 +382,55 @@ internal sealed class ScenarioContext
         return rc;
     }
 
-    internal short NumResultCols(IntPtr statement, out short columns)
+    internal short NumResultCols(
+        IntPtr statement,
+        out short columns,
+        string[]? match = null)
     {
         short value = 0;
+        bool succeeded = false;
         short rc = Run(
             "num_result_cols",
             "SQLNumResultCols",
-            Args(("handle", "stmt")),
+            Args(("handle", NameOf(statement))),
             "assert",
-            ["return"],
+            match ?? ["return"],
             () =>
             {
                 short code = Odbc.SQLNumResultCols(statement, out short count);
                 value = count;
+                succeeded = Succeeded(code);
                 return code;
             },
             Odbc.SQL_HANDLE_STMT,
             statement,
-            step => step.Result = new Dictionary<string, object?>
+            // ColumnCountPtr is an output; it is undefined when the call
+            // fails, so record the count only for a successful call.
+            step =>
             {
-                ["columnCount"] = (int)value,
+                if (succeeded)
+                {
+                    step.Result = new Dictionary<string, object?>
+                    {
+                        ["columnCount"] = (int)value,
+                    };
+                }
             });
         columns = value;
         return rc;
+    }
+
+    internal short NumResultColsNullOutput(IntPtr statement)
+    {
+        return Run(
+            "num_result_cols_null_output",
+            "SQLNumResultCols",
+            Args(("handle", NameOf(statement)), ("output", "null")),
+            "assert",
+            ["return"],
+            () => Odbc.SQLNumResultCols(statement, IntPtr.Zero),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
     }
 
     internal short DescribeCol(IntPtr statement, ushort column, out DescribeColumn description)
