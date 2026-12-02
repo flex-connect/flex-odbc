@@ -10044,6 +10044,5780 @@
       ]
     },
     {
+      "name": "col_attribute_core_integer",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select customer_id, name from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_CONCISE_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 4
+          }
+        },
+        {
+          "id": "col_attribute_2",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 4
+          }
+        },
+        {
+          "id": "col_attribute_3",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_NULLABLE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_4",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_PRECISION"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 10
+          }
+        },
+        {
+          "id": "col_attribute_5",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_COLUMN_PRECISION"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 10
+          }
+        },
+        {
+          "id": "col_attribute_6",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_SCALE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_7",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_COLUMN_SCALE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_8",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 10
+          }
+        },
+        {
+          "id": "col_attribute_9",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_COLUMN_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 4
+          }
+        },
+        {
+          "id": "col_attribute_10",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_OCTET_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 4
+          }
+        },
+        {
+          "id": "col_attribute_11",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_DISPLAY_SIZE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 11
+          }
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_info_integer",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select customer_id, name from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_UNSIGNED"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_2",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_UPDATABLE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 2
+          }
+        },
+        {
+          "id": "col_attribute_3",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_SEARCHABLE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 2
+          }
+        },
+        {
+          "id": "col_attribute_4",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_CASE_SENSITIVE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_5",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_AUTO_UNIQUE_VALUE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_6",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_NUM_PREC_RADIX"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 10
+          }
+        },
+        {
+          "id": "col_attribute_7",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_FIXED_PREC_SCALE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_8",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_UNNAMED"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_9",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_COUNT"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_character_integer",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select customer_id, name from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_NAME",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "customer_id",
+            "stringLength": 11
+          }
+        },
+        {
+          "id": "col_attribute_2",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LABEL",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "customer_id",
+            "stringLength": 11
+          }
+        },
+        {
+          "id": "col_attribute_3",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "int",
+            "stringLength": 3
+          }
+        },
+        {
+          "id": "col_attribute_4",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_TABLE_NAME",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "",
+            "stringLength": 0
+          }
+        },
+        {
+          "id": "col_attribute_5",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_BASE_COLUMN_NAME",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "",
+            "stringLength": 0
+          }
+        },
+        {
+          "id": "col_attribute_6",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_BASE_TABLE_NAME",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "",
+            "stringLength": 0
+          }
+        },
+        {
+          "id": "col_attribute_7",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_SCHEMA_NAME",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "",
+            "stringLength": 0
+          }
+        },
+        {
+          "id": "col_attribute_8",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_CATALOG_NAME",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "",
+            "stringLength": 0
+          }
+        },
+        {
+          "id": "col_attribute_9",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LITERAL_PREFIX",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "",
+            "stringLength": 0
+          }
+        },
+        {
+          "id": "col_attribute_10",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LITERAL_SUFFIX",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "",
+            "stringLength": 0
+          }
+        },
+        {
+          "id": "col_attribute_11",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LOCAL_TYPE_NAME",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "int",
+            "stringLength": 3
+          }
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_core_varchar",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select country from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_CONCISE_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 12
+          }
+        },
+        {
+          "id": "col_attribute_2",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 12
+          }
+        },
+        {
+          "id": "col_attribute_3",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_NULLABLE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_4",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_PRECISION"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 2
+          }
+        },
+        {
+          "id": "col_attribute_5",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_COLUMN_PRECISION"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 2
+          }
+        },
+        {
+          "id": "col_attribute_6",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_SCALE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_7",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_COLUMN_SCALE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_8",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 2
+          }
+        },
+        {
+          "id": "col_attribute_9",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_COLUMN_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 2
+          }
+        },
+        {
+          "id": "col_attribute_10",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_OCTET_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 2
+          }
+        },
+        {
+          "id": "col_attribute_11",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_DISPLAY_SIZE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 2
+          }
+        },
+        {
+          "id": "col_attribute_12",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_UNSIGNED"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 1
+          }
+        },
+        {
+          "id": "col_attribute_13",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_SEARCHABLE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 3
+          }
+        },
+        {
+          "id": "col_attribute_14",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_CASE_SENSITIVE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_15",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_NUM_PREC_RADIX"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_16",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "varchar",
+            "stringLength": 7
+          }
+        },
+        {
+          "id": "col_attribute_17",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LITERAL_PREFIX",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "\u0027",
+            "stringLength": 1
+          }
+        },
+        {
+          "id": "col_attribute_18",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LITERAL_SUFFIX",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "\u0027",
+            "stringLength": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_core_wvarchar",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select customer_id, name from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": "SQL_DESC_CONCISE_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": -9
+          }
+        },
+        {
+          "id": "col_attribute_2",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": "SQL_DESC_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": -9
+          }
+        },
+        {
+          "id": "col_attribute_3",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": "SQL_DESC_NULLABLE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_4",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": "SQL_DESC_PRECISION"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 64
+          }
+        },
+        {
+          "id": "col_attribute_5",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": "SQL_COLUMN_PRECISION"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 64
+          }
+        },
+        {
+          "id": "col_attribute_6",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": "SQL_DESC_SCALE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_7",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": "SQL_COLUMN_SCALE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_8",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": "SQL_DESC_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 64
+          }
+        },
+        {
+          "id": "col_attribute_9",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": "SQL_COLUMN_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 128
+          }
+        },
+        {
+          "id": "col_attribute_10",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": "SQL_DESC_OCTET_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 128
+          }
+        },
+        {
+          "id": "col_attribute_11",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": "SQL_DESC_DISPLAY_SIZE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 64
+          }
+        },
+        {
+          "id": "col_attribute_12",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "nvarchar",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "col_attribute_13",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": "SQL_DESC_LITERAL_PREFIX",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "N\u0027",
+            "stringLength": 2
+          }
+        },
+        {
+          "id": "col_attribute_14",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": "SQL_DESC_LITERAL_SUFFIX",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "\u0027",
+            "stringLength": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_core_decimal",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select credit_limit from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_CONCISE_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 3
+          }
+        },
+        {
+          "id": "col_attribute_2",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 3
+          }
+        },
+        {
+          "id": "col_attribute_3",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_NULLABLE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_4",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_PRECISION"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 10
+          }
+        },
+        {
+          "id": "col_attribute_5",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_COLUMN_PRECISION"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 10
+          }
+        },
+        {
+          "id": "col_attribute_6",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_SCALE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 2
+          }
+        },
+        {
+          "id": "col_attribute_7",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_COLUMN_SCALE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 2
+          }
+        },
+        {
+          "id": "col_attribute_8",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 10
+          }
+        },
+        {
+          "id": "col_attribute_9",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_COLUMN_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 12
+          }
+        },
+        {
+          "id": "col_attribute_10",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_OCTET_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 12
+          }
+        },
+        {
+          "id": "col_attribute_11",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_DISPLAY_SIZE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 12
+          }
+        },
+        {
+          "id": "col_attribute_12",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_FIXED_PREC_SCALE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_13",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_NUM_PREC_RADIX"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 10
+          }
+        },
+        {
+          "id": "col_attribute_14",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_UNSIGNED"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_15",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "decimal",
+            "stringLength": 7
+          }
+        },
+        {
+          "id": "col_attribute_16",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LITERAL_PREFIX",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "",
+            "stringLength": 0
+          }
+        },
+        {
+          "id": "col_attribute_17",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LITERAL_SUFFIX",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "",
+            "stringLength": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_core_timestamp",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select created_at from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_CONCISE_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 93
+          }
+        },
+        {
+          "id": "col_attribute_2",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 9
+          }
+        },
+        {
+          "id": "col_attribute_3",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_NULLABLE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_4",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_PRECISION"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 3
+          }
+        },
+        {
+          "id": "col_attribute_5",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_COLUMN_PRECISION"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 23
+          }
+        },
+        {
+          "id": "col_attribute_6",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_SCALE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 3
+          }
+        },
+        {
+          "id": "col_attribute_7",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_COLUMN_SCALE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 3
+          }
+        },
+        {
+          "id": "col_attribute_8",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 23
+          }
+        },
+        {
+          "id": "col_attribute_9",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_COLUMN_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 16
+          }
+        },
+        {
+          "id": "col_attribute_10",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_OCTET_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 16
+          }
+        },
+        {
+          "id": "col_attribute_11",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_DISPLAY_SIZE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 23
+          }
+        },
+        {
+          "id": "col_attribute_12",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "datetime",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "col_attribute_13",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LITERAL_PREFIX",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "\u0027",
+            "stringLength": 1
+          }
+        },
+        {
+          "id": "col_attribute_14",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LITERAL_SUFFIX",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "\u0027",
+            "stringLength": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_core_bit",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select active from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_CONCISE_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": -7
+          }
+        },
+        {
+          "id": "col_attribute_2",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": -7
+          }
+        },
+        {
+          "id": "col_attribute_3",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_NULLABLE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_4",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_PRECISION"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 1
+          }
+        },
+        {
+          "id": "col_attribute_5",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_COLUMN_PRECISION"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 1
+          }
+        },
+        {
+          "id": "col_attribute_6",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_SCALE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_7",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_COLUMN_SCALE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_8",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 1
+          }
+        },
+        {
+          "id": "col_attribute_9",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_COLUMN_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 1
+          }
+        },
+        {
+          "id": "col_attribute_10",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_OCTET_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 1
+          }
+        },
+        {
+          "id": "col_attribute_11",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_DISPLAY_SIZE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 1
+          }
+        },
+        {
+          "id": "col_attribute_12",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_NUM_PREC_RADIX"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 10
+          }
+        },
+        {
+          "id": "col_attribute_13",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_UNSIGNED"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 1
+          }
+        },
+        {
+          "id": "col_attribute_14",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "bit",
+            "stringLength": 3
+          }
+        },
+        {
+          "id": "col_attribute_15",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LITERAL_PREFIX",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "",
+            "stringLength": 0
+          }
+        },
+        {
+          "id": "col_attribute_16",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LITERAL_SUFFIX",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "",
+            "stringLength": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_core_double",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select rating from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_CONCISE_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 6
+          }
+        },
+        {
+          "id": "col_attribute_2",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 6
+          }
+        },
+        {
+          "id": "col_attribute_3",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_NULLABLE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_4",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_PRECISION"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 53
+          }
+        },
+        {
+          "id": "col_attribute_5",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_COLUMN_PRECISION"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 15
+          }
+        },
+        {
+          "id": "col_attribute_6",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_SCALE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_7",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_COLUMN_SCALE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_8",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 53
+          }
+        },
+        {
+          "id": "col_attribute_9",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_COLUMN_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 8
+          }
+        },
+        {
+          "id": "col_attribute_10",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_OCTET_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 8
+          }
+        },
+        {
+          "id": "col_attribute_11",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_DISPLAY_SIZE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 24
+          }
+        },
+        {
+          "id": "col_attribute_12",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_NUM_PREC_RADIX"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 2
+          }
+        },
+        {
+          "id": "col_attribute_13",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_UNSIGNED"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_14",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "float",
+            "stringLength": 5
+          }
+        },
+        {
+          "id": "col_attribute_15",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LITERAL_PREFIX",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "",
+            "stringLength": 0
+          }
+        },
+        {
+          "id": "col_attribute_16",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LITERAL_SUFFIX",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "",
+            "stringLength": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_nullable",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select cast(null as int) as nullable_value"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_NULLABLE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 1
+          }
+        },
+        {
+          "id": "col_attribute_2",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_CONCISE_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 4
+          }
+        },
+        {
+          "id": "col_attribute_3",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_UNNAMED"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "col_attribute_4",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_NAME",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "nullable_value",
+            "stringLength": 14
+          }
+        },
+        {
+          "id": "col_attribute_5",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_LABEL",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "nullable_value",
+            "stringLength": 14
+          }
+        },
+        {
+          "id": "col_attribute_6",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 256,
+            "characterAttribute": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "text": "int",
+            "stringLength": 3
+          }
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_count_after_non_query",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "set nocount on"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_COUNT"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_after_non_query",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "set nocount on"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_CONCISE_TYPE",
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "07005",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC SQL Server Driver]Prepared statement is not a cursor-specification",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "07005",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC SQL Server Driver]Prepared statement is not a cursor-specification"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_before_execute",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_CONCISE_TYPE",
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY010",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC Driver Manager] Function sequence error",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY010",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC Driver Manager] Function sequence error"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_after_close_cursor",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select customer_id from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "close_cursor",
+          "call": "SQLCloseCursor",
+          "role": "assert",
+          "args": {
+            "handle": "stmt"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_CONCISE_TYPE",
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY010",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC Driver Manager] Function sequence error",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY010",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC Driver Manager] Function sequence error"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_after_free_stmt_close",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select customer_id from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "free_stmt_SQL_CLOSE",
+          "call": "SQLFreeStmt",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "option": "SQL_CLOSE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_CONCISE_TYPE",
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY010",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC Driver Manager] Function sequence error",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY010",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC Driver Manager] Function sequence error"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_column_zero",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select customer_id, name from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 0,
+            "field": "SQL_DESC_CONCISE_TYPE",
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "07009",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC Driver Manager] Invalid descriptor index",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "07009",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC Driver Manager] Invalid descriptor index"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_column_out_of_range",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select customer_id, name from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "field": "SQL_DESC_CONCISE_TYPE",
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "07009",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC SQL Server Driver]Invalid Descriptor Index",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "07009",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC SQL Server Driver]Invalid Descriptor Index"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_invalid_field",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select customer_id, name from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "FieldIdentifier(9999)",
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY091",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC SQL Server Driver]Invalid descriptor field identifier",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY091",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC SQL Server Driver]Invalid descriptor field identifier"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_after_disconnect",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select customer_id from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "disconnect",
+          "call": "SQLDisconnect",
+          "role": "assert",
+          "args": {
+            "handle": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_CONCISE_TYPE"
+          },
+          "return": "SQL_INVALID_HANDLE",
+          "returnCode": -2,
+          "origin": "dm",
+          "match": [
+            "return",
+            "sql_state"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_null_handle",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "dm",
+      "steps": [
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "null",
+            "column": 1,
+            "field": "SQL_DESC_CONCISE_TYPE"
+          },
+          "return": "SQL_INVALID_HANDLE",
+          "returnCode": -2,
+          "origin": "dm",
+          "match": [
+            "return"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_after_free_stmt_drop",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "dm",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select customer_id from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "free_stmt_SQL_DROP",
+          "call": "SQLFreeStmt",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "option": "SQL_DROP"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_CONCISE_TYPE"
+          },
+          "return": "SQL_INVALID_HANDLE",
+          "returnCode": -2,
+          "origin": "dm",
+          "match": [
+            "return"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_name_truncated",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select customer_id, name from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_NAME",
+            "bufferLength": 4,
+            "characterAttribute": "buffer",
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01004",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC SQL Server Driver]String data, right truncation",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "result": {
+            "text": "cus",
+            "stringLength": 22
+          },
+          "diagnostics": [
+            {
+              "sqlState": "01004",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC SQL Server Driver]String data, right truncation"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_null_character_buffer",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select customer_id, name from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": "SQL_DESC_NAME",
+            "bufferLength": 256,
+            "characterAttribute": "null"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "text": null,
+            "stringLength": 22
+          }
+        }
+      ]
+    },
+    {
+      "name": "col_attribute_count_ignores_column",
+      "phase": 1,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select customer_id, name from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "col_attribute",
+          "call": "SQLColAttribute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 99,
+            "field": "SQL_DESC_COUNT"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 2
+          }
+        }
+      ]
+    },
+    {
       "name": "fetch_until_end",
       "phase": 2,
       "replay": "flex",

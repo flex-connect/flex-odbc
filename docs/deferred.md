@@ -22,6 +22,42 @@ Spec-vs-capture conflicts are recorded the same way and escalated to the user
 before any behavior or capture changes. Never change a capture or driver
 behavior to resolve an item silently.
 
+## SQLColAttribute (Phase 1)
+
+### 2026-12-02 — SQLColAttribute StringLengthPtr is wide bytes on truncation through the Driver Manager — resolved
+- Found by: tester, while capturing `SQLColAttribute` (Phase 1)
+- Observed: `col_attribute_name_truncated` (`SQL_DESC_NAME` `"customer_id"`,
+  11 ASCII characters, `BufferLength` 4) returns
+  `SQL_SUCCESS_WITH_INFO`/`01004` with text `"cus"` and `StringLengthPtr` 22;
+  `col_attribute_null_character_buffer` (null `CharacterAttributePtr`) returns
+  `SQL_SUCCESS` with `StringLengthPtr` 22. The non-truncated `SQL_DESC_NAME`
+  read in `col_attribute_character_integer` records 11.
+- Expected: the
+  [SQLColAttribute reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcolattribute-function?view=sql-server-ver17)
+  defines `StringLengthPtr` as the total number of bytes available (excluding
+  the NUL) in the ANSI entrypoint, which is 11 here.
+- Needed: the 22 is the Driver Manager's ANSI-to-Unicode thunk leaving the wide
+  byte count behind on the truncation/null-buffer paths. The fixture records the
+  captured values but matches only the return and the truncation SQLSTATE; the
+  host should implement the reference's 11.
+- Decision (architect): implement the reference's ANSI byte count (11) and the
+  truncated text `"cus"`; the captured 22 is not pinned, and a conformance test
+  asserts 11. Pinning 22 would require emulating the Driver Manager thunk.
+
+### 2026-12-02 — SQL_BIT's SQL_DESC_NUM_PREC_RADIX is 10 in the capture — resolved
+- Found by: tester, while capturing `SQLColAttribute` (Phase 1)
+- Observed: `col_attribute_core_bit` records `SQL_DESC_NUM_PREC_RADIX` 10,
+  `SQL_DESC_PRECISION` 1, and `SQL_DESC_UNSIGNED` 1 for `active BIT`.
+- Expected: the reference defines 10 for exact numeric, 2 for approximate
+  numeric, and 0 for non-numeric. SQL_BIT is described as "single bit binary
+  data", but the column-size appendix groups it with the numeric types and gives
+  it precision 1; SQL Server therefore treats it as exact numeric.
+- Needed: confirm the reading before implementation. The fixture matches 10; if
+  BIT is read as non-numeric, the value becomes 0 and the BIT step and outcome
+  row must change.
+- Decision (architect): follow the capture — SQL_BIT is treated as exact numeric
+  (`SQL_DESC_NUM_PREC_RADIX` 10, precision 1, unsigned 1).
+
 ## Descriptor handles (Phase 1)
 
 ### 2026-12-02 — `disconnect_with_live_desc` can crash a full function capture — resolved

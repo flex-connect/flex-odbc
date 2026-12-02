@@ -549,6 +549,151 @@ internal sealed class ScenarioContext
         return rc;
     }
 
+    /// <summary>
+    /// Read a numeric IRD field with SQLColAttribute. The reference says the
+    /// character arguments are ignored for a numeric field, so the step records
+    /// only the field-identifier symbol and the value. The buffer is zeroed
+    /// first because a driver may write fewer than the full SQLLEN bits.
+    /// </summary>
+    internal short ColAttributeNumeric(
+        IntPtr statement,
+        ushort column,
+        ushort field,
+        string[]? match = null)
+    {
+        IntPtr numeric = Marshal.AllocHGlobal(IntPtr.Size);
+        try
+        {
+            Marshal.WriteIntPtr(numeric, IntPtr.Zero);
+            long value = 0;
+            bool succeeded = false;
+            short rc = Run(
+                "col_attribute",
+                "SQLColAttribute",
+                Args(
+                    ("handle", NameOf(statement)),
+                    ("column", (int)column),
+                    ("field", FieldIdentifierName(field))),
+                "assert",
+                match ?? ["return", "result"],
+                () =>
+                {
+                    short code = Odbc.SQLColAttribute(
+                        statement,
+                        column,
+                        field,
+                        IntPtr.Zero,
+                        0,
+                        out _,
+                        numeric);
+                    value = Marshal.ReadIntPtr(numeric).ToInt64();
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                Odbc.SQL_HANDLE_STMT,
+                statement,
+                step =>
+                {
+                    if (succeeded)
+                    {
+                        step.Result = new Dictionary<string, object?>
+                        {
+                            ["value"] = value,
+                        };
+                    }
+                });
+            return rc;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(numeric);
+        }
+    }
+
+    /// <summary>
+    /// Read a character IRD field with SQLColAttribute. The step records the
+    /// buffer length, whether a real buffer or a null CharacterAttributePtr was
+    /// passed, the (possibly truncated) text, and the untruncated
+    /// StringLengthPtr byte count. A null buffer is reference-defined: the
+    /// length is still returned and no text is written.
+    /// </summary>
+    internal short ColAttributeCharacter(
+        IntPtr statement,
+        ushort column,
+        ushort field,
+        short bufferLength = 256,
+        bool nullBuffer = false,
+        string[]? match = null)
+    {
+        int allocation = Math.Max((int)bufferLength, 1);
+        IntPtr buffer = nullBuffer ? IntPtr.Zero : Marshal.AllocHGlobal(allocation);
+        short stringLength = 0;
+        bool succeeded = false;
+        Dictionary<string, object?> args = Args(
+            ("handle", NameOf(statement)),
+            ("column", (int)column),
+            ("field", FieldIdentifierName(field)),
+            ("bufferLength", (int)bufferLength),
+            ("characterAttribute", nullBuffer ? "null" : "buffer"));
+        try
+        {
+            short rc = Run(
+                "col_attribute",
+                "SQLColAttribute",
+                args,
+                "assert",
+                match ?? ["return", "result"],
+                () =>
+                {
+                    short code = Odbc.SQLColAttribute(
+                        statement,
+                        column,
+                        field,
+                        buffer,
+                        bufferLength,
+                        out stringLength,
+                        IntPtr.Zero);
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                Odbc.SQL_HANDLE_STMT,
+                statement,
+                step =>
+                {
+                    // Outputs are undefined when the call fails; a truncated
+                    // buffer holds BufferLength - 1 bytes plus a terminator
+                    // while StringLengthPtr reports the untruncated length.
+                    if (!succeeded)
+                    {
+                        return;
+                    }
+                    int stored = nullBuffer
+                        ? 0
+                        : Math.Min(
+                            Math.Max((int)stringLength, 0),
+                            Math.Max(allocation - 1, 0));
+                    byte[] text = new byte[stored];
+                    if (stored > 0)
+                    {
+                        Marshal.Copy(buffer, text, 0, stored);
+                    }
+                    step.Result = new Dictionary<string, object?>
+                    {
+                        ["text"] = nullBuffer ? null : AnsiString(text, stored),
+                        ["stringLength"] = (int)stringLength,
+                    };
+                });
+            return rc;
+        }
+        finally
+        {
+            if (buffer != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+    }
+
     internal short RowCount(IntPtr statement, out long rows)
     {
         long value = 0;
@@ -1096,6 +1241,50 @@ internal sealed class ScenarioContext
             Odbc.SQL_C_TYPE_TIME => "SQL_C_TYPE_TIME",
             Odbc.SQL_C_TYPE_TIMESTAMP => "SQL_C_TYPE_TIMESTAMP",
             _ => $"SQL_C({targetType})",
+        };
+    }
+
+    /// <summary>
+    /// The captured symbol for a SQLColAttribute FieldIdentifier. An undefined
+    /// identifier (the HY091 scenario) records its numeric value so a future
+    /// replay mapping can pass the same number through.
+    /// </summary>
+    private static string FieldIdentifierName(ushort field)
+    {
+        return field switch
+        {
+            Odbc.SQL_DESC_COUNT => "SQL_DESC_COUNT",
+            Odbc.SQL_DESC_TYPE => "SQL_DESC_TYPE",
+            Odbc.SQL_DESC_LENGTH => "SQL_DESC_LENGTH",
+            Odbc.SQL_COLUMN_LENGTH => "SQL_COLUMN_LENGTH",
+            Odbc.SQL_COLUMN_PRECISION => "SQL_COLUMN_PRECISION",
+            Odbc.SQL_COLUMN_SCALE => "SQL_COLUMN_SCALE",
+            Odbc.SQL_DESC_PRECISION => "SQL_DESC_PRECISION",
+            Odbc.SQL_DESC_SCALE => "SQL_DESC_SCALE",
+            Odbc.SQL_DESC_NULLABLE => "SQL_DESC_NULLABLE",
+            Odbc.SQL_DESC_NAME => "SQL_DESC_NAME",
+            Odbc.SQL_DESC_UNNAMED => "SQL_DESC_UNNAMED",
+            Odbc.SQL_DESC_OCTET_LENGTH => "SQL_DESC_OCTET_LENGTH",
+            Odbc.SQL_DESC_CONCISE_TYPE => "SQL_DESC_CONCISE_TYPE",
+            Odbc.SQL_DESC_DISPLAY_SIZE => "SQL_DESC_DISPLAY_SIZE",
+            Odbc.SQL_DESC_UNSIGNED => "SQL_DESC_UNSIGNED",
+            Odbc.SQL_DESC_FIXED_PREC_SCALE => "SQL_DESC_FIXED_PREC_SCALE",
+            Odbc.SQL_DESC_UPDATABLE => "SQL_DESC_UPDATABLE",
+            Odbc.SQL_DESC_AUTO_UNIQUE_VALUE => "SQL_DESC_AUTO_UNIQUE_VALUE",
+            Odbc.SQL_DESC_CASE_SENSITIVE => "SQL_DESC_CASE_SENSITIVE",
+            Odbc.SQL_DESC_SEARCHABLE => "SQL_DESC_SEARCHABLE",
+            Odbc.SQL_DESC_TYPE_NAME => "SQL_DESC_TYPE_NAME",
+            Odbc.SQL_DESC_TABLE_NAME => "SQL_DESC_TABLE_NAME",
+            Odbc.SQL_DESC_SCHEMA_NAME => "SQL_DESC_SCHEMA_NAME",
+            Odbc.SQL_DESC_CATALOG_NAME => "SQL_DESC_CATALOG_NAME",
+            Odbc.SQL_DESC_LABEL => "SQL_DESC_LABEL",
+            Odbc.SQL_DESC_BASE_COLUMN_NAME => "SQL_DESC_BASE_COLUMN_NAME",
+            Odbc.SQL_DESC_BASE_TABLE_NAME => "SQL_DESC_BASE_TABLE_NAME",
+            Odbc.SQL_DESC_LITERAL_PREFIX => "SQL_DESC_LITERAL_PREFIX",
+            Odbc.SQL_DESC_LITERAL_SUFFIX => "SQL_DESC_LITERAL_SUFFIX",
+            Odbc.SQL_DESC_LOCAL_TYPE_NAME => "SQL_DESC_LOCAL_TYPE_NAME",
+            Odbc.SQL_DESC_NUM_PREC_RADIX => "SQL_DESC_NUM_PREC_RADIX",
+            _ => $"FieldIdentifier({field})",
         };
     }
 
