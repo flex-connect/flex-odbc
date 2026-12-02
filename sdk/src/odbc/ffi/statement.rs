@@ -1,8 +1,8 @@
-//! Statement entrypoints: execute, fetch, and get-data.
+//! Statement entrypoints: execute, fetch, get-data, and free.
 
 use std::sync::atomic::Ordering;
 
-use flex_odbc_proto::{ExecDirectRequest, FetchRequest, request, response};
+use flex_odbc_proto::{ExecDirectRequest, FetchRequest, FreeStmtRequest, request, response};
 
 use crate::odbc::handles::{self, CursorStep};
 use crate::odbc::*;
@@ -10,6 +10,26 @@ use crate::platform::encode_ansi;
 
 use super::common::{guard_with_handle, handle_operation};
 use super::strings::read_string;
+
+/// Best-effort `free_stmt` notification for a statement that is being dropped.
+///
+/// The reply and any IPC error are ignored; the local handle free decides the
+/// return code.
+pub(super) fn notify_free_stmt(statement_id: usize) {
+    let Some(stmt) = handles::get_stmt(statement_id) else {
+        return;
+    };
+    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        return;
+    };
+    let Some(env) = handles::get_env(dbc.env) else {
+        return;
+    };
+    let _ = env.request(request::Body::FreeStmt(FreeStmtRequest {
+        connection_id: dbc.connection_id,
+        statement_id: statement_id as u64,
+    }));
+}
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLExecDirect(
@@ -343,6 +363,55 @@ pub unsafe extern "system" fn SQLGetData(
             SQL_SUCCESS_WITH_INFO
         } else {
             SQL_SUCCESS
+        }
+    })
+}
+
+/// Close the cursor, release bindings or parameters, or drop the statement
+/// handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLFreeStmt(
+    statement_handle: SQLHSTMT,
+    option: SQLUSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        match option {
+            SQL_CLOSE => {
+                // Closing discards pending results; a later SQLFetch finds no
+                // open cursor (`HY010`).
+                *handles::lock(&stmt.cursor) = None;
+                SQL_SUCCESS
+            }
+            // No column buffers are bound yet, so there is nothing to release.
+            SQL_UNBIND => SQL_SUCCESS,
+            // No parameter buffers are bound yet, so there is nothing to
+            // release.
+            SQL_RESET_PARAMS => SQL_SUCCESS,
+            SQL_DROP => {
+                // Release the sidecar statement and invalidate the token.
+                notify_free_stmt(stmt_id);
+                handles::free(SQL_HANDLE_STMT, statement_handle)
+            }
+            _ => {
+                stmt.diags.set("HY092", 0, "Option type out of range");
+                SQL_ERROR
+            }
         }
     })
 }

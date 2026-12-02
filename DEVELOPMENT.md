@@ -43,8 +43,9 @@ artifact rather than the Rust API, so it must run after the driver is built.
 - A module names a domain, not one function: `ffi/env.rs`,
   `ffi/connection.rs`, `ffi/statement.rs`, `ffi/allocation.rs`,
   `handles/env.rs`, `handles/connection.rs`, and `handles/statement.rs`.
-  Statement-scoped entrypoints (`SQLExecDirect`, `SQLFetch`, `SQLGetData`)
-  share `ffi/statement.rs`; there is no `fetch.rs` or `get_data.rs`.
+  Statement-scoped entrypoints (`SQLExecDirect`, `SQLFetch`, `SQLGetData`,
+  `SQLFreeStmt`) share `ffi/statement.rs`; there is no `fetch.rs` or
+  `get_data.rs`.
 - Exported functions keep the exact ODBC name (`SQLFetch`, `SQLGetData`).
   Internal wrappers and helpers drop the `SQL` prefix and are named for what
   they do (`connect`, `release_connection`, `alloc_env`).
@@ -124,6 +125,7 @@ The test tiers are:
 | Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
+| SDK conformance | `test-harness/tests/statement_free_stmt.rs` | 1 | `SQLFreeStmt(SQL_DROP)` and the `free_stmt` notification |
 | SDK conformance | `test-harness/tests/statement_exec_direct.rs` | 1 | Host input validation, sidecar errors, and disconnect invalidation |
 | SDK conformance | `test-harness/tests/statement_fetch.rs` | 1 | `fetch-batches` (`FetchRequest`) and disconnect invalidation |
 | SDK conformance | `test-harness/tests/statement_get_data.rs` | 1 | Host-defined indicator/text translation and validation |
@@ -174,6 +176,11 @@ drift fails that test.
   `SQL_INVALID_HANDLE`, and a sidecar `free_stmt` failure (`free-stmt-fail`) is
   ignored so the local free still returns success. The allocation gate itself
   is replay-covered by `alloc_stmt_*`.
+- `statement_free_stmt` covers `SQLFreeStmt(SQL_DROP)`: the mock records the
+  best-effort `free_stmt` notification with non-zero ids, and the handle is
+  invalid for later statement calls. The captured `SQLFreeStmt` scenarios
+  (CLOSE with and without a cursor, CLOSE then fetch, UNBIND, RESET_PARAMS,
+  invalid option, and disconnect invalidation) are replay-covered.
 - `statement_exec_direct` keeps host-only `SQLExecDirect` coverage: `HY009` for
   a null pointer, `HY090` for a bad length, a length above `i16::MAX`, the
   explicit-prefix `FAIL` marker, invalid handles, `SQLDisconnect`

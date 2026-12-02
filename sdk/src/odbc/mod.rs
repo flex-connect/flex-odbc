@@ -56,6 +56,12 @@ pub const SQL_DRIVER_COMPLETE_REQUIRED: SQLUSMALLINT = 3;
 /// C target type for character data (`SQLGetData`).
 pub const SQL_C_CHAR: SQLSMALLINT = 1;
 
+/// `SQLFreeStmt` options.
+pub const SQL_CLOSE: SQLUSMALLINT = 0;
+pub const SQL_DROP: SQLUSMALLINT = 1;
+pub const SQL_UNBIND: SQLUSMALLINT = 2;
+pub const SQL_RESET_PARAMS: SQLUSMALLINT = 3;
+
 /// `StrLen_or_IndPtr` value for NULL data.
 pub const SQL_NULL_DATA: SQLLEN = -1;
 

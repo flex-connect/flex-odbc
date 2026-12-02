@@ -99,11 +99,13 @@ The environment review and completion pass are done. Verify rather than redo:
 
 The `SQLAllocHandle(STMT)` connected-connection gate,
 `SQLFreeHandle(SQL_HANDLE_STMT)` (a best-effort `free_stmt` before the local
-free), `SQLExecDirect` (including `SQLDisconnect` statement invalidation), `SQLFetch`,
-and `SQLGetData` (ANSI, `SQL_C_CHAR`) have landed, per
+free), `SQLExecDirect` (including `SQLDisconnect` statement invalidation),
+`SQLFreeStmt` (all four options, `SQL_DROP` sending the same `free_stmt`
+notification), `SQLFetch`, and `SQLGetData` (ANSI, `SQL_C_CHAR`) have landed, per
 `docs/test-specs/phase-0/sql-alloc-handle-stmt-gate.md`,
 `docs/test-specs/phase-0/sql-free-handle-stmt.md`,
 `docs/test-specs/phase-0/sql-exec-direct.md`,
+`docs/test-specs/phase-0/sql-free-stmt.md`,
 `docs/test-specs/phase-2/sql-fetch.md`, and
 `docs/test-specs/phase-2/sql-get-data.md`. `SQLFetch` landed early in Phase 2
 per roadmap D19: it advances the cursor over the `Page` buffered by
@@ -114,5 +116,6 @@ with reference indicator semantics. The CSV backend and the query tier
 `FLEX_ODBC_SAMPLE_DATA`, and the tier compares their execute/fetch/get-data
 rows with `query-baselines.json`. The next Phase 2 work is the metadata functions
 (`SQLNumResultCols`, `SQLDescribeCol`, `SQLRowCount`) and `SQLBindCol`;
-`SQLCloseCursor`, `SQLFreeStmt`, `SQLPrepare`, and `SQLExecute` also remain. Do
-not start the remaining functions until the user says so.
+`SQLCloseCursor`, `SQLPrepare`, and `SQLExecute` also remain. `SQLCloseCursor`
+is the next function requested by the user, followed by `SQLPrepare` and
+`SQLExecute`.

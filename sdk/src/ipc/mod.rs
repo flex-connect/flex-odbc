@@ -21,7 +21,7 @@
 //! | `SQLFreeConnect` | `FreeConnectRequest` | `OperationResponse` |
 //! | `SQLExecDirect` | `ExecDirectRequest` | `OperationResponse` (with `result` and `page`) |
 //! | `SQLFetch` | `FetchRequest` | `OperationResponse` (with `page`) |
-//! | `SQLFreeHandle(STMT)` | `FreeStmtRequest` | `OperationResponse` |
+//! | `SQLFreeHandle(STMT)` / `SQLFreeStmt(SQL_DROP)` | `FreeStmtRequest` | `OperationResponse` |
 //! | `SQLFreeEnv` | `FreeEnvRequest` | `OperationResponse` |
 //!
 //! Dispatch is positional and ordered: one request is outstanding per

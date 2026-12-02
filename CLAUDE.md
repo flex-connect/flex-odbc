@@ -191,10 +191,16 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   `i16::MAX` are valid). The request carries the query and `max_rows =
   PAGE_SIZE`; a successful reply stores its `Result` and first `Page` on the
   statement, and a transport failure is `08S01` with the sidecar shut down.
-- `SQLFreeHandle(SQL_HANDLE_STMT)` sends a best-effort `free_stmt` with the
-  connection and statement ids before the local free; the reply and any IPC
-  error are ignored. `SQLFreeStmt` is still unexported and its options are out
-  of scope.
+- `SQLFreeStmt` validates the handle and connection state like `SQLExecDirect`
+  (a stale handle or a disconnected connection is `SQL_INVALID_HANDLE`).
+  `SQL_CLOSE` discards the buffered cursor so the next `SQLFetch` is `HY010`
+  and succeeds even with no cursor; `SQL_UNBIND` and `SQL_RESET_PARAMS` succeed
+  with nothing bound; an unknown option is `SQL_ERROR`/`HY092`. `SQL_DROP`
+  sends the best-effort `free_stmt` notification and frees the local handle, so
+  later calls are `SQL_INVALID_HANDLE`.
+- `SQLFreeHandle(SQL_HANDLE_STMT)` sends the same best-effort `free_stmt` with
+  the connection and statement ids before the local free; the reply and any IPC
+  error are ignored.
 - `SQLFetch` advances the cursor over the `Page` buffered by the last
   successful execute, keeping the statement's `Result` metadata. No open cursor
   (nothing executed, or a statement with no result set) → `SQL_ERROR`/`HY010`; a
@@ -204,8 +210,8 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   reports `has_more`; a transport failure is `08S01` with the
   sidecar shut down. Do not hold an object lock across the round trip.
   `SQLGetData` reads unbound columns; `SQLBindCol` is still pending. `SQLFetch`
-  landed early in Phase 2 (roadmap D19), before `SQLFreeStmt`, `SQLPrepare`,
-  `SQLExecute`, and the Phase 1 metadata functions; Phase 2 is not complete.
+  landed early in Phase 2 (roadmap D19), before `SQLPrepare`, `SQLExecute`, and
+  the Phase 1 metadata functions; Phase 2 is not complete.
 - `SQLGetData` supports ANSI `SQL_C_CHAR` only and reads the buffered `Page`
   without IPC. A never-executed/no-result statement is `HY010`; an executed
   statement without a fetched row (nothing fetched, or the cursor ran past the
@@ -352,9 +358,9 @@ Guardrails:
 - Do not add the fully mapped ODBC 2.x allocation/free entrypoints
   (`SQLAllocEnv`, `SQLAllocConnect`, `SQLAllocStmt`, `SQLFreeEnv`,
   `SQLFreeConnect`) to the DLL; the Driver Manager maps them to
-  `SQLAllocHandle`/`SQLFreeHandle`. When `SQLFreeStmt` lands it stays exported
-  because only `SQL_DROP` is mapped, so CLOSE/UNBIND/RESET_PARAMS pass through
-  to the driver (D10). The existing 2.x exports are retained for back-compat;
+  `SQLAllocHandle`/`SQLFreeHandle`. `SQLFreeStmt` stays exported because only
+  `SQL_DROP` is mapped, so CLOSE/UNBIND/RESET_PARAMS pass through to the driver
+  (D10). The existing 2.x exports are retained for back-compat;
   removing them is a separate planned change.
 - Do not leave history comments in code (for example "legacy v0",
   "formerly", "used to", "not used by version 1"). Comments describe current
