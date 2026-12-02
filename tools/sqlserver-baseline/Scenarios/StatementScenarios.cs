@@ -184,5 +184,29 @@ internal static partial class Scenarios
             context.Prepare(stmt, SelectCustomerIds);
             context.ExecDirect(stmt, SelectCustomers, match: ["return"]);
         }),
+        new("free_stmt_close_then_fetch", 0, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.FreeStmt(stmt, Odbc.SQL_CLOSE);
+            context.Fetch(stmt, "fetch_2");
+        }),
+        new("free_stmt_invalid_handle", 0, "flex", "dm", context =>
+        {
+            context.FreeStmt(IntPtr.Zero, Odbc.SQL_CLOSE);
+        }),
+        new("free_stmt_after_free", 0, "flex", "dm", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.FreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
+            context.FreeStmt(stmt, Odbc.SQL_CLOSE);
+        }),
+        new("free_stmt_after_disconnect", 0, "flex", "portable", context =>
+        {
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            context.Disconnect(dbc);
+            context.FreeStmt(stmt, Odbc.SQL_CLOSE, ["return", "sql_state"]);
+        }),
     ];
 }
