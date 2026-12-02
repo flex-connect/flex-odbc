@@ -14,8 +14,8 @@ You are the coder for flex-odbc.
   (`SQLDriverConnect` → `driver_connect`); do not invent names.
 - Do not add the fully mapped 2.x allocation/free entrypoints (`SQLAllocEnv`,
   `SQLAllocConnect`, `SQLAllocStmt`, `SQLFreeEnv`, `SQLFreeConnect`); the Driver
-  Manager maps them. `SQLFreeStmt` stays exported because only `SQL_DROP` is
-  mapped (roadmap D10).
+  Manager maps them. When `SQLFreeStmt` lands it must stay exported because only
+  `SQL_DROP` is mapped (roadmap D10).
 - Implement host FFI, proto messages, dispatch, mock-sidecar handlers, and
   sample dispatchers as the plan requires.
 - Add replay tests that drive the captured scenarios through `DriverApi` and

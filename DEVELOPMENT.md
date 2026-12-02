@@ -65,8 +65,8 @@ ffi/ (C ABI)  ->  handles/ (registry)  ->  sidecar.rs (process)  ->  ipc/ (frame
 
 Rules that keep the boundary sound:
 
-- Every export is `extern "system"` and wrapped in `guard`; a panic returns
-  `SQL_ERROR` instead of unwinding into the host application.
+- Every export is `extern "system"` and wrapped in `guard`/`guard_with_handle`;
+  a panic returns `SQL_ERROR` instead of unwinding into the host application.
 - Handles are opaque integer tokens; no application-supplied pointer is ever
   dereferenced.
 - The registry lock is released before taking an object lock or doing I/O.

@@ -5,16 +5,17 @@
 `CLAUDE.md`; name it explicitly in the first message.
 
 **Repo:** `C:\Users\xsgao\repos\flex-connect\flex-odbc`
-**Branch:** `main` (start at or after commit `87f9b43`)
+**Branch:** `main` (start from the current tip; the environment review is complete)
 
-The immediate goal is **not** to implement ODBC functions. It is to finish and
-validate the environment/infrastructure that lets a driver agent implement them
-one by one. Treat this as an architecture/infrastructure review first.
+The environment review and completion pass are done. Driver work follows
+`docs/roadmap.md` and D19: keep the narrow end-to-end query slice green
+(connect → `SQLExecDirect` → `SQLFetch` → `SQLGetData` → `SQLFreeHandle(STMT)`),
+then widen support one function at a time.
 
 ## Read first
 
 - `CLAUDE.md` — roles, spec precedence, ODBC 3.5 target, invariants, guardrails
-- `docs/roadmap.md` — D1–D17, phases, orchestration protocol, ledger
+- `docs/roadmap.md` — D1–D19, phases, orchestration protocol, ledger
 - `docs/adr/0001-sidecar-per-environment.md`
 - `docs/adr/0002-ipc-concurrency-cancellation.md`
 - `docs/deferred.md`
@@ -50,7 +51,7 @@ one by one. Treat this as an architecture/infrastructure review first.
   mvn commands through PowerShell. The PowerShell deny entries for `git push`
   and `gh pr` were removed; PowerShell `gh issue create` remains denied, as do
   the Bash deny rules and the git merge/rebase/reset/clean denies.
-- SQL Server baselines: 64 function scenarios in
+- SQL Server baselines: 69 function scenarios in
   `test-data/expected/function-baselines.json` and three query
   fixtures; `tools/sqlserver-baseline` owns capture. Connect steps record
   input kind and output length (never the connection string).
@@ -104,8 +105,8 @@ and `SQLGetData` (ANSI, `SQL_C_CHAR`) have landed, per
 `docs/test-specs/phase-0/sql-free-handle-stmt.md`,
 `docs/test-specs/phase-0/sql-exec-direct.md`,
 `docs/test-specs/phase-2/sql-fetch.md`, and
-`docs/test-specs/phase-2/sql-get-data.md`. `SQLFetch` landed early in Phase 2 at
-the user's request: it advances the cursor over the `Page` buffered by
+`docs/test-specs/phase-2/sql-get-data.md`. `SQLFetch` landed early in Phase 2
+per roadmap D19: it advances the cursor over the `Page` buffered by
 `SQLExecDirect` and sends `FetchRequest` only when that page reports
 `has_more`. `SQLGetData` reads unbound character columns from the buffered page
 with reference indicator semantics. The CSV backend and the query tier

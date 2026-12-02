@@ -204,8 +204,8 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   reports `has_more`; a transport failure is `08S01` with the
   sidecar shut down. Do not hold an object lock across the round trip.
   `SQLGetData` reads unbound columns; `SQLBindCol` is still pending. `SQLFetch`
-  landed early in Phase 2, before `SQLFreeStmt`, `SQLPrepare`, `SQLExecute`, and
-  the Phase 1 metadata functions; Phase 2 is not complete.
+  landed early in Phase 2 (roadmap D19), before `SQLFreeStmt`, `SQLPrepare`,
+  `SQLExecute`, and the Phase 1 metadata functions; Phase 2 is not complete.
 - `SQLGetData` supports ANSI `SQL_C_CHAR` only and reads the buffered `Page`
   without IPC. A never-executed/no-result statement is `HY010`; an executed
   statement without a fetched row (nothing fetched, or the cursor ran past the

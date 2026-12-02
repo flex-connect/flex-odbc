@@ -16,7 +16,8 @@ You are the reviewer for flex-odbc.
   for behavior and naming. Report spec/capture conflicts.
 - Verify entrypoint wrappers follow ODBC names (minus the `SQL` prefix) and that
   no fully mapped 2.x allocation/free entrypoint was added. `SQLFreeStmt` is the
-  exception: only `SQL_DROP` is mapped, so it stays exported (roadmap D10).
+  exception: only `SQL_DROP` is mapped, so it must stay exported once it lands
+  (roadmap D10).
 - Check wire neutrality when proto files move or change.
 - Run `cargo fmt --check`, `cargo clippy -D warnings`, and the relevant tests
   with PowerShell (Git Bash breaks cargo builds on Windows: its `link` is
