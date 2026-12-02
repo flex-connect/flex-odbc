@@ -257,6 +257,23 @@ in `docs/roadmap.md`).
   untruncated byte length; truncation is `SQL_SUCCESS_WITH_INFO`/`01004`. A null
   `ColumnName` writes no name but still sets `NameLengthPtr`. Null output
   pointers are guarded, never dereferenced. The wide entrypoint is Phase 5.
+- `SQLColAttribute` is host-local and reads the statement's IRD field; it sends
+  nothing to the sidecar. `SQL_DESC_COUNT` reports the IRD record count and
+  ignores `ColumnNumber`; a successful non-query reports 0 for the count and
+  `07005` for every other field. A never-executed or closed statement is
+  `HY010`; column 0 (bookmarks off) and a number past the result columns are
+  `07009`; an unknown field identifier is `HY091`; a negative `BufferLength` is
+  `HY090`; a stale handle or disconnected connection is `SQL_INVALID_HANDLE`.
+  Character fields use `CharacterAttributePtr`/`BufferLength`/`StringLengthPtr`
+  and numeric fields use `NumericAttributePtr`; the unused arguments are
+  ignored. ANSI text is encoded in the active code page at most
+  `BufferLength` bytes including the NUL, `StringLengthPtr` is the untruncated
+  ANSI byte count, truncation is `SQL_SUCCESS_WITH_INFO`/`01004`, and a null
+  `CharacterAttributePtr` writes no text but still sets the length. Derived
+  fields (`TYPE_NAME`, `DISPLAY_SIZE`, `OCTET_LENGTH`, the `SQL_COLUMN_*`
+  aliases, and the informational fields) follow the captured table in
+  `docs/test-specs/phase-1/sql-col-attribute.md`; BIT is treated as exact
+  numeric. Null output pointers are guarded. The wide entrypoint is Phase 5.
 - `SQLGetData` reads the buffered `Page` without IPC. A never-executed/no-result
   statement is `HY010`; an executed statement without a fetched row (nothing
   fetched, or the cursor ran past the end) is `24000`; a column outside

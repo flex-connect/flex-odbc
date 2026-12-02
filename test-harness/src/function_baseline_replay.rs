@@ -22,10 +22,17 @@ use flex_odbc::odbc::convert::types::{
 
 use crate::function_baselines::{ActualOutcome, BaselineDocument, Scenario, Step, step_matches};
 use crate::{
-    DriverApi, SQL_CLOSE, SQL_DROP, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV,
-    SQL_HANDLE_STMT, SQL_NULL_DATA, SQL_RESET_PARAMS, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO,
-    SQL_UNBIND, SQLHANDLE, SQLHDBC, SQLHDESC, SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLRETURN,
-    SQLSMALLINT, SQLUSMALLINT,
+    DriverApi, SQL_CLOSE, SQL_COLUMN_LENGTH, SQL_COLUMN_PRECISION, SQL_COLUMN_SCALE,
+    SQL_DESC_AUTO_UNIQUE_VALUE, SQL_DESC_BASE_COLUMN_NAME, SQL_DESC_BASE_TABLE_NAME,
+    SQL_DESC_CASE_SENSITIVE, SQL_DESC_CATALOG_NAME, SQL_DESC_CONCISE_TYPE, SQL_DESC_COUNT,
+    SQL_DESC_DISPLAY_SIZE, SQL_DESC_FIXED_PREC_SCALE, SQL_DESC_LABEL, SQL_DESC_LENGTH,
+    SQL_DESC_LITERAL_PREFIX, SQL_DESC_LITERAL_SUFFIX, SQL_DESC_LOCAL_TYPE_NAME, SQL_DESC_NAME,
+    SQL_DESC_NULLABLE, SQL_DESC_NUM_PREC_RADIX, SQL_DESC_OCTET_LENGTH, SQL_DESC_PRECISION,
+    SQL_DESC_SCALE, SQL_DESC_SCHEMA_NAME, SQL_DESC_SEARCHABLE, SQL_DESC_TABLE_NAME, SQL_DESC_TYPE,
+    SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED, SQL_DESC_UNSIGNED, SQL_DESC_UPDATABLE, SQL_DROP,
+    SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NULL_DATA,
+    SQL_RESET_PARAMS, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_UNBIND, SQLHANDLE, SQLHDBC, SQLHDESC,
+    SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLRETURN, SQLSMALLINT, SQLUSMALLINT,
 };
 
 /// The connection string the replay uses for "default"/"given" connect steps.
@@ -49,6 +56,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLGetData",
     "SQLNumResultCols",
     "SQLDescribeCol",
+    "SQLColAttribute",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -505,7 +513,7 @@ fn execute_step(
                     step.id
                 )
             })?;
-            let buffer_length = describe_col_buffer_length(step)?;
+            let buffer_length = output_buffer_length(step)?;
             let null_name = describe_col_null_name(step)?;
             let (return_code, name, name_length, data_type, column_size, decimal_digits, nullable) =
                 driver.describe_col(handle, column, buffer_length, null_name);
@@ -528,6 +536,52 @@ fn execute_step(
                 Some(result)
             } else {
                 None
+            };
+
+            // Truncation is a warning (`SQL_SUCCESS_WITH_INFO`/`01004`), so
+            // resolve the SQLSTATE for every non-success return.
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_STMT, handle, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
+        }
+        "SQLColAttribute" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let column = arg_i64(step, "column")?;
+            let column = SQLUSMALLINT::try_from(column).map_err(|_| {
+                format!(
+                    "step '{}': column {column} is outside SQLUSMALLINT",
+                    step.id
+                )
+            })?;
+            let field = field_identifier_code(step, arg_str(step, "field")?)?;
+
+            let (return_code, result) = if step.args.get("characterAttribute").is_some() {
+                let buffer_length = output_buffer_length(step)?;
+                let null_buffer = attribute_null_buffer(step)?;
+                let (return_code, text, string_length) = driver.col_attribute_character(
+                    handle,
+                    column,
+                    field,
+                    buffer_length,
+                    null_buffer,
+                );
+                let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                    .then(|| serde_json::json!({ "text": text, "stringLength": string_length }));
+                (return_code, result)
+            } else {
+                let (return_code, value) = driver.col_attribute_numeric(handle, column, field);
+                let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                    .then(|| serde_json::json!({ "value": value }));
+                (return_code, result)
             };
 
             // Truncation is a warning (`SQL_SUCCESS_WITH_INFO`/`01004`), so
@@ -796,9 +850,9 @@ fn handle_type_code(name: &str) -> Result<SQLSMALLINT, String> {
     }
 }
 
-/// The `SQLDescribeCol` name buffer length: the recorded `bufferLength`, else
-/// the 256-byte buffer the capture tool passes by default.
-fn describe_col_buffer_length(step: &Step) -> Result<SQLSMALLINT, String> {
+/// The recorded output buffer length, else the 256-byte buffer the capture
+/// tool passes by default.
+fn output_buffer_length(step: &Step) -> Result<SQLSMALLINT, String> {
     match step.args.get("bufferLength") {
         None | Some(serde_json::Value::Null) => Ok(256),
         Some(value) => {
@@ -813,6 +867,73 @@ fn describe_col_buffer_length(step: &Step) -> Result<SQLSMALLINT, String> {
             })
         }
     }
+}
+
+/// Whether a `SQLColAttribute` step passes a null `CharacterAttributePtr`.
+/// The capture records `"null"` for a null pointer and `"buffer"` for a real
+/// one.
+fn attribute_null_buffer(step: &Step) -> Result<bool, String> {
+    match step.args.get("characterAttribute") {
+        Some(serde_json::Value::String(kind)) if kind == "null" => Ok(true),
+        Some(serde_json::Value::String(kind)) if kind == "buffer" => Ok(false),
+        Some(other) => Err(format!(
+            "step '{}': unknown characterAttribute kind {other:?}",
+            step.id
+        )),
+        None => Ok(false),
+    }
+}
+
+/// Map a captured `SQLColAttribute` field symbol onto its descriptor-field
+/// identifier. `FieldIdentifier(n)` records a numeric identifier the capture
+/// does not have a symbol for.
+fn field_identifier_code(step: &Step, name: &str) -> Result<SQLUSMALLINT, String> {
+    let field = match name {
+        "SQL_DESC_CONCISE_TYPE" => SQL_DESC_CONCISE_TYPE,
+        "SQL_DESC_TYPE" => SQL_DESC_TYPE,
+        "SQL_DESC_NULLABLE" => SQL_DESC_NULLABLE,
+        "SQL_DESC_PRECISION" => SQL_DESC_PRECISION,
+        "SQL_COLUMN_PRECISION" => SQL_COLUMN_PRECISION,
+        "SQL_DESC_SCALE" => SQL_DESC_SCALE,
+        "SQL_COLUMN_SCALE" => SQL_COLUMN_SCALE,
+        "SQL_DESC_LENGTH" => SQL_DESC_LENGTH,
+        "SQL_COLUMN_LENGTH" => SQL_COLUMN_LENGTH,
+        "SQL_DESC_OCTET_LENGTH" => SQL_DESC_OCTET_LENGTH,
+        "SQL_DESC_DISPLAY_SIZE" => SQL_DESC_DISPLAY_SIZE,
+        "SQL_DESC_UNSIGNED" => SQL_DESC_UNSIGNED,
+        "SQL_DESC_UPDATABLE" => SQL_DESC_UPDATABLE,
+        "SQL_DESC_SEARCHABLE" => SQL_DESC_SEARCHABLE,
+        "SQL_DESC_CASE_SENSITIVE" => SQL_DESC_CASE_SENSITIVE,
+        "SQL_DESC_AUTO_UNIQUE_VALUE" => SQL_DESC_AUTO_UNIQUE_VALUE,
+        "SQL_DESC_NUM_PREC_RADIX" => SQL_DESC_NUM_PREC_RADIX,
+        "SQL_DESC_FIXED_PREC_SCALE" => SQL_DESC_FIXED_PREC_SCALE,
+        "SQL_DESC_UNNAMED" => SQL_DESC_UNNAMED,
+        "SQL_DESC_COUNT" => SQL_DESC_COUNT,
+        "SQL_DESC_NAME" => SQL_DESC_NAME,
+        "SQL_DESC_LABEL" => SQL_DESC_LABEL,
+        "SQL_DESC_TYPE_NAME" => SQL_DESC_TYPE_NAME,
+        "SQL_DESC_TABLE_NAME" => SQL_DESC_TABLE_NAME,
+        "SQL_DESC_BASE_COLUMN_NAME" => SQL_DESC_BASE_COLUMN_NAME,
+        "SQL_DESC_BASE_TABLE_NAME" => SQL_DESC_BASE_TABLE_NAME,
+        "SQL_DESC_SCHEMA_NAME" => SQL_DESC_SCHEMA_NAME,
+        "SQL_DESC_CATALOG_NAME" => SQL_DESC_CATALOG_NAME,
+        "SQL_DESC_LITERAL_PREFIX" => SQL_DESC_LITERAL_PREFIX,
+        "SQL_DESC_LITERAL_SUFFIX" => SQL_DESC_LITERAL_SUFFIX,
+        "SQL_DESC_LOCAL_TYPE_NAME" => SQL_DESC_LOCAL_TYPE_NAME,
+        other => {
+            let number = other
+                .strip_prefix("FieldIdentifier(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .ok_or_else(|| format!("step '{}': unknown field identifier '{other}'", step.id))?;
+            return number.parse::<SQLUSMALLINT>().map_err(|_| {
+                format!(
+                    "step '{}': field identifier '{other}' is outside SQLUSMALLINT",
+                    step.id
+                )
+            });
+        }
+    };
+    Ok(field)
 }
 
 /// Whether a `SQLDescribeCol` step passes a null `ColumnName` pointer. The
@@ -1077,6 +1198,28 @@ mod tests {
                 "close_cursor_then_fetch",
                 "close_cursor_twice",
                 "close_cursor_without_cursor",
+                "col_attribute_after_close_cursor",
+                "col_attribute_after_disconnect",
+                "col_attribute_after_free_stmt_close",
+                "col_attribute_after_non_query",
+                "col_attribute_before_execute",
+                "col_attribute_character_integer",
+                "col_attribute_column_out_of_range",
+                "col_attribute_column_zero",
+                "col_attribute_core_bit",
+                "col_attribute_core_decimal",
+                "col_attribute_core_double",
+                "col_attribute_core_integer",
+                "col_attribute_core_timestamp",
+                "col_attribute_core_varchar",
+                "col_attribute_core_wvarchar",
+                "col_attribute_count_after_non_query",
+                "col_attribute_count_ignores_column",
+                "col_attribute_info_integer",
+                "col_attribute_invalid_field",
+                "col_attribute_name_truncated",
+                "col_attribute_null_character_buffer",
+                "col_attribute_nullable",
                 "connect_reconnect",
                 "connect_truncated_output",
                 "describe_col_after_close_cursor",

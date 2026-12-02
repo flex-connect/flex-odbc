@@ -8,15 +8,33 @@
 //!
 //! The records own the wire `Column` payload rather than duplicating its
 //! fields. The IRD is materialized from the result metadata when a result set
-//! is installed; ARD, APD, and IPD start empty.
+//! is installed; ARD, APD, and IPD start empty. The descriptor fields the wire
+//! does not carry (`TYPE_NAME`, `DISPLAY_SIZE`, `OCTET_LENGTH`, and the
+//! unsigned/updatable information) are derived from the column's SQL type,
+//! size, and scale when a metadata function reads a record.
 
 use std::sync::Mutex;
 
 use flex_odbc_proto::Column;
 
-use crate::odbc::SQLUSMALLINT;
+use crate::odbc::convert::types::{
+    SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_CHAR, SQL_DATETIME, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT,
+    SQL_INTEGER, SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT,
+    SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR,
+    SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR,
+};
 use crate::odbc::diag::DiagSink;
 use crate::odbc::handles::lock;
+use crate::odbc::{
+    SQL_COLUMN_LENGTH, SQL_COLUMN_PRECISION, SQL_COLUMN_SCALE, SQL_DESC_AUTO_UNIQUE_VALUE,
+    SQL_DESC_BASE_COLUMN_NAME, SQL_DESC_BASE_TABLE_NAME, SQL_DESC_CASE_SENSITIVE,
+    SQL_DESC_CATALOG_NAME, SQL_DESC_CONCISE_TYPE, SQL_DESC_DISPLAY_SIZE, SQL_DESC_FIXED_PREC_SCALE,
+    SQL_DESC_LABEL, SQL_DESC_LENGTH, SQL_DESC_LITERAL_PREFIX, SQL_DESC_LITERAL_SUFFIX,
+    SQL_DESC_LOCAL_TYPE_NAME, SQL_DESC_NAME, SQL_DESC_NULLABLE, SQL_DESC_NUM_PREC_RADIX,
+    SQL_DESC_OCTET_LENGTH, SQL_DESC_PRECISION, SQL_DESC_SCALE, SQL_DESC_SCHEMA_NAME,
+    SQL_DESC_SEARCHABLE, SQL_DESC_TABLE_NAME, SQL_DESC_TYPE, SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED,
+    SQL_DESC_UNSIGNED, SQL_DESC_UPDATABLE, SQL_NULLABLE, SQLLEN, SQLSMALLINT, SQLUSMALLINT,
+};
 
 /// The role a descriptor plays. Only the four implicit statement descriptors
 /// have a role; an explicitly allocated descriptor is assigned one when it is
@@ -34,10 +52,248 @@ pub enum DescriptorKind {
 }
 
 /// One descriptor record. The wire `Column` payload is the metadata source;
-/// derived descriptor fields are added when the metadata functions read it.
+/// the derived descriptor fields are computed from it on demand.
 #[derive(Debug, Clone)]
 pub struct DescriptorRecord {
     pub column: Column,
+}
+
+/// The SQL type families the descriptor-field derivation distinguishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColumnFamily {
+    NarrowCharacter,
+    WideCharacter,
+    ExactNumeric,
+    ApproximateNumeric,
+    Bit,
+    DateTime,
+    Binary,
+    Other,
+}
+
+impl ColumnFamily {
+    fn of(type_code: SQLSMALLINT) -> Self {
+        match type_code {
+            SQL_CHAR | SQL_VARCHAR | SQL_LONGVARCHAR => Self::NarrowCharacter,
+            SQL_WCHAR | SQL_WVARCHAR | SQL_WLONGVARCHAR => Self::WideCharacter,
+            SQL_NUMERIC | SQL_DECIMAL | SQL_INTEGER | SQL_SMALLINT | SQL_TINYINT | SQL_BIGINT => {
+                Self::ExactNumeric
+            }
+            SQL_FLOAT | SQL_REAL | SQL_DOUBLE => Self::ApproximateNumeric,
+            SQL_BIT => Self::Bit,
+            SQL_TYPE_DATE | SQL_TYPE_TIME | SQL_TYPE_TIMESTAMP => Self::DateTime,
+            SQL_BINARY | SQL_VARBINARY | SQL_LONGVARBINARY => Self::Binary,
+            _ => Self::Other,
+        }
+    }
+
+    fn is_character(self) -> bool {
+        matches!(self, Self::NarrowCharacter | Self::WideCharacter)
+    }
+}
+
+impl DescriptorRecord {
+    /// The numeric `SQL_DESC_*` field value, or `None` when `field` is not a
+    /// numeric descriptor field. `SQL_DESC_COUNT` is a header field on the
+    /// descriptor, not a record field.
+    pub fn numeric_attribute(&self, field: SQLUSMALLINT) -> Option<SQLLEN> {
+        let type_code = concise_type(self.column.type_code);
+        let family = ColumnFamily::of(type_code);
+        Some(match field {
+            SQL_DESC_CONCISE_TYPE => SQLLEN::from(type_code),
+            // Date, time, and timestamp report the SQL_DATETIME family.
+            SQL_DESC_TYPE => {
+                if family == ColumnFamily::DateTime {
+                    SQLLEN::from(SQL_DATETIME)
+                } else {
+                    SQLLEN::from(type_code)
+                }
+            }
+            SQL_DESC_NULLABLE => {
+                if self.column.nullable {
+                    SQLLEN::from(SQL_NULLABLE)
+                } else {
+                    0
+                }
+            }
+            SQL_DESC_PRECISION => self.precision(type_code, family),
+            SQL_COLUMN_PRECISION => self.column_precision(type_code, family),
+            SQL_DESC_SCALE | SQL_COLUMN_SCALE => self.scale(type_code),
+            SQL_DESC_LENGTH => self.length(type_code, family),
+            SQL_COLUMN_LENGTH | SQL_DESC_OCTET_LENGTH => self.octet_length(type_code, family),
+            SQL_DESC_DISPLAY_SIZE => self.display_size(type_code, family),
+            // Unsigned applies to nonnumeric types; the signed numeric types
+            // this driver reports are SQL_FALSE.
+            SQL_DESC_UNSIGNED => {
+                if matches!(
+                    family,
+                    ColumnFamily::ExactNumeric | ColumnFamily::ApproximateNumeric
+                ) {
+                    0
+                } else {
+                    1
+                }
+            }
+            // A simple base-column select is `SQL_ATTR_READWRITE_UNKNOWN`; the
+            // wire carries no updatability information.
+            SQL_DESC_UPDATABLE => 2,
+            SQL_DESC_SEARCHABLE => {
+                if family.is_character() {
+                    3
+                } else {
+                    2
+                }
+            }
+            // The fixture's collation is case-insensitive and the wire carries
+            // no collation information.
+            SQL_DESC_CASE_SENSITIVE => 0,
+            SQL_DESC_AUTO_UNIQUE_VALUE => 0,
+            // SQL_BIT is grouped with the exact numeric types by the column
+            // size appendix and SQL Server reports radix 10 for it.
+            SQL_DESC_NUM_PREC_RADIX => match family {
+                ColumnFamily::ApproximateNumeric => 2,
+                ColumnFamily::ExactNumeric | ColumnFamily::Bit => 10,
+                _ => 0,
+            },
+            SQL_DESC_FIXED_PREC_SCALE => 0,
+            SQL_DESC_UNNAMED => {
+                if self.column.name.is_empty() {
+                    1
+                } else {
+                    0
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// The character `SQL_DESC_*` field value, or `None` when `field` is not a
+    /// character descriptor field.
+    pub fn character_attribute(&self, field: SQLUSMALLINT) -> Option<String> {
+        let type_code = concise_type(self.column.type_code);
+        let family = ColumnFamily::of(type_code);
+        let value = match field {
+            SQL_DESC_NAME | SQL_DESC_LABEL => self.column.name.clone(),
+            SQL_DESC_TYPE_NAME | SQL_DESC_LOCAL_TYPE_NAME => type_name(type_code).to_owned(),
+            // The wire carries no source names for a simple column select, so
+            // the reference's "cannot be determined" fallback is empty.
+            SQL_DESC_TABLE_NAME
+            | SQL_DESC_BASE_COLUMN_NAME
+            | SQL_DESC_BASE_TABLE_NAME
+            | SQL_DESC_SCHEMA_NAME
+            | SQL_DESC_CATALOG_NAME => String::new(),
+            SQL_DESC_LITERAL_PREFIX => literal_prefix(family).to_owned(),
+            SQL_DESC_LITERAL_SUFFIX => literal_suffix(family).to_owned(),
+            _ => return None,
+        };
+        Some(value)
+    }
+
+    /// `SQL_DESC_PRECISION`: the column size for character and numeric types,
+    /// the fractional seconds for datetime types.
+    fn precision(&self, _type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
+        match family {
+            ColumnFamily::NarrowCharacter
+            | ColumnFamily::WideCharacter
+            | ColumnFamily::ExactNumeric
+            | ColumnFamily::ApproximateNumeric
+            | ColumnFamily::Bit => column_size(&self.column),
+            ColumnFamily::DateTime => decimal_digits(&self.column),
+            ColumnFamily::Binary | ColumnFamily::Other => 0,
+        }
+    }
+
+    /// `SQL_COLUMN_PRECISION` (ODBC 2.x): the column size for character and
+    /// exact numeric types, the decimal precision for approximate numerics, and
+    /// the display length for datetime types.
+    fn column_precision(&self, type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
+        match family {
+            ColumnFamily::NarrowCharacter
+            | ColumnFamily::WideCharacter
+            | ColumnFamily::ExactNumeric
+            | ColumnFamily::Bit => column_size(&self.column),
+            ColumnFamily::ApproximateNumeric => match type_code {
+                SQL_REAL => 7,
+                _ => 15,
+            },
+            ColumnFamily::DateTime => datetime_length(type_code, decimal_digits(&self.column)),
+            ColumnFamily::Binary | ColumnFamily::Other => column_size(&self.column),
+        }
+    }
+
+    /// `SQL_DESC_SCALE`: the decimal digits for exact and datetime types, 0
+    /// otherwise.
+    fn scale(&self, type_code: SQLSMALLINT) -> SQLLEN {
+        match type_code {
+            SQL_NUMERIC | SQL_DECIMAL | SQL_TYPE_DATE | SQL_TYPE_TIME | SQL_TYPE_TIMESTAMP => {
+                decimal_digits(&self.column)
+            }
+            _ => 0,
+        }
+    }
+
+    /// `SQL_DESC_LENGTH`: the column size for character and numeric types and
+    /// the display length for datetime types.
+    fn length(&self, type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
+        match family {
+            ColumnFamily::DateTime => datetime_length(type_code, decimal_digits(&self.column)),
+            _ => column_size(&self.column),
+        }
+    }
+
+    /// `SQL_DESC_OCTET_LENGTH` and the ODBC 2.x `SQL_COLUMN_LENGTH`: the byte
+    /// length of the column's data.
+    fn octet_length(&self, type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
+        let size = column_size(&self.column);
+        match family {
+            ColumnFamily::NarrowCharacter => size,
+            ColumnFamily::WideCharacter => size.saturating_mul(2),
+            ColumnFamily::ExactNumeric => match type_code {
+                SQL_NUMERIC | SQL_DECIMAL => size.saturating_add(2),
+                SQL_INTEGER => 4,
+                SQL_SMALLINT => 2,
+                SQL_TINYINT => 1,
+                SQL_BIGINT => 8,
+                _ => size,
+            },
+            ColumnFamily::ApproximateNumeric => match type_code {
+                SQL_REAL => 4,
+                _ => 8,
+            },
+            ColumnFamily::Bit => 1,
+            ColumnFamily::DateTime => match type_code {
+                SQL_TYPE_TIMESTAMP => 16,
+                _ => 6,
+            },
+            ColumnFamily::Binary | ColumnFamily::Other => size,
+        }
+    }
+
+    /// `SQL_DESC_DISPLAY_SIZE`: the maximum characters needed to display the
+    /// value in character form.
+    fn display_size(&self, type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
+        let size = column_size(&self.column);
+        match family {
+            ColumnFamily::NarrowCharacter | ColumnFamily::WideCharacter => size,
+            ColumnFamily::ExactNumeric => match type_code {
+                SQL_NUMERIC | SQL_DECIMAL => size.saturating_add(2),
+                SQL_INTEGER => 11,
+                SQL_SMALLINT => 6,
+                SQL_TINYINT => 4,
+                SQL_BIGINT => 20,
+                _ => size,
+            },
+            ColumnFamily::ApproximateNumeric => match type_code {
+                SQL_REAL => 14,
+                _ => 24,
+            },
+            ColumnFamily::Bit => 1,
+            ColumnFamily::DateTime => datetime_length(type_code, decimal_digits(&self.column)),
+            // A binary value is displayed as two hex digits per byte.
+            ColumnFamily::Binary => size.saturating_mul(2),
+            ColumnFamily::Other => size,
+        }
+    }
 }
 
 /// A descriptor object with its own diagnostics and parent token.
@@ -84,6 +340,11 @@ impl Descriptor {
         lock(&self.records).clone()
     }
 
+    /// The `SQL_DESC_COUNT` header field: the number of records.
+    pub fn record_count(&self) -> usize {
+        lock(&self.records).len()
+    }
+
     /// The record for an ODBC 1-based column number. Descriptor column 0 (the
     /// bookmark) and numbers past the end have no record.
     pub fn record(&self, column_number: SQLUSMALLINT) -> Option<DescriptorRecord> {
@@ -109,11 +370,105 @@ impl Descriptor {
     }
 }
 
+/// Narrow a wire `int32` type code to the ODBC `SQLSMALLINT` identifier,
+/// clamping rather than wrapping values the descriptor can never hold.
+fn concise_type(type_code: i32) -> SQLSMALLINT {
+    type_code.clamp(SQLSMALLINT::MIN as i32, SQLSMALLINT::MAX as i32) as SQLSMALLINT
+}
+
+fn column_size(column: &Column) -> SQLLEN {
+    SQLLEN::try_from(column.column_size).unwrap_or(SQLLEN::MAX)
+}
+
+fn decimal_digits(column: &Column) -> SQLLEN {
+    SQLLEN::try_from(column.decimal_digits)
+        .unwrap_or(SQLLEN::MAX)
+        .max(0)
+}
+
+/// The display length of a datetime value, including its fractional seconds.
+fn datetime_length(type_code: SQLSMALLINT, decimal_digits: SQLLEN) -> SQLLEN {
+    match type_code {
+        SQL_TYPE_DATE => 10,
+        SQL_TYPE_TIME => 8 + fractional_extra(decimal_digits),
+        // `YYYY-MM-DD HH:MM:SS` plus the fractional part.
+        _ => 20 + decimal_digits,
+    }
+}
+
+/// The digits a fractional second adds to a display length, including the
+/// decimal point.
+fn fractional_extra(decimal_digits: SQLLEN) -> SQLLEN {
+    if decimal_digits > 0 {
+        decimal_digits + 1
+    } else {
+        0
+    }
+}
+
+/// The driver's type name for a concise SQL type. Types the wire cannot carry
+/// today report an empty name, the reference's "not applicable" value.
+fn type_name(type_code: SQLSMALLINT) -> &'static str {
+    match type_code {
+        SQL_CHAR => "char",
+        SQL_VARCHAR | SQL_LONGVARCHAR => "varchar",
+        SQL_WCHAR => "nchar",
+        SQL_WVARCHAR | SQL_WLONGVARCHAR => "nvarchar",
+        SQL_NUMERIC => "numeric",
+        SQL_DECIMAL => "decimal",
+        SQL_INTEGER => "int",
+        SQL_SMALLINT => "smallint",
+        SQL_TINYINT => "tinyint",
+        SQL_BIGINT => "bigint",
+        SQL_FLOAT => "float",
+        SQL_REAL => "real",
+        SQL_DOUBLE => "double",
+        SQL_BIT => "bit",
+        SQL_TYPE_DATE => "date",
+        SQL_TYPE_TIME => "time",
+        SQL_TYPE_TIMESTAMP => "datetime",
+        SQL_BINARY => "binary",
+        SQL_VARBINARY | SQL_LONGVARBINARY => "varbinary",
+        _ => "",
+    }
+}
+
+fn literal_prefix(family: ColumnFamily) -> &'static str {
+    match family {
+        ColumnFamily::NarrowCharacter => "'",
+        ColumnFamily::WideCharacter => "N'",
+        ColumnFamily::DateTime => "'",
+        _ => "",
+    }
+}
+
+fn literal_suffix(family: ColumnFamily) -> &'static str {
+    match family {
+        ColumnFamily::NarrowCharacter | ColumnFamily::WideCharacter | ColumnFamily::DateTime => "'",
+        _ => "",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use flex_odbc_proto::Column;
 
     use super::{Descriptor, DescriptorKind};
+    use crate::odbc::*;
+
+    fn record_for(column: Column) -> super::DescriptorRecord {
+        super::DescriptorRecord { column }
+    }
+
+    fn integer() -> Column {
+        Column {
+            name: "customer_id".to_owned(),
+            type_code: 4,
+            column_size: 10,
+            decimal_digits: 0,
+            nullable: false,
+        }
+    }
 
     #[test]
     fn implicit_descriptors_carry_their_kind_and_statement_parent() {
@@ -121,6 +476,7 @@ mod tests {
         assert_eq!(ard.kind(), Some(DescriptorKind::Ard));
         assert_eq!(ard.parent(), 7);
         assert!(ard.records().is_empty());
+        assert_eq!(ard.record_count(), 0);
     }
 
     #[test]
@@ -144,6 +500,7 @@ mod tests {
             },
         ]);
 
+        assert_eq!(ird.record_count(), 2);
         assert_eq!(ird.record(1).expect("first").column.name, "first");
         assert_eq!(ird.record(2).expect("second").column.name, "second");
         assert!(ird.record(0).is_none());
@@ -174,5 +531,289 @@ mod tests {
 
         ird.clear_records();
         assert!(ird.records().is_empty());
+        assert_eq!(ird.record_count(), 0);
+    }
+
+    #[test]
+    fn integer_attributes_match_the_capture() {
+        let record = record_for(integer());
+
+        let numeric = [
+            (SQL_DESC_CONCISE_TYPE, 4),
+            (SQL_DESC_TYPE, 4),
+            (SQL_DESC_NULLABLE, 0),
+            (SQL_DESC_PRECISION, 10),
+            (SQL_COLUMN_PRECISION, 10),
+            (SQL_DESC_SCALE, 0),
+            (SQL_COLUMN_SCALE, 0),
+            (SQL_DESC_LENGTH, 10),
+            (SQL_COLUMN_LENGTH, 4),
+            (SQL_DESC_OCTET_LENGTH, 4),
+            (SQL_DESC_DISPLAY_SIZE, 11),
+            (SQL_DESC_UNSIGNED, 0),
+            (SQL_DESC_UPDATABLE, 2),
+            (SQL_DESC_SEARCHABLE, 2),
+            (SQL_DESC_CASE_SENSITIVE, 0),
+            (SQL_DESC_AUTO_UNIQUE_VALUE, 0),
+            (SQL_DESC_NUM_PREC_RADIX, 10),
+            (SQL_DESC_FIXED_PREC_SCALE, 0),
+            (SQL_DESC_UNNAMED, 0),
+        ];
+        for (field, value) in numeric {
+            assert_eq!(
+                record.numeric_attribute(field),
+                Some(value),
+                "field {field} for an INTEGER"
+            );
+        }
+
+        assert_eq!(
+            record.character_attribute(SQL_DESC_NAME).as_deref(),
+            Some("customer_id")
+        );
+        assert_eq!(
+            record.character_attribute(SQL_DESC_LABEL).as_deref(),
+            Some("customer_id")
+        );
+        assert_eq!(
+            record.character_attribute(SQL_DESC_TYPE_NAME).as_deref(),
+            Some("int")
+        );
+        assert_eq!(
+            record
+                .character_attribute(SQL_DESC_LOCAL_TYPE_NAME)
+                .as_deref(),
+            Some("int")
+        );
+        for field in [
+            SQL_DESC_TABLE_NAME,
+            SQL_DESC_BASE_COLUMN_NAME,
+            SQL_DESC_BASE_TABLE_NAME,
+            SQL_DESC_SCHEMA_NAME,
+            SQL_DESC_CATALOG_NAME,
+            SQL_DESC_LITERAL_PREFIX,
+            SQL_DESC_LITERAL_SUFFIX,
+        ] {
+            assert_eq!(
+                record.character_attribute(field).as_deref(),
+                Some(""),
+                "field {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn varchar_is_unsigned_and_searchable() {
+        let record = record_for(Column {
+            name: "country".to_owned(),
+            type_code: 12,
+            column_size: 2,
+            decimal_digits: 0,
+            nullable: false,
+        });
+
+        assert_eq!(record.numeric_attribute(SQL_DESC_PRECISION), Some(2));
+        assert_eq!(record.numeric_attribute(SQL_DESC_LENGTH), Some(2));
+        assert_eq!(record.numeric_attribute(SQL_DESC_OCTET_LENGTH), Some(2));
+        assert_eq!(record.numeric_attribute(SQL_DESC_DISPLAY_SIZE), Some(2));
+        assert_eq!(record.numeric_attribute(SQL_DESC_UNSIGNED), Some(1));
+        assert_eq!(record.numeric_attribute(SQL_DESC_SEARCHABLE), Some(3));
+        assert_eq!(record.numeric_attribute(SQL_DESC_NUM_PREC_RADIX), Some(0));
+        assert_eq!(
+            record.character_attribute(SQL_DESC_TYPE_NAME).as_deref(),
+            Some("varchar")
+        );
+        assert_eq!(
+            record
+                .character_attribute(SQL_DESC_LITERAL_PREFIX)
+                .as_deref(),
+            Some("'")
+        );
+        assert_eq!(
+            record
+                .character_attribute(SQL_DESC_LITERAL_SUFFIX)
+                .as_deref(),
+            Some("'")
+        );
+    }
+
+    #[test]
+    fn wide_character_octet_length_doubles_and_prefix_is_n() {
+        let record = record_for(Column {
+            name: "name".to_owned(),
+            type_code: -9,
+            column_size: 64,
+            decimal_digits: 0,
+            nullable: false,
+        });
+
+        assert_eq!(record.numeric_attribute(SQL_DESC_PRECISION), Some(64));
+        assert_eq!(record.numeric_attribute(SQL_DESC_LENGTH), Some(64));
+        assert_eq!(record.numeric_attribute(SQL_COLUMN_LENGTH), Some(128));
+        assert_eq!(record.numeric_attribute(SQL_DESC_OCTET_LENGTH), Some(128));
+        assert_eq!(record.numeric_attribute(SQL_DESC_DISPLAY_SIZE), Some(64));
+        assert_eq!(
+            record.character_attribute(SQL_DESC_TYPE_NAME).as_deref(),
+            Some("nvarchar")
+        );
+        assert_eq!(
+            record
+                .character_attribute(SQL_DESC_LITERAL_PREFIX)
+                .as_deref(),
+            Some("N'")
+        );
+        assert_eq!(
+            record
+                .character_attribute(SQL_DESC_LITERAL_SUFFIX)
+                .as_deref(),
+            Some("'")
+        );
+    }
+
+    #[test]
+    fn decimal_includes_sign_and_decimal_point_in_octet_and_display() {
+        let record = record_for(Column {
+            name: "credit_limit".to_owned(),
+            type_code: 3,
+            column_size: 10,
+            decimal_digits: 2,
+            nullable: false,
+        });
+
+        assert_eq!(record.numeric_attribute(SQL_DESC_PRECISION), Some(10));
+        assert_eq!(record.numeric_attribute(SQL_COLUMN_PRECISION), Some(10));
+        assert_eq!(record.numeric_attribute(SQL_DESC_SCALE), Some(2));
+        assert_eq!(record.numeric_attribute(SQL_COLUMN_SCALE), Some(2));
+        assert_eq!(record.numeric_attribute(SQL_DESC_LENGTH), Some(10));
+        assert_eq!(record.numeric_attribute(SQL_COLUMN_LENGTH), Some(12));
+        assert_eq!(record.numeric_attribute(SQL_DESC_OCTET_LENGTH), Some(12));
+        assert_eq!(record.numeric_attribute(SQL_DESC_DISPLAY_SIZE), Some(12));
+        assert_eq!(record.numeric_attribute(SQL_DESC_NUM_PREC_RADIX), Some(10));
+        assert_eq!(record.numeric_attribute(SQL_DESC_UNSIGNED), Some(0));
+        assert_eq!(
+            record.character_attribute(SQL_DESC_TYPE_NAME).as_deref(),
+            Some("decimal")
+        );
+    }
+
+    #[test]
+    fn timestamp_reports_the_datetime_family_and_fractional_precision() {
+        let record = record_for(Column {
+            name: "created_at".to_owned(),
+            type_code: 93,
+            column_size: 23,
+            decimal_digits: 3,
+            nullable: false,
+        });
+
+        assert_eq!(record.numeric_attribute(SQL_DESC_CONCISE_TYPE), Some(93));
+        assert_eq!(record.numeric_attribute(SQL_DESC_TYPE), Some(9));
+        assert_eq!(record.numeric_attribute(SQL_DESC_PRECISION), Some(3));
+        assert_eq!(record.numeric_attribute(SQL_COLUMN_PRECISION), Some(23));
+        assert_eq!(record.numeric_attribute(SQL_DESC_SCALE), Some(3));
+        assert_eq!(record.numeric_attribute(SQL_COLUMN_SCALE), Some(3));
+        assert_eq!(record.numeric_attribute(SQL_DESC_LENGTH), Some(23));
+        assert_eq!(record.numeric_attribute(SQL_COLUMN_LENGTH), Some(16));
+        assert_eq!(record.numeric_attribute(SQL_DESC_OCTET_LENGTH), Some(16));
+        assert_eq!(record.numeric_attribute(SQL_DESC_DISPLAY_SIZE), Some(23));
+        assert_eq!(
+            record.character_attribute(SQL_DESC_TYPE_NAME).as_deref(),
+            Some("datetime")
+        );
+        assert_eq!(
+            record
+                .character_attribute(SQL_DESC_LITERAL_PREFIX)
+                .as_deref(),
+            Some("'")
+        );
+        assert_eq!(
+            record
+                .character_attribute(SQL_DESC_LITERAL_SUFFIX)
+                .as_deref(),
+            Some("'")
+        );
+    }
+
+    #[test]
+    fn bit_is_treated_as_exact_numeric() {
+        let record = record_for(Column {
+            name: "active".to_owned(),
+            type_code: -7,
+            column_size: 1,
+            decimal_digits: 0,
+            nullable: false,
+        });
+
+        assert_eq!(record.numeric_attribute(SQL_DESC_PRECISION), Some(1));
+        assert_eq!(record.numeric_attribute(SQL_COLUMN_PRECISION), Some(1));
+        assert_eq!(record.numeric_attribute(SQL_DESC_LENGTH), Some(1));
+        assert_eq!(record.numeric_attribute(SQL_DESC_OCTET_LENGTH), Some(1));
+        assert_eq!(record.numeric_attribute(SQL_DESC_DISPLAY_SIZE), Some(1));
+        assert_eq!(record.numeric_attribute(SQL_DESC_NUM_PREC_RADIX), Some(10));
+        assert_eq!(record.numeric_attribute(SQL_DESC_UNSIGNED), Some(1));
+        assert_eq!(
+            record.character_attribute(SQL_DESC_TYPE_NAME).as_deref(),
+            Some("bit")
+        );
+        assert_eq!(
+            record
+                .character_attribute(SQL_DESC_LITERAL_PREFIX)
+                .as_deref(),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn approximate_numeric_uses_bit_precision_and_decimal_column_precision() {
+        let record = record_for(Column {
+            name: "rating".to_owned(),
+            type_code: 6,
+            column_size: 53,
+            decimal_digits: 0,
+            nullable: false,
+        });
+
+        assert_eq!(record.numeric_attribute(SQL_DESC_PRECISION), Some(53));
+        assert_eq!(record.numeric_attribute(SQL_COLUMN_PRECISION), Some(15));
+        assert_eq!(record.numeric_attribute(SQL_DESC_LENGTH), Some(53));
+        assert_eq!(record.numeric_attribute(SQL_COLUMN_LENGTH), Some(8));
+        assert_eq!(record.numeric_attribute(SQL_DESC_OCTET_LENGTH), Some(8));
+        assert_eq!(record.numeric_attribute(SQL_DESC_DISPLAY_SIZE), Some(24));
+        assert_eq!(record.numeric_attribute(SQL_DESC_NUM_PREC_RADIX), Some(2));
+        assert_eq!(record.numeric_attribute(SQL_DESC_UNSIGNED), Some(0));
+        assert_eq!(
+            record.character_attribute(SQL_DESC_TYPE_NAME).as_deref(),
+            Some("float")
+        );
+    }
+
+    #[test]
+    fn nullable_and_unnamed_follow_the_column() {
+        let record = record_for(Column {
+            name: "nullable_value".to_owned(),
+            type_code: 4,
+            column_size: 10,
+            decimal_digits: 0,
+            nullable: true,
+        });
+        assert_eq!(record.numeric_attribute(SQL_DESC_NULLABLE), Some(1));
+        assert_eq!(record.numeric_attribute(SQL_DESC_UNNAMED), Some(0));
+        assert_eq!(
+            record.character_attribute(SQL_DESC_LABEL).as_deref(),
+            Some("nullable_value")
+        );
+
+        let unnamed = record_for(Column {
+            name: String::new(),
+            ..integer()
+        });
+        assert_eq!(unnamed.numeric_attribute(SQL_DESC_UNNAMED), Some(1));
+    }
+
+    #[test]
+    fn unknown_field_identifiers_have_no_value() {
+        let record = record_for(integer());
+        assert_eq!(record.numeric_attribute(9999), None);
+        assert_eq!(record.character_attribute(9999), None);
     }
 }
