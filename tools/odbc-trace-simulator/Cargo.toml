@@ -1,0 +1,23 @@
+[package]
+name = "odbc-trace-simulator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Replay captured ODBC application traces against flex-odbc"
+
+[lib]
+name = "odbc_trace_simulator"
+path = "src/lib.rs"
+
+[[bin]]
+name = "odbc-trace-simulator"
+path = "src/main.rs"
+
+[dependencies]
+flex-odbc = { path = "../../sdk" }
+flex-odbc-test-harness = { path = "../../test-harness" }
+libloading.workspace = true
+serde.workspace = true
+serde_json.workspace = true

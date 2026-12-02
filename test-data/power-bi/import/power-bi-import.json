@@ -1,0 +1,3349 @@
+{
+  "schemaVersion": 1,
+  "capturedWith": {
+    "tool": "odbc-trace-simulator/1",
+    "application": "Power BI Desktop",
+    "mode": "import",
+    "driver": "SQLSRV32.DLL",
+    "driverVersion": "10.00.26100",
+    "dbms": "Microsoft SQL Server 16.00.4245"
+  },
+  "knownMissingFunctions": [
+    "SQLColumnsW",
+    "SQLForeignKeysW",
+    "SQLGetDiagRecW",
+    "SQLGetFunctions",
+    "SQLGetInfoW",
+    "SQLGetTypeInfo",
+    "SQLMoreResults",
+    "SQLPrimaryKeysW",
+    "SQLSetConnectAttrW",
+    "SQLSetStmtAttrW",
+    "SQLTablesW"
+  ],
+  "sessions": [
+    {
+      "name": "orders",
+      "process": "Microsoft.Mashu",
+      "thread": "7250-48a4",
+      "steps": [
+        {
+          "id": "001-alloc_env",
+          "call": "SQLAllocHandle",
+          "args": {
+            "handle": "env",
+            "handleType": 1,
+            "handleTypeName": "SQL_HANDLE_ENV"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "002-set_env_odbc_version",
+          "call": "SQLSetEnvAttr",
+          "args": {
+            "handle": "env",
+            "attribute": 200,
+            "attributeName": "SQL_ATTR_ODBC_VERSION",
+            "value": 3
+          },
+          "expect": {}
+        },
+        {
+          "id": "003-set_env_connection_pooling",
+          "call": "SQLSetEnvAttr",
+          "dmOnly": true,
+          "args": {
+            "handle": "env",
+            "attribute": 201,
+            "attributeName": "SQL_ATTR_CONNECTION_POOLING",
+            "value": 2
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "004-alloc_dbc",
+          "call": "SQLAllocHandle",
+          "args": {
+            "handle": "dbc",
+            "inputHandle": "env",
+            "handleType": 2,
+            "handleTypeName": "SQL_HANDLE_DBC"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "005-set_connect_attr",
+          "call": "SQLSetConnectAttrW",
+          "args": {
+            "handle": "dbc",
+            "attribute": 103,
+            "attributeName": "SQL_ATTR_LOGIN_TIMEOUT",
+            "stringLength": -5,
+            "value": 15
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "006-connect",
+          "call": "SQLDriverConnectW",
+          "args": {
+            "handle": "dbc",
+            "connectionString": "******",
+            "connectionStringRedacted": true
+          },
+          "expect": {}
+        },
+        {
+          "id": "007-get_info_driver_name",
+          "call": "SQLGetInfoW",
+          "args": {
+            "handle": "dbc",
+            "infoType": 6,
+            "infoTypeName": "SQL_DRIVER_NAME",
+            "bufferLength": 100
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "text": "SQLSRV32.DLL"
+          }
+        },
+        {
+          "id": "008-get_info_driver_ver",
+          "call": "SQLGetInfoW",
+          "args": {
+            "handle": "dbc",
+            "infoType": 7,
+            "infoTypeName": "SQL_DRIVER_VER",
+            "bufferLength": 100
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "text": "10.00.26100"
+          }
+        },
+        {
+          "id": "009-get_info_dbms_name",
+          "call": "SQLGetInfoW",
+          "args": {
+            "handle": "dbc",
+            "infoType": 17,
+            "infoTypeName": "SQL_DBMS_NAME",
+            "bufferLength": 100
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "text": "Microsoft SQL Server"
+          }
+        },
+        {
+          "id": "010-get_info_dbms_ver",
+          "call": "SQLGetInfoW",
+          "args": {
+            "handle": "dbc",
+            "infoType": 18,
+            "infoTypeName": "SQL_DBMS_VER",
+            "bufferLength": 100
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "text": "16.00.4245"
+          }
+        },
+        {
+          "id": "011-alloc_stmt",
+          "call": "SQLAllocHandle",
+          "args": {
+            "handle": "stmt",
+            "inputHandle": "dbc",
+            "handleType": 3,
+            "handleTypeName": "SQL_HANDLE_STMT"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "012-get_info_driver_odbc_ver",
+          "call": "SQLGetInfoW",
+          "args": {
+            "handle": "dbc",
+            "infoType": 77,
+            "infoTypeName": "SQL_DRIVER_ODBC_VER",
+            "bufferLength": 100
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "text": "03.52"
+          }
+        },
+        {
+          "id": "013-get_info_driver_name",
+          "call": "SQLGetInfoW",
+          "args": {
+            "handle": "dbc",
+            "infoType": 6,
+            "infoTypeName": "SQL_DRIVER_NAME",
+            "bufferLength": 100
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "text": "SQLSRV32.DLL"
+          }
+        },
+        {
+          "id": "014-exec_direct",
+          "call": "SQLExecDirectW",
+          "args": {
+            "handle": "stmt",
+            "sql": "select \"order_id\",     \"customer_id\",     \"revenue\",     \"order_ts\",     \"discount_rate\",     \"quantity\",     \"paid\" from \"flex_odbc_test\".\"dbo\".\"orders\"",
+            "sampleSql": "select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "015-num_result_cols",
+          "call": "SQLNumResultCols",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "columnCount": 7
+          }
+        },
+        {
+          "id": "016-col_attribute_1_desc_concise_type",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": 2,
+            "fieldName": "SQL_DESC_CONCISE_TYPE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "numericValue": 4,
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "017-col_attribute_1_desc_unsigned",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": 8,
+            "fieldName": "SQL_DESC_UNSIGNED",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "numericValue": 0,
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "018-col_attribute_1_desc_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": 1011,
+            "fieldName": "SQL_DESC_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {}
+        },
+        {
+          "id": "019-col_attribute_1_desc_type_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": 14,
+            "fieldName": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 6
+          }
+        },
+        {
+          "id": "020-col_attribute_1_desc_length",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": 1003,
+            "fieldName": "SQL_DESC_LENGTH",
+            "bufferLength": 0
+          },
+          "expect": {}
+        },
+        {
+          "id": "021-col_attribute_1_unknown",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": 32,
+            "fieldName": "unknown",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "022-col_attribute_1_desc_scale",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": 1006,
+            "fieldName": "SQL_DESC_SCALE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "023-col_attribute_2_desc_concise_type",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": 2,
+            "fieldName": "SQL_DESC_CONCISE_TYPE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "numericValue": 4,
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "024-col_attribute_2_desc_unsigned",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": 8,
+            "fieldName": "SQL_DESC_UNSIGNED",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "numericValue": 0,
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "025-col_attribute_2_desc_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": 1011,
+            "fieldName": "SQL_DESC_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {}
+        },
+        {
+          "id": "026-col_attribute_2_desc_nullable",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": 1008,
+            "fieldName": "SQL_DESC_NULLABLE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "027-col_attribute_2_desc_type_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": 14,
+            "fieldName": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {}
+        },
+        {
+          "id": "028-col_attribute_2_desc_length",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": 1003,
+            "fieldName": "SQL_DESC_LENGTH",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "029-col_attribute_2_unknown",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": 32,
+            "fieldName": "unknown",
+            "bufferLength": 0
+          },
+          "expect": {}
+        },
+        {
+          "id": "030-col_attribute_2_desc_scale",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": 1006,
+            "fieldName": "SQL_DESC_SCALE",
+            "bufferLength": 0
+          },
+          "expect": {}
+        },
+        {
+          "id": "031-col_attribute_3_desc_concise_type",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "field": 2,
+            "fieldName": "SQL_DESC_CONCISE_TYPE",
+            "bufferLength": 0
+          },
+          "expect": {}
+        },
+        {
+          "id": "032-col_attribute_3_desc_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "field": 1011,
+            "fieldName": "SQL_DESC_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {}
+        },
+        {
+          "id": "033-col_attribute_3_desc_type_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "field": 14,
+            "fieldName": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 14
+          }
+        },
+        {
+          "id": "034-col_attribute_3_unknown",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "field": 32,
+            "fieldName": "unknown",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "035-col_attribute_3_desc_scale",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "field": 1006,
+            "fieldName": "SQL_DESC_SCALE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "036-col_attribute_4_desc_concise_type",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "field": 2,
+            "fieldName": "SQL_DESC_CONCISE_TYPE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "numericValue": 93,
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "037-col_attribute_4_desc_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "field": 1011,
+            "fieldName": "SQL_DESC_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 16
+          }
+        },
+        {
+          "id": "038-col_attribute_4_desc_type_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "field": 14,
+            "fieldName": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 16
+          }
+        },
+        {
+          "id": "039-col_attribute_4_desc_length",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "field": 1003,
+            "fieldName": "SQL_DESC_LENGTH",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "040-col_attribute_4_unknown",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "field": 32,
+            "fieldName": "unknown",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "041-col_attribute_4_desc_scale",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "field": 1006,
+            "fieldName": "SQL_DESC_SCALE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "042-col_attribute_5_desc_concise_type",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "field": 2,
+            "fieldName": "SQL_DESC_CONCISE_TYPE",
+            "bufferLength": 0
+          },
+          "expect": {}
+        },
+        {
+          "id": "043-col_attribute_5_desc_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "field": 1011,
+            "fieldName": "SQL_DESC_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 26
+          }
+        },
+        {
+          "id": "044-col_attribute_5_desc_nullable",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "field": 1008,
+            "fieldName": "SQL_DESC_NULLABLE",
+            "bufferLength": 0
+          },
+          "expect": {}
+        },
+        {
+          "id": "045-col_attribute_5_desc_type_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "field": 14,
+            "fieldName": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 10
+          }
+        },
+        {
+          "id": "046-col_attribute_5_desc_length",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "field": 1003,
+            "fieldName": "SQL_DESC_LENGTH",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "047-col_attribute_5_unknown",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "field": 32,
+            "fieldName": "unknown",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "048-col_attribute_5_desc_scale",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "field": 1006,
+            "fieldName": "SQL_DESC_SCALE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "049-col_attribute_6_desc_concise_type",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "field": 2,
+            "fieldName": "SQL_DESC_CONCISE_TYPE",
+            "bufferLength": 0
+          },
+          "expect": {}
+        },
+        {
+          "id": "050-col_attribute_6_desc_unsigned",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "field": 8,
+            "fieldName": "SQL_DESC_UNSIGNED",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "numericValue": 0,
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "051-col_attribute_6_desc_nullable",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "field": 1008,
+            "fieldName": "SQL_DESC_NULLABLE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "052-col_attribute_6_desc_type_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "field": 14,
+            "fieldName": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 6
+          }
+        },
+        {
+          "id": "053-col_attribute_6_unknown",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "field": 32,
+            "fieldName": "unknown",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "054-col_attribute_6_desc_scale",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "field": 1006,
+            "fieldName": "SQL_DESC_SCALE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "055-col_attribute_7_desc_concise_type",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "field": 2,
+            "fieldName": "SQL_DESC_CONCISE_TYPE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "numericValue": 4294967289,
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "056-col_attribute_7_desc_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "field": 1011,
+            "fieldName": "SQL_DESC_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "057-col_attribute_7_desc_nullable",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "field": 1008,
+            "fieldName": "SQL_DESC_NULLABLE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "058-col_attribute_7_desc_type_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "field": 14,
+            "fieldName": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 6
+          }
+        },
+        {
+          "id": "059-col_attribute_7_desc_length",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "field": 1003,
+            "fieldName": "SQL_DESC_LENGTH",
+            "bufferLength": 0
+          },
+          "expect": {}
+        },
+        {
+          "id": "060-col_attribute_7_unknown",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "field": 32,
+            "fieldName": "unknown",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "061-get_functions",
+          "call": "SQLGetFunctions",
+          "dmOnly": true,
+          "args": {
+            "handle": "dbc",
+            "functionId": 1021
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "numericValue": 1
+          }
+        },
+        {
+          "id": "062-get_info_getdata_extensions",
+          "call": "SQLGetInfoW",
+          "args": {
+            "handle": "dbc",
+            "infoType": 81,
+            "infoTypeName": "SQL_GETDATA_EXTENSIONS",
+            "bufferLength": 4
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "numericValue": 4
+          }
+        },
+        {
+          "id": "063-set_stmt_attr",
+          "call": "SQLSetStmtAttrW",
+          "args": {
+            "handle": "stmt",
+            "attribute": 26,
+            "attributeName": "SQL_ATTR_ROWS_FETCHED_PTR",
+            "stringLength": 0,
+            "value": null
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "064-fetch",
+          "call": "SQLFetch",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {}
+        },
+        {
+          "id": "065-get_data_1_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4
+          }
+        },
+        {
+          "id": "066-get_data_2_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4
+          }
+        },
+        {
+          "id": "067-get_data_3_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 12,
+            "text": "120.50"
+          }
+        },
+        {
+          "id": "068-get_data_4_c_type_timestamp",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "targetType": 93,
+            "targetTypeName": "SQL_C_TYPE_TIMESTAMP",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 16
+          }
+        },
+        {
+          "id": "069-get_data_5_c_double",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "targetType": 8,
+            "targetTypeName": "SQL_C_DOUBLE",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 8
+          }
+        },
+        {
+          "id": "070-get_data_6_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "071-fetch",
+          "call": "SQLFetch",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {}
+        },
+        {
+          "id": "072-get_data_1_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "073-get_data_2_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "074-get_data_3_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 10,
+            "text": "79.50"
+          }
+        },
+        {
+          "id": "075-get_data_4_c_type_timestamp",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "targetType": 93,
+            "targetTypeName": "SQL_C_TYPE_TIMESTAMP",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "076-get_data_5_c_double",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "targetType": 8,
+            "targetTypeName": "SQL_C_DOUBLE",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 8
+          }
+        },
+        {
+          "id": "077-get_data_6_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4
+          }
+        },
+        {
+          "id": "078-get_data_7_c_bit",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "targetType": -7,
+            "targetTypeName": "SQL_C_BIT",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 1
+          }
+        },
+        {
+          "id": "079-fetch",
+          "call": "SQLFetch",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "080-get_data_1_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4
+          }
+        },
+        {
+          "id": "081-get_data_2_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "082-get_data_3_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 12,
+            "text": "200.00"
+          }
+        },
+        {
+          "id": "083-get_data_4_c_type_timestamp",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "targetType": 93,
+            "targetTypeName": "SQL_C_TYPE_TIMESTAMP",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 16
+          }
+        },
+        {
+          "id": "084-get_data_5_c_double",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "targetType": 8,
+            "targetTypeName": "SQL_C_DOUBLE",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 8
+          }
+        },
+        {
+          "id": "085-get_data_6_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4
+          }
+        },
+        {
+          "id": "086-fetch",
+          "call": "SQLFetch",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "087-get_data_1_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4
+          }
+        },
+        {
+          "id": "088-get_data_2_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4
+          }
+        },
+        {
+          "id": "089-get_data_4_c_type_timestamp",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "targetType": 93,
+            "targetTypeName": "SQL_C_TYPE_TIMESTAMP",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 16
+          }
+        },
+        {
+          "id": "090-get_data_5_c_double",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "targetType": 8,
+            "targetTypeName": "SQL_C_DOUBLE",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "091-get_data_6_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "092-get_data_7_c_bit",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "targetType": -7,
+            "targetTypeName": "SQL_C_BIT",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 1
+          }
+        },
+        {
+          "id": "093-fetch",
+          "call": "SQLFetch",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "094-get_data_1_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4
+          }
+        },
+        {
+          "id": "095-get_data_2_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "096-get_data_3_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 12,
+            "text": "300.00"
+          }
+        },
+        {
+          "id": "097-get_data_4_c_type_timestamp",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "targetType": 93,
+            "targetTypeName": "SQL_C_TYPE_TIMESTAMP",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 16
+          }
+        },
+        {
+          "id": "098-get_data_5_c_double",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "targetType": 8,
+            "targetTypeName": "SQL_C_DOUBLE",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 8
+          }
+        },
+        {
+          "id": "099-get_data_6_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4
+          }
+        },
+        {
+          "id": "100-get_data_7_c_bit",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "targetType": -7,
+            "targetTypeName": "SQL_C_BIT",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 1
+          }
+        },
+        {
+          "id": "101-fetch",
+          "call": "SQLFetch",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "102-get_data_1_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "103-get_data_2_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4
+          }
+        },
+        {
+          "id": "104-get_data_3_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 10,
+            "text": "99.99"
+          }
+        },
+        {
+          "id": "105-get_data_4_c_type_timestamp",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "targetType": 93,
+            "targetTypeName": "SQL_C_TYPE_TIMESTAMP",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 16
+          }
+        },
+        {
+          "id": "106-get_data_6_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4
+          }
+        },
+        {
+          "id": "107-get_data_7_c_bit",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "targetType": -7,
+            "targetTypeName": "SQL_C_BIT",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 1
+          }
+        },
+        {
+          "id": "108-fetch",
+          "call": "SQLFetch",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "109-get_data_2_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4
+          }
+        },
+        {
+          "id": "110-get_data_3_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "111-get_data_4_c_type_timestamp",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "targetType": 93,
+            "targetTypeName": "SQL_C_TYPE_TIMESTAMP",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 16
+          }
+        },
+        {
+          "id": "112-get_data_5_c_double",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "targetType": 8,
+            "targetTypeName": "SQL_C_DOUBLE",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "113-get_data_7_c_bit",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "targetType": -7,
+            "targetTypeName": "SQL_C_BIT",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 1
+          }
+        },
+        {
+          "id": "114-fetch",
+          "call": "SQLFetch",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {
+            "returnCode": 100,
+            "returnName": "SQL_NO_DATA_FOUND"
+          }
+        },
+        {
+          "id": "115-more_results",
+          "call": "SQLMoreResults",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {
+            "returnCode": 100,
+            "returnName": "SQL_NO_DATA_FOUND"
+          }
+        },
+        {
+          "id": "116-free_handle_stmt",
+          "call": "SQLFreeHandle",
+          "args": {
+            "handle": "stmt",
+            "handleType": 3,
+            "handleTypeName": "SQL_HANDLE_STMT"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "117-disconnect",
+          "call": "SQLDisconnect",
+          "args": {
+            "handle": "dbc"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        }
+      ]
+    },
+    {
+      "name": "customers",
+      "process": "Microsoft.Mashu",
+      "thread": "18f4-66cc",
+      "steps": [
+        {
+          "id": "001-alloc_env",
+          "call": "SQLAllocHandle",
+          "args": {
+            "handle": "env",
+            "handleType": 1,
+            "handleTypeName": "SQL_HANDLE_ENV"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "002-set_env_odbc_version",
+          "call": "SQLSetEnvAttr",
+          "args": {
+            "handle": "env",
+            "attribute": 200,
+            "attributeName": "SQL_ATTR_ODBC_VERSION",
+            "value": 3
+          },
+          "expect": {}
+        },
+        {
+          "id": "003-set_env_connection_pooling",
+          "call": "SQLSetEnvAttr",
+          "dmOnly": true,
+          "args": {
+            "handle": "env",
+            "attribute": 201,
+            "attributeName": "SQL_ATTR_CONNECTION_POOLING",
+            "value": 2
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "004a-alloc_dbc_synthesized",
+          "call": "SQLAllocHandle",
+          "synthesized": true,
+          "args": {
+            "handle": "dbc",
+            "inputHandle": "env",
+            "handleType": 2,
+            "handleTypeName": "SQL_HANDLE_DBC"
+          },
+          "expect": {}
+        },
+        {
+          "id": "004-set_connect_attr",
+          "call": "SQLSetConnectAttrW",
+          "args": {
+            "handle": "dbc",
+            "attribute": 103,
+            "attributeName": "SQL_ATTR_LOGIN_TIMEOUT",
+            "stringLength": -5,
+            "value": 15
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "005-connect",
+          "call": "SQLDriverConnectW",
+          "args": {
+            "handle": "dbc",
+            "connectionString": "******",
+            "connectionStringRedacted": true
+          },
+          "expect": {
+            "returnCode": 1,
+            "returnName": "SQL_SUCCESS_WITH_INFO",
+            "sqlState": "01000",
+            "diagnostics": [
+              "[01000] [Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to 'flex_odbc_test'. (5701)",
+              "[01000] [Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english. (5703)",
+              "[01000] [Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to 'flex_odbc_test'. (5701)",
+              "[01000] [Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english. (5703)"
+            ]
+          }
+        },
+        {
+          "id": "006-get_info_driver_name",
+          "call": "SQLGetInfoW",
+          "args": {
+            "handle": "dbc",
+            "infoType": 6,
+            "infoTypeName": "SQL_DRIVER_NAME",
+            "bufferLength": 100
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "text": "SQLSRV32.DLL"
+          }
+        },
+        {
+          "id": "007-get_info_driver_ver",
+          "call": "SQLGetInfoW",
+          "args": {
+            "handle": "dbc",
+            "infoType": 7,
+            "infoTypeName": "SQL_DRIVER_VER",
+            "bufferLength": 100
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "text": "10.00.26100"
+          }
+        },
+        {
+          "id": "008-get_info_dbms_name",
+          "call": "SQLGetInfoW",
+          "args": {
+            "handle": "dbc",
+            "infoType": 17,
+            "infoTypeName": "SQL_DBMS_NAME",
+            "bufferLength": 100
+          },
+          "expect": {}
+        },
+        {
+          "id": "009-get_info_dbms_ver",
+          "call": "SQLGetInfoW",
+          "args": {
+            "handle": "dbc",
+            "infoType": 18,
+            "infoTypeName": "SQL_DBMS_VER",
+            "bufferLength": 100
+          },
+          "expect": {}
+        },
+        {
+          "id": "010-alloc_stmt",
+          "call": "SQLAllocHandle",
+          "args": {
+            "handle": "stmt",
+            "inputHandle": "dbc",
+            "handleType": 3,
+            "handleTypeName": "SQL_HANDLE_STMT"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "011-get_info_driver_odbc_ver",
+          "call": "SQLGetInfoW",
+          "args": {
+            "handle": "dbc",
+            "infoType": 77,
+            "infoTypeName": "SQL_DRIVER_ODBC_VER",
+            "bufferLength": 100
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "text": "03.52"
+          }
+        },
+        {
+          "id": "012-get_info_driver_name",
+          "call": "SQLGetInfoW",
+          "args": {
+            "handle": "dbc",
+            "infoType": 6,
+            "infoTypeName": "SQL_DRIVER_NAME",
+            "bufferLength": 100
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "text": "SQLSRV32.DLL"
+          }
+        },
+        {
+          "id": "013-exec_direct",
+          "call": "SQLExecDirectW",
+          "args": {
+            "handle": "stmt",
+            "sql": "select \"customer_id\",     \"name\",     \"country\",     \"created_at\",     \"credit_limit\",     \"active\",     \"rating\" from \"flex_odbc_test\".\"dbo\".\"customers\"",
+            "sampleSql": "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "014-num_result_cols",
+          "call": "SQLNumResultCols",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {}
+        },
+        {
+          "id": "015-col_attribute_1_desc_concise_type",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": 2,
+            "fieldName": "SQL_DESC_CONCISE_TYPE",
+            "bufferLength": 0
+          },
+          "expect": {}
+        },
+        {
+          "id": "016-col_attribute_1_desc_unsigned",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": 8,
+            "fieldName": "SQL_DESC_UNSIGNED",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "numericValue": 0,
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "017-col_attribute_1_desc_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": 1011,
+            "fieldName": "SQL_DESC_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {}
+        },
+        {
+          "id": "018-col_attribute_1_desc_nullable",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": 1008,
+            "fieldName": "SQL_DESC_NULLABLE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "019-col_attribute_1_desc_type_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": 14,
+            "fieldName": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {}
+        },
+        {
+          "id": "020-col_attribute_1_desc_length",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": 1003,
+            "fieldName": "SQL_DESC_LENGTH",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "021-col_attribute_1_unknown",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": 32,
+            "fieldName": "unknown",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "022-col_attribute_1_desc_scale",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "field": 1006,
+            "fieldName": "SQL_DESC_SCALE",
+            "bufferLength": 0
+          },
+          "expect": {}
+        },
+        {
+          "id": "023-col_attribute_2_desc_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": 1011,
+            "fieldName": "SQL_DESC_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "024-col_attribute_2_desc_type_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": 14,
+            "fieldName": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 16
+          }
+        },
+        {
+          "id": "025-col_attribute_2_desc_length",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": 1003,
+            "fieldName": "SQL_DESC_LENGTH",
+            "bufferLength": 0
+          },
+          "expect": {}
+        },
+        {
+          "id": "026-col_attribute_2_unknown",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": 32,
+            "fieldName": "unknown",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "027-col_attribute_2_desc_scale",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": 1006,
+            "fieldName": "SQL_DESC_SCALE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "028-col_attribute_3_desc_concise_type",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "field": 2,
+            "fieldName": "SQL_DESC_CONCISE_TYPE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "numericValue": 12,
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "029-col_attribute_3_desc_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "field": 1011,
+            "fieldName": "SQL_DESC_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 14
+          }
+        },
+        {
+          "id": "030-col_attribute_3_desc_nullable",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "field": 1008,
+            "fieldName": "SQL_DESC_NULLABLE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "031-col_attribute_3_desc_type_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "field": 14,
+            "fieldName": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {}
+        },
+        {
+          "id": "032-col_attribute_3_desc_length",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "field": 1003,
+            "fieldName": "SQL_DESC_LENGTH",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "033-col_attribute_3_unknown",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "field": 32,
+            "fieldName": "unknown",
+            "bufferLength": 0
+          },
+          "expect": {}
+        },
+        {
+          "id": "034-col_attribute_3_desc_scale",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "field": 1006,
+            "fieldName": "SQL_DESC_SCALE",
+            "bufferLength": 0
+          },
+          "expect": {}
+        },
+        {
+          "id": "035-col_attribute_4_desc_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "field": 1011,
+            "fieldName": "SQL_DESC_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 20
+          }
+        },
+        {
+          "id": "036-col_attribute_4_desc_nullable",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "field": 1008,
+            "fieldName": "SQL_DESC_NULLABLE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "037-col_attribute_4_desc_type_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "field": 14,
+            "fieldName": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {}
+        },
+        {
+          "id": "038-col_attribute_4_desc_length",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "field": 1003,
+            "fieldName": "SQL_DESC_LENGTH",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "039-col_attribute_4_desc_scale",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "field": 1006,
+            "fieldName": "SQL_DESC_SCALE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "040-col_attribute_5_desc_concise_type",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "field": 2,
+            "fieldName": "SQL_DESC_CONCISE_TYPE",
+            "bufferLength": 0
+          },
+          "expect": {}
+        },
+        {
+          "id": "041-col_attribute_5_desc_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "field": 1011,
+            "fieldName": "SQL_DESC_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 24
+          }
+        },
+        {
+          "id": "042-col_attribute_5_desc_nullable",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "field": 1008,
+            "fieldName": "SQL_DESC_NULLABLE",
+            "bufferLength": 0
+          },
+          "expect": {}
+        },
+        {
+          "id": "043-col_attribute_5_desc_type_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "field": 14,
+            "fieldName": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 14
+          }
+        },
+        {
+          "id": "044-col_attribute_5_desc_length",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "field": 1003,
+            "fieldName": "SQL_DESC_LENGTH",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "045-col_attribute_5_unknown",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "field": 32,
+            "fieldName": "unknown",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "046-col_attribute_5_desc_scale",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "field": 1006,
+            "fieldName": "SQL_DESC_SCALE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "047-col_attribute_6_desc_concise_type",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "field": 2,
+            "fieldName": "SQL_DESC_CONCISE_TYPE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "numericValue": 4294967289,
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "048-col_attribute_6_desc_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "field": 1011,
+            "fieldName": "SQL_DESC_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 12
+          }
+        },
+        {
+          "id": "049-col_attribute_6_desc_type_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "field": 14,
+            "fieldName": "SQL_DESC_TYPE_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 6
+          }
+        },
+        {
+          "id": "050-col_attribute_6_unknown",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "field": 32,
+            "fieldName": "unknown",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "051-col_attribute_6_desc_scale",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "field": 1006,
+            "fieldName": "SQL_DESC_SCALE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "052-col_attribute_7_desc_concise_type",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "field": 2,
+            "fieldName": "SQL_DESC_CONCISE_TYPE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "numericValue": 6,
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "053-col_attribute_7_desc_name",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "field": 1011,
+            "fieldName": "SQL_DESC_NAME",
+            "bufferLength": 4096
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 12
+          }
+        },
+        {
+          "id": "054-col_attribute_7_desc_nullable",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "field": 1008,
+            "fieldName": "SQL_DESC_NULLABLE",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "055-col_attribute_7_desc_length",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "field": 1003,
+            "fieldName": "SQL_DESC_LENGTH",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "056-col_attribute_7_unknown",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "field": 32,
+            "fieldName": "unknown",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "057-col_attribute_7_desc_scale",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "field": 1006,
+            "fieldName": "SQL_DESC_SCALE",
+            "bufferLength": 0
+          },
+          "expect": {}
+        },
+        {
+          "id": "058-get_functions",
+          "call": "SQLGetFunctions",
+          "dmOnly": true,
+          "args": {
+            "handle": "dbc",
+            "functionId": 1021
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "numericValue": 1
+          }
+        },
+        {
+          "id": "059-get_info_getdata_extensions",
+          "call": "SQLGetInfoW",
+          "args": {
+            "handle": "dbc",
+            "infoType": 81,
+            "infoTypeName": "SQL_GETDATA_EXTENSIONS",
+            "bufferLength": 4
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "numericValue": 4
+          }
+        },
+        {
+          "id": "060-col_attribute_2_desc_octet_length",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "field": 1013,
+            "fieldName": "SQL_DESC_OCTET_LENGTH",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "061-col_attribute_3_desc_octet_length",
+          "call": "SQLColAttributeW",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "field": 1013,
+            "fieldName": "SQL_DESC_OCTET_LENGTH",
+            "bufferLength": 0
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "stringLength": 8
+          }
+        },
+        {
+          "id": "062-set_stmt_attr",
+          "call": "SQLSetStmtAttrW",
+          "args": {
+            "handle": "stmt",
+            "attribute": 26,
+            "attributeName": "SQL_ATTR_ROWS_FETCHED_PTR",
+            "stringLength": 0,
+            "value": null
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "063-fetch",
+          "call": "SQLFetch",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {}
+        },
+        {
+          "id": "064-get_data_1_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4
+          }
+        },
+        {
+          "id": "065-get_data_2_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 10,
+            "text": "Alice"
+          }
+        },
+        {
+          "id": "066-get_data_4_c_type_timestamp",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "targetType": 93,
+            "targetTypeName": "SQL_C_TYPE_TIMESTAMP",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 16
+          }
+        },
+        {
+          "id": "067-get_data_5_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 14,
+            "text": "5000.00"
+          }
+        },
+        {
+          "id": "068-get_data_6_c_bit",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "targetType": -7,
+            "targetTypeName": "SQL_C_BIT",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 1
+          }
+        },
+        {
+          "id": "069-get_data_7_c_double",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "targetType": 8,
+            "targetTypeName": "SQL_C_DOUBLE",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "070-fetch",
+          "call": "SQLFetch",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "071-get_data_2_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "072-get_data_3_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "073-get_data_4_c_type_timestamp",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "targetType": 93,
+            "targetTypeName": "SQL_C_TYPE_TIMESTAMP",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 16
+          }
+        },
+        {
+          "id": "074-get_data_5_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 14,
+            "text": "2500.50"
+          }
+        },
+        {
+          "id": "075-get_data_6_c_bit",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "targetType": -7,
+            "targetTypeName": "SQL_C_BIT",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 1
+          }
+        },
+        {
+          "id": "076-get_data_7_c_double",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "targetType": 8,
+            "targetTypeName": "SQL_C_DOUBLE",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "077-fetch",
+          "call": "SQLFetch",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "078-get_data_1_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4
+          }
+        },
+        {
+          "id": "079-get_data_3_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4,
+            "text": "CA"
+          }
+        },
+        {
+          "id": "080-get_data_4_c_type_timestamp",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "targetType": 93,
+            "targetTypeName": "SQL_C_TYPE_TIMESTAMP",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 16
+          }
+        },
+        {
+          "id": "081-get_data_5_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 14,
+            "text": "7500.00"
+          }
+        },
+        {
+          "id": "082-get_data_6_c_bit",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "targetType": -7,
+            "targetTypeName": "SQL_C_BIT",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 1
+          }
+        },
+        {
+          "id": "083-get_data_7_c_double",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "targetType": 8,
+            "targetTypeName": "SQL_C_DOUBLE",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 8
+          }
+        },
+        {
+          "id": "084-fetch",
+          "call": "SQLFetch",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "085-get_data_1_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4
+          }
+        },
+        {
+          "id": "086-get_data_2_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 6,
+            "text": "Dan"
+          }
+        },
+        {
+          "id": "087-get_data_3_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4,
+            "text": "DE"
+          }
+        },
+        {
+          "id": "088-get_data_4_c_type_timestamp",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "targetType": 93,
+            "targetTypeName": "SQL_C_TYPE_TIMESTAMP",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 16
+          }
+        },
+        {
+          "id": "089-get_data_5_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "090-get_data_6_c_bit",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "targetType": -7,
+            "targetTypeName": "SQL_C_BIT",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 1
+          }
+        },
+        {
+          "id": "091-get_data_7_c_double",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "targetType": 8,
+            "targetTypeName": "SQL_C_DOUBLE",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 8
+          }
+        },
+        {
+          "id": "092-fetch",
+          "call": "SQLFetch",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "093-get_data_1_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4
+          }
+        },
+        {
+          "id": "094-get_data_2_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 6,
+            "text": "Eve"
+          }
+        },
+        {
+          "id": "095-get_data_3_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 3,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4,
+            "text": "FR"
+          }
+        },
+        {
+          "id": "096-get_data_4_c_type_timestamp",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "targetType": 93,
+            "targetTypeName": "SQL_C_TYPE_TIMESTAMP",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 16
+          }
+        },
+        {
+          "id": "097-get_data_5_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "098-get_data_6_c_bit",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "targetType": -7,
+            "targetTypeName": "SQL_C_BIT",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 1
+          }
+        },
+        {
+          "id": "099-fetch",
+          "call": "SQLFetch",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "100-get_data_1_c_slong",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": -16,
+            "targetTypeName": "SQL_C_SLONG",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 4
+          }
+        },
+        {
+          "id": "101-get_data_2_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 2,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "102-get_data_4_c_type_timestamp",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 4,
+            "targetType": 93,
+            "targetTypeName": "SQL_C_TYPE_TIMESTAMP",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 16
+          }
+        },
+        {
+          "id": "103-get_data_5_c_wchar",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 5,
+            "targetType": -8,
+            "targetTypeName": "SQL_C_WCHAR",
+            "bufferLength": 2048
+          },
+          "expect": {}
+        },
+        {
+          "id": "104-get_data_6_c_bit",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 6,
+            "targetType": -7,
+            "targetTypeName": "SQL_C_BIT",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS",
+            "indicator": 1
+          }
+        },
+        {
+          "id": "105-get_data_7_c_double",
+          "call": "SQLGetData",
+          "args": {
+            "handle": "stmt",
+            "column": 7,
+            "targetType": 8,
+            "targetTypeName": "SQL_C_DOUBLE",
+            "bufferLength": 2048
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "106-fetch",
+          "call": "SQLFetch",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {
+            "returnCode": 100,
+            "returnName": "SQL_NO_DATA_FOUND"
+          }
+        },
+        {
+          "id": "107-more_results",
+          "call": "SQLMoreResults",
+          "args": {
+            "handle": "stmt"
+          },
+          "expect": {
+            "returnCode": 100,
+            "returnName": "SQL_NO_DATA_FOUND"
+          }
+        },
+        {
+          "id": "108-free_handle_stmt",
+          "call": "SQLFreeHandle",
+          "args": {
+            "handle": "stmt",
+            "handleType": 3,
+            "handleTypeName": "SQL_HANDLE_STMT"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "109-disconnect",
+          "call": "SQLDisconnect",
+          "args": {
+            "handle": "dbc"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        },
+        {
+          "id": "110-free_handle_dbc",
+          "call": "SQLFreeHandle",
+          "args": {
+            "handle": "dbc",
+            "handleType": 2,
+            "handleTypeName": "SQL_HANDLE_DBC"
+          },
+          "expect": {
+            "returnCode": 0,
+            "returnName": "SQL_SUCCESS"
+          }
+        }
+      ]
+    }
+  ]
+}

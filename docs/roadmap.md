@@ -339,6 +339,12 @@ Add a hybrid, required DM tier:
 Prerequisites: a minimal `SQLGetInfo`/`SQLGetFunctions` (Phase 4) and the wide
 entrypoints (Phase 5); until then the tier is diagnostic, not a gate.
 
+The first real-application evidence is Power BI Desktop's Import trace,
+documented in `docs/test-specs/phase-4/power-bi-import-trace.md` and replayed by
+`tools/odbc-trace-simulator` (`replay --dm --dsn <name>`). It records the
+Unicode-first call sequence, the `SQLGetInfo`/`SQLGetFunctions` gap, and the
+missing catalog functions; it is the diagnostic starting point for this tier.
+
 Tracked separately, not in this plan: read timeouts and out-of-band cancellation
 (#1; ADR 0002), sidecar reuse and idle shutdown (#22), ODBCINST.INI configuration
 (#3), Linux/unixODBC (#4), a Windows setup DLL, ODBC asynchronous execution

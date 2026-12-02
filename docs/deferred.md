@@ -24,6 +24,37 @@ behavior to resolve an item silently.
 
 ## Driver Manager compatibility (DM tier)
 
+### 2026-12-02 — Power BI Import trace pins the Phase 4/5 gap as PENDING, not failure — open
+- Found by: coder, while implementing `tools/odbc-trace-simulator`
+- Observed: the captured Power BI Desktop Import sessions
+  (`test-data/power-bi/import/power-bi-import.json`, threads `7250-48a4` and
+  `18f4-66cc`) call the wide entrypoints and `SQLGetInfoW`, `SQLGetFunctions`,
+  `SQLSetConnectAttrW`, `SQLSetStmtAttrW`, and `SQLMoreResults`. Direct replay
+  against the Rust sample/mock passes every supported call (204 PASS, of which
+  51 are unasserted because the trace lost the EXIT record; 0 DIFF, 0 FAIL) and
+  reports 24 PENDING, including the DM-screened
+  `SQLSetEnvAttr(SQL_ATTR_CONNECTION_POOLING)`. The trace also probes
+  `SQLTablesW`/`SQLColumnsW`/`SQLPrimaryKeysW`/`SQLForeignKeysW`/
+  `SQLGetTypeInfo` on Power BI's metadata threads; those are recorded in
+  `knownMissingFunctions`, not as data-session steps.
+- Expected: `docs/test-specs/phase-4/power-bi-import-trace.md`; Phase 4 adds
+  `SQLGetInfo`/`SQLGetFunctions`/attributes/`SQLMoreResults`, Phase 5 adds the
+  wide forms.
+- Needed: use the fixture as the acceptance input when those phases land, then
+  rerun `replay --direct` and `replay --dm --dsn <name>`; do not implement the
+  missing functions in the simulator.
+
+### 2026-12-02 — DirectQuery trace and fixture are not captured yet — open
+- Found by: coder, while implementing the Power BI trace simulator
+- Observed: only Import mode is captured. The simulator and fixture schema are
+  generic, but there is no DirectQuery `SQL.LOG`, fixture, or expected call
+  sequence.
+- Expected: the tool plan treats DirectQuery as the next capture; the DM tier
+  will eventually replay both through `odbc32.dll`.
+- Needed: capture a DirectQuery load, extract
+  `test-data/power-bi/direct-query/<fixture>.json`, and add it to the simulator
+  tests once the capture exists; no code change is expected beyond the fixture.
+
 ### 2026-12-02 — The DM classifies flex-odbc as ODBC 2.x and remaps date/time/timestamp C types — open
 - Found by: architect, while running the first DM-mediated end-to-end demo
 - Observed: through the 64-bit Windows DM (manually registered driver/DSN, Rust

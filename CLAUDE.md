@@ -438,6 +438,12 @@ Guardrails:
   and the SDK conformance tests (`tests/`)
 - `tools/sqlserver-baseline/` — console app that captures query and
   function-level baselines from the SQL Server driver
+- `tools/odbc-trace-simulator/` — extracts a compact, credential-free fixture
+  from a Windows Driver Manager `SQL.LOG` and replays the captured application
+  call sequence against flex-odbc (direct library/DLL or opt-in `--dm`). The
+  checked-in Power BI Import fixture is
+  `test-data/power-bi/import/power-bi-import.json`; see its README and
+  `docs/test-specs/phase-4/power-bi-import-trace.md`
 - `sdk/abi-tests/` — ABI tests that load the built DLL
 - `samples/` — sidecar samples; each sample owns its source and tests and shares
   the layout `model` (protobuf-free domain), `data` (CSV loading), `view`
