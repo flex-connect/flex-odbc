@@ -130,6 +130,17 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "num_result_cols_after_disconnect",
     "num_result_cols_null_output",
     "num_result_cols_invalid_handle",
+    "describe_col_bookmark_zero",
+    "describe_col_column_out_of_range",
+    "describe_col_before_execute",
+    "describe_col_after_close_cursor",
+    "describe_col_after_free_stmt_close",
+    "describe_col_after_non_query",
+    "describe_col_after_disconnect",
+    "describe_col_name_truncated",
+    "describe_col_null_name_buffer",
+    "describe_col_null_handle",
+    "describe_col_after_free_stmt_drop",
 ];
 
 #[derive(Debug, Deserialize)]

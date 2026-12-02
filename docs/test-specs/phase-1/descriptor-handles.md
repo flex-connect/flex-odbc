@@ -61,7 +61,7 @@ so the checked-in scenario order is preserved.
 | `free_desc_handle` | flex/portable | A user-allocated descriptor frees with `SQL_SUCCESS`. |
 | `free_desc_handle_twice` | flex/dm | Freeing the stale descriptor handle a second time is `SQL_INVALID_HANDLE`. |
 | `free_dbc_with_live_desc` | flex/portable | A connection with a live subsidiary descriptor cannot be freed: `HY010`. |
-| `disconnect_with_live_desc` | flex/portable | `SQLDisconnect` drops the descriptor; freeing it afterwards is `SQL_INVALID_HANDLE`. |
+| `disconnect_with_live_desc` | flex/portable | `SQLDisconnect` succeeds while an explicit descriptor is live; the descriptor is dropped implicitly. |
 | `alloc_desc_from_env_parent` | flex/dm | A valid environment handle passed as `InputHandle` is rejected: `SQL_INVALID_HANDLE`. |
 | `alloc_desc_from_null_parent` | flex/dm | A null `InputHandle` is rejected: `SQL_INVALID_HANDLE`. |
 
@@ -92,8 +92,7 @@ From `test-data/expected/function-baselines.json` (asserted steps only):
 | `free_desc_handle_twice` | `free_desc_desc` | `SQLFreeHandle(SQL_HANDLE_DESC, desc)` | `SQL_SUCCESS` | — | return |
 | `free_desc_handle_twice` | `free_desc_desc_2` | `SQLFreeHandle(SQL_HANDLE_DESC, desc)` (stale) | `SQL_INVALID_HANDLE` | — | return |
 | `free_dbc_with_live_desc` | `free_dbc_dbc` | `SQLFreeHandle(SQL_HANDLE_DBC, dbc)` | `SQL_ERROR` | `HY010` | return, sql_state |
-| `disconnect_with_live_desc` | `disconnect` | `SQLDisconnect(dbc)` | `SQL_SUCCESS` | — | return, sql_state |
-| `disconnect_with_live_desc` | `free_desc_desc` | `SQLFreeHandle(SQL_HANDLE_DESC, desc)` (dropped by disconnect) | `SQL_INVALID_HANDLE` | — | return, sql_state |
+| `disconnect_with_live_desc` | `disconnect` | `SQLDisconnect(dbc)` with a live descriptor | `SQL_SUCCESS` | — | return, sql_state |
 | `alloc_desc_from_env_parent` | `alloc_desc` | `SQLAllocHandle(SQL_HANDLE_DESC, env, &desc)` | `SQL_INVALID_HANDLE` | — | return |
 | `alloc_desc_from_null_parent` | `alloc_desc` | `SQLAllocHandle(SQL_HANDLE_DESC, NULL, &desc)` | `SQL_INVALID_HANDLE` | — | return |
 
@@ -107,10 +106,16 @@ also Driver Manager text.
    not connected, or was disconnected, yields `SQL_ERROR`/`08003`.
 2. A live descriptor is a subsidiary handle of its connection: freeing the
    connection is `SQL_ERROR`/`HY010` until the descriptor is freed.
-3. `SQLDisconnect` drops the connection's descriptors implicitly; a later call
-   on the dropped handle is `SQL_INVALID_HANDLE`. This matches the statement
-   invalidation rule (D1) and the reference's statement that disconnect drops
-   both statements and descriptors.
+3. `SQLDisconnect` drops the connection's descriptors implicitly and succeeds
+   while a descriptor is live. The dropped handle must not be used afterwards:
+   the reference says the Driver Manager does not validate handles, so a
+   post-disconnect `SQLFreeHandle` would be undefined behavior and can
+   access-violate. The scenario therefore captures only the defined disconnect,
+   and the host's own invalidation (the stale token is `SQL_INVALID_HANDLE`)
+   stays covered by the direct-FFI descriptor conformance test
+   (`test-harness/tests/descriptor_handles.rs`), which bypasses the Driver
+   Manager. This matches the statement invalidation rule (D1) and the
+   reference's statement that disconnect drops both statements and descriptors.
 4. An explicitly freed descriptor is gone: a second free is
    `SQL_INVALID_HANDLE`.
 5. Descriptors carry their own diagnostics and their own parent token; parent
@@ -159,7 +164,11 @@ also Driver Manager text.
   the call.
 - Assertions: `step_matches` over the steps in the tables above; setup steps
   are skipped. The golden set is unchanged by the fixture commit apart from the
-  six pending entries.
+  six pending entries. `disconnect_with_live_desc` has a single assert step
+  (`disconnect`) after the fixture correction that removed the undefined
+  post-disconnect free; the replay runner's teardown frees the remembered
+  descriptor against the host, which returns `SQL_INVALID_HANDLE` and never
+  reaches the Driver Manager.
 - Expected outcomes after implementation: all six pending scenarios replay
   green against the host (all are host-local and send nothing to the sidecar);
   the four dm scenarios remain reference-only.
@@ -180,13 +189,12 @@ also Driver Manager text.
   handle), both `SQL_INVALID_HANDLE`. Recommend recording the capture
   limitation in `docs/deferred.md`; no driver behavior changes.
 - **Driver-Manager origin of `SQL_INVALID_HANDLE`.** The capture heuristic
-  labels the after-disconnect free and the invalid-parent allocation
-  `origin: "dm"` (advisory only). `disconnect_with_live_desc` is nevertheless
-  `flex/portable`, matching the statement analogs
-  (`disconnect_with_live_statement`, `free_stmt_after_disconnect`,
-  `close_cursor_after_disconnect`): the host owns disconnect invalidation and
-  reproduces `SQL_INVALID_HANDLE` from its own registry. The explicit-free stale
-  handle (`free_desc_handle_twice`) stays `dm`, matching
+  labels the invalid-parent allocation `origin: "dm"` (advisory only).
+  `disconnect_with_live_desc` is `flex/portable` because disconnect is a host
+  operation; it now asserts only the successful disconnect, and the host's
+  post-disconnect invalidation is pinned below the Driver Manager by the
+  descriptor conformance test. The explicit-free stale handle
+  (`free_desc_handle_twice`) stays `dm`, matching
   `free_handle_stmt_double_free`. The null output pointer and wrong-type/null
   input handle are DM-screened and stay `dm`.
 - **No reference-vs-capture semantic conflict.** `08003`, `HY009`, `HY010`,

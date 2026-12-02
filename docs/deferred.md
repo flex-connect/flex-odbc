@@ -24,6 +24,32 @@ behavior to resolve an item silently.
 
 ## Descriptor handles (Phase 1)
 
+### 2026-12-02 — `disconnect_with_live_desc` can crash a full function capture — resolved
+- Found by: tester, while capturing `SQLDescribeCol` (Phase 1)
+- Observed: `dotnet run --project tools\sqlserver-baseline -c Release --
+  functions --no-load` aborted with `0xC0000005` inside
+  `SQLFreeHandle(SQL_HANDLE_DESC, ...)` for the pre-existing
+  `disconnect_with_live_desc` scenario. The scenario allocated a descriptor,
+  called `SQLDisconnect` (which the reference says frees explicitly allocated
+  descriptors), then freed the now-stale descriptor handle; the Driver Manager
+  usually returned `SQL_INVALID_HANDLE` (the old checked-in capture) but
+  sometimes called into the driver and faulted. The crash reproduced with the
+  catalog as it stood before the `SQLDescribeCol` fixture commit, so it was not
+  caused by the new scenarios.
+- Expected: the
+  [SQLDisconnect reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldisconnect-function?view=sql-server-ver17)
+  states that disconnect frees explicitly allocated descriptors; using a freed
+  handle afterwards is undefined application behavior, so a defined SQLSTATE
+  cannot be relied on.
+- Resolution: the scenario now captures only the defined behavior — allocate a
+  descriptor, `SQLDisconnect` succeeds with it live — and no longer frees the
+  dropped handle. `ScenarioContext.Disconnect` forgets its tracked descriptor so
+  `Cleanup` does not free the dropped handle either. The host's own
+  post-disconnect invalidation remains pinned by the direct-FFI descriptor
+  conformance test (`test-harness/tests/descriptor_handles.rs`) and the
+  reference. Two canonical full 116-scenario captures now complete without a
+  crash and are byte-identical.
+
 ### 2026-12-02 — A freed connection handle as an SQL_HANDLE_DESC parent cannot be captured — open
 - Found by: tester, while capturing `SQLAllocHandle(SQL_HANDLE_DESC, ...)`
   parent cases (Phase 1 descriptor foundation)

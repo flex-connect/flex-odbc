@@ -55,12 +55,13 @@ internal static partial class Scenarios
         }),
         new("disconnect_with_live_desc", 1, "flex","portable", context =>
         {
-            // SQLDisconnect automatically drops a connection's descriptors, so
-            // the handle is stale afterwards.
+            // SQLDisconnect drops the connection's descriptors. The dropped
+            // handle must not be used afterwards (the reference says the Driver
+            // Manager does not validate handles), so capture only the defined
+            // behavior: disconnect succeeds while the descriptor is live.
             (_, IntPtr dbc) = Setup(context);
-            IntPtr desc = context.AllocDesc(dbc);
+            context.AllocDesc(dbc);
             context.Disconnect(dbc);
-            context.FreeHandle(Odbc.SQL_HANDLE_DESC, desc, ["return", "sql_state"]);
         }),
         new("alloc_desc_from_env_parent", 1, "flex","dm", context =>
         {

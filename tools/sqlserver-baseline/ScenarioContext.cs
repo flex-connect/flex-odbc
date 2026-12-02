@@ -255,7 +255,7 @@ internal sealed class ScenarioContext
         string role = "assert",
         string[]? match = null)
     {
-        return Run(
+        short rc = Run(
             "disconnect",
             "SQLDisconnect",
             Args(("handle", "dbc")),
@@ -264,6 +264,15 @@ internal sealed class ScenarioContext
             () => Odbc.SQLDisconnect(connection),
             Odbc.SQL_HANDLE_DBC,
             connection);
+        if (Succeeded(rc))
+        {
+            // SQLDisconnect drops the connection's descriptors. Forget the
+            // tracked handle so Cleanup does not free a handle the Driver
+            // Manager already freed; using it afterwards is undefined behavior
+            // and can access-violate.
+            desc = IntPtr.Zero;
+        }
+        return rc;
     }
 
     internal short Prepare(
@@ -433,43 +442,105 @@ internal sealed class ScenarioContext
             statement);
     }
 
-    internal short DescribeCol(IntPtr statement, ushort column, out DescribeColumn description)
+    /// <summary>
+    /// Describe one result column. The default 256-character name buffer keeps
+    /// the original capture shape; an explicit <paramref name="nameBufferLength"/>
+    /// records the buffer length and the returned <c>nameLength</c> so a
+    /// truncation can assert both. <paramref name="nullNameBuffer"/> passes a
+    /// null ColumnName, which the reference defines as "return the length but
+    /// not the name".
+    /// </summary>
+    internal short DescribeCol(
+        IntPtr statement,
+        ushort column,
+        out DescribeColumn description,
+        short? nameBufferLength = null,
+        bool nullNameBuffer = false,
+        string[]? match = null)
     {
-        byte[] name = new byte[256];
+        short bufferLength = nameBufferLength ?? 256;
+        byte[]? name = nullNameBuffer ? null : new byte[Math.Max((int)bufferLength, 1)];
         short nameLength = 0;
         short dataType = 0;
         short decimalDigits = 0;
         short nullable = 0;
         nuint columnSize = 0;
+        bool succeeded = false;
+        Dictionary<string, object?> args = nameBufferLength is null && !nullNameBuffer
+            ? Args(("handle", NameOf(statement)), ("column", (int)column))
+            : Args(
+                ("handle", NameOf(statement)),
+                ("column", (int)column),
+                ("bufferLength", (int)bufferLength),
+                ("columnName", nullNameBuffer ? "null" : "buffer"));
         short rc = Run(
             "describe_col",
             "SQLDescribeCol",
-            Args(("handle", "stmt"), ("column", (int)column)),
+            args,
             "assert",
-            ["return"],
-            () => Odbc.SQLDescribeCol(
-                statement,
-                column,
-                name,
-                (short)name.Length,
-                out nameLength,
-                out dataType,
-                out columnSize,
-                out decimalDigits,
-                out nullable),
+            match ?? ["return", "result"],
+            () =>
+            {
+                short code = nullNameBuffer
+                    ? Odbc.SQLDescribeColNullName(
+                        statement,
+                        column,
+                        IntPtr.Zero,
+                        bufferLength,
+                        out nameLength,
+                        out dataType,
+                        out columnSize,
+                        out decimalDigits,
+                        out nullable)
+                    : Odbc.SQLDescribeCol(
+                        statement,
+                        column,
+                        name!,
+                        bufferLength,
+                        out nameLength,
+                        out dataType,
+                        out columnSize,
+                        out decimalDigits,
+                        out nullable);
+                succeeded = Succeeded(code);
+                return code;
+            },
             Odbc.SQL_HANDLE_STMT,
             statement,
-            step => step.Result = new Dictionary<string, object?>
+            step =>
             {
-                ["name"] = AnsiString(name, nameLength),
-                ["dataType"] = DataTypeName(dataType),
-                ["dataTypeCode"] = (int)dataType,
-                ["columnSize"] = (ulong)columnSize,
-                ["decimalDigits"] = (int)decimalDigits,
-                ["nullable"] = (int)nullable,
+                // The outputs are undefined when the call fails; record them
+                // only for a successful describe. A name buffer that is too
+                // small holds BufferLength - 1 characters plus a terminator
+                // while NameLengthPtr reports the untruncated length, so read
+                // at most what fits.
+                if (!succeeded)
+                {
+                    return;
+                }
+                int stored = name is null
+                    ? 0
+                    : Math.Min(Math.Max((int)nameLength, 0), name.Length - 1);
+                Dictionary<string, object?> result = new()
+                {
+                    ["name"] = name is null ? null : AnsiString(name, stored),
+                    ["dataType"] = DataTypeName(dataType),
+                    ["dataTypeCode"] = (int)dataType,
+                    ["columnSize"] = (ulong)columnSize,
+                    ["decimalDigits"] = (int)decimalDigits,
+                    ["nullable"] = (int)nullable,
+                };
+                if (nameBufferLength is not null || nullNameBuffer)
+                {
+                    result["nameLength"] = (int)nameLength;
+                }
+                step.Result = result;
             });
+        int described = name is null
+            ? 0
+            : Math.Min(Math.Max((int)nameLength, 0), name.Length - 1);
         description = new DescribeColumn(
-            AnsiString(name, nameLength),
+            name is null ? string.Empty : AnsiString(name, described),
             dataType,
             DataTypeName(dataType),
             (ulong)columnSize,
