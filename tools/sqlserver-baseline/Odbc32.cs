@@ -113,6 +113,26 @@ internal static class Odbc
     internal const ushort SQL_DRIVER_ODBC_VER = 77;
     internal const ushort SQL_GETDATA_EXTENSIONS = 81;
 
+    // SQLGetFunctions FunctionId selectors and output values, from um/sql.h
+    // and um/sqlext.h in the Windows SDK. SQL_API_ALL_FUNCTIONS (0) is the
+    // ODBC 2.x selector and the 100-element array index; the 999 selector
+    // fills a 250-word (4,000-bit) bitmap read with SQL_FUNC_EXISTS.
+    internal const ushort SQL_API_ALL_FUNCTIONS = 0;
+    internal const ushort SQL_API_ODBC3_ALL_FUNCTIONS = 999;
+    internal const int SQL_API_ODBC3_ALL_FUNCTIONS_SIZE = 250;
+    internal const ushort SQL_TRUE = 1;
+    internal const ushort SQL_FALSE = 0;
+
+    // Individual SQLGetFunctions FunctionId values used by the scenarios.
+    internal const ushort SQL_API_SQLGETFUNCTIONS = 44;
+    internal const ushort SQL_API_SQLGETINFO = 45;
+    internal const ushort SQL_API_SQLFETCH = 13;
+    internal const ushort SQL_API_SQLNATIVESQL = 62;
+    internal const ushort SQL_API_SQLPRIVATEDRIVERS = 79;
+    internal const ushort SQL_API_SQLALLOCHANDLESTD = 73;
+    internal const ushort SQL_API_SQLEXTENDEDFETCH = 59;
+    internal const ushort SQL_API_SQLCANCELHANDLE = 1550;
+
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLAllocHandle(
         short handleType,
@@ -289,6 +309,20 @@ internal static class Odbc
         IntPtr infoValue,
         short bufferLength,
         out short stringLength);
+
+    /// <summary>
+    /// Report whether one ODBC function is supported. One entrypoint covers
+    /// all three output shapes: an individual FunctionId writes one
+    /// SQLUSMALLINT, SQL_API_ODBC3_ALL_FUNCTIONS writes a
+    /// SQL_API_ODBC3_ALL_FUNCTIONS_SIZE-word bitmap, and SQL_API_ALL_FUNCTIONS
+    /// writes a 100-element SQLUSMALLINT array. The pointer is marshalled by
+    /// the caller so each shape (and a null SupportedPtr) can be passed.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLGetFunctions(
+        IntPtr connectionHandle,
+        ushort functionId,
+        IntPtr supportedPtr);
 
     /// <summary>
     /// The byte size of a C target type on Windows (SQLWCHAR is two bytes and
