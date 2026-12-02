@@ -465,6 +465,135 @@ fn narrow(value: i32) -> SQLSMALLINT {
     value.clamp(SQLSMALLINT::MIN as i32, SQLSMALLINT::MAX as i32) as SQLSMALLINT
 }
 
+/// Report one implementation-row-descriptor field, or the `SQL_DESC_COUNT`
+/// header field.
+///
+/// This is host-local: the value comes from the statement's implementation row
+/// descriptor and no request is sent to the sidecar. A statement that has not
+/// completed a successful execute, or whose cursor was closed, is
+/// `SQL_ERROR`/`HY010`. A successful non-query is `SQL_ERROR`/`07005` for every
+/// field except `SQL_DESC_COUNT`, which reports 0 and succeeds. `SQL_DESC_COUNT`
+/// ignores `ColumnNumber`; for other fields column 0 (bookmarks off) and numbers
+/// past the result columns are `SQL_ERROR`/`07009`. An unknown field identifier
+/// is `SQL_ERROR`/`HY091` and a negative `BufferLength` is
+/// `SQL_ERROR`/`HY090`. The unused output pointer and length arguments are
+/// ignored.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLColAttribute(
+    statement_handle: SQLHSTMT,
+    column_number: SQLUSMALLINT,
+    field_identifier: SQLUSMALLINT,
+    character_attribute: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length_ptr: *mut SQLSMALLINT,
+    numeric_attribute_ptr: *mut SQLLEN,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        let Some(count) = stmt.num_result_cols() else {
+            stmt.diags.set(
+                "HY010",
+                0,
+                "Function sequence error: the statement has not been executed",
+            );
+            return SQL_ERROR;
+        };
+
+        // SQL_DESC_COUNT is the IRD header field. It ignores ColumnNumber, and
+        // a successful non-query reports 0 rather than `07005`.
+        if field_identifier == SQL_DESC_COUNT {
+            if !numeric_attribute_ptr.is_null() {
+                // SAFETY: checked non-null above.
+                unsafe { *numeric_attribute_ptr = SQLLEN::from(count) };
+            }
+            return SQL_SUCCESS;
+        }
+
+        // A successful non-query execute has no result set; report that before
+        // the descriptor-index check so `set nocount on` is `07005`.
+        if count == 0 {
+            stmt.diags.set(
+                "07005",
+                0,
+                "Prepared statement is not a cursor-specification",
+            );
+            return SQL_ERROR;
+        }
+
+        let count = SQLUSMALLINT::try_from(count).unwrap_or(SQLUSMALLINT::MAX);
+        if column_number == 0 || column_number > count {
+            stmt.diags.set("07009", 0, "Invalid descriptor index");
+            return SQL_ERROR;
+        }
+
+        let Some(record) = stmt.ird.record(column_number) else {
+            stmt.diags.set("07009", 0, "Invalid descriptor index");
+            return SQL_ERROR;
+        };
+
+        let numeric = record.numeric_attribute(field_identifier);
+        let character = if numeric.is_none() {
+            record.character_attribute(field_identifier)
+        } else {
+            None
+        };
+        if numeric.is_none() && character.is_none() {
+            stmt.diags
+                .set("HY091", 0, "Invalid descriptor field identifier");
+            return SQL_ERROR;
+        }
+
+        if buffer_length < 0 {
+            stmt.diags
+                .set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+
+        // Numeric fields use NumericAttributePtr and ignore the character
+        // output; character fields use CharacterAttributePtr/BufferLength and
+        // ignore the numeric output.
+        if let Some(value) = numeric {
+            if !numeric_attribute_ptr.is_null() {
+                // SAFETY: checked non-null above.
+                unsafe { *numeric_attribute_ptr = value };
+            }
+            return SQL_SUCCESS;
+        }
+
+        // SAFETY: the caller guarantees `character_attribute` is writable for
+        // `buffer_length` bytes (or null) and `string_length_ptr` is null or
+        // writable. A null `CharacterAttributePtr` writes no text but still
+        // receives the full length.
+        let return_code = unsafe {
+            write_output_string(
+                character_attribute.cast::<SQLCHAR>(),
+                buffer_length,
+                character.as_deref().unwrap_or_default(),
+                string_length_ptr,
+            )
+        };
+        if return_code == SQL_SUCCESS_WITH_INFO {
+            stmt.diags.set("01004", 0, "String data, right truncated");
+        }
+        return_code
+    })
+}
+
 /// Close the cursor opened on the statement and discard pending results.
 ///
 /// This is host-local and sends nothing to the sidecar. Closing when no cursor

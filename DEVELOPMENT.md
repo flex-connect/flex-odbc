@@ -44,7 +44,8 @@ artifact rather than the Rust API, so it must run after the driver is built.
   `ffi/connection.rs`, `ffi/statement.rs`, `ffi/allocation.rs`,
   `handles/env.rs`, `handles/connection.rs`, and `handles/statement.rs`.
   Statement-scoped entrypoints (`SQLExecDirect`, `SQLFetch`, `SQLGetData`,
-  `SQLNumResultCols`, `SQLDescribeCol`, `SQLFreeStmt`, `SQLCloseCursor`) are
+  `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, `SQLFreeStmt`,
+  `SQLCloseCursor`) are
   exported from
   `ffi/statement.rs`; the
   `SQLGetData` read state and part-read logic live on
@@ -125,9 +126,9 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 118 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 127 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 18 | CSV backend, data parsing, and envelope handling |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 7 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 8 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/descriptor_handles.rs` | 1 | Explicit `SQL_HANDLE_DESC` lifetime and host-local behavior |
 | SDK conformance | `test-harness/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
@@ -137,6 +138,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/statement_get_data.rs` | 1 | Host-defined indicator/text translation and validation |
 | SDK conformance | `test-harness/tests/statement_num_result_cols.rs` | 1 | Host-local count, execution state, and invalidation |
 | SDK conformance | `test-harness/tests/statement_describe_col.rs` | 1 | Host-local descriptor values, truncation, state, and invalidation |
+| SDK conformance | `test-harness/tests/statement_col_attribute.rs` | 1 | Host-local descriptor fields, count, truncation, state, and invalidation |
 | SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
 | SDK conformance | `test-harness/tests/function_baseline_replay.rs` | 2 | Captured function baselines replayed against the mock |
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
@@ -144,7 +146,7 @@ The test tiers are:
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 24 | Envelope routing and `CsvBackend` |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (51),
-`odbc/descriptor.rs` (4), `odbc/diag.rs` (3), `odbc/ffi/` (16: common 2,
+`odbc/descriptor.rs` (13), `odbc/diag.rs` (3), `odbc/ffi/` (16: common 2,
 diagnostics 2, env 2, strings 10), `odbc/handles/` (14: registry 12,
 statement 2), `odbc/result_set.rs` (7), `platform.rs` (7).
 
@@ -161,7 +163,7 @@ strings, and freeing the environment while connections remain (HY010).
 The harness also replays the captured function baselines
 (`test-harness/src/function_baseline_replay.rs`): flex/portable scenarios run against the driver
 and are asserted with the baseline matcher, including the host-local
-`SQLNumResultCols` and `SQLDescribeCol` scenarios; scenarios that cannot replay yet
+`SQLNumResultCols`, `SQLDescribeCol`, and `SQLColAttribute` scenarios; scenarios that cannot replay yet
 are listed in `PENDING_REPLAY` with reasons (a known deviation, or an
 entrypoint that has not landed). `test-harness/tests` runs the replay against
 the mock; the CLI runs it against any sidecar with `--replay`.
@@ -231,6 +233,16 @@ drift fails that test.
   `HY090` for a negative buffer, `SQL_INVALID_HANDLE` for a stale or disconnected
   statement, and null output pointers that are not dereferenced. The captured
   `describe_col_*` scenarios cover the rest through the replay tier.
+- `statement_col_attribute` covers the host-local `SQLColAttribute` contract:
+  numeric and character fields for a known result, `SQL_DESC_COUNT` ignoring
+  the column number and reporting 0 for a successful non-query, `07005` for
+  other fields on a non-query, `01004` with `"cus"` and the reference's ANSI
+  length 11, a null character buffer that only reports the length, `07009` for
+  bookmark 0 and an out-of-range column, `HY091` for an unknown field, `HY090`
+  for a negative buffer, `HY010` before execute and after both close paths,
+  `SQL_INVALID_HANDLE` for a stale or disconnected statement, and null output
+  pointers that are not dereferenced. The captured `col_attribute_*` scenarios
+  cover the rest through the replay tier.
 - `scripts/test.ps1` builds `rust-sidecar.exe` first, then runs the harness CLI
   in library and DLL modes against it; the sample crate has no dependency on
   the harness. CI's `sample-conformance` job drives the compiled Rust, C#, and

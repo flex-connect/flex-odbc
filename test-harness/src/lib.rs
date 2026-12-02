@@ -244,6 +244,26 @@ pub trait DriverApi {
         SQLSMALLINT,
     );
 
+    /// `SQLColAttribute` for a numeric field: the return code and the value.
+    fn col_attribute_numeric(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        field: SQLUSMALLINT,
+    ) -> (SQLRETURN, SQLLEN);
+
+    /// `SQLColAttribute` for a character field: the return code, the decoded
+    /// text (`None` for a null `CharacterAttributePtr`), and the untruncated
+    /// `StringLengthPtr`.
+    fn col_attribute_character(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        field: SQLUSMALLINT,
+        buffer_length: SQLSMALLINT,
+        null_buffer: bool,
+    ) -> (SQLRETURN, Option<String>, SQLSMALLINT);
+
     /// `SQLGetData` for ANSI character data. Returns the return code, the
     /// decoded text (`None` for `SQL_NULL_DATA`), and the indicator.
     fn get_data(
@@ -362,6 +382,26 @@ impl DriverApi for LibraryDriver {
         describe_col(stmt, column, buffer_length, null_name)
     }
 
+    fn col_attribute_numeric(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        field: SQLUSMALLINT,
+    ) -> (SQLRETURN, SQLLEN) {
+        col_attribute_numeric(stmt, column, field)
+    }
+
+    fn col_attribute_character(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        field: SQLUSMALLINT,
+        buffer_length: SQLSMALLINT,
+        null_buffer: bool,
+    ) -> (SQLRETURN, Option<String>, SQLSMALLINT) {
+        col_attribute_character(stmt, column, field, buffer_length, null_buffer)
+    }
+
     fn get_data(
         &self,
         stmt: SQLHSTMT,
@@ -450,6 +490,15 @@ type DescribeColFn = unsafe extern "system" fn(
     *mut SQLSMALLINT,
     *mut SQLSMALLINT,
 ) -> SQLRETURN;
+type ColAttributeFn = unsafe extern "system" fn(
+    SQLHSTMT,
+    SQLUSMALLINT,
+    SQLUSMALLINT,
+    SQLPOINTER,
+    SQLSMALLINT,
+    *mut SQLSMALLINT,
+    *mut SQLLEN,
+) -> SQLRETURN;
 type GetDataFn = unsafe extern "system" fn(
     SQLHSTMT,
     SQLUSMALLINT,
@@ -493,6 +542,7 @@ pub struct DllDriver {
     fetch: FetchFn,
     num_result_cols: NumResultColsFn,
     describe_col: DescribeColFn,
+    col_attribute: ColAttributeFn,
     get_data: GetDataFn,
     free_stmt: FreeStmtFn,
     close_cursor: CloseCursorFn,
@@ -527,6 +577,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLNumResultCols: {error}"))?;
         let describe_col = *unsafe { library.get::<DescribeColFn>(b"SQLDescribeCol\0") }
             .map_err(|error| format!("missing SQLDescribeCol: {error}"))?;
+        let col_attribute = *unsafe { library.get::<ColAttributeFn>(b"SQLColAttribute\0") }
+            .map_err(|error| format!("missing SQLColAttribute: {error}"))?;
         let get_data = *unsafe { library.get::<GetDataFn>(b"SQLGetData\0") }
             .map_err(|error| format!("missing SQLGetData: {error}"))?;
         let free_stmt = *unsafe { library.get::<FreeStmtFn>(b"SQLFreeStmt\0") }
@@ -550,6 +602,7 @@ impl DllDriver {
             fetch,
             num_result_cols,
             describe_col,
+            col_attribute,
             get_data,
             free_stmt,
             close_cursor,
@@ -702,6 +755,63 @@ impl DriverApi for DllDriver {
             decimal_digits,
             nullable,
         )
+    }
+
+    fn col_attribute_numeric(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        field: SQLUSMALLINT,
+    ) -> (SQLRETURN, SQLLEN) {
+        let mut value: SQLLEN = 0;
+        // SAFETY: the statement handle is live and the numeric output pointer
+        // is valid; the character arguments are null and unused.
+        let return_code = unsafe {
+            (self.col_attribute)(
+                stmt,
+                column,
+                field,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut value,
+            )
+        };
+        (return_code, value)
+    }
+
+    fn col_attribute_character(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        field: SQLUSMALLINT,
+        buffer_length: SQLSMALLINT,
+        null_buffer: bool,
+    ) -> (SQLRETURN, Option<String>, SQLSMALLINT) {
+        let length = usize::try_from(buffer_length).unwrap_or(0);
+        let mut buffer = vec![0u8; length];
+        let pointer = if null_buffer {
+            std::ptr::null_mut()
+        } else {
+            buffer.as_mut_ptr().cast()
+        };
+        let mut string_length: SQLSMALLINT = 0;
+        // SAFETY: the statement handle is live, the character buffer is
+        // writable for `buffer_length` (or null), and the output pointers are
+        // valid.
+        let return_code = unsafe {
+            (self.col_attribute)(
+                stmt,
+                column,
+                field,
+                pointer,
+                buffer_length,
+                &mut string_length,
+                std::ptr::null_mut(),
+            )
+        };
+        let text = attribute_text(return_code, null_buffer, &buffer);
+        (return_code, text, string_length)
     }
 
     fn get_data(
@@ -1112,6 +1222,76 @@ pub fn describe_col(
 /// yields no name even though the length is still reported.
 fn describe_col_name(return_code: SQLRETURN, null_name: bool, buffer: &[u8]) -> Option<String> {
     if null_name || (return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO) {
+        return None;
+    }
+    let length = buffer
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(buffer.len());
+    Some(decode_ansi(&buffer[..length]))
+}
+
+/// `SQLColAttribute` for a numeric field: the return code and the value.
+pub fn col_attribute_numeric(
+    stmt: SQLHSTMT,
+    column: SQLUSMALLINT,
+    field: SQLUSMALLINT,
+) -> (SQLRETURN, SQLLEN) {
+    let mut value: SQLLEN = 0;
+    // SAFETY: the statement handle is live and the numeric output pointer is
+    // valid; the character arguments are null and unused.
+    let return_code = unsafe {
+        SQLColAttribute(
+            stmt,
+            column,
+            field,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            &mut value,
+        )
+    };
+    (return_code, value)
+}
+
+/// `SQLColAttribute` for a character field: the return code, the text (`None`
+/// for a null `CharacterAttributePtr`), and the untruncated length.
+pub fn col_attribute_character(
+    stmt: SQLHSTMT,
+    column: SQLUSMALLINT,
+    field: SQLUSMALLINT,
+    buffer_length: SQLSMALLINT,
+    null_buffer: bool,
+) -> (SQLRETURN, Option<String>, SQLSMALLINT) {
+    let length = usize::try_from(buffer_length).unwrap_or(0);
+    let mut buffer = vec![0u8; length];
+    let pointer = if null_buffer {
+        std::ptr::null_mut()
+    } else {
+        buffer.as_mut_ptr().cast()
+    };
+    let mut string_length: SQLSMALLINT = 0;
+    // SAFETY: the statement handle is live, the character buffer is writable
+    // for `buffer_length` (or null), and the output pointers are valid.
+    let return_code = unsafe {
+        SQLColAttribute(
+            stmt,
+            column,
+            field,
+            pointer,
+            buffer_length,
+            &mut string_length,
+            std::ptr::null_mut(),
+        )
+    };
+    let text = attribute_text(return_code, null_buffer, &buffer);
+    (return_code, text, string_length)
+}
+
+/// Decode a character attribute from its ANSI buffer. A null buffer or a
+/// failed call yields no text.
+fn attribute_text(return_code: SQLRETURN, null_buffer: bool, buffer: &[u8]) -> Option<String> {
+    if null_buffer || (return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO) {
         return None;
     }
     let length = buffer

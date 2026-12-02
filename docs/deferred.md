@@ -58,6 +58,44 @@ behavior to resolve an item silently.
 - Decision (architect): follow the capture — SQL_BIT is treated as exact numeric
   (`SQL_DESC_NUM_PREC_RADIX` 10, precision 1, unsigned 1).
 
+### 2026-12-02 — SQLColAttribute in the prepared state is deferred — open
+- Found by: coder, while implementing `SQLColAttribute` (Phase 1)
+- Observed: the host reports descriptor fields only after a successful
+  `SQLExecDirect`; `SQLPrepare`/`SQLExecute` do not exist yet, so a
+  prepared-but-not-executed statement cannot report an attribute. The capture
+  catalog has no prepared-state scenario.
+- Expected: the
+  [SQLColAttribute reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcolattribute-function?view=sql-server-ver17)
+  allows the prepared state; ADR 0003 sequencing step 4 assigns it to the
+  `SQLPrepare`/`SQLExecute` PR.
+- Needed: implement prepared-state support with `SQLPrepare`/`SQLExecute` and
+  capture the prepared-but-not-executed scenario before pinning it.
+
+### 2026-12-02 — Null NumericAttributePtr and a negative BufferLength are not captured below the Driver Manager — open
+- Found by: coder, while implementing `SQLColAttribute` (Phase 1)
+- Observed: the reference defines no behavior for a null
+  `NumericAttributePtr`; the Windows Driver Manager screens a negative
+  `BufferLength` as `HY090` before the driver sees it. Neither path is in the
+  capture catalog, so replay cannot pin them. The host guards the numeric
+  output pointer, rejects a negative `BufferLength` with `HY090` for direct-FFI
+  callers, and supports every reference field (no `HYC00` path).
+- Expected: application errors, not portable driver behavior; the direct-FFI
+  contract is covered by `test-harness/tests/statement_col_attribute.rs`.
+- Needed: no behavior change. If a portable policy is wanted, capture it below
+  the Driver Manager and pin it in a new scenario.
+
+### 2026-12-02 — SQLColAttribute for an unnamed expression is not captured — open
+- Found by: coder, while implementing `SQLColAttribute` (Phase 1)
+- Observed: every captured column is named or aliased, so `SQL_DESC_UNNAMED`
+  records 0 (`SQL_NAMED`). The host derives 1 (`SQL_UNNAMED`) from an empty
+  wire name, but no capture pins that path.
+- Expected: the
+  [SQLColAttribute reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcolattribute-function?view=sql-server-ver17)
+  defines `SQL_UNNAMED` for a column with no name or alias.
+- Needed: capture an unnamed expression before relying on the derived value; the
+  wire currently carries only a string name, so the derivation is the only
+  signal available.
+
 ## Descriptor handles (Phase 1)
 
 ### 2026-12-02 — `disconnect_with_live_desc` can crash a full function capture — resolved
