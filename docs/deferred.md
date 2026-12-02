@@ -126,8 +126,11 @@ behavior to resolve an item silently.
 ## Function baselines (Phase 0a)
 
 - **Replay the captured scenarios against flex-odbc.** The JSON and matcher live
-  in `test-harness/src/functions.rs`; replay starts with Phase 0, when
-  `DriverApi` gains statement calls.
+  in `test-harness/src/functions.rs`, and replay lives in
+  `test-harness/src/replay.rs`. The lifecycle, `SQLExecDirect`, `SQLFetch`,
+  `SQLGetData`, and free-handle scenarios replay green; the prepare/execute,
+  metadata, `SQLFreeStmt`, and `SQLCloseCursor` scenarios are pending their
+  entrypoints.
 - **Reconcile captured deviations with the current connection surface.** The
   SQL Server driver differs from the host in two captured places:
   - `SQLDriverConnect` with an empty string: SQL Server returns `IM002`;

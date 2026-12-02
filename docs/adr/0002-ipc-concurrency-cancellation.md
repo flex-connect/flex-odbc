@@ -136,8 +136,8 @@ The host sends a cancel frame only when the sidecar advertised
 `supports_cancel`. A sidecar that does not advertise it never receives an
 unknown body and therefore never closes on it.
 
-Exports: `SQLCancel(SQLHSTMT)` and `SQLCancelHandle(SQLSMALLINT, SQLHANDLE)`
-(14 exports total).
+Exports: `SQLCancel(SQLHSTMT)` and `SQLCancelHandle(SQLSMALLINT, SQLHANDLE)`.
+With the current 15-entry export table, these bring the total to 17.
 
 Semantics:
 
@@ -152,9 +152,9 @@ Semantics:
 | Invalid handle or `SQL_HANDLE_ENV` | n/a | `SQL_INVALID_HANDLE` |
 
 `SQLCancelHandle(DBC)` targets the in-flight request for that connection.
-`SQLCancelHandle(STMT)` targets a statement request once statement execution
-exists; `SQLCancel(stmt)` delegates to the statement form. Until statement
-execution lands, a statement cancel is a no-op success. The testable cancel path
+`SQLCancelHandle(STMT)` targets a statement request, and `SQLCancel(stmt)`
+delegates to the statement form. Until cancellation is implemented, a statement
+cancel is a no-op success. The testable cancel path
 today is `SQLCancelHandle(SQL_HANDLE_DBC, ...)` during a hung connect or
 disconnect.
 

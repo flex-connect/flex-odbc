@@ -198,7 +198,9 @@ its executable jar).
 
 ## Implementation phases
 
-Phases 1–3 are implemented; phase 4 remains a follow-up.
+Phases 1–3 are implemented. Phase 4 (the ODBC statement surface) is in
+progress: `SQLExecDirect`, `SQLFetch`, and `SQLGetData` have landed, and
+prepare/execute, metadata, binding, and cursor-close functions remain.
 
 1. **Host + protocol + mock + Rust sample** — versioned envelope, host
    lifecycle, request serialization, diagnostics, unit/e2e/ABI test updates.

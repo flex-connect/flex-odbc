@@ -207,9 +207,9 @@ against the driver and asserts them with the baseline matcher:
   behavior.
 - **Pending:** a flex/portable scenario that cannot replay yet is pending with
   a reason: an explicit `PENDING_REPLAY` entry (a known capture/host deviation
-  from `docs/deferred.md`, or the Phase 0 pilot gate) or an automatic pending
-  on a call the runner does not map yet (the prepare/execute, metadata,
-  `SQLFreeStmt`, and `SQLCloseCursor` entrypoints). Classification
+  from `docs/deferred.md`) or an automatic pending on a call the runner does not
+  map yet (the prepare/execute, metadata, `SQLFreeStmt`, and `SQLCloseCursor`
+  entrypoints). Classification
   tests fail if a scenario is neither replayed nor pending, so the set is
   always explicit — and the conformance suite
   replays every explicit entry and requires it to still fail, so an entry

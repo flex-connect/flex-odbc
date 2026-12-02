@@ -52,8 +52,9 @@ first and the current directory only as a last resort.
 
 That script builds the driver and the mock sidecar, runs
 `cargo test --workspace -- --test-threads=1`, and verifies with
-`dumpbin /exports` that all 15 ODBC entrypoints are exported. The workspace
-tests build the Rust sample before running its conformance test.
+`dumpbin /exports` that all 15 ODBC entrypoints are exported. It then builds the
+Rust, C#, and Java samples and runs the harness tiers against them (the fixed
+lifecycle against the Rust sample; `--replay` and `--queries` against all three).
 
 By hand:
 

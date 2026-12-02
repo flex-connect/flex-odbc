@@ -19,7 +19,7 @@ same commit that completes a phase.
   `alloc_stmt_after_disconnect`) replay green. `SQLDisconnect` invalidates a
   connection's live statement handles (D1), so a subsequent statement call on
   one returns `SQL_INVALID_HANDLE`.
-- `SQLFetch` landed early in Phase 2 at the user's request, before
+- `SQLFetch` landed early in Phase 2 (D19), before
   `SQLFreeStmt`, `SQLPrepare`, `SQLExecute`, and the Phase 1 metadata functions.
   It advances a cursor over the `Page` that `SQLExecDirect` buffered on the
   statement: no open cursor is `SQL_ERROR`/`HY010`, a buffered row advances and
@@ -96,6 +96,22 @@ work on the function reveals a minor defect in an already-implemented function,
 land a separate fix PR first and base the new function PR on it. A major defect
 is recorded in `docs/deferred.md`, filed as a GitHub issue in the next approved
 batch (D4), and deferred rather than blocking the function.
+
+**D19 — one narrow vertical slice first, then horizontal expansion.** The driver
+grows by making a single end-to-end query path work with the smallest possible
+feature set: connect → `SQLExecDirect` → `SQLFetch` → `SQLGetData` →
+`SQLFreeHandle(SQL_HANDLE_STMT)`, with every argument, option, and C target type
+reduced to the minimum that path needs to return rows. Only after that slice is
+green end to end (host, samples, and the golden suites) does support widen one
+axis at a time: a function (`SQLPrepare`/`SQLExecute`, `SQLCloseCursor`,
+`SQLFreeStmt`), bound columns (`SQLBindCol`), parameters (`SQLBindParameter`),
+scrollable fetch (`SQLFetchScroll`/`SQLExtendedFetch`), a C target type
+(`SQL_C_WCHAR`), or a wide entrypoint. Each widening step is one function
+across every layer (proto, host, mock, three samples, tests, docs) rather than
+one layer for many functions. Minimum-viable support is acceptable when the
+spec records the deferred arguments and types; this is why `SQLFetch` and
+`SQLGetData` landed before `SQLFreeStmt`, `SQLPrepare`, `SQLExecute`, and the
+Phase 1 metadata functions.
 
 **D3 — every phase is gated** by `cargo fmt --all -- --check`, `cargo clippy
 --workspace --all-targets -- -D warnings`, and `.\scripts\test.ps1`, plus the
@@ -208,6 +224,14 @@ serialization (D11) is unrelated. `SQLAllocHandle(SQL_HANDLE_STMT)` returns
 | 3 | Parameters: `SQLBindParameter`, `SQLDescribeParam`, `SQLNumParams` | 2 | type conversions |
 | 4 | Catalog/info: `SQLTables`, `SQLColumns`, `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo` | 0, 2 | repetitive, good Workflow candidate |
 | 5 | Attributes and wide entrypoints: connect/stmt attrs, `SQL...W` | 1–4 | `SQLWCHAR` encoding |
+
+The existing phases are delivery boundaries, not a slice-then-widen split. The
+D19 slice is a subset of Phases 0 and 2 (connect, `SQLExecDirect`, `SQLFetch`,
+`SQLGetData`, `SQLFreeHandle(SQL_HANDLE_STMT)`, and the minimum lifecycle and
+diagnostics), while widening steps also live inside those phases —
+`SQLPrepare`/`SQLExecute`/`SQLFreeStmt` in Phase 0, result metadata in Phase 1,
+and `SQLBindCol`/`SQLCloseCursor` in Phase 2. Phases 3–5 remain the larger
+horizontal additions.
 
 Phase 4 is the one place a deterministic `Workflow` pipeline (implement →
 review per function) is likely cheaper than sequential driver work, because the
@@ -467,9 +491,9 @@ not change the ledger.
 | Phase | Status | Branch / PR | Deferred items |
 |---|---|---|---|
 | 0a | done | `feature/function-baselines` | replay in 0; deviations in `docs/deferred.md` |
-| 0 | planned | — | — |
+| 0 | in progress | `main` (`SQLExecDirect` landed; `SQLPrepare`, `SQLExecute`, `SQLFreeStmt` remain) | `docs/deferred.md` |
 | 1 | planned | — | — |
-| 2 | planned | — | — |
+| 2 | in progress | `main` (`SQLFetch`, `SQLGetData` landed per D19; `SQLBindCol`, `SQLCloseCursor`, `SQLFreeStmt` close/reset remain) | `docs/deferred.md` |
 | 3 | planned | — | — |
 | 4 | planned | — | — |
 | 5 | planned | — | — |
