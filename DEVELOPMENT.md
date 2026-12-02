@@ -45,8 +45,8 @@ artifact rather than the Rust API, so it must run after the driver is built.
 - A module names a domain, not one function: `ffi/env.rs`,
   `ffi/connection.rs`, `ffi/statement.rs`, `ffi/allocation.rs`,
   `handles/env.rs`, `handles/connection.rs`, and `handles/statement.rs`.
-  Statement-scoped entrypoints (`SQLPrepare`, `SQLExecDirect`, `SQLFetch`,
-  `SQLBindCol`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
+  Statement-scoped entrypoints (`SQLPrepare`, `SQLExecDirect`, `SQLExecute`,
+  `SQLFetch`, `SQLBindCol`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
   `SQLColAttribute`, `SQLRowCount`, `SQLFreeStmt`, `SQLCloseCursor`) are
   exported from
   `ffi/statement.rs`; the
@@ -130,15 +130,16 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 137 | One module, including private items |
-| Unit | `samples/rust-sample/src/**` | 20 | CSV backend, data parsing, and envelope handling |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 11 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 141 | One module, including private items |
+| Unit | `samples/rust-sample/src/**` | 29 | CSV backend, data parsing, and envelope handling |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 13 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
 | SDK conformance | `test-harness/tests/descriptor_handles.rs` | 1 | Explicit `SQL_HANDLE_DESC` lifetime and host-local behavior |
 | SDK conformance | `test-harness/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
 | SDK conformance | `test-harness/tests/statement_free_stmt.rs` | 1 | `SQLFreeStmt(SQL_DROP)` and the `free_stmt` notification |
 | SDK conformance | `test-harness/tests/statement_exec_direct.rs` | 1 | Host input validation, sidecar errors, and disconnect invalidation |
+| SDK conformance | `test-harness/tests/statement_execute.rs` | 1 | Prepared and cursor gates, re-execution, row count, and failure mapping |
 | SDK conformance | `test-harness/tests/statement_fetch.rs` | 1 | `fetch-batches` (`FetchRequest`) and disconnect invalidation |
 | SDK conformance | `test-harness/tests/statement_get_data.rs` | 1 | Host-defined indicator/text translation and validation |
 | SDK conformance | `test-harness/tests/statement_bind_col.rs` | 1 | Column-wise binding, bound fetch buffers, unbind/rebind, and lifetime |
@@ -151,14 +152,14 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
 | Client simulator | `tools/client-simulator/src/**` | 25 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
-| C# sample | `samples/csharp-sample/test` | 31 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 27 | Envelope routing and `CsvBackend` |
+| C# sample | `samples/csharp-sample/test` | 40 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 36 | Envelope routing and `CsvBackend` |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (52),
 `odbc/descriptor.rs` (14), `odbc/diag.rs` (3), `odbc/info.rs` (3),
 `odbc/ffi/` (16: common 2,
-diagnostics 2, env 2, strings 10), `odbc/handles/` (15: registry 12,
-statement 3), `odbc/result_set.rs` (11), `platform.rs` (7).
+diagnostics 2, env 2, strings 10), `odbc/handles/` (19: registry 12,
+statement 7), `odbc/result_set.rs` (11), `platform.rs` (7).
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`
 write a temporary `driver.properties`, set `FLEX_ODBC_CONFIG`, provide the ODBC
@@ -173,7 +174,7 @@ strings, and freeing the environment while connections remain (HY010).
 The harness also replays the captured function baselines
 (`test-harness/src/function_baseline_replay.rs`): flex/portable scenarios run against the driver
 and are asserted with the baseline matcher, including the host-local
-`SQLPrepare`, `SQLBindCol`, `SQLNumResultCols`, `SQLDescribeCol`,
+`SQLPrepare`, `SQLExecute`, `SQLBindCol`, `SQLNumResultCols`, `SQLDescribeCol`,
 `SQLColAttribute`, and `SQLRowCount` scenarios; scenarios that cannot replay yet
 are listed in `PENDING_REPLAY` with reasons (a known deviation, or an
 entrypoint that has not landed). `test-harness/tests` runs the replay against
@@ -204,8 +205,8 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
 
 - The SDK conformance test (`test-harness/tests`) runs that scenario against the
   mock with its report/pid assertions, then covers `fail`, `close`, `garbage`,
-  `bad-version`, `die-after-env`, `die-after-connect`, and the ODBC 2.x
-  wrappers.
+  `bad-version`, `die-after-env`, `die-after-connect`, `die-after-prepare`,
+  `exec-fail`, `execute-fail`, `prepare-fail`, and the ODBC 2.x wrappers.
 - `descriptor_handles` covers explicit `SQL_HANDLE_DESC` allocation and free:
   the `08003` gate on an unopened or disconnected connection, the `HY010`
   parent rule when the DBC is freed with a live descriptor, disconnect
@@ -236,6 +237,14 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   preserving the prepared state, `SQL_INVALID_HANDLE` after disconnect, and the
   `prepare-fail` and `die-after-connect` mock modes. The captured
   prepared-only scenarios replay through the replay tier.
+- `statement_execute` covers `SQLExecute`: the never-prepared `HY010` and
+  open-cursor `24000` gates, re-execution after both close paths, the prepared
+  IRD restore (metadata functions) with `SQLRowCount` back to `HY010`, fetch and
+  `SQLGetData` through a prepared execute, the execute-time row counts
+  (non-empty `-1`, empty page `0`, prepared non-query `0` executed twice), the
+  `SQLExecDirect` replacement, null/bogus handles, and the `execute-fail` and
+  `die-after-prepare` mock modes. The captured execute scenarios replay through
+  the replay tier.
 - `statement_exec_direct` keeps host-only `SQLExecDirect` coverage: `HY009` for
   a null pointer, `HY090` for a bad length, a length above `i16::MAX`, the
   explicit-prefix `FAIL` marker, invalid handles, `SQLDisconnect`

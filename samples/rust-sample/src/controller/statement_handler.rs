@@ -1,7 +1,6 @@
 use flex_odbc_proto::OperationResponse;
 
 use crate::backend::Backend;
-use crate::view::ResponseFactory;
 
 /// Statement-level operations.
 pub struct StatementHandler;
@@ -26,6 +25,15 @@ impl StatementHandler {
         backend.exec_direct(connection_id, statement_id, query, max_rows)
     }
 
+    pub fn execute<B: Backend>(
+        backend: &mut B,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+    ) -> OperationResponse {
+        backend.execute(connection_id, statement_id, max_rows)
+    }
+
     pub fn fetch<B: Backend>(
         backend: &mut B,
         connection_id: u64,
@@ -41,10 +49,5 @@ impl StatementHandler {
         statement_id: u64,
     ) -> OperationResponse {
         backend.free_stmt(connection_id, statement_id)
-    }
-
-    /// `SQLExecute` is reserved and answered `HY010`.
-    pub fn unsupported() -> OperationResponse {
-        ResponseFactory::failure("HY010", "not implemented")
     }
 }

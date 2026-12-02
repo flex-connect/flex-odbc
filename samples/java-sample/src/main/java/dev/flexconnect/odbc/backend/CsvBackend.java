@@ -157,6 +157,35 @@ public final class CsvBackend implements SidecarBackend {
     }
 
     @Override
+    public OperationResponse execute(long connectionId, long statementId, int maxRows) {
+        if (!Boolean.TRUE.equals(connections.get(connectionId))) {
+            return ResponseFactory.failure("08003", "connection not open");
+        }
+        String query = prepared.get(new Key(connectionId, statementId));
+        if (query == null) {
+            return ResponseFactory.failure("HY010", "statement is not prepared");
+        }
+        QueryCatalog.Spec selected = QueryCatalog.lookup(QueryNormalizer.normalize(query));
+        if (selected == null) {
+            return ResponseFactory.failure("HY000", "unknown query");
+        }
+        // A non-query and an empty statement succeed without a result or page;
+        // the prepared query is kept for a later re-execution.
+        if (selected.kind() == QueryCatalog.Kind.NON_QUERY
+            || selected.kind() == QueryCatalog.Kind.EMPTY) {
+            return ResponseFactory.success(connectionId);
+        }
+        QuerySelection selection = evaluator.evaluate(selected);
+        RowCursor cursor = new RowCursor(selection.rows());
+        DataPage page = cursor.takePage(maxRows);
+        cursors.put(new Key(connectionId, statementId), cursor);
+        return ResponseFactory.success(
+            connectionId,
+            ResultProjection.toResult(selection.schema()),
+            ResultProjection.toPage(page));
+    }
+
+    @Override
     public OperationResponse fetch(long connectionId, long statementId, int maxRows) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");

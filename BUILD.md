@@ -91,10 +91,12 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
 - It covers the currently implemented lifecycle: environment and connection
   allocation, connect/disconnect, SQLSTATE diagnostics, reconnect, truncation,
   non-ASCII values, and free/reap. `--replay` also drives the captured
-  `SQLExecDirect`, `SQLFreeStmt`, `SQLCloseCursor`, `SQLFetch`, `SQLBindCol`,
-  `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, and
-  `SQLRowCount` function scenarios (fetch advances the page `SQLExecDirect`
-  returned and writes bound-column buffers, get-data reads its cells and reports
+  `SQLPrepare`, `SQLExecute`, `SQLExecDirect`, `SQLFreeStmt`, `SQLCloseCursor`,
+  `SQLFetch`, `SQLBindCol`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
+  `SQLColAttribute`, and `SQLRowCount` function scenarios (execute re-runs the
+  prepared query and restores the prepared metadata when its cursor closes;
+  fetch advances the page `SQLExecDirect`/`SQLExecute` returned and writes
+  bound-column buffers, get-data reads its cells and reports
   `SQL_NO_DATA` at the end, free-stmt closes the cursor or drops the statement,
   close-cursor reports `24000` when no cursor is open, describe-col/col-attribute
   report descriptor metadata, `01004` truncation, and the state errors, and

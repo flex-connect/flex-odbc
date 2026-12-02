@@ -162,6 +162,38 @@ impl Backend for CsvBackend {
         )
     }
 
+    fn execute(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+    ) -> OperationResponse {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return ResponseFactory::failure("08003", "connection not open");
+        }
+        let Some(query) = self.prepared.get(&(connection_id, statement_id)).cloned() else {
+            return ResponseFactory::failure("HY010", "statement is not prepared");
+        };
+        let normalized = QueryNormalizer::normalize(&query);
+        let Some(spec) = QueryCatalog::lookup(&normalized) else {
+            return ResponseFactory::failure("HY000", "unknown query");
+        };
+        // A non-query and an empty statement succeed without a result or page.
+        if matches!(spec.kind, QueryKind::NonQuery | QueryKind::Empty) {
+            return ResponseFactory::success(connection_id);
+        }
+        // The prepared query is kept, so a closed cursor can execute it again.
+        let selection = self.evaluator.evaluate(&spec);
+        let mut cursor = RowCursor::new(selection.rows);
+        let page = cursor.take_page(max_rows);
+        self.cursors.insert((connection_id, statement_id), cursor);
+        ResponseFactory::success_with_result(
+            connection_id,
+            ResultProjection::result(&selection.schema),
+            ResultProjection::page(&page),
+        )
+    }
+
     fn fetch(&mut self, connection_id: u64, statement_id: u64, max_rows: u32) -> OperationResponse {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::failure("08003", "connection not open");
@@ -426,6 +458,106 @@ mod tests {
         let id = backend.alloc_connect().connection_id;
         assert_eq!(backend.prepare(id, 1, "select 1").sql_state, "08003");
         assert_eq!(backend.prepare(99, 1, "select 1").sql_state, "08003");
+    }
+
+    #[test]
+    fn execute_runs_the_prepared_query() {
+        let (mut backend, id) = connected();
+        assert!(
+            backend
+                .prepare(
+                    id,
+                    1,
+                    "select customer_id, name from customers order by customer_id",
+                )
+                .success
+        );
+
+        let response = backend.execute(id, 1, 0);
+
+        assert!(response.success);
+        let result = response.result.expect("result");
+        assert_eq!(result.columns.len(), 2);
+        assert_eq!(result.columns[0].name, "customer_id");
+        let page = response.page.expect("page");
+        assert_eq!(page.rows.len(), 2);
+        assert!(page.has_more);
+        assert_eq!(kind(&page.rows[0].cells[0]), value::Kind::Integer(1));
+        // The prepared query is kept for a later re-execution.
+        assert_eq!(
+            backend.prepared_query(id, 1),
+            Some("select customer_id, name from customers order by customer_id")
+        );
+    }
+
+    #[test]
+    fn execute_can_run_the_prepared_query_again() {
+        let (mut backend, id) = connected();
+        assert!(
+            backend
+                .prepare(
+                    id,
+                    1,
+                    "select customer_id from customers order by customer_id",
+                )
+                .success
+        );
+
+        let first = backend.execute(id, 1, 0);
+        assert!(first.success);
+        assert_eq!(first.page.expect("page").rows.len(), 2);
+
+        let second = backend.execute(id, 1, 0);
+        assert!(second.success);
+        let second_page = second.page.expect("page");
+        assert_eq!(second_page.rows.len(), 2);
+        assert_eq!(kind(&second_page.rows[0].cells[0]), value::Kind::Integer(1));
+    }
+
+    #[test]
+    fn execute_succeeds_without_a_result_for_a_non_query_or_empty_statement() {
+        let (mut backend, id) = connected();
+
+        assert!(backend.prepare(id, 1, "set nocount on").success);
+        let non_query = backend.execute(id, 1, 0);
+        assert!(non_query.success);
+        assert!(non_query.result.is_none());
+        assert!(non_query.page.is_none());
+        // A non-query has no cursor, so it executes again.
+        assert!(backend.execute(id, 1, 0).success);
+
+        assert!(backend.prepare(id, 2, "").success);
+        let empty = backend.execute(id, 2, 0);
+        assert!(empty.success);
+        assert!(empty.result.is_none());
+        assert!(empty.page.is_none());
+    }
+
+    #[test]
+    fn execute_requires_a_prepared_statement() {
+        let (mut backend, id) = connected();
+
+        assert_eq!(backend.execute(id, 1, 0).sql_state, "HY010");
+
+        // Unknown SQL is stored by prepare and surfaces its deferred error at
+        // execute.
+        assert!(
+            backend
+                .prepare(id, 1, "select * from missing_table")
+                .success
+        );
+        let response = backend.execute(id, 1, 0);
+        assert!(!response.success);
+        assert_eq!(response.sql_state, "HY000");
+    }
+
+    #[test]
+    fn execute_requires_a_connected_connection() {
+        let mut backend = backend();
+        let id = backend.alloc_connect().connection_id;
+
+        assert_eq!(backend.execute(id, 1, 0).sql_state, "08003");
+        assert_eq!(backend.execute(99, 1, 0).sql_state, "08003");
     }
 
     #[test]

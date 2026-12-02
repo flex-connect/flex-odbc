@@ -25,6 +25,8 @@ public interface SidecarBackend {
 
     OperationResponse execDirect(long connectionId, long statementId, String query, int maxRows);
 
+    OperationResponse execute(long connectionId, long statementId, int maxRows);
+
     OperationResponse fetch(long connectionId, long statementId, int maxRows);
 
     GetInfoResponse getInfo(long connectionId, int infoType);

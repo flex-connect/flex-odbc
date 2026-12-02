@@ -5,14 +5,16 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|prepare-fail|close|garbage|bad-version|die-after-env|die-after-connect|free-stmt-fail|fetch-batches|get-info-fail|get-info-malformed`
-//!   (default `ok`); `exec-fail` rejects every `exec_direct`, `prepare-fail`
-//!   rejects every `prepare`, `fetch-batches` splits a result set across an
-//!   `exec_direct` batch and a `fetch` batch so the host's `FetchRequest` path
-//!   is exercised, `get-info-fail` rejects every `get_info` request, and
-//!   `get-info-malformed` returns a successful reply with no value
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|close|garbage|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|get-info-fail|get-info-malformed`
+//!   (default `ok`); `exec-fail` rejects every `exec_direct`, `execute-fail`
+//!   rejects every `execute`, `prepare-fail` rejects every `prepare`,
+//!   `fetch-batches` splits a result set across an `exec_direct` batch and a
+//!   `fetch` batch so the host's `FetchRequest` path is exercised,
+//!   `get-info-fail` rejects every `get_info` request, and `get-info-malformed`
+//!   returns a successful reply with no value; `die-after-prepare` exits after
+//!   the successful prepare reply so the following `execute` fails on the pipe
 //! - `MOCK_SIDECAR_SQLSTATE`, `MOCK_SIDECAR_MESSAGE` (failure record for
-//!   connect, exec_direct, and prepare; an `exec_direct` query containing
+//!   connect, exec_direct, execute, and prepare; an `exec_direct` query containing
 //!   `FAIL` also fails with the connection-failure defaults)
 //! - `MOCK_SIDECAR_REPORT=<file>` — append every connection string received,
 //!   every `prepare` (as `prepare <connection_id> <statement_id> <query>`), and
@@ -800,6 +802,45 @@ fn known_result(query: &str) -> Option<ResultMeta> {
     })
 }
 
+/// Whether the mock models the SQL well enough to execute it. The fallback
+/// shapes `demo_result`/`demo_page` synthesize count as modeled; anything else
+/// is an unknown statement whose error the real driver defers to execute.
+fn modeled_query(query: &str) -> bool {
+    let normalized = normalize_sql(query);
+    golden_case(query).is_some()
+        || normalized.contains("where 1 = 0")
+        || normalized.contains("select cast(null as int) as nullable_value")
+        || normalized.contains("select name from customers order by customer_id")
+        || normalized.contains("select customer_id from customers order by customer_id")
+}
+
+/// Answer an `execute` request with the query a successful `prepare` stored.
+/// An empty statement and a non-query succeed without a result or page; a
+/// modeled statement returns the same `Result` and first `Page` as
+/// `exec_direct`; anything else returns the deferred error.
+fn execute_prepared(request_id: u64, connection_id: u64, query: &str) -> Response {
+    let normalized = normalize_sql(query);
+    if normalized.is_empty() || normalized == "set nocount on" {
+        return operation(request_id, true, "", "", connection_id, None);
+    }
+    if modeled_query(query) {
+        return result_operation(
+            request_id,
+            connection_id,
+            demo_result(query),
+            demo_page(query),
+        );
+    }
+    operation(
+        request_id,
+        false,
+        "HY000",
+        "unknown query",
+        connection_id,
+        None,
+    )
+}
+
 /// A successful operation that carries optional column metadata and no page,
 /// as a prepare reply does.
 fn prepared_operation(request_id: u64, connection_id: u64, result: Option<ResultMeta>) -> Response {
@@ -1181,18 +1222,60 @@ fn main() {
                         session
                             .prepared
                             .insert((prepare.connection_id, prepare.statement_id), prepare.query);
+                        if mode == "die-after-prepare" {
+                            die_after = true;
+                        }
                         prepared_operation(request_id, prepare.connection_id, result)
                     }
                 }
             }
-            request::Body::Execute(execute) => operation(
-                request_id,
-                false,
-                "HY010",
-                "not implemented",
-                execute.connection_id,
-                None,
-            ),
+            request::Body::Execute(execute) => {
+                match session.connections.get(&execute.connection_id) {
+                    None | Some(false) => operation(
+                        request_id,
+                        false,
+                        "08003",
+                        "connection not open",
+                        execute.connection_id,
+                        None,
+                    ),
+                    Some(true) if mode == "execute-fail" => {
+                        let state =
+                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+                        let message = env_var("MOCK_SIDECAR_MESSAGE")
+                            .unwrap_or_else(|| "mock execute failure".to_owned());
+                        operation(
+                            request_id,
+                            false,
+                            &state,
+                            &message,
+                            execute.connection_id,
+                            None,
+                        )
+                    }
+                    Some(true) => {
+                        let query = session
+                            .prepared
+                            .get(&(execute.connection_id, execute.statement_id))
+                            .cloned();
+                        match query {
+                            // The prepared query is kept, so the statement can be
+                            // executed again after its cursor is closed.
+                            Some(query) => {
+                                execute_prepared(request_id, execute.connection_id, &query)
+                            }
+                            None => operation(
+                                request_id,
+                                false,
+                                "HY010",
+                                "statement is not prepared",
+                                execute.connection_id,
+                                None,
+                            ),
+                        }
+                    }
+                }
+            }
             request::Body::Fetch(fetch) => match session.connections.get(&fetch.connection_id) {
                 None => operation(
                     request_id,

@@ -239,6 +239,104 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void ExecuteRunsThePreparedQuery()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+            Assert.True(backend.Prepare(
+                connectionId,
+                1,
+                "select customer_id, name from customers order by customer_id").Success);
+
+            OperationResponse response = backend.Execute(connectionId, 1, 0);
+
+            Assert.True(response.Success);
+            Assert.Equal(2, response.Result.Columns.Count);
+            Assert.Equal("customer_id", response.Result.Columns[0].Name);
+            Assert.Equal(2, response.Page.Rows.Count);
+            Assert.True(response.Page.HasMore);
+            Assert.Equal(1L, response.Page.Rows[0].Cells[0].Value.Integer);
+        }
+
+        [Fact]
+        public void ExecuteCanRunThePreparedQueryAgain()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+            Assert.True(backend.Prepare(
+                connectionId,
+                1,
+                "select customer_id from customers order by customer_id").Success);
+
+            Assert.True(backend.Execute(connectionId, 1, 0).Success);
+            OperationResponse second = backend.Execute(connectionId, 1, 0);
+
+            Assert.True(second.Success);
+            Assert.Equal(2, second.Page.Rows.Count);
+            Assert.Equal(1L, second.Page.Rows[0].Cells[0].Value.Integer);
+        }
+
+        [Fact]
+        public void ExecuteSucceedsWithoutAResultForNonQueryOrEmptyStatement()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            Assert.True(backend.Prepare(connectionId, 1, "set nocount on").Success);
+            OperationResponse nonQuery = backend.Execute(connectionId, 1, 0);
+            Assert.True(nonQuery.Success);
+            Assert.Null(nonQuery.Result);
+            Assert.Null(nonQuery.Page);
+            // A non-query has no cursor, so it executes again.
+            Assert.True(backend.Execute(connectionId, 1, 0).Success);
+
+            Assert.True(backend.Prepare(connectionId, 2, string.Empty).Success);
+            OperationResponse empty = backend.Execute(connectionId, 2, 0);
+            Assert.True(empty.Success);
+            Assert.Null(empty.Result);
+            Assert.Null(empty.Page);
+        }
+
+        [Fact]
+        public void ExecuteRequiresAPreparedStatement()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            Assert.Equal("HY010", backend.Execute(connectionId, 1, 0).SqlState);
+
+            // Unknown SQL prepares and surfaces its deferred error at execute.
+            Assert.True(backend.Prepare(connectionId, 1, "select * from missing_table").Success);
+            OperationResponse response = backend.Execute(connectionId, 1, 0);
+            Assert.False(response.Success);
+            Assert.Equal("HY000", response.SqlState);
+        }
+
+        [Fact]
+        public void ExecuteRequiresAConnectedConnection()
+        {
+            CsvBackend backend = FixtureData.Backend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+
+            Assert.Equal("08003", backend.Execute(connectionId, 1, 0).SqlState);
+            Assert.Equal("08003", backend.Execute(99, 1, 0).SqlState);
+        }
+
+        [Fact]
+        public void PreparedStateIsDroppedByFreeStmtAndDisconnect()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            Assert.True(backend.Prepare(
+                connectionId,
+                1,
+                "select customer_id from customers order by customer_id").Success);
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
+            Assert.Equal("HY010", backend.Execute(connectionId, 1, 0).SqlState);
+
+            Assert.True(backend.Prepare(connectionId, 2, "set nocount on").Success);
+            Assert.True(backend.Disconnect(connectionId).Success);
+            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+            Assert.Equal("HY010", backend.Execute(connectionId, 2, 0).SqlState);
+        }
+
+        [Fact]
         public void FreesAStatementAndItsCursor()
         {
             (CsvBackend backend, ulong connectionId) = Connected();

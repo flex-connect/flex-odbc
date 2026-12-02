@@ -146,10 +146,12 @@ Phases 1 functions are implemented one per PR, reading the statement's IRD:
   and captures the attribute set (`SQL_DESC_CONCISE_TYPE`, `TYPE_NAME`,
   `NULLABLE`, `PRECISION`, `SCALE`, `DISPLAY_SIZE`, …), including any
   Driver-Manager-screened behavior.
-- `SQLRowCount` — `-1` for a non-empty SELECT and a successful non-query, and
-  `0` when the initial result page is empty (a zero-row result set). The count
-  is fixed when the result is installed so later fetches do not change it.
-  Searched-DML row counts need `OperationResponse` to express
+- `SQLRowCount` — `-1` for a non-empty SELECT, and `0` when the initial result
+  page is empty (a zero-row result set). A successful direct `SQLExecDirect`
+  non-query reports `-1`, while a prepared non-query executed by `SQLExecute`
+  reports `0` (each path follows its capture; see `docs/deferred.md`). The
+  count is fixed when the result is installed so later fetches do not change
+  it. Searched-DML row counts need `OperationResponse` to express
   `SQL_NO_DATA`/`SQL_SUCCESS_WITH_INFO`; that response-shape change and the DML
   semantics are deferred.
 

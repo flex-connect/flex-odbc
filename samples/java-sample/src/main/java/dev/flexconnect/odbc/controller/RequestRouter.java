@@ -117,7 +117,11 @@ public final class RequestRouter {
             case EXECUTE:
                 response = ResponseFactory.response(
                     request.getRequestId(),
-                    StatementHandler.unsupported());
+                    StatementHandler.execute(
+                        backend,
+                        request.getExecute().getConnectionId(),
+                        request.getExecute().getStatementId(),
+                        request.getExecute().getMaxRows()));
                 break;
             case BODY_NOT_SET:
             default:

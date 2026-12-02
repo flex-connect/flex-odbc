@@ -158,6 +158,36 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void DispatchesExecute()
+        {
+            CsvBackend backend = FixtureData.Backend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+            Assert.True(backend.Prepare(
+                connectionId,
+                1,
+                "select customer_id from customers order by customer_id").Success);
+            var request = new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 13,
+                Execute = new ExecuteRequest
+                {
+                    ConnectionId = connectionId,
+                    StatementId = 1,
+                    MaxRows = 0,
+                },
+            };
+
+            RoutingResult result = RequestRouter.Route(request, backend);
+
+            Assert.False(result.Close);
+            Assert.True(result.Response.Operation.Success);
+            Assert.Single(result.Response.Operation.Result.Columns);
+            Assert.Equal(2, result.Response.Operation.Page.Rows.Count);
+        }
+
+        [Fact]
         public void DispatchesPrepare()
         {
             CsvBackend backend = FixtureData.Backend();

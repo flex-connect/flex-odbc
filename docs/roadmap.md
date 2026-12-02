@@ -8,10 +8,10 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 24 entrypoints: environment/connection lifecycle, connect,
-  `SQLPrepare`, `SQLExecDirect`, `SQLFreeStmt`, `SQLCloseCursor`, `SQLFetch`,
-  `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`,
-  `SQLRowCount`, `SQLBindCol`, `SQLGetInfo`, and diagnostics
+- The DLL exports 25 entrypoints: environment/connection lifecycle, connect,
+  `SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFreeStmt`, `SQLCloseCursor`,
+  `SQLFetch`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
+  `SQLColAttribute`, `SQLRowCount`, `SQLBindCol`, `SQLGetInfo`, and diagnostics
   (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
 - `SQLPrepare` (ANSI) sends `prepare` with the query and installs the IRD from
   `OperationResponse.result`; it opens no cursor and caches no row count. An
@@ -21,6 +21,15 @@ same commit that completes a phase.
   and `SQLColAttribute` while `SQLRowCount`/`SQLGetData` stay `HY010` and
   `SQLCloseCursor` stays `24000`. The 16 prepared-only flex/portable scenarios
   replay green against the mock and the samples.
+- `SQLExecute` (ANSI) sends `execute` to re-run the query `SQLPrepare` stored.
+  A never-prepared statement is `HY010` and an open cursor is `24000`, both
+  before the request; a successful reply installs the `Result`/first `Page`
+  while keeping the prepared state. Closing the cursor (either close path)
+  restores the prepare-time IRD so the statement is re-executable and the
+  metadata functions report the prepared columns. The execute-time row count
+  is `-1` for a non-empty page, `0` for an empty initial page, and `0` for a
+  prepared non-query (the direct non-query stays `-1`). The 18 execute
+  flex/portable scenarios replay green against the mock and the samples.
 - The object-model foundation landed (ADR 0003 step 1): `ResultSet`/`Cursor`
   own the result and the `SQLGetData` state machine, statements own the four
   implicit descriptors with the IRD materialized from result columns, and
@@ -28,14 +37,18 @@ same commit that completes a phase.
   freed, block a parent free (`HY010`), and are invalidated by `SQLDisconnect`.
   Descriptor field access and row-wise/array binding remain pending.
 - `SQLNumResultCols` is host-local: it reports the statement's IRD record count,
-  including 0 after a successful non-query, and is `HY010` before a successful
-  execute or after closing an open cursor. The statement tracks a successful
-  execute separately from the presence of a result set.
+  including 0 after a successful non-query and before execute for a prepared
+  statement. It is `HY010` before a successful prepare/execute and after closing
+  a directly executed cursor; closing an executed prepared statement's cursor
+  restores the prepared IRD. The statement tracks the prepared and executed
+  states separately from the presence of a result set.
 - `SQLDescribeCol` (ANSI) is host-local and reads the IRD: name, concise type,
   column size, decimal digits, and nullability, with `01004` truncation. State
-  errors are `HY010` (not executed or closed), `07005` (successful non-query,
-  checked before the index), `07009` (column 0 or out of range), and `HY090`
-  (negative buffer). The wide entrypoint is Phase 5.
+  errors are `HY010` (not prepared/executed, or a directly executed cursor was
+  closed), `07005` (successful non-query, checked before the index), `07009`
+  (column 0 or out of range), and `HY090` (negative buffer). The prepared IRD is
+  available before execute and restored after closing an executed prepared
+  statement's cursor. The wide entrypoint is Phase 5.
 - `SQLColAttribute` (ANSI) is host-local and derives the descriptor fields the
   wire does not carry (`TYPE_NAME`, `DISPLAY_SIZE`, `OCTET_LENGTH`, the
   `SQL_COLUMN_*` compatibility values, `UNSIGNED`, `UPDATABLE`, `SEARCHABLE`,
@@ -44,9 +57,11 @@ same commit that completes a phase.
   `HY090`, and `SQL_INVALID_HANDLE`; character output uses the reference ANSI
   `StringLength` with `01004` truncation. The wide entrypoint is Phase 5.
 - `SQLRowCount` is host-local and returns the count cached at execute: `0` for
-  an empty initial result page, `-1` for a non-empty SELECT and a successful
-  non-query; it is `HY010` outside the executed state and fixed across fetches.
-  Searched-DML counts need the `OperationResponse` status shape.
+  an empty initial result page and for a prepared non-query, `-1` for a
+  non-empty SELECT and a directly executed non-query; it is `HY010` outside the
+  executed state and fixed across fetches. The direct and prepared non-query
+  counts follow their separate captures. Searched-DML counts need the
+  `OperationResponse` status shape.
 - `SQLBindCol` is column-wise and host-local: bindings live on the statement's
   ARD, a null target unbinds, column 0 is `07006` and out-of-range columns are
   `07009`, and `SQLFetch` writes the bound buffers with the SQLGetData
@@ -62,9 +77,9 @@ same commit that completes a phase.
   `alloc_stmt_after_disconnect`) replay green. `SQLDisconnect` invalidates a
   connection's live statement handles (D1), so a subsequent statement call on
   one returns `SQL_INVALID_HANDLE`.
-- `SQLFetch` landed early in Phase 2 (D19), before `SQLExecute`.
-  It advances a cursor over the `Page` that `SQLExecDirect` buffered on the
-  statement: no open cursor is `SQL_ERROR`/`HY010`, a buffered row advances and
+- `SQLFetch` landed early in Phase 2 (D19). It advances a cursor over the
+  `Page` that `SQLExecDirect` or `SQLExecute` buffered on the statement: no
+  open cursor is `SQL_ERROR`/`HY010`, a buffered row advances and
   returns `SQL_SUCCESS`, and the end of the result set returns `SQL_NO_DATA` and
   stays there. A `FetchRequest` is sent only when the page reports `has_more`.
 - `SQLGetData` reads an unbound column of the current fetched row from the
@@ -92,9 +107,8 @@ same commit that completes a phase.
   `set_env_attr`, `alloc_connect`, `connect`, `disconnect`, `free_connect`,
   `get_info = 23`, and the Phase 0 statement entries `prepare = 18`,
   `execute = 19`, `exec_direct = 20`, `fetch = 21`, and `free_stmt = 22`; the
-  host sends `connect`, `disconnect`, `prepare`, `exec_direct`, `fetch`,
-  `free_stmt`, and `get_info` today. The remaining statement entries are answered `HY010` by
-  sidecars until their entrypoints land.
+  host sends `connect`, `disconnect`, `prepare`, `execute`, `exec_direct`,
+  `fetch`, `free_stmt`, and `get_info` today.
 - The result shape is split: `OperationResponse.result` carries `Result`/`Column`
   metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
   batch with `has_more`. The host drives bulk reads: it asks for at most
@@ -461,9 +475,12 @@ samples and the mock are updated in the same PR.
   may still succeed at prepare and fail at execute (captured).
 - `SQLExecDirect(stmt, sql, len)` sends `exec_direct` in one round-trip; a later
   `SQLExecute` is `HY010` (captured).
-- `SQLExecute(stmt)` requires a successful prepare; a second execute after
-  prepare is `24000`; execute before prepare is `HY010` (captured).
-- `SQLExecute` buffers the initial `Result` and `Page` for Phase 2 fetch.
+- `SQLExecute(stmt)` requires a successful prepare; a second execute with an
+  open cursor is `24000`; execute before prepare is `HY010` (captured).
+- `SQLExecute` buffers the initial `Result` and `Page` for Phase 2 fetch and
+  keeps the prepared state; both close paths restore the prepared IRD so the
+  statement is re-executable. A prepared non-query has no cursor, executes
+  again, and reports a row count of 0 (the direct non-query is -1).
 - `SQLFreeStmt`: `SQL_DROP` releases the sidecar statement and frees the handle;
   `SQL_CLOSE`, `SQL_UNBIND`, and `SQL_RESET_PARAMS` succeed; an unknown option is
   `HY092` (captured).
@@ -617,7 +634,7 @@ not change the ledger.
 | Phase | Status | Branch / PR | Deferred items |
 |---|---|---|---|
 | 0a | done | `feature/function-baselines` | replay in 0; deviations in `docs/deferred.md` |
-| 0 | in progress | `main` (`SQLPrepare`, `SQLExecDirect`, and `SQLFreeStmt` landed; `SQLExecute` remains) | `docs/deferred.md` |
+| 0 | done | `feature/sql-execute` (`SQLPrepare` and `SQLExecute` landed; the statement spine is complete) | `docs/deferred.md` |
 | 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 3 | planned | — | — |

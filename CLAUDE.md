@@ -211,17 +211,32 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   on the statement is `SQL_ERROR`/`24000` before any request, whether or not it
   was fetched; close it first. A successful reply installs the IRD from
   `OperationResponse.result` (empty for a non-query) and records the prepared
-  query, opening no cursor and caching no row count; it replaces the previous
-  query and execution state but keeps the ARD bindings. A sidecar failure is
-  mapped through the operation reply, an unexpected response is `HY000`, and a
-  transport failure is `08S01` with the sidecar shut down. Server-side
-  validation is deferred to `SQLExecute`, so SQL the backend will reject still
-  prepares successfully.
+  query and its columns, opening no cursor and caching no row count; it
+  replaces the previous query and execution state but keeps the ARD bindings.
+  A sidecar failure is mapped through the operation reply, an unexpected
+  response is `HY000`, and a transport failure is `08S01` with the sidecar shut
+  down. Server-side validation is deferred to `SQLExecute`, so SQL the backend
+  will reject still prepares successfully.
+- `SQLExecute` executes the query a successful `SQLPrepare` stored. A stale
+  handle or disconnected connection is `SQL_INVALID_HANDLE`; a statement that
+  was not prepared (an `SQLExecDirect` handle or a failed prepare) is
+  `SQL_ERROR`/`HY010`, and an open cursor is `SQL_ERROR`/`24000`, both checked
+  before any request. The `ExecuteRequest { connection_id, statement_id,
+  max_rows: PAGE_SIZE }` re-runs the prepared query; a successful reply installs
+  the `Result` and first `Page` like `SQLExecDirect` while keeping the prepared
+  state, so the statement is re-executable after its cursor is closed. The
+  execute-time row count is `-1` for a non-empty page, `0` for an empty initial
+  page, and `0` for a prepared non-query with no page (the direct
+  `SQLExecDirect` non-query stays `-1`). A sidecar failure is mapped through
+  the operation reply, an unexpected response is `HY000`, and a transport
+  failure is `08S01` with the sidecar shut down.
 - `SQLFreeStmt` validates the handle and connection state like `SQLExecDirect`
   (a stale handle or a disconnected connection is `SQL_INVALID_HANDLE`).
   `SQL_CLOSE` discards the buffered cursor so the next `SQLFetch` is `HY010`
-  and succeeds even with no cursor (a prepared statement keeps its query and
-  IRD); `SQL_UNBIND` and `SQL_RESET_PARAMS` succeed
+  and succeeds even with no cursor; closing an executed prepared statement
+  returns it to the prepared state with its query and IRD restored, while a
+  directly executed statement becomes idle. `SQL_UNBIND` and
+  `SQL_RESET_PARAMS` succeed
   with nothing bound; an unknown option is `SQL_ERROR`/`HY092`. `SQL_DROP`
   sends the best-effort `free_stmt` notification and frees the local handle, so
   later calls are `SQL_INVALID_HANDLE`.
@@ -229,8 +244,10 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   buffered `Page`. It is host-local and sends nothing to the sidecar (D19).
   With no cursor open it is `SQL_ERROR`/`24000` (unlike `SQLFreeStmt(SQL_CLOSE)`,
   which succeeds), including in the prepared state; a stale handle or a
-  disconnected connection is `SQL_INVALID_HANDLE`. A closed statement can still
-  execute and open a new cursor.
+  disconnected connection is `SQL_INVALID_HANDLE`. Closing an executed prepared
+  statement's cursor restores the prepared query and IRD, so a later
+  `SQLExecute` re-runs it; a directly executed statement returns to idle and
+  can still execute and open a new cursor.
 - `SQLFreeHandle(SQL_HANDLE_STMT)` sends the same best-effort `free_stmt` with
   the connection and statement ids before the local free; the reply and any IPC
   error are ignored.
@@ -258,12 +275,13 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
 - `SQLNumResultCols` is host-local and reads the statement's IRD record count; it
   sends nothing to the sidecar. A successful prepare or execute reports the IRD
   count (0 for a prepared or successfully executed non-query); a statement that
-  is neither prepared nor executed, and a statement whose open cursor was
-  closed with `SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)`, is
-  `SQL_ERROR`/`HY010`; a stale handle or
-  disconnected connection is `SQL_INVALID_HANDLE`. Closing with no open cursor
-  has no effect on the count: `SQLFreeStmt(SQL_CLOSE)` succeeds and preserves a
-  prepared count, while `SQLCloseCursor` reports `24000`. A null
+  is neither prepared nor executed, and a directly executed statement whose
+  cursor was closed with `SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)`, is
+  `SQL_ERROR`/`HY010`; closing an executed prepared statement's cursor
+  restores the prepared IRD, so the prepared count is available again. A stale
+  handle or disconnected connection is `SQL_INVALID_HANDLE`. Closing with no
+  open cursor has no effect on the count: `SQLFreeStmt(SQL_CLOSE)` succeeds and
+  preserves a prepared count, while `SQLCloseCursor` reports `24000`. A null
   `ColumnCountPtr` is not dereferenced (the captured behavior is
   undefined/reference-only).
 - `SQLDescribeCol` is host-local and reads the statement's IRD record; it sends
@@ -271,7 +289,9 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   `decimal_digits`/`nullable` to `ColumnName`/`NameLengthPtr`, `DataTypePtr`,
   `ColumnSizePtr`, `DecimalDigitsPtr`, and `NullablePtr` (`SQL_NO_NULLS` 0 /
   `SQL_NULLABLE` 1). A statement that is neither prepared nor executed, or
-  whose cursor was closed, is `HY010`; a prepared or executed non-query is
+  whose directly executed cursor was closed, is `HY010`; closing an executed
+  prepared statement's cursor restores the prepared IRD, so the described
+  columns are available again. A prepared or executed non-query is
   `07005` (checked before the column index); column 0
   (bookmarks off) and a number past the result columns are `07009`; a negative
   `BufferLength` is `HY090`; a stale handle or disconnected connection is
@@ -284,8 +304,10 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   nothing to the sidecar. `SQL_DESC_COUNT` reports the IRD record count and
   ignores `ColumnNumber`; a prepared or executed non-query reports 0 for the
   count and `07005` for every other field. A statement that is neither prepared
-  nor executed, or whose cursor was closed, is
-  `HY010`; column 0 (bookmarks off) and a number past the result columns are
+  nor executed, or whose directly executed cursor was closed, is `HY010`;
+  closing an executed prepared statement's cursor restores the prepared IRD,
+  so its fields are available again. Column 0 (bookmarks off) and a number past
+  the result columns are
   `07009`; an unknown field identifier is `HY091`; a negative `BufferLength` is
   `HY090`; a stale handle or disconnected connection is `SQL_INVALID_HANDLE`.
   Character fields use `CharacterAttributePtr`/`BufferLength`/`StringLengthPtr`
@@ -300,11 +322,12 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   numeric. Null output pointers are guarded. The wide entrypoint is Phase 5.
 - `SQLRowCount` is host-local and reads the count cached by the last successful
   execute; it sends nothing to the sidecar. The count is fixed when the result is
-  installed: `0` when the initial result page is empty (a zero-row SELECT) and
-  `-1` for a non-empty SELECT or a successful non-query. A prepared but not
+  installed: `0` when the initial result page is empty (a zero-row SELECT),
+  `-1` for a non-empty SELECT, `-1` for a successful direct non-query, and `0`
+  for a prepared non-query executed by `SQLExecute`. A prepared but not
   executed statement, a never-executed or failed execute, and a statement whose
-  open cursor was closed with `SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)`, is
-  `SQL_ERROR`/`HY010`; a stale
+  executed cursor was closed with `SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)`,
+  is `SQL_ERROR`/`HY010`; a stale
   handle or disconnected connection is `SQL_INVALID_HANDLE`. Later fetches do
   not change the cached count. A null `RowCountPtr` is guarded, never
   dereferenced. Searched-DML counts wait for the `OperationResponse` status

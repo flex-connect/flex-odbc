@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Data.Odbc;
+using System.Linq;
 using FlexConnect.Odbc.Proto;
 using FlexOdbc.Sidecar.CSharp.Model;
 using FlexOdbc.Sidecar.CSharp.View;
@@ -13,6 +14,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
         private const int SqlAttrOdbcVersion = 200;
 
         private readonly Dictionary<ulong, OdbcConnection?> connections = new();
+        private readonly Dictionary<(ulong Connection, ulong Statement), string> prepared = new();
         private ulong nextConnectionId = 1;
 
         public OperationResponse AllocEnv()
@@ -23,6 +25,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
         public OperationResponse FreeEnv()
         {
             DisposeConnections();
+            prepared.Clear();
             return ResponseFactory.Success();
         }
 
@@ -83,6 +86,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             {
                 connection.Dispose();
                 connections[connectionId] = null;
+                DropPrepared(connectionId);
                 return ResponseFactory.Success(connectionId);
             }
             return ResponseFactory.Failure("08003", "connection not open");
@@ -94,11 +98,13 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             {
                 connection?.Dispose();
             }
+            DropPrepared(connectionId);
             return ResponseFactory.Success(connectionId);
         }
 
         public OperationResponse FreeStmt(ulong connectionId, ulong statementId)
         {
+            prepared.Remove((connectionId, statementId));
             return ResponseFactory.Success(connectionId);
         }
 
@@ -111,6 +117,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             }
             // System.Data.Odbc has no prepare-only schema probe, so statement
             // metadata is deferred to execute.
+            prepared[(connectionId, statementId)] = query;
             return ResponseFactory.Success(connectionId);
         }
 
@@ -185,6 +192,22 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             }
         }
 
+        public OperationResponse Execute(ulong connectionId, ulong statementId, uint maxRows)
+        {
+            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+                || connection is null)
+            {
+                return ResponseFactory.Failure("08003", "connection not open");
+            }
+            if (!prepared.TryGetValue((connectionId, statementId), out string? query))
+            {
+                return ResponseFactory.Failure("HY010", "statement is not prepared");
+            }
+            // The ODBC backend re-runs the stored SQL through the same path as
+            // a direct execution.
+            return ExecDirect(connectionId, statementId, query, maxRows);
+        }
+
         public OperationResponse Fetch(ulong connectionId, ulong statementId, uint maxRows)
         {
             if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
@@ -241,6 +264,14 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 connection?.Dispose();
             }
             connections.Clear();
+        }
+
+        private void DropPrepared(ulong connectionId)
+        {
+            foreach (var key in prepared.Keys.Where(key => key.Connection == connectionId).ToList())
+            {
+                prepared.Remove(key);
+            }
         }
     }
 }

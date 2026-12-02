@@ -47,6 +47,14 @@ pub trait Backend {
         max_rows: u32,
     ) -> OperationResponse;
 
+    /// Execute the query a successful prepare stored on the statement.
+    fn execute(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+    ) -> OperationResponse;
+
     /// Return the next page of rows for a statement's open cursor.
     fn fetch(&mut self, connection_id: u64, statement_id: u64, max_rows: u32) -> OperationResponse;
 
