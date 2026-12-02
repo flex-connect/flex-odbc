@@ -148,10 +148,12 @@ Values recorded for reference only (never matched):
 - **Connection state.** Every call needs an open connection except the
   Driver-Manager-only `SQL_ODBC_VER`; before connect and after disconnect the
   reference's `08003` applies. The Windows DM screens both paths.
-- **Error precedence.** A negative `BufferLength` is `HY090` (DM-screened).
-  A null handle is `SQL_INVALID_HANDLE` (DM-screened). Values in the
-  ODBC-reserved range that the supported version does not define are `HY096`;
-  driver-specific values the driver does not support are `HYC00`.
+- **Error precedence.** A negative `BufferLength` is `HY090` for character
+  output with a non-null `InfoValuePtr` (DM-screened); numeric output and a
+  null `InfoValuePtr` ignore `BufferLength`. A null handle is
+  `SQL_INVALID_HANDLE` (DM-screened). Values in the ODBC-reserved range that
+  the supported version does not define are `HY096`; driver-specific values
+  the driver does not support are `HYC00`.
 - **Default values.** For an information type defined by the supported ODBC
   version that does not apply, the driver returns `"N"`, an empty string, `0`,
   or `0L`. Deferred in this slice (see Conflicts).
@@ -232,8 +234,9 @@ portably assert them:
   `SQLUSMALLINT`/`SQLUINTEGER` by InfoType.
 - Unimplemented InfoTypes → `SQL_ERROR`/`HYC00` in this slice.
 - Direct-FFI error paths the DM screens: unconnected/after-disconnect →
-  `SQL_ERROR`/`08003`; negative `BufferLength` → `SQL_ERROR`/`HY090`; null
-  connection handle → `SQL_INVALID_HANDLE`.
+  `SQL_ERROR`/`08003`; a negative `BufferLength` on character output with a
+  non-null `InfoValuePtr` → `SQL_ERROR`/`HY090` (numeric output and a null
+  `InfoValuePtr` ignore it); null connection handle → `SQL_INVALID_HANDLE`.
 
 ## Conflicts / pending
 

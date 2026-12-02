@@ -615,5 +615,5 @@ not change the ledger.
 | 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 3 | planned | — | — |
-| 4 | in progress | `feature/sql-get-info` (`SQLGetInfo` landed; `SQLGetFunctions`, catalog functions, and attributes remain) | `docs/deferred.md` |
+| 4 | in progress | `main` (`SQLGetInfo` landed; `SQLGetFunctions`, catalog functions, and attributes remain) | `docs/deferred.md` |
 | 5 | planned | — | — |
