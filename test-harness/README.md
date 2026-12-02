@@ -64,7 +64,8 @@ let results = run_commands(
 `flex-odbc-test-harness` binary is the user-facing entry point.
 
 The harness drives the implemented statement surface through `--replay`
-(`SQLExecDirect`, `SQLFetch`, and `SQLGetData`); the fixed lifecycle scenario
+(`SQLExecDirect`, `SQLFreeStmt`, `SQLFetch`, and `SQLGetData`); the fixed
+lifecycle scenario
 remains connection-level.
 
 ## Result fixtures
@@ -218,8 +219,8 @@ against the driver and asserts them with the baseline matcher:
 - **Pending:** a flex/portable scenario that cannot replay yet is pending with
   a reason: an explicit `PENDING_REPLAY` entry (a known capture/host deviation
   from `docs/deferred.md`) or an automatic pending on a call the runner does not
-  map yet (the prepare/execute, metadata, `SQLFreeStmt`, and `SQLCloseCursor`
-  entrypoints). Classification
+  map yet (the prepare/execute, metadata, and `SQLCloseCursor` entrypoints).
+  Classification
   tests fail if a scenario is neither replayed nor pending, so the set is
   always explicit — and the conformance suite
   replays every explicit entry and requires it to still fail, so an entry
@@ -246,10 +247,10 @@ The query cases are driven through the `--queries` tier: it allocates an
 environment per case, executes each `query_cases()` SQL, fetches every row,
 reads each column with `SQLGetData`, and compares the text rows with
 `query-baselines.json`. Function-level baselines are captured, schema-validated,
-and replayed: the connection/environment, `SQLExecDirect`, `SQLFetch`,
-`SQLGetData`, and free-handle scenarios replay green today, and the
-prepare/execute, `SQLFreeStmt`, metadata, and `SQLCloseCursor` scenarios are
-pending their entrypoints (see Replay above). `query_cases()` and
+and replayed: the connection/environment, `SQLExecDirect`, `SQLFreeStmt`,
+`SQLFetch`, `SQLGetData`, and free-handle scenarios replay green today, and the
+prepare/execute, metadata, and `SQLCloseCursor` scenarios are pending their
+entrypoints (see Replay above). `query_cases()` and
 `compare_rows()` drive the query tier; `compare_page()` covers raw-`Page`
 fixture tests, and the baseline matcher covers function replay.
 

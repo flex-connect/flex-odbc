@@ -16,9 +16,9 @@
 
 use crate::function_baselines::{ActualOutcome, BaselineDocument, Scenario, Step, step_matches};
 use crate::{
-    DriverApi, SQL_C_CHAR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_SUCCESS,
-    SQL_SUCCESS_WITH_INFO, SQLHANDLE, SQLHDBC, SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLRETURN,
-    SQLSMALLINT, SQLUSMALLINT,
+    DriverApi, SQL_C_CHAR, SQL_CLOSE, SQL_DROP, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
+    SQL_RESET_PARAMS, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_UNBIND, SQLHANDLE, SQLHDBC, SQLHENV,
+    SQLHSTMT, SQLINTEGER, SQLLEN, SQLRETURN, SQLSMALLINT, SQLUSMALLINT,
 };
 
 /// The connection string the replay uses for "default"/"given" connect steps.
@@ -36,6 +36,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLDisconnect",
     "SQLFreeHandle",
     "SQLExecDirect",
+    "SQLFreeStmt",
     "SQLFetch",
     "SQLGetData",
     "SQLGetDiagRec",
@@ -351,6 +352,12 @@ fn execute_step(
                 pick,
             ))
         }
+        "SQLFreeStmt" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let option = free_stmt_option(step)?;
+            let return_code = driver.free_stmt(handle, option);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
         "SQLFetch" => {
             expect_arg(step, "handle", "stmt")?;
             let return_code = driver.fetch(state.stmt);
@@ -623,6 +630,30 @@ fn arg_i64(step: &Step, key: &str) -> Result<i64, String> {
         .ok_or_else(|| format!("step '{}': missing numeric arg '{key}'", step.id))
 }
 
+/// The `SQLFreeStmt` option: a named capture symbol, or `option(<n>)` for an
+/// option whose numeric value the capture records by value.
+fn free_stmt_option(step: &Step) -> Result<SQLUSMALLINT, String> {
+    let name = arg_str(step, "option")?;
+    match name {
+        "SQL_CLOSE" => Ok(SQL_CLOSE),
+        "SQL_DROP" => Ok(SQL_DROP),
+        "SQL_UNBIND" => Ok(SQL_UNBIND),
+        "SQL_RESET_PARAMS" => Ok(SQL_RESET_PARAMS),
+        other => {
+            let number = other
+                .strip_prefix("option(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .ok_or_else(|| format!("step '{}': unknown free-stmt option '{other}'", step.id))?;
+            number.parse::<SQLUSMALLINT>().map_err(|_| {
+                format!(
+                    "step '{}': free-stmt option '{other}' is outside SQLUSMALLINT",
+                    step.id
+                )
+            })
+        }
+    }
+}
+
 /// The `SQLExecDirect` text length: the recorded `textLength`, or `SQL_NTS`
 /// when the capture used a NUL-terminated buffer.
 fn exec_direct_length(step: &Step) -> Result<SQLINTEGER, String> {
@@ -740,6 +771,13 @@ mod tests {
                 "free_env_with_live_dbc",
                 "free_handle_stmt",
                 "free_handle_stmt_with_open_cursor",
+                "free_stmt_after_disconnect",
+                "free_stmt_close_then_fetch",
+                "free_stmt_close_with_open_cursor",
+                "free_stmt_close_without_cursor",
+                "free_stmt_invalid_option",
+                "free_stmt_reset_params",
+                "free_stmt_unbind",
                 "get_data_before_fetch",
                 "get_data_buffer_length_zero",
                 "get_data_by_column",

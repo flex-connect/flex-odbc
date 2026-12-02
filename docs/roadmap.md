@@ -8,8 +8,8 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 15 entrypoints: environment/connection lifecycle, connect,
-  `SQLExecDirect`, `SQLFetch`, `SQLGetData`, and diagnostics
+- The DLL exports 16 entrypoints: environment/connection lifecycle, connect,
+  `SQLExecDirect`, `SQLFreeStmt`, `SQLFetch`, `SQLGetData`, and diagnostics
   (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
 - Statement handles are host-local tokens (`sdk/src/odbc/handles/`:
   `alloc_stmt`, `free`, free-with-live-children checks), and `SQLExecDirect` is
@@ -19,8 +19,8 @@ same commit that completes a phase.
   `alloc_stmt_after_disconnect`) replay green. `SQLDisconnect` invalidates a
   connection's live statement handles (D1), so a subsequent statement call on
   one returns `SQL_INVALID_HANDLE`.
-- `SQLFetch` landed early in Phase 2 (D19), before
-  `SQLFreeStmt`, `SQLPrepare`, `SQLExecute`, and the Phase 1 metadata functions.
+- `SQLFetch` landed early in Phase 2 (D19), before `SQLPrepare`, `SQLExecute`,
+  and the Phase 1 metadata functions.
   It advances a cursor over the `Page` that `SQLExecDirect` buffered on the
   statement: no open cursor is `SQL_ERROR`/`HY010`, a buffered row advances and
   returns `SQL_SUCCESS`, and the end of the result set returns `SQL_NO_DATA` and
@@ -53,9 +53,11 @@ same commit that completes a phase.
   `PAGE_SIZE` (100) rows in `ExecDirectRequest.max_rows` and
   `FetchRequest.max_rows`, and `exec_direct` stores the `Result` and first
   `Page` on the statement for Phase 1 metadata and Phase 2 fetch.
-- `SQLFreeHandle(SQL_HANDLE_STMT)` sends a best-effort `free_stmt` before the
-  local free; the reply and any IPC error are ignored. `SQLFreeStmt` stays
-  unexported.
+- `SQLFreeHandle(SQL_HANDLE_STMT)` and `SQLFreeStmt(SQL_DROP)` send a
+  best-effort `free_stmt` before the local free; the reply and any IPC error
+  are ignored. `SQL_CLOSE` clears the buffered cursor so the next `SQLFetch` is
+  `HY010`; `SQL_UNBIND` and `SQL_RESET_PARAMS` succeed with nothing bound; an
+  unknown option is `SQL_ERROR`/`HY092`.
 - Three sidecar samples implement v1 (Rust, C#, Java). `test-harness` provides
   a reusable library and the `flex-odbc-test-harness` CLI to run the connection
   lifecycle against any sidecar (linked library or built DLL), and `--replay`
@@ -109,9 +111,9 @@ scrollable fetch (`SQLFetchScroll`/`SQLExtendedFetch`), a C target type
 (`SQL_C_WCHAR`), or a wide entrypoint. Each widening step is one function
 across every layer (proto, host, mock, three samples, tests, docs) rather than
 one layer for many functions. Minimum-viable support is acceptable when the
-spec records the deferred arguments and types; this is why `SQLFetch` and
-`SQLGetData` landed before `SQLFreeStmt`, `SQLPrepare`, `SQLExecute`, and the
-Phase 1 metadata functions.
+spec records the deferred arguments and types; this is why `SQLFetch`,
+`SQLGetData`, and `SQLFreeStmt` landed before `SQLPrepare`, `SQLExecute`, and
+the Phase 1 metadata functions.
 
 **D3 — every phase is gated** by `cargo fmt --all -- --check`, `cargo clippy
 --workspace --all-targets -- -D warnings`, and `.\scripts\test.ps1`, plus the
@@ -229,8 +231,8 @@ The existing phases are delivery boundaries, not a slice-then-widen split. The
 D19 slice is a subset of Phases 0 and 2 (connect, `SQLExecDirect`, `SQLFetch`,
 `SQLGetData`, `SQLFreeHandle(SQL_HANDLE_STMT)`, and the minimum lifecycle and
 diagnostics), while widening steps also live inside those phases —
-`SQLPrepare`/`SQLExecute`/`SQLFreeStmt` in Phase 0, result metadata in Phase 1,
-and `SQLBindCol`/`SQLCloseCursor` in Phase 2. Phases 3–5 remain the larger
+`SQLPrepare`/`SQLExecute` in Phase 0, result metadata in Phase 1, and
+`SQLBindCol`/`SQLCloseCursor` in Phase 2. Phases 3–5 remain the larger
 horizontal additions.
 
 Phase 4 is the one place a deterministic `Workflow` pipeline (implement →
@@ -491,9 +493,9 @@ not change the ledger.
 | Phase | Status | Branch / PR | Deferred items |
 |---|---|---|---|
 | 0a | done | `feature/function-baselines` | replay in 0; deviations in `docs/deferred.md` |
-| 0 | in progress | `main` (`SQLExecDirect` landed; `SQLPrepare`, `SQLExecute`, `SQLFreeStmt` remain) | `docs/deferred.md` |
+| 0 | in progress | `main` (`SQLExecDirect` and `SQLFreeStmt` landed; `SQLPrepare`, `SQLExecute` remain) | `docs/deferred.md` |
 | 1 | planned | — | — |
-| 2 | in progress | `main` (`SQLFetch`, `SQLGetData` landed per D19; `SQLBindCol`, `SQLCloseCursor`, `SQLFreeStmt` close/reset remain) | `docs/deferred.md` |
+| 2 | in progress | `main` (`SQLFetch`, `SQLGetData` landed per D19; `SQLBindCol`, `SQLCloseCursor` remain) | `docs/deferred.md` |
 | 3 | planned | — | — |
 | 4 | planned | — | — |
 | 5 | planned | — | — |

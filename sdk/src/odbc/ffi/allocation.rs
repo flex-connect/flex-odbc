@@ -2,7 +2,7 @@
 
 use std::sync::atomic::Ordering;
 
-use flex_odbc_proto::{AllocConnectRequest, FreeEnvRequest, FreeStmtRequest, request, response};
+use flex_odbc_proto::{AllocConnectRequest, FreeEnvRequest, request, response};
 
 use crate::odbc::handles;
 use crate::odbc::*;
@@ -10,6 +10,7 @@ use crate::odbc::*;
 use super::common::{guard_with_handle, handle_operation};
 use super::connection::release_connection;
 use super::env::alloc_env;
+use super::statement::notify_free_stmt;
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLAllocHandle(
@@ -159,22 +160,7 @@ pub unsafe extern "system" fn SQLFreeHandle(
                     env.shutdown();
                 }
             }
-            SQL_HANDLE_STMT => {
-                // Best effort: tell the sidecar to release the statement and
-                // any pending results before the token is removed. The reply
-                // and any IPC error are ignored; the local free decides the
-                // return code.
-                if let Some(stmt) = handles::get_stmt(id) {
-                    if let Some(dbc) = handles::get_dbc(stmt.connection) {
-                        if let Some(env) = handles::get_env(dbc.env) {
-                            let _ = env.request(request::Body::FreeStmt(FreeStmtRequest {
-                                connection_id: dbc.connection_id,
-                                statement_id: id as u64,
-                            }));
-                        }
-                    }
-                }
-            }
+            SQL_HANDLE_STMT => notify_free_stmt(id),
             _ => {}
         }
 

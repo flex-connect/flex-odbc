@@ -28,4 +28,4 @@ pub use connection::{
 };
 pub use diagnostics::{SQLGetDiagField, SQLGetDiagRec};
 pub use env::{SQLAllocEnv, SQLFreeEnv, SQLSetEnvAttr};
-pub use statement::{SQLExecDirect, SQLFetch, SQLGetData};
+pub use statement::{SQLExecDirect, SQLFetch, SQLFreeStmt, SQLGetData};

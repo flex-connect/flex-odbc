@@ -75,6 +75,7 @@ try {
             'SQLSetEnvAttr',
             'SQLConnect', 'SQLDriverConnect', 'SQLDisconnect',
             'SQLExecDirect',
+            'SQLFreeStmt',
             'SQLFetch',
             'SQLGetData',
             'SQLGetDiagRec', 'SQLGetDiagField'

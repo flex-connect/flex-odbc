@@ -78,8 +78,7 @@ behavior to resolve an item silently.
   the rows with `query-baselines.json` (the CSVs are generated human-readable
   views). The same cases run against the mock in `test-harness/tests`. The mock
   hard-codes the captured rows; the SDK query tier is the drift guard.
-  `SQLBindCol`, other target types, `SQLCloseCursor`, and `SQLFreeStmt` remain
-  separate work.
+  `SQLBindCol`, other target types, and `SQLCloseCursor` remain separate work.
 
 ### 2026-12-01 — SQL Server reports source-byte indicators for NVARCHAR-to-SQL_C_CHAR partial reads — resolved
 - Found by: tester, while capturing `SQLGetData` (Phase 2)
@@ -123,14 +122,31 @@ behavior to resolve an item silently.
 - Needed: add a non-ASCII capture or boundary-aware truncation before relying
   on ANSI output beyond single-byte code pages.
 
+## SQLFreeStmt (Phase 0)
+
+### 2026-12-01 — SQL_CLOSE does not release sidecar cursor state — open
+- Found by: reviewer, while reviewing `SQLFreeStmt` (Phase 0)
+- Observed: `SQLFreeStmt(SQL_CLOSE)` clears the host's buffered `Cursor` and
+  sends nothing to the sidecar. A sidecar-side pending page or cursor survives
+  until the next execute, `SQL_DROP`/`SQLFreeHandle`, or disconnect.
+- Expected: the
+  [SQLFreeStmt reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfreestmt-function?view=sql-server-ver17)
+  says `SQL_CLOSE` discards pending results. The host is the only thing that
+  advances the sidecar cursor, so the retained state is unreachable and bounded
+  to one page today, but a real backend's server-side cursor or locks could
+  outlive `SQL_CLOSE`.
+- Needed: revisit when `SQLCloseCursor` lands — either add a close-cursor wire
+  message that releases the sidecar state, or record that the retention is
+  deliberate. No behavior change in this function's PR (wire neutrality).
+
 ## Function baselines (Phase 0a)
 
 - **Replay the captured scenarios against flex-odbc.** The JSON and matcher live
   in `test-harness/src/function_baselines.rs`, and replay lives in
-  `test-harness/src/function_baseline_replay.rs`. The lifecycle, `SQLExecDirect`, `SQLFetch`,
-  `SQLGetData`, and free-handle scenarios replay green; the prepare/execute,
-  metadata, `SQLFreeStmt`, and `SQLCloseCursor` scenarios are pending their
-  entrypoints.
+  `test-harness/src/function_baseline_replay.rs`. The lifecycle,
+  `SQLExecDirect`, `SQLFreeStmt`, `SQLFetch`, `SQLGetData`, and free-handle
+  scenarios replay green; the prepare/execute, metadata, and `SQLCloseCursor`
+  scenarios are pending their entrypoints.
 - **Reconcile captured deviations with the current connection surface.** The
   SQL Server driver differs from the host in two captured places:
   - `SQLDriverConnect` with an empty string: SQL Server returns `IM002`;
