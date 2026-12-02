@@ -43,13 +43,13 @@ artifact rather than the Rust API, so it must run after the driver is built.
 - A module names a domain, not one function: `ffi/env.rs`,
   `ffi/connection.rs`, `ffi/statement.rs`, `ffi/allocation.rs`,
   `handles/env.rs`, `handles/connection.rs`, and `handles/statement.rs`.
-  Statement-scoped entrypoints (`SQLExecDirect`, `SQLFetch`, `SQLGetData`,
-  `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, `SQLRowCount`,
-  `SQLFreeStmt`, `SQLCloseCursor`) are
+  Statement-scoped entrypoints (`SQLExecDirect`, `SQLFetch`, `SQLBindCol`,
+  `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`,
+  `SQLRowCount`, `SQLFreeStmt`, `SQLCloseCursor`) are
   exported from
   `ffi/statement.rs`; the
-  `SQLGetData` read state and part-read logic live on
-  `odbc/result_set.rs` (`ResultSet`/`Cursor`), descriptor objects live in
+  binding storage and `SQLGetData` read state live on
+  `odbc/result_set.rs` (`ResultSet`/`Cursor`) and the ARD in
   `odbc/descriptor.rs`, and SQL-to-C conversion lives under `odbc/convert/`.
 - Exported functions keep the exact ODBC name (`SQLFetch`, `SQLGetData`).
   Internal wrappers and helpers drop the `SQL` prefix and are named for what
@@ -126,7 +126,7 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 128 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 133 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 18 | CSV backend, data parsing, and envelope handling |
 | Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 9 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
@@ -136,6 +136,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/statement_exec_direct.rs` | 1 | Host input validation, sidecar errors, and disconnect invalidation |
 | SDK conformance | `test-harness/tests/statement_fetch.rs` | 1 | `fetch-batches` (`FetchRequest`) and disconnect invalidation |
 | SDK conformance | `test-harness/tests/statement_get_data.rs` | 1 | Host-defined indicator/text translation and validation |
+| SDK conformance | `test-harness/tests/statement_bind_col.rs` | 1 | Column-wise binding, bound fetch buffers, unbind/rebind, and lifetime |
 | SDK conformance | `test-harness/tests/statement_num_result_cols.rs` | 1 | Host-local count, execution state, and invalidation |
 | SDK conformance | `test-harness/tests/statement_describe_col.rs` | 1 | Host-local descriptor values, truncation, state, and invalidation |
 | SDK conformance | `test-harness/tests/statement_col_attribute.rs` | 1 | Host-local descriptor fields, count, truncation, state, and invalidation |
@@ -147,9 +148,9 @@ The test tiers are:
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 24 | Envelope routing and `CsvBackend` |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (51),
-`odbc/descriptor.rs` (13), `odbc/diag.rs` (3), `odbc/ffi/` (16: common 2,
+`odbc/descriptor.rs` (14), `odbc/diag.rs` (3), `odbc/ffi/` (16: common 2,
 diagnostics 2, env 2, strings 10), `odbc/handles/` (15: registry 12,
-statement 3), `odbc/result_set.rs` (7), `platform.rs` (7).
+statement 3), `odbc/result_set.rs` (11), `platform.rs` (7).
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`
 write a temporary `driver.properties`, set `FLEX_ODBC_CONFIG`, provide the ODBC
@@ -164,8 +165,8 @@ strings, and freeing the environment while connections remain (HY010).
 The harness also replays the captured function baselines
 (`test-harness/src/function_baseline_replay.rs`): flex/portable scenarios run against the driver
 and are asserted with the baseline matcher, including the host-local
-`SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, and `SQLRowCount`
-scenarios; scenarios that cannot replay yet
+`SQLBindCol`, `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, and
+`SQLRowCount` scenarios; scenarios that cannot replay yet
 are listed in `PENDING_REPLAY` with reasons (a known deviation, or an
 entrypoint that has not landed). `test-harness/tests` runs the replay against
 the mock; the CLI runs it against any sidecar with `--replay`.
@@ -220,7 +221,17 @@ drift fails that test.
   part reads, indicators, a zero-length buffer, target-type and length errors,
   a null target, and `SQL_INVALID_HANDLE` after `SQLDisconnect`. Captured
   `get_data_*` scenarios cover invalid columns, before-fetch, NULL values, and
-  consumed columns.
+  consumed columns. `SQLGetData` still reads the buffered cell for a column
+  that is also bound; the captured bound-column `07009` is Driver-Manager-only.
+- `statement_bind_col` covers column-wise `SQLBindCol`: character/wide and
+  fixed-target buffer writes with their indicators, two columns, NULL with and
+  without an indicator (`22002`), truncation (`"Al"`, converted length 5,
+  `01004`), unbind via a null target and `SQL_UNBIND`, rebind, binding survival
+  across close/re-execute, column 0 and out-of-range (`07009`), unknown C
+  (`HY003`), negative buffer (`HY090`), the deferred targets binding
+  successfully, stale and disconnected handles, and `SQLGetData` still reading
+  a bound column. The captured `bind_col_*` scenarios cover the same outcomes
+  through the replay tier.
 - `statement_num_result_cols` covers the host-local `SQLNumResultCols` contract:
   the IRD count after a successful select, 0 after a successful non-query,
   `HY010` before execute and after `SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)`,
@@ -426,9 +437,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 - Fetch is pull/unary: the host sends a fetch request only from `SQLFetch` when
   the buffered `Page` reports `has_more`, with no server streaming or prefetch.
   The cursor advances over the `Page` buffered by `SQLExecDirect`, keeping the
-  statement's `Result` metadata; `SQLGetData` reads unbound columns from that
-  page in the supported C target types, and no column data is bound until
-  `SQLBindCol` lands.
+  statement's `Result` metadata; `SQLGetData` reads columns from that page in
+  the supported C target types, and `SQLFetch` writes the same row into the
+  ARD's column-wise `SQLBindCol` buffers.
   Bulk reads are host-driven: the host asks for `PAGE_SIZE` (100) rows per page
   in `ExecDirectRequest`/`FetchRequest`.
 - There is no empty-frame disconnect; a zero-length frame is a protocol error.

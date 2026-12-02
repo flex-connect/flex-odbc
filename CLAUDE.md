@@ -168,15 +168,15 @@ wide (`SQL...W`) form; wide arguments and `BufferLength`/`TextLength` count
 `SQLWCHAR` units, ANSI counts bytes in the active code page, and functions that
 take only handles or numerics (`SQLAllocHandle`, `SQLFreeHandle`, `SQLFetch`,
 `SQLRowCount`, `SQLNumResultCols`, `SQLSetEnvAttr`) have no wide form. C target
-type: `SQLGetData` (and later `SQLBindCol`/`SQLBindParameter`) must accept
+type: `SQLGetData` and `SQLBindCol` (and later `SQLBindParameter`) must accept
 `SQL_C_WCHAR` as well as `SQL_C_CHAR`, independent of entrypoint width. Do not
 rely on the Driver Manager for either: its ANSI/Unicode thunking converts
 through `CP_ACP` (lossy), differs by DM version, does not exist for direct-FFI
 callers (the ABI tests and the harness call the DLL directly), and never
 converts `SQL_C_CHAR`/`SQL_C_WCHAR` result buffers. `SQLWCHAR` is 16-bit on
-Windows and 32-bit on unixODBC. The ANSI `SQLGetData` accepts `SQL_C_WCHAR` as
-a C target; the wide entrypoints (`SQL...W`) are not implemented yet (Phase 5
-in `docs/roadmap.md`).
+Windows and 32-bit on unixODBC. The ANSI `SQLGetData` and `SQLBindCol` accept
+`SQL_C_WCHAR` as a C target; the wide entrypoints (`SQL...W`) are not
+implemented yet (Phase 5 in `docs/roadmap.md`).
 
 - **Synchronization is a host choice, not a Driver Manager rule.** The DM
   enforces per-handle function-sequence rules (`HY010`) but explicitly permits
@@ -221,9 +221,9 @@ in `docs/roadmap.md`).
   desc)` frees it; the operations are host-local. Descriptors are connection
   children, so freeing the DBC while descriptors remain is
   `SQL_ERROR`/`HY010`. The four implicit statement descriptors (ARD/APD/IRD/
-  IPD) are not registry handles; the IRD is materialized from result columns.
-  Descriptor field access, binding, and statement attributes are not
-  implemented.
+  IPD) are not registry handles; the IRD is materialized from result columns
+  and the ARD holds column-wise `SQLBindCol` bindings. Descriptor field access
+  and statement attributes are not implemented.
 - `SQLFetch` advances the cursor over the `Page` buffered by the last
   successful execute, keeping the statement's `Result` metadata. No open cursor
   (nothing executed, or a statement with no result set) → `SQL_ERROR`/`HY010`; a
@@ -231,10 +231,13 @@ in `docs/roadmap.md`).
   further fetches stay `SQL_NO_DATA`. `FetchRequest { connection_id,
   statement_id, max_rows: PAGE_SIZE }` is sent only when the buffered page
   reports `has_more`; a transport failure is `08S01` with the
-  sidecar shut down. Do not hold an object lock across the round trip.
-  `SQLGetData` reads unbound columns; `SQLBindCol` is still pending. `SQLFetch`
-  landed early in Phase 2 (roadmap D19), before `SQLPrepare`, `SQLExecute`, and
-  the Phase 1 metadata functions; Phase 2 is not complete.
+  sidecar shut down. Do not hold an object lock across the round trip. When a
+  row is positioned, `SQLFetch` writes every ARD binding in column order with
+  the `SQLGetData` conversion matrix (NULL data with no indicator is
+  `22002`; character truncation is `SQL_SUCCESS_WITH_INFO`/`01004` with the
+  converted length). `SQLFetch` landed early in Phase 2 (roadmap D19), before
+  `SQLPrepare`, `SQLExecute`, and the Phase 1 metadata functions; Phase 2 is not
+  complete.
 - `SQLNumResultCols` is host-local and reads the statement's IRD record count; it
   sends nothing to the sidecar. A successful execute reports the IRD count (0
   for a successful non-query execute); a never-executed or failed execute, and
@@ -284,6 +287,23 @@ in `docs/roadmap.md`).
   not change the cached count. A null `RowCountPtr` is guarded, never
   dereferenced. Searched-DML counts wait for the `OperationResponse` status
   shape.
+- `SQLBindCol` is host-local ARD state and sends nothing to the sidecar; the
+  next `SQLFetch` writes the binding (column-wise, single-row only). A null
+  `TargetValuePtr` unbinds and succeeds even when the column was not bound;
+  column 0 (bookmarks off) and a column past an executed result are `07009`;
+  an unknown C target is `HY003`; a negative `BufferLength` is `HY090`; a stale
+  handle or disconnected connection is `SQL_INVALID_HANDLE`. Before an execute
+  the column check is deferred. Known-but-deferred C targets
+  (`SQL_C_DEFAULT`/`BINARY`/`NUMERIC`/`GUID`/interval) bind successfully but
+  their fetch conversion is `HYC00`. A failed bind leaves the earlier binding
+  unchanged and does not grow `SQL_DESC_COUNT`. Bindings survive
+  `SQLExecDirect`, `SQLCloseCursor`, and `SQLFreeStmt(SQL_CLOSE)`;
+  `SQLFreeStmt(SQL_UNBIND)` clears them, and statement free drops them. A
+  bound fetch writes fixed targets at the C type's size (ignoring
+  `BufferLength`) and character targets at `BufferLength` bytes with the
+  converted length in the indicator; a NULL cell leaves the data buffer
+  untouched and sets `SQL_NULL_DATA`. Row-wise/array binding and
+  `SQL_ATTR_ROW_BIND_*` are deferred.
 - `SQLGetData` reads the buffered `Page` without IPC. A never-executed/no-result
   statement is `HY010`; an executed statement without a fetched row (nothing
   fetched, or the cursor ran past the end) is `24000`; a column outside
@@ -308,8 +328,9 @@ in `docs/roadmap.md`).
   truncation is `01004`. A negative buffer length is `HY090` and a null target
   is `HY009`. Read state is keyed by `(column, target type)`: fixed targets are
   consumed after one successful read, character part reads continue, and
-  fetch/execute/page replacement reset the read. `SQLBindCol` and the wide
-  entrypoints are still pending.
+  fetch/execute/page replacement reset the read. `SQLGetData` still reads a
+  cell for a column that is also bound (the captured bound-column `07009` is
+  Driver-Manager-only). The wide entrypoints are still pending.
 - `SQLSetEnvAttr`: only `SQL_ATTR_ODBC_VERSION` (ODBC 2/3), set before
   connections are allocated; unknown attribute → `HY092`, bad value → `HY024`,
   too late → `HY010`.

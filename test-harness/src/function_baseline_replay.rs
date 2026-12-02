@@ -15,14 +15,15 @@
 //! coverage test in `test-harness/tests` fail otherwise.
 
 use flex_odbc::odbc::convert::types::{
-    SQL_C_BIT, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT,
-    SQL_C_STINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP, SQL_C_UBIGINT,
-    SQL_C_ULONG, SQL_C_USHORT, SQL_C_UTINYINT, SQL_C_WCHAR,
+    SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID,
+    SQL_C_INTERVAL_YEAR, SQL_C_NUMERIC, SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT,
+    SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP, SQL_C_UBIGINT, SQL_C_ULONG,
+    SQL_C_USHORT, SQL_C_UTINYINT, SQL_C_WCHAR,
 };
 
 use crate::function_baselines::{ActualOutcome, BaselineDocument, Scenario, Step, step_matches};
 use crate::{
-    DriverApi, SQL_CLOSE, SQL_COLUMN_LENGTH, SQL_COLUMN_PRECISION, SQL_COLUMN_SCALE,
+    BoundValue, DriverApi, SQL_CLOSE, SQL_COLUMN_LENGTH, SQL_COLUMN_PRECISION, SQL_COLUMN_SCALE,
     SQL_DESC_AUTO_UNIQUE_VALUE, SQL_DESC_BASE_COLUMN_NAME, SQL_DESC_BASE_TABLE_NAME,
     SQL_DESC_CASE_SENSITIVE, SQL_DESC_CATALOG_NAME, SQL_DESC_CONCISE_TYPE, SQL_DESC_COUNT,
     SQL_DESC_DISPLAY_SIZE, SQL_DESC_FIXED_PREC_SCALE, SQL_DESC_LABEL, SQL_DESC_LENGTH,
@@ -53,6 +54,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLFreeStmt",
     "SQLCloseCursor",
     "SQLFetch",
+    "SQLBindCol",
     "SQLGetData",
     "SQLNumResultCols",
     "SQLDescribeCol",
@@ -175,6 +177,20 @@ pub fn classify_scenario(scenario: &Scenario) -> Result<ReplayStatus, String> {
                     step.id
                 ));
             }
+        }
+        if step.call == "SQLBindCol" {
+            let target_type = step
+                .args
+                .get("targetType")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    format!(
+                        "step '{}': SQLBindCol has no string targetType argument",
+                        step.id
+                    )
+                })?;
+            bind_target_type_code(target_type)
+                .map_err(|error| format!("step '{}': {error}", step.id))?;
         }
         if !SUPPORTED_CALLS.contains(&step.call.as_str()) {
             return Ok(ReplayStatus::Pending(format!(
@@ -445,14 +461,55 @@ fn execute_step(
         }
         "SQLFetch" => {
             expect_arg(step, "handle", "stmt")?;
-            let return_code = driver.fetch(state.stmt);
-            Ok(outcome(
-                driver,
+            let (return_code, bindings) = driver.fetch_bound(state.stmt);
+            // Bound buffers are only meaningful after a successful fetch;
+            // `fetch_bound` already withholds them on other returns. A fetch
+            // with no retained binding records `result: null`, matching the
+            // capture.
+            let result = ((return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                && !bindings.is_empty())
+            .then(|| bound_result(&bindings));
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_STMT, state.stmt, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
                 return_code,
-                SQL_HANDLE_STMT,
-                state.stmt,
-                pick,
-            ))
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
+        }
+        "SQLBindCol" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let column = arg_i64(step, "column")?;
+            let column = SQLUSMALLINT::try_from(column).map_err(|_| {
+                format!(
+                    "step '{}': column {column} is outside SQLUSMALLINT",
+                    step.id
+                )
+            })?;
+            let target_type = bind_target_type_code(arg_str(step, "targetType")?)?;
+            let buffer_length = arg_i64(step, "bufferLength")?;
+            let buffer_length = SQLLEN::try_from(buffer_length).map_err(|_| {
+                format!(
+                    "step '{}': bufferLength {buffer_length} is outside SQLLEN",
+                    step.id
+                )
+            })?;
+            let target = pointer_mode(step, "target")?;
+            let indicator = pointer_mode(step, "indicator")?;
+            let return_code = driver.bind_col(
+                handle,
+                column,
+                target_type,
+                buffer_length,
+                target,
+                indicator,
+            );
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLGetData" => {
             expect_arg(step, "handle", "stmt")?;
@@ -805,8 +862,91 @@ fn target_type_code(name: &str) -> Result<SQLSMALLINT, String> {
     }
 }
 
+/// Map a captured `SQLBindCol` target-type symbol onto its C type identifier.
+/// Unlike `SQLGetData`, binding accepts the known-but-deferred targets; the
+/// capture may also record a bare numeric identifier as `SQL_C(n)`.
+fn bind_target_type_code(name: &str) -> Result<SQLSMALLINT, String> {
+    let target_type = match name {
+        "SQL_C_CHAR" => SQL_C_CHAR,
+        "SQL_C_WCHAR" => SQL_C_WCHAR,
+        "SQL_C_BIT" => SQL_C_BIT,
+        "SQL_C_STINYINT" => SQL_C_STINYINT,
+        "SQL_C_UTINYINT" => SQL_C_UTINYINT,
+        "SQL_C_SSHORT" => SQL_C_SSHORT,
+        "SQL_C_USHORT" => SQL_C_USHORT,
+        "SQL_C_SLONG" => SQL_C_SLONG,
+        "SQL_C_ULONG" => SQL_C_ULONG,
+        "SQL_C_SBIGINT" => SQL_C_SBIGINT,
+        "SQL_C_UBIGINT" => SQL_C_UBIGINT,
+        "SQL_C_FLOAT" => SQL_C_FLOAT,
+        "SQL_C_DOUBLE" => SQL_C_DOUBLE,
+        "SQL_C_TYPE_DATE" => SQL_C_TYPE_DATE,
+        "SQL_C_TYPE_TIME" => SQL_C_TYPE_TIME,
+        "SQL_C_TYPE_TIMESTAMP" => SQL_C_TYPE_TIMESTAMP,
+        "SQL_C_DEFAULT" => SQL_C_DEFAULT,
+        "SQL_C_BINARY" => SQL_C_BINARY,
+        "SQL_C_NUMERIC" => SQL_C_NUMERIC,
+        "SQL_C_GUID" => SQL_C_GUID,
+        "SQL_C_INTERVAL_YEAR" => SQL_C_INTERVAL_YEAR,
+        other => {
+            let number = other
+                .strip_prefix("SQL_C(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .ok_or_else(|| format!("unknown SQLBindCol target type '{other}'"))?;
+            return number
+                .parse::<SQLSMALLINT>()
+                .map_err(|_| format!("SQLBindCol target type '{other}' is outside SQLSMALLINT"));
+        }
+    };
+    Ok(target_type)
+}
+
+/// Whether a captured pointer argument is a real buffer or a null pointer.
+fn pointer_mode(step: &Step, key: &str) -> Result<bool, String> {
+    match step.args.get(key).and_then(serde_json::Value::as_str) {
+        Some("buffer") => Ok(true),
+        Some("null") => Ok(false),
+        _ => Err(format!("step '{}': unknown {key} pointer mode", step.id)),
+    }
+}
+
 fn is_character_target(target_type: SQLSMALLINT) -> bool {
     matches!(target_type, SQL_C_CHAR | SQL_C_WCHAR)
+}
+
+/// Build the captured bound-fetch `result` shape: one entry per bound column,
+/// in column order, with `text` for character targets and `hex` for fixed
+/// targets. A NULL value reports only the indicator (and `text: null` for a
+/// character target, matching the SQLGetData capture convention).
+fn bound_result(bindings: &[BoundValue]) -> serde_json::Value {
+    let entries: Vec<serde_json::Value> = bindings.iter().map(bound_value_result).collect();
+    serde_json::json!({ "bindings": entries })
+}
+
+fn bound_value_result(binding: &BoundValue) -> serde_json::Value {
+    let mut object = serde_json::Map::new();
+    object.insert("column".to_owned(), serde_json::json!(binding.column));
+    if let Some(indicator) = binding.indicator {
+        object.insert("indicator".to_owned(), serde_json::json!(indicator));
+        if indicator == SQL_NULL_DATA {
+            if is_character_target(binding.target_type) {
+                object.insert("text".to_owned(), serde_json::Value::Null);
+            }
+            return serde_json::Value::Object(object);
+        }
+    }
+    if is_character_target(binding.target_type) {
+        object.insert(
+            "text".to_owned(),
+            serde_json::json!(decode_target_text(binding.target_type, &binding.bytes)),
+        );
+    } else {
+        object.insert(
+            "hex".to_owned(),
+            serde_json::json!(hex_bytes(&binding.bytes)),
+        );
+    }
+    serde_json::Value::Object(object)
 }
 
 /// Build the captured `result` shape: character targets report text, fixed
@@ -1212,6 +1352,23 @@ mod tests {
                 "alloc_desc_on_connected_connection",
                 "alloc_stmt_after_disconnect",
                 "alloc_stmt_on_allocated_connection",
+                "bind_col_across_close_cursor",
+                "bind_col_across_free_stmt_close",
+                "bind_col_after_disconnect",
+                "bind_col_bit_target",
+                "bind_col_char_target",
+                "bind_col_char_truncation",
+                "bind_col_deferred_c_types",
+                "bind_col_double_target",
+                "bind_col_integer_target",
+                "bind_col_null_value",
+                "bind_col_null_value_no_indicator",
+                "bind_col_rebind",
+                "bind_col_timestamp_target",
+                "bind_col_two_columns",
+                "bind_col_unbind_free_stmt",
+                "bind_col_unbind_null_target",
+                "bind_col_wchar_target",
                 "close_cursor_after_disconnect",
                 "close_cursor_after_execute",
                 "close_cursor_then_execute",

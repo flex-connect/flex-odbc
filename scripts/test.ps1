@@ -78,6 +78,7 @@ try {
             'SQLFreeStmt',
             'SQLCloseCursor',
             'SQLFetch',
+            'SQLBindCol',
             'SQLGetData',
             'SQLNumResultCols',
             'SQLDescribeCol',

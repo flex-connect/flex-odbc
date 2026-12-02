@@ -15,8 +15,10 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use libloading::Library;
 
@@ -164,6 +166,154 @@ pub struct Expectations {
     pub pidfile: bool,
 }
 
+/// The buffers a bound fetch wrote for one column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundValue {
+    pub column: SQLUSMALLINT,
+    pub target_type: SQLSMALLINT,
+    /// The indicator the driver wrote, or `None` when the application passed
+    /// a null indicator pointer.
+    pub indicator: Option<SQLLEN>,
+    /// The data buffer after the fetch (the C type's size for fixed targets,
+    /// `BufferLength` bytes for character targets).
+    pub bytes: Vec<u8>,
+}
+
+/// One bound column's retained application buffers.
+struct BoundColumn {
+    target_type: SQLSMALLINT,
+    data: Vec<u8>,
+    /// The indicator cell, boxed so its address stays stable while the column
+    /// entry moves through the map.
+    indicator: Option<Box<SQLLEN>>,
+}
+
+/// Per-driver application buffers retained by [`DriverApi::bind_col`] so
+/// [`DriverApi::fetch_bound`] can report what the driver wrote. The driver
+/// stores the raw addresses, so the buffers must outlive the binding.
+#[derive(Default)]
+struct BoundBuffers {
+    columns: Mutex<HashMap<(usize, SQLUSMALLINT), BoundColumn>>,
+}
+
+impl BoundBuffers {
+    fn lock(&self) -> MutexGuard<'_, HashMap<(usize, SQLUSMALLINT), BoundColumn>> {
+        self.columns
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn remove(&self, stmt: SQLHSTMT, column: SQLUSMALLINT) {
+        self.lock().remove(&(stmt as usize, column));
+    }
+
+    /// Drop every retained buffer for a statement after the host has released
+    /// its bindings (`SQL_UNBIND`, `SQL_DROP`, or the handle free).
+    fn remove_statement(&self, stmt: SQLHSTMT) {
+        self.lock()
+            .retain(|(handle, _), _| *handle != stmt as usize);
+    }
+
+    fn store(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        target_type: SQLSMALLINT,
+        data: Vec<u8>,
+        indicator: Option<Box<SQLLEN>>,
+    ) {
+        self.lock().insert(
+            (stmt as usize, column),
+            BoundColumn {
+                target_type,
+                data,
+                indicator,
+            },
+        );
+    }
+
+    /// The bound columns of a statement in ascending column order.
+    fn snapshot(&self, stmt: SQLHSTMT) -> Vec<BoundValue> {
+        let columns = self.lock();
+        let mut values: Vec<BoundValue> = columns
+            .iter()
+            .filter(|((handle, _), _)| *handle == stmt as usize)
+            .map(|((_, column), entry)| BoundValue {
+                column: *column,
+                target_type: entry.target_type,
+                indicator: entry.indicator.as_deref().copied(),
+                bytes: entry.data.clone(),
+            })
+            .collect();
+        values.sort_by_key(|value| value.column);
+        values
+    }
+}
+
+/// The data buffer for a C target: the C type's size for fixed targets and
+/// `BufferLength` bytes for character and deferred targets.
+fn bound_buffer(target_type: SQLSMALLINT, buffer_length: SQLLEN) -> Vec<u8> {
+    let size =
+        c_type_size(target_type).unwrap_or_else(|| usize::try_from(buffer_length).unwrap_or(0));
+    vec![0u8; size]
+}
+
+/// Bind one column through a driver call, retaining the buffers on success.
+///
+/// # Safety
+///
+/// `bind` must be the driver's `SQLBindCol`, and `stmt` a live statement
+/// handle. The returned buffers are handed to that driver only.
+#[allow(clippy::too_many_arguments)]
+unsafe fn bind_retained(
+    buffers: &BoundBuffers,
+    bind: impl FnOnce(SQLPOINTER, SQLLEN, *mut SQLLEN) -> SQLRETURN,
+    stmt: SQLHSTMT,
+    column: SQLUSMALLINT,
+    target_type: SQLSMALLINT,
+    buffer_length: SQLLEN,
+    target: bool,
+    indicator: bool,
+) -> SQLRETURN {
+    if !target {
+        let return_code = bind(std::ptr::null_mut(), buffer_length, std::ptr::null_mut());
+        if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
+            buffers.remove(stmt, column);
+        }
+        return return_code;
+    }
+
+    let mut data = bound_buffer(target_type, buffer_length);
+    let mut indicator_value: Option<Box<SQLLEN>> = indicator.then(|| Box::new(0));
+    let indicator_ptr = indicator_value
+        .as_mut()
+        .map_or(std::ptr::null_mut(), |value| &mut **value as *mut SQLLEN);
+    let return_code = bind(data.as_mut_ptr().cast(), buffer_length, indicator_ptr);
+    if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
+        buffers.store(stmt, column, target_type, data, indicator_value);
+    }
+    return_code
+}
+
+/// Whether a return code carries a successful result (with or without info).
+fn success(return_code: SQLRETURN) -> bool {
+    return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO
+}
+
+/// Snapshot bound buffers after a fetch.
+fn fetch_bound_values(
+    buffers: &BoundBuffers,
+    return_code: SQLRETURN,
+    stmt: SQLHSTMT,
+) -> (SQLRETURN, Vec<BoundValue>) {
+    let values = if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
+        buffers.snapshot(stmt)
+    } else {
+        Vec::new()
+    };
+    (return_code, values)
+}
+
 /// The ODBC entrypoints the harness needs, independent of how they are reached.
 ///
 /// Method names follow the ODBC entrypoint minus the `SQL` prefix. Helpers that
@@ -220,6 +370,23 @@ pub trait DriverApi {
 
     /// `SQLFetch`.
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN;
+
+    /// `SQLBindCol`. `target`/`indicator` false pass a null pointer (a null
+    /// target unbinds). On success the harness retains the data and indicator
+    /// buffers so [`Self::fetch_bound`] can report what the driver wrote.
+    fn bind_col(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        target_type: SQLSMALLINT,
+        buffer_length: SQLLEN,
+        target: bool,
+        indicator: bool,
+    ) -> SQLRETURN;
+
+    /// `SQLFetch` followed by the bound buffers in column order. Buffers are
+    /// reported only for `SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO`.
+    fn fetch_bound(&self, stmt: SQLHSTMT) -> (SQLRETURN, Vec<BoundValue>);
 
     /// `SQLNumResultCols`: the return code and the reported column count.
     fn num_result_cols(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT);
@@ -316,7 +483,10 @@ pub trait DriverApi {
 }
 
 /// Uses the linked SDK library.
-pub struct LibraryDriver;
+#[derive(Default)]
+pub struct LibraryDriver {
+    bound: BoundBuffers,
+}
 
 impl DriverApi for LibraryDriver {
     fn alloc_handle(&self, handle_type: SQLSMALLINT, input: SQLHANDLE) -> (SQLRETURN, SQLHANDLE) {
@@ -361,6 +531,44 @@ impl DriverApi for LibraryDriver {
 
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN {
         fetch(stmt)
+    }
+
+    fn bind_col(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        target_type: SQLSMALLINT,
+        buffer_length: SQLLEN,
+        target: bool,
+        indicator: bool,
+    ) -> SQLRETURN {
+        // SAFETY: the statement is live and the buffers are owned by this
+        // driver for as long as the binding exists.
+        unsafe {
+            bind_retained(
+                &self.bound,
+                |target_value, buffer_length, indicator_ptr| {
+                    SQLBindCol(
+                        stmt,
+                        column,
+                        target_type,
+                        target_value,
+                        buffer_length,
+                        indicator_ptr,
+                    )
+                },
+                stmt,
+                column,
+                target_type,
+                buffer_length,
+                target,
+                indicator,
+            )
+        }
+    }
+
+    fn fetch_bound(&self, stmt: SQLHSTMT) -> (SQLRETURN, Vec<BoundValue>) {
+        fetch_bound_values(&self.bound, fetch(stmt), stmt)
     }
 
     fn num_result_cols(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT) {
@@ -430,7 +638,11 @@ impl DriverApi for LibraryDriver {
     }
 
     fn free_stmt(&self, stmt: SQLHSTMT, option: SQLUSMALLINT) -> SQLRETURN {
-        free_stmt(stmt, option)
+        let return_code = free_stmt(stmt, option);
+        if success(return_code) && (option == SQL_UNBIND || option == SQL_DROP) {
+            self.bound.remove_statement(stmt);
+        }
+        return_code
     }
 
     fn close_cursor(&self, stmt: SQLHSTMT) -> SQLRETURN {
@@ -438,7 +650,11 @@ impl DriverApi for LibraryDriver {
     }
 
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
-        free_handle(handle_type, handle)
+        let return_code = free_handle(handle_type, handle);
+        if handle_type == SQL_HANDLE_STMT && success(return_code) {
+            self.bound.remove_statement(handle);
+        }
+        return_code
     }
 
     fn diagnostics(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String {
@@ -485,6 +701,14 @@ type SqlConnectFn = unsafe extern "system" fn(
 type DisconnectFn = unsafe extern "system" fn(SQLHDBC) -> SQLRETURN;
 type ExecDirectFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLCHAR, SQLINTEGER) -> SQLRETURN;
 type FetchFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
+type BindColFn = unsafe extern "system" fn(
+    SQLHSTMT,
+    SQLUSMALLINT,
+    SQLSMALLINT,
+    SQLPOINTER,
+    SQLLEN,
+    *mut SQLLEN,
+) -> SQLRETURN;
 type NumResultColsFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLSMALLINT) -> SQLRETURN;
 type DescribeColFn = unsafe extern "system" fn(
     SQLHSTMT,
@@ -548,6 +772,8 @@ pub struct DllDriver {
     disconnect: DisconnectFn,
     exec_direct: ExecDirectFn,
     fetch: FetchFn,
+    bind_col: BindColFn,
+    bound: BoundBuffers,
     num_result_cols: NumResultColsFn,
     describe_col: DescribeColFn,
     col_attribute: ColAttributeFn,
@@ -582,6 +808,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLExecDirect: {error}"))?;
         let fetch = *unsafe { library.get::<FetchFn>(b"SQLFetch\0") }
             .map_err(|error| format!("missing SQLFetch: {error}"))?;
+        let bind_col = *unsafe { library.get::<BindColFn>(b"SQLBindCol\0") }
+            .map_err(|error| format!("missing SQLBindCol: {error}"))?;
         let num_result_cols = *unsafe { library.get::<NumResultColsFn>(b"SQLNumResultCols\0") }
             .map_err(|error| format!("missing SQLNumResultCols: {error}"))?;
         let describe_col = *unsafe { library.get::<DescribeColFn>(b"SQLDescribeCol\0") }
@@ -611,6 +839,8 @@ impl DllDriver {
             disconnect,
             exec_direct,
             fetch,
+            bind_col,
+            bound: BoundBuffers::default(),
             num_result_cols,
             describe_col,
             col_attribute,
@@ -705,6 +935,47 @@ impl DriverApi for DllDriver {
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN {
         // SAFETY: the statement handle is live.
         unsafe { (self.fetch)(stmt) }
+    }
+
+    fn bind_col(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        target_type: SQLSMALLINT,
+        buffer_length: SQLLEN,
+        target: bool,
+        indicator: bool,
+    ) -> SQLRETURN {
+        let bind = self.bind_col;
+        // SAFETY: the statement is live and the buffers are owned by this
+        // driver for as long as the binding exists.
+        unsafe {
+            bind_retained(
+                &self.bound,
+                |target_value, buffer_length, indicator_ptr| {
+                    bind(
+                        stmt,
+                        column,
+                        target_type,
+                        target_value,
+                        buffer_length,
+                        indicator_ptr,
+                    )
+                },
+                stmt,
+                column,
+                target_type,
+                buffer_length,
+                target,
+                indicator,
+            )
+        }
+    }
+
+    fn fetch_bound(&self, stmt: SQLHSTMT) -> (SQLRETURN, Vec<BoundValue>) {
+        // SAFETY: the statement handle is live.
+        let return_code = unsafe { (self.fetch)(stmt) };
+        fetch_bound_values(&self.bound, return_code, stmt)
     }
 
     fn num_result_cols(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT) {
@@ -894,7 +1165,11 @@ impl DriverApi for DllDriver {
 
     fn free_stmt(&self, stmt: SQLHSTMT, option: SQLUSMALLINT) -> SQLRETURN {
         // SAFETY: the statement handle is live.
-        unsafe { (self.free_stmt)(stmt, option) }
+        let return_code = unsafe { (self.free_stmt)(stmt, option) };
+        if success(return_code) && (option == SQL_UNBIND || option == SQL_DROP) {
+            self.bound.remove_statement(stmt);
+        }
+        return_code
     }
 
     fn close_cursor(&self, stmt: SQLHSTMT) -> SQLRETURN {
@@ -904,7 +1179,11 @@ impl DriverApi for DllDriver {
 
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
         // SAFETY: the handle is live.
-        unsafe { (self.free)(handle_type, handle) }
+        let return_code = unsafe { (self.free)(handle_type, handle) };
+        if handle_type == SQL_HANDLE_STMT && success(return_code) {
+            self.bound.remove_statement(handle);
+        }
+        return_code
     }
 
     fn diagnostics(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String {
@@ -998,7 +1277,7 @@ impl DriverMode {
     /// The driver for this mode, shared by the CLI's lifecycle and replay runs.
     pub fn driver(&self) -> Result<Box<dyn DriverApi>, String> {
         match self {
-            Self::Library => Ok(Box::new(LibraryDriver)),
+            Self::Library => Ok(Box::new(LibraryDriver::default())),
             Self::Dll(path) => Ok(Box::new(DllDriver::load(path)?)),
         }
     }
@@ -1558,7 +1837,13 @@ pub fn expect_sqlstate_with(
 }
 
 pub fn expect_sqlstate(handle_type: SQLSMALLINT, handle: SQLHANDLE, expected: &str, what: &str) {
-    expect_sqlstate_with(&LibraryDriver, handle_type, handle, expected, what);
+    expect_sqlstate_with(
+        &LibraryDriver::default(),
+        handle_type,
+        handle,
+        expected,
+        what,
+    );
 }
 
 #[cfg(windows)]
@@ -1779,5 +2064,44 @@ pub fn run_ok_path(driver: &dyn DriverApi, config: &SidecarConfig, expectations:
             process_exited(pid),
             "sidecar process {pid} is still running after SQLFreeHandle(ENV)"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BoundBuffers;
+    use crate::SQLHSTMT;
+
+    fn statement(token: usize) -> SQLHSTMT {
+        token as SQLHSTMT
+    }
+
+    #[test]
+    fn retained_buffers_are_keyed_by_statement_and_column() {
+        let buffers = BoundBuffers::default();
+        let stmt = statement(1);
+        let other = statement(2);
+
+        buffers.store(stmt, 2, -8, vec![0; 4], None);
+        buffers.store(stmt, 1, 1, vec![0; 8], Some(Box::new(5)));
+        buffers.store(other, 1, 1, vec![0; 8], None);
+
+        // Snapshot reports one statement's columns in ascending order.
+        let snapshot = buffers.snapshot(stmt);
+        assert_eq!(snapshot.len(), 2);
+        assert_eq!(snapshot[0].column, 1);
+        assert_eq!(snapshot[0].indicator, Some(5));
+        assert_eq!(snapshot[1].column, 2);
+        assert_eq!(snapshot[1].indicator, None);
+
+        // A single-column unbind leaves the other column's buffers.
+        buffers.remove(stmt, 1);
+        assert_eq!(buffers.snapshot(stmt).len(), 1);
+        assert_eq!(buffers.snapshot(stmt)[0].column, 2);
+
+        // SQL_UNBIND/SQL_DROP drop every buffer for the statement only.
+        buffers.remove_statement(stmt);
+        assert!(buffers.snapshot(stmt).is_empty());
+        assert_eq!(buffers.snapshot(other).len(), 1);
     }
 }

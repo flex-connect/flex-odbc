@@ -29,6 +29,6 @@ pub use connection::{
 pub use diagnostics::{SQLGetDiagField, SQLGetDiagRec};
 pub use env::{SQLAllocEnv, SQLFreeEnv, SQLSetEnvAttr};
 pub use statement::{
-    SQLCloseCursor, SQLColAttribute, SQLDescribeCol, SQLExecDirect, SQLFetch, SQLFreeStmt,
-    SQLGetData, SQLNumResultCols, SQLRowCount,
+    SQLBindCol, SQLCloseCursor, SQLColAttribute, SQLDescribeCol, SQLExecDirect, SQLFetch,
+    SQLFreeStmt, SQLGetData, SQLNumResultCols, SQLRowCount,
 };

@@ -10,7 +10,11 @@ use flex_odbc_proto::{Column, Page, Result as ResultMeta, Row};
 use crate::odbc::SQLSMALLINT;
 use crate::odbc::convert::TargetData;
 use crate::odbc::convert::types::{c_type_size, is_deferred_c_type, is_known_c_type};
-use crate::odbc::convert::{SQL_STATE_STRING_TRUNCATION, SqlValue, convert, value_from_cell};
+use crate::odbc::convert::{
+    SQL_STATE_FRACTIONAL_TRUNCATION, SQL_STATE_STRING_TRUNCATION, SqlValue, convert,
+    value_from_cell,
+};
+use crate::odbc::descriptor::ColumnBinding;
 use crate::odbc::diag::DiagSink;
 use crate::odbc::*;
 use crate::platform::encode_ansi;
@@ -309,6 +313,194 @@ impl ResultSet {
             }
         }
     }
+
+    /// Write the current row into the application's bound column buffers,
+    /// matching the `SQLGetData` conversion matrix.
+    ///
+    /// Every binding is written in ascending column order. A NULL cell sets
+    /// the indicator to `SQL_NULL_DATA` and leaves the data buffer untouched; a
+    /// NULL cell with no indicator is `SQL_ERROR`/`22002`. Fixed targets write
+    /// the C type's size regardless of `BufferLength`; character targets write
+    /// at most `BufferLength - 1` bytes/units plus the terminator and report the
+    /// full converted length in the indicator. Character truncation makes the
+    /// fetch `SQL_SUCCESS_WITH_INFO`/`01004`; conversion errors are `SQL_ERROR`
+    /// with the SQLGetData matrix's SQLSTATE.
+    ///
+    /// # Safety
+    ///
+    /// Each binding's target buffer must be writable for the C type's size
+    /// (fixed targets) or `BufferLength` bytes (character targets), and a
+    /// non-zero indicator address must be writable for an `SQLLEN`.
+    pub(crate) unsafe fn write_bound_columns(
+        &self,
+        diags: &DiagSink,
+        bindings: &[(usize, ColumnBinding)],
+    ) -> SQLRETURN {
+        let Some(row) = self.cursor.current_row() else {
+            diags.set(
+                "HY010",
+                0,
+                "Function sequence error: SQLFetch has not positioned the cursor on a row",
+            );
+            return SQL_ERROR;
+        };
+
+        let mut return_code = SQL_SUCCESS;
+        for (column_number, binding) in bindings {
+            let column_number = *column_number;
+            if column_number == 0 || column_number > self.result.columns.len() {
+                diags.set("07009", 0, "Invalid descriptor index");
+                return SQL_ERROR;
+            }
+
+            let column = &self.result.columns[column_number - 1];
+            let Some(cell) = row.cells.get(column_number - 1) else {
+                diags.set("HY000", 0, "The sidecar returned a row with too few cells");
+                return SQL_ERROR;
+            };
+            let value = match value_from_cell(column, cell) {
+                Ok(value) => value,
+                Err(error) => {
+                    diags.set(error.sql_state, 0, error.message);
+                    return SQL_ERROR;
+                }
+            };
+
+            if value == SqlValue::Null {
+                if binding.indicator == 0 {
+                    diags.set("22002", 0, "Indicator variable required but not supplied");
+                    return SQL_ERROR;
+                }
+                // SAFETY: the binding stores a non-zero indicator address the
+                // application supplied for a writable SQLLEN.
+                unsafe { *(binding.indicator as *mut SQLLEN) = SQL_NULL_DATA };
+                continue;
+            }
+
+            let conversion =
+                match convert(&value, column, binding.target_type, binding.buffer_length) {
+                    Ok(conversion) => conversion,
+                    Err(error) => {
+                        diags.set(error.sql_state, 0, error.message);
+                        return SQL_ERROR;
+                    }
+                };
+
+            // SAFETY: a null TargetValuePtr unbinds instead of storing a
+            // binding, so every bound target address is non-null and writable
+            // for the conversion the driver selected.
+            let target_value = binding.target_value as *mut u8;
+            match conversion.data {
+                TargetData::Fixed(bytes) => {
+                    // SAFETY: a fixed target ignores BufferLength and the
+                    // application guarantees room for the C type's size.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), target_value, bytes.len());
+                    }
+                    if binding.indicator != 0 {
+                        // SAFETY: as above, for the writable indicator.
+                        unsafe { *(binding.indicator as *mut SQLLEN) = bytes.len() as SQLLEN };
+                    }
+                    if let Some(warning) = conversion.warning {
+                        let message = if warning == SQL_STATE_FRACTIONAL_TRUNCATION {
+                            "Fractional truncation"
+                        } else {
+                            "Conversion warning"
+                        };
+                        diags.push(warning, 0, message);
+                        return_code = SQL_SUCCESS_WITH_INFO;
+                    }
+                }
+                TargetData::Char(text) => {
+                    // SAFETY: the caller guarantees `buffer_length` writable
+                    // bytes for a character target.
+                    let truncated = unsafe {
+                        write_bound_character(
+                            target_value,
+                            binding.buffer_length,
+                            binding.indicator,
+                            &encode_ansi(&text),
+                            1,
+                        )
+                    };
+                    if truncated {
+                        diags.push(
+                            SQL_STATE_STRING_TRUNCATION,
+                            0,
+                            "String data, right truncated",
+                        );
+                        return_code = SQL_SUCCESS_WITH_INFO;
+                    }
+                }
+                TargetData::Wchar(text) => {
+                    let mut bytes = Vec::with_capacity(text.len() * 2);
+                    for unit in text.encode_utf16() {
+                        bytes.extend_from_slice(&unit.to_le_bytes());
+                    }
+                    // SAFETY: as above, with UTF-16LE units.
+                    let truncated = unsafe {
+                        write_bound_character(
+                            target_value,
+                            binding.buffer_length,
+                            binding.indicator,
+                            &bytes,
+                            2,
+                        )
+                    };
+                    if truncated {
+                        diags.push(
+                            SQL_STATE_STRING_TRUNCATION,
+                            0,
+                            "String data, right truncated",
+                        );
+                        return_code = SQL_SUCCESS_WITH_INFO;
+                    }
+                }
+            }
+        }
+        return_code
+    }
+}
+
+/// Write a complete encoded character target into a bound buffer.
+///
+/// Copies at most `BufferLength - unit` bytes to leave room for the
+/// terminator, reports the full converted byte length in the indicator, and
+/// returns whether the value was truncated. A buffer smaller than one unit
+/// writes no terminator, matching the zero-length `SQLGetData` behavior.
+unsafe fn write_bound_character(
+    target_value: *mut u8,
+    buffer_length: SQLLEN,
+    indicator: usize,
+    encoded: &[u8],
+    unit: usize,
+) -> bool {
+    let capacity_units = if buffer_length >= unit as SQLLEN {
+        (buffer_length as usize / unit) - 1
+    } else {
+        0
+    };
+    let capacity_bytes = capacity_units * unit;
+    let copied = capacity_bytes.min(encoded.len());
+
+    if copied > 0 {
+        // SAFETY: the caller guarantees the target buffer is writable for
+        // `buffer_length` bytes, and `copied <= buffer_length`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(encoded.as_ptr(), target_value, copied);
+        }
+    }
+    if buffer_length >= unit as SQLLEN {
+        // SAFETY: `copied <= capacity_bytes <= buffer_length - unit`, so the
+        // terminator fits.
+        unsafe { std::ptr::write_bytes(target_value.add(copied), 0, unit) };
+    }
+    if indicator != 0 {
+        // SAFETY: as above, for the writable indicator.
+        unsafe { *(indicator as *mut SQLLEN) = encoded.len() as SQLLEN };
+    }
+
+    copied < encoded.len() || buffer_length < unit as SQLLEN
 }
 
 /// Copy the next part of an encoded character target and report its
@@ -396,9 +588,13 @@ unsafe fn write_character(
 
 #[cfg(test)]
 mod tests {
-    use flex_odbc_proto::{Column, Page, Result as ResultMeta, Row};
+    use flex_odbc_proto::{Cell, Column, Page, Result as ResultMeta, Row, Value, value};
 
     use super::{CursorStep, ReadState, ResultSet};
+    use crate::odbc::convert::types::{SQL_C_CHAR, SQL_C_SLONG};
+    use crate::odbc::descriptor::ColumnBinding;
+    use crate::odbc::diag::DiagSink;
+    use crate::odbc::{SQL_ERROR, SQL_NULL_DATA, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLLEN};
 
     fn result() -> ResultMeta {
         ResultMeta {
@@ -501,5 +697,167 @@ mod tests {
             CursorStep::Row
         );
         assert_eq!(result_set.cursor.read_state, None);
+    }
+
+    fn text_result(type_code: i32) -> ResultMeta {
+        ResultMeta {
+            columns: vec![Column {
+                name: "value".to_owned(),
+                type_code,
+                column_size: 64,
+                ..Default::default()
+            }],
+        }
+    }
+
+    fn one_cell(kind: value::Kind) -> Page {
+        Page {
+            rows: vec![Row {
+                cells: vec![Cell {
+                    null: false,
+                    value: Some(Value { kind: Some(kind) }),
+                }],
+            }],
+            has_more: false,
+        }
+    }
+
+    fn positioned(result: ResultMeta, page: Page) -> ResultSet {
+        let mut result_set = ResultSet::new(result, page);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        result_set
+    }
+
+    fn binding(target: usize, buffer_length: SQLLEN, indicator: usize) -> ColumnBinding {
+        ColumnBinding {
+            target_type: SQL_C_CHAR,
+            target_value: target,
+            buffer_length,
+            indicator,
+        }
+    }
+
+    #[test]
+    fn bound_character_columns_write_text_and_the_converted_length() {
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("Alice".to_owned())),
+        );
+        let mut data = [0xFFu8; 64];
+        let mut indicator: SQLLEN = 0;
+        let bindings = [(
+            1,
+            binding(
+                data.as_mut_ptr() as usize,
+                64,
+                &mut indicator as *mut SQLLEN as usize,
+            ),
+        )];
+
+        // SAFETY: the buffers are sized for the binding above.
+        let return_code = unsafe { result_set.write_bound_columns(&diags, &bindings) };
+
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(indicator, 5);
+        assert_eq!(&data[..6], b"Alice\0");
+    }
+
+    #[test]
+    fn bound_character_truncation_reports_the_full_length_and_01004() {
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("Alice".to_owned())),
+        );
+        let mut data = [0xFFu8; 3];
+        let mut indicator: SQLLEN = 0;
+        let bindings = [(
+            1,
+            binding(
+                data.as_mut_ptr() as usize,
+                3,
+                &mut indicator as *mut SQLLEN as usize,
+            ),
+        )];
+
+        // SAFETY: the buffers are sized for the binding above.
+        let return_code = unsafe { result_set.write_bound_columns(&diags, &bindings) };
+
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(indicator, 5);
+        assert_eq!(&data, b"Al\0");
+        assert_eq!(diags.records()[0].state_str(), "01004");
+    }
+
+    #[test]
+    fn fixed_bound_columns_ignore_the_buffer_length() {
+        let diags = DiagSink::new();
+        let result_set = positioned(text_result(4), one_cell(value::Kind::Integer(1)));
+        let mut data = [0u8; 4];
+        let mut indicator: SQLLEN = 0;
+        let bindings = [(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_SLONG,
+                target_value: data.as_mut_ptr() as usize,
+                buffer_length: 0,
+                indicator: &mut indicator as *mut SQLLEN as usize,
+            },
+        )];
+
+        // SAFETY: the buffers are sized for the binding above.
+        let return_code = unsafe { result_set.write_bound_columns(&diags, &bindings) };
+
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(indicator, 4);
+        assert_eq!(data, 1_i32.to_le_bytes());
+    }
+
+    #[test]
+    fn a_null_cell_uses_the_indicator_and_requires_one() {
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(4),
+            Page {
+                rows: vec![Row {
+                    cells: vec![Cell {
+                        null: true,
+                        ..Default::default()
+                    }],
+                }],
+                has_more: false,
+            },
+        );
+
+        let mut data = [0xAAu8; 4];
+        let mut indicator: SQLLEN = 0;
+        let with_indicator = [(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_SLONG,
+                target_value: data.as_mut_ptr() as usize,
+                buffer_length: 0,
+                indicator: &mut indicator as *mut SQLLEN as usize,
+            },
+        )];
+        // SAFETY: the buffers are sized for the binding above.
+        let return_code = unsafe { result_set.write_bound_columns(&diags, &with_indicator) };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(indicator, SQL_NULL_DATA);
+        assert_eq!(data, [0xAA; 4], "a NULL cell leaves the data buffer alone");
+
+        let without_indicator = [(
+            1,
+            ColumnBinding {
+                indicator: 0,
+                ..with_indicator[0].1
+            },
+        )];
+        // SAFETY: the target buffer is sized for the fixed target; the missing
+        // indicator is the condition under test.
+        let return_code = unsafe { result_set.write_bound_columns(&diags, &without_indicator) };
+        assert_eq!(return_code, SQL_ERROR);
+        assert_eq!(diags.records()[0].state_str(), "22002");
     }
 }

@@ -17,7 +17,7 @@ fn process_lifecycle() {
 
     // The full lifecycle, including the mock's report and pid files.
     run_ok_path(
-        &LibraryDriver,
+        &LibraryDriver::default(),
         &config,
         Expectations {
             report: true,

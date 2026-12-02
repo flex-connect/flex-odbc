@@ -13,6 +13,7 @@
 //! unsigned/updatable information) are derived from the column's SQL type,
 //! size, and scale when a metadata function reads a record.
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use flex_odbc_proto::Column;
@@ -56,6 +57,23 @@ pub enum DescriptorKind {
 #[derive(Debug, Clone)]
 pub struct DescriptorRecord {
     pub column: Column,
+}
+
+/// One application-buffer binding on the ARD. The application's addresses are
+/// stored as `usize` so the descriptor stays `Send + Sync`; they are converted
+/// back to pointers only where the bound buffers are written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColumnBinding {
+    /// The C target type the application requested for `SQLFetch`.
+    pub target_type: SQLSMALLINT,
+    /// The application data buffer address. A null target unbinds instead of
+    /// storing a binding, so this is never zero for a bound column.
+    pub target_value: usize,
+    /// `BufferLength` in bytes; ignored for fixed-size targets.
+    pub buffer_length: SQLLEN,
+    /// The `StrLen_or_IndPtr` address, or zero when the application supplied
+    /// no indicator pointer.
+    pub indicator: usize,
 }
 
 /// The SQL type families the descriptor-field derivation distinguishes.
@@ -301,6 +319,9 @@ pub struct Descriptor {
     kind: Option<DescriptorKind>,
     parent: usize,
     records: Mutex<Vec<DescriptorRecord>>,
+    /// Application-buffer bindings, keyed by 1-based column number. The ARD
+    /// uses this for `SQLBindCol`; the other implicit descriptors stay empty.
+    bindings: Mutex<BTreeMap<usize, ColumnBinding>>,
     pub diags: DiagSink,
 }
 
@@ -311,6 +332,7 @@ impl Descriptor {
             kind: Some(kind),
             parent: statement,
             records: Mutex::new(Vec::new()),
+            bindings: Mutex::new(BTreeMap::new()),
             diags: DiagSink::new(),
         }
     }
@@ -322,6 +344,7 @@ impl Descriptor {
             kind: None,
             parent: connection,
             records: Mutex::new(Vec::new()),
+            bindings: Mutex::new(BTreeMap::new()),
             diags: DiagSink::new(),
         }
     }
@@ -367,6 +390,31 @@ impl Descriptor {
                 .cloned()
                 .map(|column| DescriptorRecord { column }),
         );
+    }
+
+    /// Bind one column to an application buffer, replacing an earlier binding
+    /// for the same column.
+    pub fn bind_column(&self, column_number: SQLUSMALLINT, binding: ColumnBinding) {
+        lock(&self.bindings).insert(usize::from(column_number), binding);
+    }
+
+    /// Release one column's binding. Unbinding a column that was not bound is
+    /// a no-op.
+    pub fn unbind_column(&self, column_number: SQLUSMALLINT) {
+        lock(&self.bindings).remove(&usize::from(column_number));
+    }
+
+    /// Release every column binding (`SQLFreeStmt(SQL_UNBIND)`).
+    pub fn clear_bindings(&self) {
+        lock(&self.bindings).clear();
+    }
+
+    /// The bound columns in ascending column order.
+    pub fn bound_columns(&self) -> Vec<(usize, ColumnBinding)> {
+        lock(&self.bindings)
+            .iter()
+            .map(|(column, binding)| (*column, *binding))
+            .collect()
     }
 }
 
@@ -815,5 +863,37 @@ mod tests {
         let record = record_for(integer());
         assert_eq!(record.numeric_attribute(9999), None);
         assert_eq!(record.character_attribute(9999), None);
+    }
+
+    #[test]
+    fn bindings_replace_by_column_and_clear_together() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 4);
+        let first = super::ColumnBinding {
+            target_type: 1,
+            target_value: 0x1000,
+            buffer_length: 64,
+            indicator: 0x2000,
+        };
+        let replacement = super::ColumnBinding {
+            target_value: 0x3000,
+            ..first
+        };
+
+        ard.bind_column(1, first);
+        ard.bind_column(3, first);
+        assert_eq!(ard.bound_columns(), vec![(1, first), (3, first)]);
+
+        // Rebinding replaces rather than duplicating, and the order stays by
+        // column number.
+        ard.bind_column(1, replacement);
+        assert_eq!(ard.bound_columns(), vec![(1, replacement), (3, first)]);
+
+        // Unbinding a column that is not bound succeeds as a no-op.
+        ard.unbind_column(2);
+        ard.unbind_column(1);
+        assert_eq!(ard.bound_columns(), vec![(3, first)]);
+
+        ard.clear_bindings();
+        assert!(ard.bound_columns().is_empty());
     }
 }

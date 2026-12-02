@@ -19,7 +19,7 @@ fn golden_queries_against_the_mock() {
         "the golden set is missing country_revenue"
     );
 
-    let outcomes = query_baseline_replay::run_query_cases(&LibraryDriver, &cases);
+    let outcomes = query_baseline_replay::run_query_cases(&LibraryDriver::default(), &cases);
     assert_eq!(outcomes.len(), cases.len());
 
     let failures: Vec<String> = outcomes
