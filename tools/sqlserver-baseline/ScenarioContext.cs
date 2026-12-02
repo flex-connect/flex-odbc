@@ -458,10 +458,17 @@ internal sealed class ScenarioContext
         int bufferLength,
         string[]? match = null)
     {
-        IntPtr buffer = Marshal.AllocHGlobal(bufferLength);
+        // The driver ignores BufferLength for fixed-length C targets and
+        // assumes the buffer is large enough for the C type, so allocate at
+        // least the type size. Character targets use the authored byte length.
+        int allocation = IsVariableLengthTarget(targetType)
+            ? bufferLength
+            : Math.Max(bufferLength, Odbc.CTypeSize(targetType));
+        IntPtr buffer = Marshal.AllocHGlobal(allocation);
         try
         {
             nint indicator = 0;
+            short returnCode = Odbc.SQL_SUCCESS;
             return Run(
                 "get_data",
                 "SQLGetData",
@@ -472,7 +479,7 @@ internal sealed class ScenarioContext
                     ("bufferLength", bufferLength)),
                 "assert",
                 match ?? ["return", "sql_state"],
-                () => Odbc.SQLGetData(
+                () => returnCode = Odbc.SQLGetData(
                     statement,
                     column,
                     targetType,
@@ -481,16 +488,102 @@ internal sealed class ScenarioContext
                     out indicator),
                 Odbc.SQL_HANDLE_STMT,
                 statement,
-                step => step.Result = new Dictionary<string, object?>
-                {
-                    ["indicator"] = (long)indicator,
-                    ["text"] = ReadText(buffer, bufferLength, (long)indicator),
-                });
+                step => step.Result = GetDataResult(
+                    buffer,
+                    allocation,
+                    bufferLength,
+                    targetType,
+                    (long)indicator,
+                    returnCode));
         }
         finally
         {
             Marshal.FreeHGlobal(buffer);
         }
+    }
+
+    /// <summary>
+    /// Record what SQLGetData wrote. Character targets keep the ANSI text
+    /// capture; wide targets decode UTF-16LE; fixed-length targets record the
+    /// raw C value as lowercase hex because the C bytes are the conversion's
+    /// observable result. A NULL cell records only the indicator (the buffer
+    /// contents are undefined).
+    /// </summary>
+    private static Dictionary<string, object?> GetDataResult(
+        IntPtr buffer,
+        int allocation,
+        int bufferLength,
+        short targetType,
+        long indicator,
+        short returnCode)
+    {
+        Dictionary<string, object?> result = new()
+        {
+            ["indicator"] = indicator,
+        };
+        if (indicator == Odbc.SQL_NULL_DATA)
+        {
+            if (IsVariableLengthTarget(targetType))
+            {
+                result["text"] = null;
+            }
+            return result;
+        }
+        switch (targetType)
+        {
+            case Odbc.SQL_C_CHAR:
+                // Preserve the original ANSI capture, including its empty text
+                // on calls that returned no data.
+                result["text"] = ReadText(buffer, bufferLength, indicator);
+                return result;
+            case Odbc.SQL_C_WCHAR:
+                if (!Succeeded(returnCode))
+                {
+                    return result;
+                }
+                result["text"] = ReadWideText(buffer, allocation);
+                return result;
+            default:
+                // Fixed-length buffer contents are undefined unless the
+                // conversion succeeded; recording them would make the capture
+                // non-deterministic.
+                if (!Succeeded(returnCode))
+                {
+                    return result;
+                }
+                int size = Odbc.CTypeSize(targetType);
+                byte[] bytes = new byte[size];
+                Marshal.Copy(buffer, bytes, 0, size);
+                result["hex"] = Convert.ToHexString(bytes).ToLowerInvariant();
+                return result;
+        }
+    }
+
+    private static bool IsVariableLengthTarget(short targetType)
+    {
+        return targetType is Odbc.SQL_C_CHAR or Odbc.SQL_C_WCHAR;
+    }
+
+    /// <summary>
+    /// Decode UTF-16LE SQLWCHAR units up to the driver's NUL terminator. The
+    /// indicator's units for wide buffers are driver-specific (the SQL Server
+    /// driver reports byte counts), so the terminator scan is unit-agnostic.
+    /// </summary>
+    private static string ReadWideText(IntPtr buffer, int allocation)
+    {
+        int units = Math.Max(allocation, 0) / 2;
+        char[] characters = new char[units];
+        int count = 0;
+        for (; count < units; count++)
+        {
+            short unit = Marshal.ReadInt16(buffer, count * 2);
+            if (unit == 0)
+            {
+                break;
+            }
+            characters[count] = (char)unit;
+        }
+        return new string(characters, 0, count);
     }
 
     internal short GetDiagRecord(short handleType, IntPtr handle, short record)
@@ -831,6 +924,21 @@ internal sealed class ScenarioContext
         return targetType switch
         {
             Odbc.SQL_C_CHAR => "SQL_C_CHAR",
+            Odbc.SQL_C_WCHAR => "SQL_C_WCHAR",
+            Odbc.SQL_C_BIT => "SQL_C_BIT",
+            Odbc.SQL_C_STINYINT => "SQL_C_STINYINT",
+            Odbc.SQL_C_UTINYINT => "SQL_C_UTINYINT",
+            Odbc.SQL_C_SSHORT => "SQL_C_SSHORT",
+            Odbc.SQL_C_USHORT => "SQL_C_USHORT",
+            Odbc.SQL_C_SLONG => "SQL_C_SLONG",
+            Odbc.SQL_C_ULONG => "SQL_C_ULONG",
+            Odbc.SQL_C_SBIGINT => "SQL_C_SBIGINT",
+            Odbc.SQL_C_UBIGINT => "SQL_C_UBIGINT",
+            Odbc.SQL_C_FLOAT => "SQL_C_FLOAT",
+            Odbc.SQL_C_DOUBLE => "SQL_C_DOUBLE",
+            Odbc.SQL_C_TYPE_DATE => "SQL_C_TYPE_DATE",
+            Odbc.SQL_C_TYPE_TIME => "SQL_C_TYPE_TIME",
+            Odbc.SQL_C_TYPE_TIMESTAMP => "SQL_C_TYPE_TIMESTAMP",
             _ => $"SQL_C({targetType})",
         };
     }

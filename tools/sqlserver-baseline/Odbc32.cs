@@ -32,6 +32,22 @@ internal static class Odbc
     internal const ushort SQL_RESET_PARAMS = 3;
 
     internal const short SQL_C_CHAR = 1;
+    internal const short SQL_C_WCHAR = -8;
+    internal const short SQL_C_BIT = -7;
+    internal const short SQL_C_STINYINT = -26;
+    internal const short SQL_C_UTINYINT = -28;
+    internal const short SQL_C_SSHORT = -15;
+    internal const short SQL_C_USHORT = -17;
+    internal const short SQL_C_SLONG = -16;
+    internal const short SQL_C_ULONG = -18;
+    internal const short SQL_C_SBIGINT = -25;
+    internal const short SQL_C_UBIGINT = -27;
+    internal const short SQL_C_FLOAT = 7;
+    internal const short SQL_C_DOUBLE = 8;
+    internal const short SQL_C_TYPE_DATE = 91;
+    internal const short SQL_C_TYPE_TIME = 92;
+    internal const short SQL_C_TYPE_TIMESTAMP = 93;
+
     internal const long SQL_NULL_DATA = -1;
     internal const long SQL_NO_TOTAL = -4;
 
@@ -163,4 +179,36 @@ internal static class Odbc
         IntPtr infoValue,
         short bufferLength,
         out short stringLength);
+
+    /// <summary>
+    /// The byte size of a C target type on Windows (SQLWCHAR is two bytes and
+    /// the datetime structs are packed). Variable-length character targets
+    /// report their element size; the caller sizes their buffers with
+    /// BufferLength instead. Values verified against um/sql.h, um/sqlext.h,
+    /// and um/sqlucode.h in the Windows SDK.
+    /// </summary>
+    internal static int CTypeSize(short targetType)
+    {
+        return targetType switch
+        {
+            SQL_C_CHAR => 1,
+            SQL_C_WCHAR => 2,
+            SQL_C_BIT => 1,
+            SQL_C_STINYINT => 1,
+            SQL_C_UTINYINT => 1,
+            SQL_C_SSHORT => 2,
+            SQL_C_USHORT => 2,
+            SQL_C_SLONG => 4,
+            SQL_C_ULONG => 4,
+            SQL_C_SBIGINT => 8,
+            SQL_C_UBIGINT => 8,
+            SQL_C_FLOAT => 4,
+            SQL_C_DOUBLE => 8,
+            SQL_C_TYPE_DATE => 6,
+            SQL_C_TYPE_TIME => 6,
+            SQL_C_TYPE_TIMESTAMP => 16,
+            _ => throw new ArgumentOutOfRangeException(
+                nameof(targetType), targetType, "unknown C target type"),
+        };
+    }
 }
