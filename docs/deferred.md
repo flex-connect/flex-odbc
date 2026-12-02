@@ -22,6 +22,52 @@ Spec-vs-capture conflicts are recorded the same way and escalated to the user
 before any behavior or capture changes. Never change a capture or driver
 behavior to resolve an item silently.
 
+## Driver Manager compatibility (DM tier)
+
+### 2026-12-02 — The DM classifies flex-odbc as ODBC 2.x and remaps date/time/timestamp C types — open
+- Found by: architect, while running the first DM-mediated end-to-end demo
+- Observed: through the 64-bit Windows DM (manually registered driver/DSN, Rust
+  sample sidecar), `SQLBindCol(stmt, 4, SQL_C_TYPE_TIMESTAMP, ...)` logs
+  `SWORD 93 <SQL_C_TYPE_TIMESTAMP>` at the DM level, but the driver receives C
+  type 11 and returns `HY003` ("Invalid application buffer type: C type 11").
+  The DM therefore treats flex-odbc as an ODBC 2.x driver and maps the 3.x
+  timestamp C type to the 2.x identifier. With `created_at` bound as
+  `SQL_C_CHAR`, the rest of the flow (connect, execute, metadata,
+  SLONG/WCHAR/CHAR/BIT/DOUBLE binds, fetch, `SQLGetData`, `SQLRowCount`,
+  truncation, NULL, teardown) runs green.
+- Expected: a 3.x driver exposes `SQLGetInfo(SQL_DRIVER_ODBC_VER)`, which the DM
+  uses to decide ANSI/Unicode and 2.x/3.x mapping; without it the DM falls back
+  to 2.x behavior.
+- Needed: implement a minimal `SQLGetInfo`/`SQLGetFunctions` (Phase 4), at least
+  `SQL_DRIVER_ODBC_VER`, then re-run the DM tier and confirm
+  `SQL_C_TYPE_TIMESTAMP` reaches the driver as 93. The first-run trace is
+  `%TEMP%\flex-trace\SQL.LOG.timestamp-c-type-11` and the demo source is
+  `%TEMP%\flex-trace\demo` on the developer machine (not checked in).
+
+### 2026-12-02 — The DM screens cursor sequencing before the driver — open
+- Found by: architect, while running the first DM-mediated end-to-end demo
+- Observed: after `SQLExecDirect` + `SQLFetch` left a cursor open, a second
+  `SQLExecDirect` on the same statement returned `SQL_ERROR`/`24000` from the
+  DM without reaching the driver. Calling `SQLCloseCursor` first succeeds. The
+  direct-ABI tiers do not screen this, so they cannot catch it.
+- Expected: the Driver Manager's per-handle function-sequence rules require the
+  cursor to be closed before a new statement on the same handle; applications
+  observe `24000`.
+- Needed: encode the sequence in the DM-tier scenarios/spec (close the cursor
+  before re-executing); no driver change. First-run trace:
+  `%TEMP%\flex-trace\SQL.LOG.flow-with-24000`.
+
+### 2026-12-02 — The DM uses Unicode entrypoints internally — open
+- Found by: architect, while running the first DM-mediated end-to-end demo
+- Observed: the demo calls the ANSI exports, but the DM trace records
+  `SQLDriverConnectW` and `SQLGetDiagRecW`; the DM thunked to the driver's ANSI
+  exports and the flow succeeded. A Unicode application will need the wide
+  `SQL...W` entrypoints and their `SQLWCHAR` semantics directly.
+- Expected: the DM's ANSI/Unicode thunking is lossy and version-dependent;
+  Phase 5 implements the wide entrypoints.
+- Needed: add at least one wide-entrypoint application case to the DM tier once
+  Phase 5 lands; no driver change in this slice.
+
 ## SQLBindCol (Phase 2)
 
 ### 2026-12-02 — SQLBindCol before execute and the ARD field API are not captured — open
