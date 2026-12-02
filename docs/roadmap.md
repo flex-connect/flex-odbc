@@ -8,16 +8,17 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 21 entrypoints: environment/connection lifecycle, connect,
+- The DLL exports 22 entrypoints: environment/connection lifecycle, connect,
   `SQLExecDirect`, `SQLFreeStmt`, `SQLCloseCursor`, `SQLFetch`, `SQLGetData`,
-  `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, `SQLRowCount`, and
-  diagnostics (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
+  `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, `SQLRowCount`,
+  `SQLBindCol`, and diagnostics (`sdk/abi-tests/tests/exports.rs`,
+  `scripts/test.ps1`).
 - The object-model foundation landed (ADR 0003 step 1): `ResultSet`/`Cursor`
   own the result and the `SQLGetData` state machine, statements own the four
   implicit descriptors with the IRD materialized from result columns, and
   explicit connection-scoped `SQL_HANDLE_DESC` handles can be allocated and
   freed, block a parent free (`HY010`), and are invalidated by `SQLDisconnect`.
-  Descriptor field access and binding remain pending.
+  Descriptor field access and row-wise/array binding remain pending.
 - `SQLNumResultCols` is host-local: it reports the statement's IRD record count,
   including 0 after a successful non-query, and is `HY010` before a successful
   execute or after closing an open cursor. The statement tracks a successful
@@ -38,6 +39,13 @@ same commit that completes a phase.
   an empty initial result page, `-1` for a non-empty SELECT and a successful
   non-query; it is `HY010` outside the executed state and fixed across fetches.
   Searched-DML counts need the `OperationResponse` status shape.
+- `SQLBindCol` is column-wise and host-local: bindings live on the statement's
+  ARD, a null target unbinds, column 0 is `07006` and out-of-range columns are
+  `07009`, and `SQLFetch` writes the bound buffers with the SQLGetData
+  conversion matrix (`SQL_NULL_DATA`, `22002` without an indicator, `01004`
+  truncation). Bindings survive execute and both close paths; `SQL_UNBIND`
+  clears them. Row-wise/array binding and the descriptor field API are not
+  implemented.
 - Statement handles are host-local tokens (`sdk/src/odbc/handles/`:
   `alloc_stmt`, `free`, free-with-live-children checks), and `SQLExecDirect` is
   exported. `SQLAllocHandle(SQL_HANDLE_STMT)` enforces the connected gate with
@@ -62,9 +70,9 @@ same commit that completes a phase.
   `22003`, and `01S07`. NULL cells return `SQL_NULL_DATA`, and a consumed
   column returns `SQL_NO_DATA`. A never-executed statement is `HY010`; an
   executed statement without a fetched row is `24000`; column numbers outside
-  the result are `07009`. `SQLBindCol`, `SQL_C_DEFAULT`/`SQL_C_NUMERIC`/
-  `SQL_C_BINARY`/GUID/interval targets, character-to-numeric/temporal
-  conversions, and wide entrypoints remain pending; Phase 2 is not complete.
+  the result are `07009`. `SQL_C_DEFAULT`/`SQL_C_NUMERIC`/`SQL_C_BINARY`/GUID/
+  interval targets, character-to-numeric/temporal conversions, row-wise/array
+  binding, and wide entrypoints remain pending for the fetch surface.
 - The real data path landed: the Rust, C#, and Java samples are CSV-backed,
   load `customers.csv`/`orders.csv` from `FLEX_ODBC_SAMPLE_DATA`, page results
   in two-row pages, and answer the fixture queries. The harness `--queries`
@@ -538,7 +546,7 @@ not change the ledger.
 | 0a | done | `feature/function-baselines` | replay in 0; deviations in `docs/deferred.md` |
 | 0 | in progress | `main` (`SQLExecDirect` and `SQLFreeStmt` landed; `SQLPrepare`, `SQLExecute` remain) | `docs/deferred.md` |
 | 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
-| 2 | in progress | `main` (`SQLFetch`, `SQLGetData` with the C target-type conversion matrix, and `SQLCloseCursor` landed; `SQLBindCol` and wide entrypoints remain) | `docs/deferred.md` |
+| 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 3 | planned | — | — |
 | 4 | planned | — | — |
 | 5 | planned | — | — |
