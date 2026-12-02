@@ -119,7 +119,7 @@ const GOLDEN_CASES: &[GoldenCase] = &[
                 name: "created_at",
                 type_code: SQL_TYPE_TIMESTAMP,
                 column_size: 23,
-                decimal_digits: 0,
+                decimal_digits: 3,
                 nullable: false,
             },
             GoldenColumn {
@@ -230,7 +230,7 @@ const GOLDEN_CASES: &[GoldenCase] = &[
                 name: "order_ts",
                 type_code: SQL_TYPE_TIMESTAMP,
                 column_size: 23,
-                decimal_digits: 0,
+                decimal_digits: 3,
                 nullable: false,
             },
             GoldenColumn {
