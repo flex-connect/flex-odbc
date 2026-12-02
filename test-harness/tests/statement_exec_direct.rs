@@ -13,7 +13,9 @@ const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 
 #[test]
 fn statement_exec_direct() {
-    let config = SidecarConfig::new(&mock_sidecar_path());
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
 
     // --- success, host-side validation, and disconnect invalidation ---
     let env = alloc_env();

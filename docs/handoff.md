@@ -51,7 +51,7 @@ one by one. Treat this as an architecture/infrastructure review first.
   and `gh pr` were removed; PowerShell `gh issue create` remains denied, as do
   the Bash deny rules and the git merge/rebase/reset/clean denies.
 - SQL Server baselines: 64 function scenarios in
-  `test-harness/data/expected/function-baselines.json` and three query
+  `test-data/expected/function-baselines.json` and three query
   fixtures; `tools/sqlserver-baseline` owns capture. Connect steps record
   input kind and output length (never the connection string).
 - Replay exists (`test-harness/src/replay.rs`): flex/portable scenarios

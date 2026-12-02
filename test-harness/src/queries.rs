@@ -1,11 +1,12 @@
 //! Query baselines and expected-result validation.
 //!
 //! `tools/sqlserver-baseline` captures three query cases and writes
-//! `data/expected/query-baselines.json` alongside the human-readable
-//! `data/expected/*.csv` views. This module loads the JSON oracle; it does not
-//! parse CSV. The samples read the **source** files (`data/customers.csv`,
-//! `data/orders.csv`) from `FLEX_ODBC_SAMPLE_DATA`, which is implementation
-//! data, not a test-layer concern.
+//! `test-data/expected/query-baselines.json` alongside the human-readable
+//! `test-data/expected/*.csv` views. This module loads the JSON oracle; it does
+//! not parse CSV. The samples read the **source** files
+//! (`test-data/customers.csv`, `test-data/orders.csv`) from
+//! `FLEX_ODBC_SAMPLE_DATA`, which is implementation data, not a test-layer
+//! concern.
 //!
 //! The `--queries` tier drives execute -> fetch -> get-data end to end and
 //! compares the accumulated rows with the captured ones.
@@ -57,9 +58,11 @@ pub struct QueryCase {
     pub expected: Vec<Vec<String>>,
 }
 
-/// The fixture directory that also holds the samples' source CSVs.
+/// The shared fixture directory that also holds the samples' source CSVs.
 pub fn data_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("data")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("test-data")
 }
 
 /// Path to the checked-in query baselines.

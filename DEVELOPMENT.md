@@ -19,11 +19,11 @@ sdk/                       the driver crate -> flex_odbc.dll
   src/config.rs            driver.properties discovery and parsing
   src/platform.rs          Windows helpers (module path, command line)
 crates/flex-odbc-proto/    prost-generated protocol types
-test-harness/              reusable SDK + sidecar conformance harness (lib + CLI)
+test-harness/              shared harness (lib + CLI) and SDK conformance tests
+  tests/                   SDK conformance against the mock sidecar
+  src/bin/mock_sidecar.rs  protocol-speaking test double (binary)
 tools/sqlserver-baseline/  captures query and function baselines from SQL Server
-tests/mock-sidecar/        protocol-speaking test double (binary, SDK tests)
 tests/abi/                 loads the built DLL and checks the C ABI (SDK)
-tests/conformance/         SDK conformance against the mock sidecar
 samples/                   sidecar samples, each with its own source and tests
   rust-sample/src/         Rust sidecar: library + thin binary (MVC layers)
   csharp-sample/           C# sidecar (src/ and test/)
@@ -100,14 +100,14 @@ The test tiers are:
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 58 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 16 | CSV backend, data parsing, and envelope handling |
 | Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
-| SDK conformance | `tests/conformance/tests/connection_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
-| SDK conformance | `tests/conformance/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
-| SDK conformance | `tests/conformance/tests/statement_exec_direct.rs` | 1 | Host input validation, sidecar errors, and disconnect invalidation |
-| SDK conformance | `tests/conformance/tests/statement_fetch.rs` | 1 | `fetch-batches` (`FetchRequest`) and disconnect invalidation |
-| SDK conformance | `tests/conformance/tests/statement_get_data.rs` | 1 | Host-defined indicator/text translation and validation |
-| SDK conformance | `tests/conformance/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
-| SDK conformance | `tests/conformance/tests/function_replay.rs` | 2 | Captured function baselines replayed against the mock |
-| SDK conformance | `tests/conformance/tests/query_tier.rs` | 1 | Captured query cases replayed against the mock |
+| SDK conformance | `test-harness/tests/connection_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
+| SDK conformance | `test-harness/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
+| SDK conformance | `test-harness/tests/statement_exec_direct.rs` | 1 | Host input validation, sidecar errors, and disconnect invalidation |
+| SDK conformance | `test-harness/tests/statement_fetch.rs` | 1 | `fetch-batches` (`FetchRequest`) and disconnect invalidation |
+| SDK conformance | `test-harness/tests/statement_get_data.rs` | 1 | Host-defined indicator/text translation and validation |
+| SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
+| SDK conformance | `test-harness/tests/function_replay.rs` | 2 | Captured function baselines replayed against the mock |
+| SDK conformance | `test-harness/tests/query_tier.rs` | 1 | Captured query cases replayed against the mock |
 | C# sample | `samples/csharp-sample/test` | 27 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 23 | Envelope routing and `CsvBackend` |
 
@@ -129,21 +129,21 @@ The harness also replays the captured function baselines
 (`test-harness/src/replay.rs`): flex/portable scenarios run against the driver
 and are asserted with the baseline matcher; scenarios that cannot replay yet
 are listed in `PENDING_REPLAY` with reasons (a known deviation, or an
-entrypoint that has not landed). `tests/conformance` runs the replay against
+entrypoint that has not landed). `test-harness/tests` runs the replay against
 the mock; the CLI runs it against any sidecar with `--replay`.
 
 The `--queries` tier (`test-harness/src/query_tier.rs`) drives
 execute → fetch → `SQLGetData` against `queries::query_cases()` and compares
-the accumulated text rows with `data/expected/query-baselines.json`. It derives
+the accumulated text rows with `test-data/expected/query-baselines.json`. It derives
 the column count from the captured column descriptor (metadata functions do
 not exist yet), allocates a fresh environment per case, and reports PASS/FAIL
 per case. The harness sets `FLEX_ODBC_SAMPLE_DATA` for every spawned sidecar,
-so the CSV-backed samples read `test-harness/data/customers.csv` and
+so the CSV-backed samples read `test-data/customers.csv` and
 `orders.csv` without manual environment setup. The same cases run in
-`tests/conformance` against the mock, whose hard-coded rows mirror the JSON;
+`test-harness/tests` against the mock, whose hard-coded rows mirror the JSON;
 drift fails that test.
 
-- The SDK conformance test (`tests/conformance`) runs that scenario against the
+- The SDK conformance test (`test-harness/tests`) runs that scenario against the
   mock with its report/pid assertions, then covers `fail`, `close`, `garbage`,
   `bad-version`, `die-after-env`, `die-after-connect`, and the ODBC 2.x
   wrappers.
@@ -196,7 +196,7 @@ layers as the Rust sample:
   queries with two-row pages. The expected JSON/CSV views are tooling-only;
   the samples never read them.
 
-The query baselines under `test-harness/data/expected/` are SQL Server
+The query baselines under `test-data/expected/` are SQL Server
 captures. `query-baselines.json` is the machine oracle the tests read;
 `expected/*.csv` are generated human-readable views. The
 `tools/sqlserver-baseline` console app creates the `flex_odbc_test` database
@@ -235,11 +235,10 @@ SDK-only (mock sidecar).
 
 ```powershell
 cargo test -p flex-odbc --lib                                  # unit only
-cargo build -p flex-odbc-mock-sidecar
-cargo test -p flex-odbc-conformance-tests -- --test-threads=1  # SDK -> mock
+cargo build -p flex-odbc-test-harness                          # CLI + mock sidecar (ABI needs it)
 cargo test -p flex-odbc-rust-sample -- --test-threads=1        # sample unit tests
 cargo test -p flex-odbc-abi-tests                              # ABI (build the DLL first)
-cargo test -p flex-odbc-test-harness -- --test-threads=1       # fixture + baseline schema tests
+cargo test -p flex-odbc-test-harness -- --test-threads=1       # harness unit + SDK -> mock
 dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj    # C# sample
 mvn -B -f samples\java-sample\pom.xml test                     # Java sample
 .\scripts\test.ps1                                             # Rust, all samples, replay, queries, exports
@@ -259,12 +258,13 @@ cargo run -p flex-odbc-test-harness -- --library --replay --queries
 cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll --replay --queries
 ```
 
-The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-harness/data` for every
+The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data` for every
 sidecar it spawns, so the CSV-backed samples need no manual environment.
-`cargo test` alone does not build the mock sidecar binary, and the ABI tests
-need `flex_odbc.dll` from a prior `cargo build`. `scripts/test.ps1` builds the
-Rust, C#, and Java samples, runs the lifecycle in library and DLL modes against
-the Rust sample, and runs `--replay --queries` against all three.
+`cargo test -p flex-odbc-test-harness` builds the mock sidecar for its own
+tests; the ABI tests need that binary and `flex_odbc.dll` from a prior
+`cargo build`. `scripts/test.ps1` builds the Rust, C#, and Java samples, runs
+the lifecycle in library and DLL modes against the Rust sample, and runs
+`--replay --queries` against all three.
 
 The conformance tests set process-global environment variables that spawned
 sidecars inherit (`FLEX_ODBC_CONFIG`, `MOCK_SIDECAR_*`,
@@ -272,13 +272,13 @@ sidecars inherit (`FLEX_ODBC_CONFIG`, `MOCK_SIDECAR_*`,
 
 ### The mock sidecar
 
-`tests/mock-sidecar` is a test fixture, not a test. Its behaviour is selected
+`test-harness/src/bin/mock_sidecar.rs` is a test fixture, not a test. Its behaviour is selected
 with `MOCK_SIDECAR_MODE` (`ok`, `fail`, `exec-fail`, `fetch-batches`, `close`,
 `garbage`, `bad-version`, `die-after-env`, `die-after-connect`,
 `free-stmt-fail`), plus `MOCK_SIDECAR_REPORT` and `MOCK_SIDECAR_PIDFILE` for
 assertions. `exec_direct` returns a `Result` and a `Page` with real UTF-8
 cells. The three golden query cases hard-code the rows captured in
-`data/expected/query-baselines.json`; `tests/conformance/tests/query_tier.rs`
+`test-data/expected/query-baselines.json`; `test-harness/tests/query_tier.rs`
 fails if they drift. The one-column customer-id, name, and NULL shapes answer
 the function-replay scenarios. `fetch` returns the next `Page` or an empty one,
 and `fetch-batches` splits the rows between the `exec_direct` page and one

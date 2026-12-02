@@ -18,7 +18,7 @@
 //!
 //! `exec_direct` returns a `Result` and a `Page`. The three golden query cases
 //! carry the rows captured from SQL Server in
-//! `test-harness/data/expected/query-baselines.json`; the synthetic
+//! `test-data/expected/query-baselines.json`; the synthetic
 //! single-column shapes answer the function-replay scenarios. `fetch` returns
 //! the next `Page`, or an empty one when nothing remains.
 
@@ -58,7 +58,7 @@ struct GoldenCase {
 }
 
 /// The captured query cases. These mirror
-/// `test-harness/data/expected/query-baselines.json`; the SDK conformance
+/// `test-data/expected/query-baselines.json`; the SDK conformance
 /// query tier fails if the two drift.
 const GOLDEN_CASES: &[GoldenCase] = &[
     GoldenCase {

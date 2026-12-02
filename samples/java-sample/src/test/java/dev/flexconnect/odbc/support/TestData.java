@@ -12,14 +12,14 @@ public final class TestData {
     public static Path dataDir() {
         Path directory = Path.of(System.getProperty("user.dir")).toAbsolutePath();
         while (directory != null) {
-            Path candidate = directory.resolve("test-harness/data/customers.csv");
+            Path candidate = directory.resolve("test-data/customers.csv");
             if (Files.exists(candidate)) {
                 return candidate.getParent();
             }
             directory = directory.getParent();
         }
         throw new IllegalStateException(
-            "test-harness/data not found above " + System.getProperty("user.dir"));
+            "test-data not found above " + System.getProperty("user.dir"));
     }
 
     public static CsvBackend backend() {

@@ -43,7 +43,7 @@ the execute/fetch happy path to produce a cursor.
 
 ## Expected outcomes
 
-From `test-harness/data/expected/function-baselines.json`:
+From `test-data/expected/function-baselines.json`:
 
 | Scenario | Step id | Call | Return | SQLSTATE | Match |
 |---|---|---|---|---|---|
@@ -60,7 +60,7 @@ In both scenarios the `alloc_stmt` step's captured diagnostic is
   `disconnect(dbc)`; the setup steps use `alloc_handle(ENV/DBC)`,
   `set_env_attr`, and `driver_connect`.
 - Replay test location: the `function_replay` coverage/test in
-  `tests/conformance` drives the harness replay runner; per-function replay
+  `test-harness/tests` drives the harness replay runner; per-function replay
   filters go through the harness CLI (`--replay`) or a focused conformance test.
 - `PENDING_REPLAY`: the fixture commit added `alloc_stmt_after_disconnect` (the
   already-captured `alloc_stmt_on_allocated_connection` was pending before it)

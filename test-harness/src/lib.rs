@@ -46,24 +46,6 @@ pub fn target_dir() -> PathBuf {
         .unwrap_or_else(|| manifest.join("../target"))
 }
 
-/// Locate a built sidecar binary in `target/debug` or `target/release`.
-pub fn sidecar_path(name: &str) -> PathBuf {
-    let executable = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    for profile in ["debug", "release"] {
-        let candidate = target_dir().join(profile).join(&executable);
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!(
-        "{executable} was not built; build the sidecar package before running the conformance tests"
-    );
-}
-
-pub fn mock_sidecar_path() -> PathBuf {
-    sidecar_path("flex-odbc-mock-sidecar")
-}
-
 /// Environment variable holding newline-separated sidecar command lines.
 pub const SIDECAR_COMMANDS_ENV: &str = "FLEX_ODBC_CONFORMANCE_SIDECARS";
 

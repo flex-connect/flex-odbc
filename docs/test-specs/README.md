@@ -35,8 +35,8 @@ Template:
 Rules:
 
 - Every expectation in the tables comes from
-  `test-harness/data/expected/function-baselines.json` (function behavior) or
-  `test-harness/data/expected/query-baselines.json` (query SQL, columns, and
+  `test-data/expected/function-baselines.json` (function behavior) or
+  `test-data/expected/query-baselines.json` (query SQL, columns, and
   rows); cite scenario/step or case ids, never invented values. The
   `data/expected/*.csv` files are generated human-readable views.
 - If a scenario cannot replay yet, say which `PENDING_REPLAY` entry covers it

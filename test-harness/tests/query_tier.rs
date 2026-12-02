@@ -8,7 +8,9 @@ use flex_odbc_test_harness::*;
 
 #[test]
 fn golden_queries_against_the_mock() {
-    let _config = SidecarConfig::new(&mock_sidecar_path());
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
 
     let cases = queries::query_cases().expect("query baselines load");
     assert_eq!(cases.len(), 3, "unexpected golden query set");

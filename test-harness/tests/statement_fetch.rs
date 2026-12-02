@@ -34,7 +34,9 @@ fn execute(stmt: SQLHSTMT, query: &[u8]) {
 
 #[test]
 fn statement_fetch() {
-    let config = SidecarConfig::new(&mock_sidecar_path());
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
 
     // --- SQLDisconnect invalidates the live statement handle --------------
     // `disconnect_with_live_statement` is not replayable (it uses SQLPrepare,

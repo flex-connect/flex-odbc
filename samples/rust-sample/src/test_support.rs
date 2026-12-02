@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::backend::{Backend, CsvBackend};
 
 pub(crate) fn data_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-harness/data")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data")
 }
 
 pub(crate) fn backend() -> CsvBackend {

@@ -35,7 +35,9 @@ fn execute(stmt: SQLHSTMT, query: &[u8]) {
 
 #[test]
 fn statement_get_data() {
-    let _config = SidecarConfig::new(&mock_sidecar_path());
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
 
     let env = alloc_env();
     let dbc = alloc_connect(env);

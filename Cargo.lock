@@ -89,21 +89,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "flex-odbc-conformance-tests"
-version = "0.1.0"
-dependencies = [
- "flex-odbc-test-harness",
-]
-
-[[package]]
-name = "flex-odbc-mock-sidecar"
-version = "0.1.0"
-dependencies = [
- "flex-odbc-proto",
- "prost",
-]
-
-[[package]]
 name = "flex-odbc-proto"
 version = "0.1.0"
 dependencies = [
@@ -127,6 +112,7 @@ dependencies = [
  "flex-odbc",
  "flex-odbc-proto",
  "libloading",
+ "prost",
  "serde",
  "serde_json",
  "tempfile",
