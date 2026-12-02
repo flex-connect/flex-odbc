@@ -110,9 +110,11 @@ internal static partial class Scenarios
         }),
         new("row_count_for_select", 1, "flex", "portable", context =>
         {
+            // The SELECT path has no affected-row count: the reference leaves
+            // the value driver-defined, and SQL Server returns -1.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.ExecDirect(stmt, SelectCustomers);
-            context.RowCount(stmt, out _);
+            context.RowCount(stmt, out _, ["return", "result"]);
         }),
         new("describe_col_timestamp", 1, "flex", "portable", context =>
         {
@@ -567,6 +569,73 @@ internal static partial class Scenarios
             context.ExecDirect(stmt, SelectCustomers);
             context.ColAttributeNumeric(stmt, 99, Odbc.SQL_DESC_COUNT);
         }),
+        new("row_count_before_execute", 1, "flex", "portable", context =>
+        {
+            // The cached row count is valid only after a successful execute;
+            // a never-executed statement is a function-sequence error.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.RowCount(stmt, out _, ["return", "sql_state"]);
+        }),
+        new("row_count_after_close_cursor", 1, "flex", "portable", context =>
+        {
+            // SQLCloseCursor returns the statement to its initial state, so a
+            // subsequent count is a function-sequence error.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.CloseCursor(stmt, ["return"]);
+            context.RowCount(stmt, out _, ["return", "sql_state"]);
+        }),
+        new("row_count_after_free_stmt_close", 1, "flex", "portable", context =>
+        {
+            // SQLFreeStmt(SQL_CLOSE) discards the cursor like SQLCloseCursor.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FreeStmt(stmt, Odbc.SQL_CLOSE);
+            context.RowCount(stmt, out _, ["return", "sql_state"]);
+        }),
+        new("row_count_after_failed_execute", 1, "flex", "portable", context =>
+        {
+            // A failed execute leaves the statement unexecuted. The SQL carries
+            // the mock sidecar's FAIL marker so replay reproduces the failure;
+            // only the portable return is asserted, not the server's 42S02.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, InvalidSqlWithReplayMarker, match: ["return"]);
+            context.RowCount(stmt, out _, ["return", "sql_state"]);
+        }),
+        new("row_count_after_non_query", 1, "flex", "portable", context =>
+        {
+            // set nocount on is a successful non-query. The reference leaves
+            // the value driver-defined for a non-DML statement; the capture
+            // pins what SQL Server returns.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, NonQuerySql);
+            context.RowCount(stmt, out _, ["return", "result"]);
+        }),
+        new("row_count_empty_result_set", 1, "flex", "portable", context =>
+        {
+            // A SELECT that returns zero rows is still an executed statement,
+            // so the call succeeds rather than returning a sequence error. SQL
+            // Server reports 0 here (it can know the result is empty), while a
+            // non-empty SELECT and a non-query report -1. The decision is to
+            // follow the capture: the host detects an empty initial result page
+            // at execute time and returns 0.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, EmptySelectSql);
+            context.RowCount(stmt, out _, ["return", "result"]);
+        }),
+        new("row_count_after_disconnect", 1, "flex", "portable", context =>
+        {
+            // D1: SQLDisconnect invalidates the connection's live statements.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Disconnect(dbc);
+            context.RowCount(stmt, out _, ["return", "sql_state"]);
+        }),
+        new("row_count_null_handle", 1, "flex", "dm", context =>
+        {
+            // The Driver Manager screens a null statement handle.
+            context.RowCount(IntPtr.Zero, out _, ["return"]);
+        }),
     ];
 
     private static void NumericAttributes(
@@ -598,6 +667,8 @@ internal static partial class Scenarios
     // whose text contains the uppercase FAIL marker, so replay reproduces the
     // failed execute without depending on the server's SQLSTATE.
     private const string NonQuerySql = "set nocount on";
+    private const string EmptySelectSql =
+        "select customer_id from customers where 1 = 0";
     private const string InvalidSqlWithReplayMarker =
         "select * from missing_table /* FAIL */";
 }

@@ -165,6 +165,14 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "col_attribute_name_truncated",
     "col_attribute_null_character_buffer",
     "col_attribute_count_ignores_column",
+    "row_count_before_execute",
+    "row_count_after_close_cursor",
+    "row_count_after_free_stmt_close",
+    "row_count_after_failed_execute",
+    "row_count_after_non_query",
+    "row_count_empty_result_set",
+    "row_count_after_disconnect",
+    "row_count_null_handle",
 ];
 
 #[derive(Debug, Deserialize)]
