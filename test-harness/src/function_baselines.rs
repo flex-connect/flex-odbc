@@ -197,6 +197,22 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "bind_col_stale_handle",
     "bind_col_after_disconnect",
     "bind_col_null_handle",
+    "get_info_driver_name",
+    "get_info_driver_ver",
+    "get_info_driver_odbc_ver",
+    "get_info_dbms_name",
+    "get_info_dbms_ver",
+    "get_info_getdata_extensions",
+    "get_info_max_concurrent_activities",
+    "get_info_active_statements",
+    "get_info_name_truncated",
+    "get_info_buffer_length_zero",
+    "get_info_null_info_value",
+    "get_info_invalid_info_type",
+    "get_info_before_connect",
+    "get_info_after_disconnect",
+    "get_info_negative_buffer_length",
+    "get_info_invalid_handle",
 ];
 
 #[derive(Debug, Deserialize)]

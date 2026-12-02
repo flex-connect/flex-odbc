@@ -740,6 +740,112 @@ internal sealed class ScenarioContext
     }
 
     /// <summary>
+    /// Read one SQLGetInfo information type. The buffer is interpreted as the
+    /// C width the InfoType defines: a character string, an SQLUSMALLINT, or an
+    /// SQLUINTEGER bitmask. <c>BufferLength</c> is recorded but only a
+    /// character output uses it; the reference ignores it for the numeric
+    /// widths. A <paramref name="nullInfoValue"/> call passes a null
+    /// <c>InfoValuePtr</c>, which the reference defines as returning the length
+    /// but no value. Outputs are recorded only for a successful call.
+    /// </summary>
+    internal short GetInfo(
+        IntPtr connection,
+        ushort infoType,
+        short bufferLength,
+        bool nullInfoValue = false,
+        string[]? match = null,
+        string? infoTypeName = null)
+    {
+        InfoShape shape = infoType switch
+        {
+            Odbc.SQL_GETDATA_EXTENSIONS => InfoShape.UInteger,
+            // SQL_ACTIVE_STATEMENTS and SQL_MAX_CONCURRENT_ACTIVITIES are the
+            // same ODBC value (1), so one arm covers both.
+            Odbc.SQL_MAX_CONCURRENT_ACTIVITIES => InfoShape.UShort,
+            _ => InfoShape.Character,
+        };
+        int allocation = nullInfoValue
+            ? 0
+            : shape switch
+            {
+                InfoShape.Character => Math.Max((int)bufferLength, 1),
+                InfoShape.UShort => sizeof(ushort),
+                _ => sizeof(uint),
+            };
+        IntPtr buffer = nullInfoValue ? IntPtr.Zero : AllocateZeroed(allocation);
+        short stringLength = 0;
+        bool succeeded = false;
+        try
+        {
+            Dictionary<string, object?> args = Args(
+                ("handle", NameOf(connection)),
+                ("infoType", (int)infoType),
+                // The two activity-limit names share one numeric value, so the
+                // caller may record which alias it intended for the replay
+                // decoder; otherwise the canonical name is recorded.
+                ("infoTypeName", infoTypeName ?? InfoTypeName(infoType)),
+                ("bufferLength", (int)bufferLength));
+            if (nullInfoValue)
+            {
+                args["infoValue"] = "null";
+            }
+            return Run(
+                "get_info",
+                "SQLGetInfo",
+                args,
+                "assert",
+                match ?? ["return"],
+                () =>
+                {
+                    short code = Odbc.SQLGetInfo(
+                        connection,
+                        infoType,
+                        buffer,
+                        bufferLength,
+                        out stringLength);
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                Odbc.SQL_HANDLE_DBC,
+                // A null handle is screened by the Driver Manager and has no
+                // driver diagnostic; Run records the return only.
+                connection,
+                step =>
+                {
+                    if (!succeeded)
+                    {
+                        return;
+                    }
+                    Dictionary<string, object?> result = new();
+                    if (!nullInfoValue)
+                    {
+                        if (shape == InfoShape.Character)
+                        {
+                            result["text"] = ReadNullTerminatedAnsi(buffer, allocation);
+                        }
+                        else if (shape == InfoShape.UShort)
+                        {
+                            result["value"] = (int)(ushort)Marshal.ReadInt16(buffer);
+                        }
+                        else
+                        {
+                            result["value"] = (long)(uint)Marshal.ReadInt32(buffer);
+                        }
+                    }
+                    result["stringLength"] = (int)stringLength;
+                    step.Result = result;
+                });
+        }
+        finally
+        {
+            if (buffer != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+    }
+
+    /// <summary>
     /// Bind a column with SQLBindCol. A <paramref name="nullTarget"/> call
     /// passes a null <c>TargetValuePtr</c> (the reference's unbind) and keeps
     /// the length/indicator buffer; a <paramref name="nullIndicator"/> call
@@ -1510,6 +1616,28 @@ internal sealed class ScenarioContext
         };
     }
 
+    /// <summary>
+    /// The captured symbol for a SQLGetInfo InfoType. An undefined or
+    /// implementation-specific value records its numeric form so a future
+    /// replay mapping can pass the same number through.
+    /// </summary>
+    private static string InfoTypeName(ushort infoType)
+    {
+        return infoType switch
+        {
+            // SQL_ACTIVE_STATEMENTS and SQL_MAX_CONCURRENT_ACTIVITIES have the
+            // same value; the canonical ODBC 3.x name is reported here.
+            Odbc.SQL_MAX_CONCURRENT_ACTIVITIES => "SQL_MAX_CONCURRENT_ACTIVITIES",
+            Odbc.SQL_DRIVER_NAME => "SQL_DRIVER_NAME",
+            Odbc.SQL_DRIVER_VER => "SQL_DRIVER_VER",
+            Odbc.SQL_DBMS_NAME => "SQL_DBMS_NAME",
+            Odbc.SQL_DBMS_VER => "SQL_DBMS_VER",
+            Odbc.SQL_DRIVER_ODBC_VER => "SQL_DRIVER_ODBC_VER",
+            Odbc.SQL_GETDATA_EXTENSIONS => "SQL_GETDATA_EXTENSIONS",
+            _ => $"InfoType({infoType})",
+        };
+    }
+
     private static string DataTypeName(short dataType)
     {
         return dataType switch
@@ -1567,4 +1695,12 @@ internal enum DiagnosticSelection
 {
     First,
     Last,
+}
+
+/// <summary>The C width SQLGetInfo uses for one InfoType's output.</summary>
+internal enum InfoShape
+{
+    Character,
+    UShort,
+    UInteger,
 }
