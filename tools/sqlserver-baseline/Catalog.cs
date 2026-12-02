@@ -19,5 +19,6 @@ internal static class Catalog
         .. Scenarios.Bind,
         .. Scenarios.Info,
         .. Scenarios.Prepare,
+        .. Scenarios.Execute,
     ];
 }
