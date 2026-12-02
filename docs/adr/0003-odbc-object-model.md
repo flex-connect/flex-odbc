@@ -1,6 +1,7 @@
 # ADR 0003: ODBC object model, descriptors, and the host query pipeline
 
-- **Status:** Accepted (design); implementation pending
+- **Status:** Accepted; object model and explicit descriptor handles
+  implemented, metadata functions pending
 - **Date:** 2026-12-02
 - **Deciders:** project owner
 - **Related:** ADR 0001 (sidecar lifecycle and envelope), ADR 0002 (IPC
@@ -232,7 +233,8 @@ Recorded in `docs/deferred.md` and queued for a user-approved issue batch:
 ## References
 
 - `sdk/src/odbc/handles/` (handle objects and registry)
-- `sdk/src/odbc/get_data.rs` (current free-function state machine)
+- `sdk/src/odbc/result_set.rs` (`ResultSet`/`Cursor` and the `SQLGetData`
+  state machine)
 - `sdk/src/odbc/convert/` (SQL/C value conversion)
 - `proto/result.proto`, `proto/page.proto`, `proto/row.proto`
 - ODBC reference: descriptor types and functions, `SQLDescribeCol`,
