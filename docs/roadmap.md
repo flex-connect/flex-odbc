@@ -111,6 +111,10 @@ same commit that completes a phase.
   to run the captured function baselines (`test-harness/src/function_baseline_replay.rs`):
   flex/portable scenarios assert through the matcher, everything else is
   pending with a reason, and `test-harness/tests` replays against the mock.
+- The test tiers call the driver directly (linked library, `libloading` on the
+  DLL, or sidecar processes); none go through the ODBC Driver Manager. A
+  DM-mediated end-to-end tier is required for real-application compatibility;
+  it is planned in "Driver Manager end-to-end testing".
 - No `SQLCancel`/`SQLCancelHandle`, request deadline, or ODBC asynchronous
   execution exists. One data request is outstanding per environment, and a hung
   sidecar blocks the caller (issue #1, ADR 0002).
@@ -305,6 +309,36 @@ These are not phases and have no implementation or capture today:
   Windows setup DLL is tracked separately below, but the connect-prompt
   behavior is not implemented.
 
+### Driver Manager end-to-end testing (required)
+
+Real applications reach the driver through a Driver Manager, so the direct-ABI
+tiers are necessary but not sufficient. Today the ABI tests, the linked SDK
+harness, the DLL-mode harness, and the sidecar replays all bypass
+`odbc32.dll`; they prove the driver/host/sidecar path but not that a DM can
+load, register, connect, and drive it.
+
+Add a hybrid, required DM tier:
+
+- Keep `scripts/test.ps1` hermetic and DM-free as the default local gate.
+- Add an opt-in `scripts/test-dm.ps1` (or a `--dm` mode on the harness) that
+  uses a registered driver/DSN and runs a representative flow through the DM:
+  environment/connection lifecycle, `SQLExecDirect` → metadata → mixed
+  `SQLBindCol` → `SQLFetch` → `SQLGetData`, NULL/truncation, diagnostics, and
+  disconnect. Register/unregister the driver only when explicitly asked, or use
+  a pre-provisioned runner; skip with a clear message otherwise.
+- Make it a required CI job on a provisioned Windows runner (the local D3 gate
+  stays hermetic), and keep the trace demo as a diagnostic tool.
+- Expect it to expose DM-only behavior: `SQLGetInfo`/`SQLGetFunctions`, the
+  DM's ANSI↔Unicode thunking and the wide `SQL...W` entrypoints, 2.x mapping,
+  DM-screened SQLSTATEs, and the output connection string. Record and resolve
+  those gaps in Phases 4–5 rather than hiding them.
+- Extend the same tier to unixODBC when Linux support lands (#4): registration
+  via `odbcinst.ini`, the 32-bit `SQLWCHAR` difference, and DM-specific
+  behavior must be covered there as well.
+
+Prerequisites: a minimal `SQLGetInfo`/`SQLGetFunctions` (Phase 4) and the wide
+entrypoints (Phase 5); until then the tier is diagnostic, not a gate.
+
 Tracked separately, not in this plan: read timeouts and out-of-band cancellation
 (#1; ADR 0002), sidecar reuse and idle shutdown (#22), ODBCINST.INI configuration
 (#3), Linux/unixODBC (#4), a Windows setup DLL, ODBC asynchronous execution
@@ -319,6 +353,7 @@ remote/gRPC sidecars (future ADR).
 | ODBC async execution | future ADR; out of scope in #1 |
 | Remote/gRPC transport | future ADR; not an `ipc.mode` |
 | Pull/unary fetch | Phase 2; ADR 0002 |
+| Driver Manager end-to-end conformance (Windows DM now, unixODBC in #4) | "Driver Manager end-to-end testing"; CI provisioning; Phases 4–5 |
 
 ## Phase 0 specification
 
