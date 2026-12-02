@@ -40,6 +40,8 @@ const SQL_INTEGER: i32 = 4;
 const SQL_WVARCHAR: i32 = -9;
 const SQL_TYPE_TIMESTAMP: i32 = 93;
 const SQL_DECIMAL: i32 = 3;
+const SQL_FLOAT: i32 = 6;
+const SQL_VARCHAR: i32 = 12;
 const SQL_BIT: i32 = -7;
 const SQL_DOUBLE: i32 = 8;
 
@@ -321,6 +323,122 @@ const GOLDEN_CASES: &[GoldenCase] = &[
     },
 ];
 
+/// The one-column and metadata queries the function replay reads. They mirror
+/// the fixture schema captured for the `SQLGetData` C-target scenarios; the
+/// remaining rows match the fixture CSVs.
+const REPLAY_CASES: &[GoldenCase] = &[
+    GoldenCase {
+        sql: "select credit_limit from customers order by customer_id",
+        columns: &[GoldenColumn {
+            name: "credit_limit",
+            type_code: SQL_DECIMAL,
+            column_size: 10,
+            decimal_digits: 2,
+            nullable: false,
+        }],
+        rows: &[
+            &["5000.00"],
+            &["2500.50"],
+            &["7500.00"],
+            &["1000.00"],
+            &["3000.75"],
+            &["0.00"],
+        ],
+    },
+    GoldenCase {
+        sql: "select rating from customers order by customer_id",
+        columns: &[GoldenColumn {
+            name: "rating",
+            type_code: SQL_FLOAT,
+            column_size: 53,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["4.5"], &["3.8"], &["4.9"], &["2.5"], &["4.2"], &["1.0"]],
+    },
+    GoldenCase {
+        sql: "select active from customers order by customer_id",
+        columns: &[GoldenColumn {
+            name: "active",
+            type_code: SQL_BIT,
+            column_size: 1,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[
+            &["true"],
+            &["true"],
+            &["false"],
+            &["true"],
+            &["true"],
+            &["false"],
+        ],
+    },
+    GoldenCase {
+        sql: "select created_at from customers order by customer_id",
+        columns: &[GoldenColumn {
+            name: "created_at",
+            type_code: SQL_TYPE_TIMESTAMP,
+            column_size: 23,
+            decimal_digits: 3,
+            nullable: false,
+        }],
+        rows: &[
+            &["2023-01-15T10:30:00Z"],
+            &["2023-02-20T08:00:00Z"],
+            &["2023-03-05T12:15:30Z"],
+            &["2023-04-10T16:45:00Z"],
+            &["2023-05-25T09:05:10Z"],
+            &["2023-06-30T23:59:59Z"],
+        ],
+    },
+    GoldenCase {
+        sql: "select country from customers order by customer_id",
+        columns: &[GoldenColumn {
+            name: "country",
+            type_code: SQL_VARCHAR,
+            column_size: 2,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["US"], &["US"], &["CA"], &["DE"], &["FR"], &["US"]],
+    },
+    GoldenCase {
+        sql: "select created_at, active, rating from customers order by customer_id",
+        columns: &[
+            GoldenColumn {
+                name: "created_at",
+                type_code: SQL_TYPE_TIMESTAMP,
+                column_size: 23,
+                decimal_digits: 3,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "active",
+                type_code: SQL_BIT,
+                column_size: 1,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "rating",
+                type_code: SQL_FLOAT,
+                column_size: 53,
+                decimal_digits: 0,
+                nullable: false,
+            },
+        ],
+        rows: &[
+            &["2023-01-15T10:30:00Z", "true", "4.5"],
+            &["2023-02-20T08:00:00Z", "true", "3.8"],
+            &["2023-03-05T12:15:30Z", "false", "4.9"],
+            &["2023-04-10T16:45:00Z", "true", "2.5"],
+            &["2023-05-25T09:05:10Z", "true", "4.2"],
+            &["2023-06-30T23:59:59Z", "false", "1.0"],
+        ],
+    },
+];
+
 fn normalize_sql(sql: &str) -> String {
     sql.split_whitespace()
         .collect::<Vec<_>>()
@@ -332,6 +450,7 @@ fn golden_case(query: &str) -> Option<&'static GoldenCase> {
     let query = normalize_sql(query);
     GOLDEN_CASES
         .iter()
+        .chain(REPLAY_CASES)
         .find(|case| normalize_sql(case.sql) == query)
 }
 
@@ -478,7 +597,7 @@ fn typed_cell(type_code: i32, decimal_digits: i32, text: &str) -> Cell {
             unscaled: parse_decimal_unscaled(text, decimal_digits),
             scale: decimal_digits,
         }),
-        SQL_DOUBLE => value::Kind::DoubleValue(
+        SQL_FLOAT | SQL_DOUBLE => value::Kind::DoubleValue(
             text.parse()
                 .unwrap_or_else(|error| panic!("invalid double {text:?}: {error}")),
         ),

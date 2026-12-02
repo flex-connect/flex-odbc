@@ -174,8 +174,9 @@ rely on the Driver Manager for either: its ANSI/Unicode thunking converts
 through `CP_ACP` (lossy), differs by DM version, does not exist for direct-FFI
 callers (the ABI tests and the harness call the DLL directly), and never
 converts `SQL_C_CHAR`/`SQL_C_WCHAR` result buffers. `SQLWCHAR` is 16-bit on
-Windows and 32-bit on unixODBC. Wide entrypoints and `SQL_C_WCHAR` are not
-implemented yet (Phase 5 in `docs/roadmap.md`).
+Windows and 32-bit on unixODBC. The ANSI `SQLGetData` accepts `SQL_C_WCHAR` as
+a C target; the wide entrypoints (`SQL...W`) are not implemented yet (Phase 5
+in `docs/roadmap.md`).
 
 - **Synchronization is a host choice, not a Driver Manager rule.** The DM
   enforces per-handle function-sequence rules (`HY010`) but explicitly permits
@@ -225,20 +226,32 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   `SQLGetData` reads unbound columns; `SQLBindCol` is still pending. `SQLFetch`
   landed early in Phase 2 (roadmap D19), before `SQLPrepare`, `SQLExecute`, and
   the Phase 1 metadata functions; Phase 2 is not complete.
-- `SQLGetData` supports ANSI `SQL_C_CHAR` only and reads the buffered `Page`
-  without IPC. A never-executed/no-result statement is `HY010`; an executed
-  statement without a fetched row (nothing fetched, or the cursor ran past the
-  end) is `24000`; a column outside `1..=result.columns.len()` is `07009`; a
-  non-`SQL_C_CHAR` target is `HYC00`; a negative buffer length is `HY090`; a
-  null target with a positive length is `HY009`. NULL cells return
-  `SQL_NULL_DATA`. Part reads copy at most `BufferLength - 1` bytes plus a NUL,
-  advance a per-row/per-column offset, report the converted length available
-  before this call's truncation (the remaining length on a continuation), and
-  return `01004` while data remains; a consumed column returns `SQL_NO_DATA`.
-  The offset resets on `SQLFetch`, `SQLExecDirect`, and page replacement, and a
-  different column starts a new read. `SQLBindCol` and other C target types are
-  out of scope for now; wide entrypoints and `SQL_C_WCHAR` are required (see
-  above) but not implemented yet.
+- `SQLGetData` reads the buffered `Page` without IPC. A never-executed/no-result
+  statement is `HY010`; an executed statement without a fetched row (nothing
+  fetched, or the cursor ran past the end) is `24000`; a column outside
+  `1..=result.columns.len()` is `07009`. The ANSI entrypoint supports the C
+  targets in `docs/test-specs/phase-2/sql-get-data-c-data-types.md`:
+  `SQL_C_CHAR`, `SQL_C_WCHAR`, the integer family (`STINYINT` through
+  `UBIGINT`), `SQL_C_FLOAT`, `SQL_C_DOUBLE`, `SQL_C_BIT`, and
+  `SQL_C_TYPE_DATE`/`TIME`/`TIMESTAMP`. Fixed targets ignore `BufferLength`,
+  write exactly the C type's size, and report that size as the indicator.
+  Character targets use `BufferLength` bytes, NUL-terminate, and report the
+  converted byte length available before this call's truncation (the remaining
+  length on a continuation). `SQL_C_WCHAR` is UTF-16LE and both its
+  `BufferLength` and indicator are bytes. A NULL cell sets `SQL_NULL_DATA` and
+  returns `SQL_SUCCESS` (it does not consume the column yet). Character text is
+  canonical ODBC: bit `0`/`1`, decimals at their exact scale, doubles in
+  shortest round-trip form, and timestamps `YYYY-MM-DD HH:MM:SS[.f...]` using
+  the column's fractional digits. Error precedence: an unknown C identifier is
+  `HY003`; a known but deferred target (`SQL_C_DEFAULT`, `SQL_C_NUMERIC`,
+  `SQL_C_BINARY`, `SQL_C_GUID`, the interval C types) is `HYC00`; an
+  implemented target with no conversion for the source family is `07006`;
+  whole-part loss is `22003`; fractional truncation is `01S07`; right
+  truncation is `01004`. A negative buffer length is `HY090` and a null target
+  is `HY009`. Read state is keyed by `(column, target type)`: fixed targets are
+  consumed after one successful read, character part reads continue, and
+  fetch/execute/page replacement reset the read. `SQLBindCol` and the wide
+  entrypoints are still pending.
 - `SQLSetEnvAttr`: only `SQL_ATTR_ODBC_VERSION` (ODBC 2/3), set before
   connections are allocated; unknown attribute → `HY092`, bad value → `HY024`,
   too late → `HY010`.

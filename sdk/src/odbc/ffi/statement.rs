@@ -4,10 +4,8 @@ use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{ExecDirectRequest, FetchRequest, FreeStmtRequest, request, response};
 
-use crate::odbc::convert::{SqlValue, render_sql_c_char, value_from_cell};
 use crate::odbc::handles::{self, CursorStep};
 use crate::odbc::*;
-use crate::platform::encode_ansi;
 
 use super::common::{guard_with_handle, handle_operation};
 use super::strings::read_string;
@@ -225,9 +223,10 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
     })
 }
 
-/// Read the value of one unbound column of the current row into a character
-/// buffer. `SQLBindCol`, wide entrypoints, and non-character target types are
-/// not implemented.
+/// Read one unbound column of the current row into the C target the
+/// application requested. `SQLBindCol` and wide entrypoints are not
+/// implemented; the ANSI entrypoint supports the character and fixed C
+/// targets listed in `docs/test-specs/phase-2/sql-get-data-c-data-types.md`.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLGetData(
     statement_handle: SQLHSTMT,
@@ -263,124 +262,20 @@ pub unsafe extern "system" fn SQLGetData(
             );
             return SQL_ERROR;
         };
-        // The cursor must be positioned on a row by SQLFetch; an executed
-        // statement whose cursor has not moved is a different state from a
-        // statement that was never executed.
-        let Some(row) = cursor.current_row() else {
-            stmt.diags.set(
-                "24000",
-                0,
-                "Invalid cursor state: SQLFetch has not positioned the cursor on a row",
-            );
-            return SQL_ERROR;
-        };
 
-        let column = usize::from(column_number);
-        if column == 0 || column > cursor.result.columns.len() {
-            stmt.diags.set("07009", 0, "Invalid descriptor index");
-            return SQL_ERROR;
-        }
-        if target_type != SQL_C_CHAR {
-            stmt.diags.set(
-                "HYC00",
-                0,
-                "Optional feature not implemented: only SQL_C_CHAR is supported",
-            );
-            return SQL_ERROR;
-        }
-        if buffer_length < 0 {
-            stmt.diags
-                .set("HY090", 0, "Invalid string or buffer length");
-            return SQL_ERROR;
-        }
-        if target_value.is_null() && buffer_length > 0 {
-            stmt.diags.set("HY009", 0, "Invalid use of null pointer");
-            return SQL_ERROR;
-        }
-
-        // The column bounds check above guarantees this metadata entry exists.
-        let column_metadata = &cursor.result.columns[column - 1];
-        let Some(cell) = row.cells.get(column - 1) else {
-            stmt.diags
-                .set("HY000", 0, "The sidecar returned a row with too few cells");
-            return SQL_ERROR;
-        };
-
-        // The wire carries a typed value; validate it against the column's SQL
-        // type and render the interim SQL_C_CHAR text.
-        let value = match value_from_cell(column_metadata, cell) {
-            Ok(value) => value,
-            Err(error) => {
-                stmt.diags.set(error.sql_state, 0, error.message);
-                return SQL_ERROR;
-            }
-        };
-
-        if value == SqlValue::Null {
-            if !length_or_indicator.is_null() {
-                // SAFETY: the caller supplies a writable SQLLEN when the
-                // pointer is non-null.
-                unsafe { *length_or_indicator = SQL_NULL_DATA };
-            }
-            return SQL_SUCCESS;
-        }
-
-        let text = match render_sql_c_char(&value) {
-            Ok(text) => text,
-            Err(error) => {
-                stmt.diags.set(error.sql_state, 0, error.message);
-                return SQL_ERROR;
-            }
-        };
-        // The ANSI entrypoint returns the active-code-page conversion.
-        let ansi = encode_ansi(&text);
-
-        // A read of the same column continues from the prior offset; a
-        // different column starts over.
-        if cursor.read_column != Some(column) {
-            cursor.read_column = Some(column);
-            cursor.read_offset = 0;
-        } else if cursor.read_offset >= ansi.len() {
-            return SQL_NO_DATA;
-        }
-
-        let offset = cursor.read_offset;
-        let remaining = ansi.len() - offset;
-        let capacity = if buffer_length > 0 {
-            (buffer_length as usize) - 1
-        } else {
-            0
-        };
-        let copied = capacity.min(remaining);
-        if copied > 0 {
-            // SAFETY: the caller guarantees the target buffer is writable for
-            // `buffer_length` bytes, and `copied <= buffer_length - 1`.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    ansi.as_ptr().add(offset),
-                    target_value as *mut u8,
-                    copied,
-                );
-            }
-        }
-        if buffer_length > 0 {
-            // SAFETY: `buffer_length >= 1`, so `copied` is a valid index for
-            // the NUL terminator.
-            unsafe { *((target_value as *mut u8).add(copied)) = 0 };
-        }
-        cursor.read_offset = offset + copied;
-
-        // The reference reports the converted length available before this
-        // call's truncation, and the remaining length on a continuation.
-        if !length_or_indicator.is_null() {
-            // SAFETY: as above.
-            unsafe { *length_or_indicator = remaining as SQLLEN };
-        }
-        if remaining > capacity || buffer_length == 0 {
-            stmt.diags.push("01004", 0, "String data, right truncated");
-            SQL_SUCCESS_WITH_INFO
-        } else {
-            SQL_SUCCESS
+        // SAFETY: the caller guarantees `target_value` is writable for the
+        // target the driver selects and `length_or_indicator` is null or
+        // writable, as documented on the export.
+        unsafe {
+            crate::odbc::get_data::get_data(
+                cursor,
+                &stmt.diags,
+                column_number,
+                target_type,
+                target_value,
+                buffer_length,
+                length_or_indicator,
+            )
         }
     })
 }

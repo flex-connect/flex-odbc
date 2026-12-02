@@ -25,6 +25,7 @@ pub mod function_baselines;
 pub mod query_baseline_replay;
 pub mod query_baselines;
 
+use flex_odbc::odbc::convert::types::c_type_size;
 pub use flex_odbc::odbc::ffi::*;
 pub use flex_odbc::odbc::*;
 use flex_odbc::platform::{decode_ansi, encode_ansi};
@@ -230,6 +231,19 @@ pub trait DriverApi {
         buffer_length: SQLLEN,
     ) -> (SQLRETURN, Option<String>, Option<SQLLEN>);
 
+    /// `SQLGetData` returning the raw target bytes.
+    ///
+    /// Character targets (`SQL_C_CHAR`/`SQL_C_WCHAR`) allocate `buffer_length`
+    /// bytes; fixed targets allocate the C type's size and pass the recorded
+    /// `buffer_length` through (the driver ignores it).
+    fn get_data_raw(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        target_type: SQLSMALLINT,
+        buffer_length: SQLLEN,
+    ) -> (SQLRETURN, SQLLEN, Vec<u8>);
+
     /// `SQLFreeStmt`.
     fn free_stmt(&self, stmt: SQLHSTMT, option: SQLUSMALLINT) -> SQLRETURN;
 
@@ -311,6 +325,16 @@ impl DriverApi for LibraryDriver {
         buffer_length: SQLLEN,
     ) -> (SQLRETURN, Option<String>, Option<SQLLEN>) {
         get_data(stmt, column, target_type, buffer_length)
+    }
+
+    fn get_data_raw(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        target_type: SQLSMALLINT,
+        buffer_length: SQLLEN,
+    ) -> (SQLRETURN, SQLLEN, Vec<u8>) {
+        get_data_raw(stmt, column, target_type, buffer_length)
     }
 
     fn free_stmt(&self, stmt: SQLHSTMT, option: SQLUSMALLINT) -> SQLRETURN {
@@ -581,6 +605,35 @@ impl DriverApi for DllDriver {
             )
         };
         get_data_outcome(return_code, indicator, &buffer)
+    }
+
+    fn get_data_raw(
+        &self,
+        stmt: SQLHSTMT,
+        column: SQLUSMALLINT,
+        target_type: SQLSMALLINT,
+        buffer_length: SQLLEN,
+    ) -> (SQLRETURN, SQLLEN, Vec<u8>) {
+        let mut buffer = target_buffer(target_type, buffer_length);
+        let pointer = if buffer.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            buffer.as_mut_ptr().cast()
+        };
+        let mut indicator: SQLLEN = 0;
+        // SAFETY: the statement handle is live, the target buffer is writable
+        // for the C target's size, and the indicator pointer is valid.
+        let return_code = unsafe {
+            (self.get_data)(
+                stmt,
+                column,
+                target_type,
+                pointer,
+                buffer_length,
+                &mut indicator,
+            )
+        };
+        (return_code, indicator, buffer)
     }
 
     fn free_stmt(&self, stmt: SQLHSTMT, option: SQLUSMALLINT) -> SQLRETURN {
@@ -895,6 +948,43 @@ pub fn get_data(
         )
     };
     get_data_outcome(return_code, indicator, &buffer)
+}
+
+/// The buffer size for a C target: the C type's size for fixed targets, and
+/// `buffer_length` bytes for character targets.
+fn target_buffer(target_type: SQLSMALLINT, buffer_length: SQLLEN) -> Vec<u8> {
+    let size =
+        c_type_size(target_type).unwrap_or_else(|| usize::try_from(buffer_length).unwrap_or(0));
+    vec![0u8; size]
+}
+
+/// `SQLGetData` returning the raw target bytes (library-level).
+pub fn get_data_raw(
+    stmt: SQLHSTMT,
+    column: SQLUSMALLINT,
+    target_type: SQLSMALLINT,
+    buffer_length: SQLLEN,
+) -> (SQLRETURN, SQLLEN, Vec<u8>) {
+    let mut buffer = target_buffer(target_type, buffer_length);
+    let pointer = if buffer.is_empty() {
+        std::ptr::null_mut()
+    } else {
+        buffer.as_mut_ptr().cast()
+    };
+    let mut indicator: SQLLEN = 0;
+    // SAFETY: the statement handle is live, the target buffer is writable for
+    // the C target's size, and the indicator pointer is valid.
+    let return_code = unsafe {
+        SQLGetData(
+            stmt,
+            column,
+            target_type,
+            pointer,
+            buffer_length,
+            &mut indicator,
+        )
+    };
+    (return_code, indicator, buffer)
 }
 
 fn get_data_outcome(

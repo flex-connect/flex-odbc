@@ -204,7 +204,82 @@ fn cells_equal(actual: &str, expected: &str) -> bool {
     if let (Some(actual), Some(expected)) = (parse_bool_value(actual), parse_bool_value(expected)) {
         return actual == expected;
     }
+    // TEMPORARY: the checked-in query oracle was captured through .NET
+    // formatting (ISO-8601 `YYYY-MM-DDTHH:MM:SSZ`), while the host now returns
+    // canonical ODBC text (`YYYY-MM-DD HH:MM:SS[.f...]`). Compare the same
+    // timestamp components until the oracle is re-captured through
+    // `SQLGetData(SQL_C_CHAR)` and this tolerance is removed.
+    if let (Some(actual), Some(expected)) = (
+        parse_timestamp_value(actual),
+        parse_timestamp_value(expected),
+    ) {
+        return actual == expected;
+    }
     actual == expected
+}
+
+/// A timestamp parsed for the temporary query-tier tolerance. Both the ISO form
+/// and the canonical ODBC form map to the same components.
+#[derive(Debug, PartialEq, Eq)]
+struct TimestampParts {
+    year: i32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+    nanosecond: u32,
+}
+
+fn parse_timestamp_value(value: &str) -> Option<TimestampParts> {
+    let value = value.trim();
+    if let Some(rest) = value.strip_suffix('Z') {
+        let (date, time) = rest.split_once('T')?;
+        return parse_timestamp_parts(date, time, "");
+    }
+    let (date, time) = value.split_once(' ')?;
+    let (time, fraction) = match time.split_once('.') {
+        Some((time, fraction)) => (time, fraction),
+        None => (time, ""),
+    };
+    parse_timestamp_parts(date, time, fraction)
+}
+
+fn parse_timestamp_parts(date: &str, time: &str, fraction: &str) -> Option<TimestampParts> {
+    let mut date = date.split('-');
+    let year = date.next()?.parse().ok()?;
+    let month = date.next()?.parse().ok()?;
+    let day = date.next()?.parse().ok()?;
+    if date.next().is_some() {
+        return None;
+    }
+
+    let mut time = time.split(':');
+    let hour = time.next()?.parse().ok()?;
+    let minute = time.next()?.parse().ok()?;
+    let second = time.next()?.parse().ok()?;
+    if time.next().is_some() {
+        return None;
+    }
+
+    let nanosecond = if fraction.is_empty() {
+        0
+    } else {
+        if fraction.len() > 9 || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        format!("{fraction:0<9}").parse().ok()?
+    };
+
+    Some(TimestampParts {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        nanosecond,
+    })
 }
 
 fn parse_bool_value(value: &str) -> Option<bool> {
@@ -342,6 +417,17 @@ mod tests {
                 path.display()
             );
         }
+    }
+
+    #[test]
+    fn temporary_timestamp_tolerance_matches_iso_and_odbc_forms() {
+        assert!(cells_equal("2023-01-15 10:30:00", "2023-01-15T10:30:00Z"));
+        assert!(cells_equal(
+            "2023-01-15 10:30:00.000",
+            "2023-01-15T10:30:00Z"
+        ));
+        assert!(!cells_equal("2023-01-15 10:30:01", "2023-01-15T10:30:00Z"));
+        assert!(!cells_equal("2023-01-15 10:30:00", "2023-01-16T10:30:00Z"));
     }
 
     #[test]

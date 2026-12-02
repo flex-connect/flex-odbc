@@ -25,14 +25,19 @@ same commit that completes a phase.
   statement: no open cursor is `SQL_ERROR`/`HY010`, a buffered row advances and
   returns `SQL_SUCCESS`, and the end of the result set returns `SQL_NO_DATA` and
   stays there. A `FetchRequest` is sent only when the page reports `has_more`.
-- `SQLGetData` landed next (ANSI, `SQL_C_CHAR` only). It reads an unbound
-  column of the current fetched row from the buffered `Page`, tracks part-read
-  offsets for the row and column, returns `SQL_NULL_DATA` for NULL cells,
-  `01004` with the remaining length while data continues, and `SQL_NO_DATA`
-  once the column is consumed. A never-executed statement is `HY010`; an
+- `SQLGetData` reads an unbound column of the current fetched row from the
+  buffered `Page`. The ANSI entrypoint converts the typed wire value to
+  `SQL_C_CHAR`, `SQL_C_WCHAR`, the integer family, `SQL_C_FLOAT`/`SQL_C_DOUBLE`,
+  `SQL_C_BIT`, and `SQL_C_TYPE_DATE`/`TIME`/`TIMESTAMP` (see
+  `docs/test-specs/phase-2/sql-get-data-c-data-types.md`). Fixed targets ignore
+  `BufferLength`; character targets part-read in bytes and return `01004` with
+  the remaining length; conversion failures use `HY003`, `HYC00`, `07006`,
+  `22003`, and `01S07`. NULL cells return `SQL_NULL_DATA`, and a consumed
+  column returns `SQL_NO_DATA`. A never-executed statement is `HY010`; an
   executed statement without a fetched row is `24000`; column numbers outside
-  the result are `07009`. `SQLBindCol`, wide entrypoints, and other C target
-  types remain pending; Phase 2 is not complete.
+  the result are `07009`. `SQLBindCol`, `SQL_C_DEFAULT`/`SQL_C_NUMERIC`/
+  `SQL_C_BINARY`/GUID/interval targets, character-to-numeric/temporal
+  conversions, and wide entrypoints remain pending; Phase 2 is not complete.
 - The real data path landed: the Rust, C#, and Java samples are CSV-backed,
   load `customers.csv`/`orders.csv` from `FLEX_ODBC_SAMPLE_DATA`, page results
   in two-row pages, and answer the fixture queries. The harness `--queries`
@@ -502,7 +507,7 @@ not change the ledger.
 | 0a | done | `feature/function-baselines` | replay in 0; deviations in `docs/deferred.md` |
 | 0 | in progress | `main` (`SQLExecDirect` and `SQLFreeStmt` landed; `SQLPrepare`, `SQLExecute` remain) | `docs/deferred.md` |
 | 1 | planned | — | — |
-| 2 | in progress | `main` (`SQLFetch`, `SQLGetData`, and `SQLCloseCursor` landed per D19; `SQLBindCol` remains) | `docs/deferred.md` |
+| 2 | in progress | `main` (`SQLFetch`, `SQLGetData` with the C target-type conversion matrix, and `SQLCloseCursor` landed; `SQLBindCol` and wide entrypoints remain) | `docs/deferred.md` |
 | 3 | planned | — | — |
 | 4 | planned | — | — |
 | 5 | planned | — | — |

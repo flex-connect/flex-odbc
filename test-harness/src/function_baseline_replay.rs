@@ -14,9 +14,15 @@
 //! runner does not map yet; the classification tests in this module and the
 //! coverage test in `test-harness/tests` fail otherwise.
 
+use flex_odbc::odbc::convert::types::{
+    SQL_C_BIT, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT,
+    SQL_C_STINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP, SQL_C_UBIGINT,
+    SQL_C_ULONG, SQL_C_USHORT, SQL_C_UTINYINT, SQL_C_WCHAR,
+};
+
 use crate::function_baselines::{ActualOutcome, BaselineDocument, Scenario, Step, step_matches};
 use crate::{
-    DriverApi, SQL_C_CHAR, SQL_CLOSE, SQL_DROP, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
+    DriverApi, SQL_CLOSE, SQL_DROP, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NULL_DATA,
     SQL_RESET_PARAMS, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_UNBIND, SQLHANDLE, SQLHDBC, SQLHENV,
     SQLHSTMT, SQLINTEGER, SQLLEN, SQLRETURN, SQLSMALLINT, SQLUSMALLINT,
 };
@@ -91,9 +97,25 @@ const KNOWN_TARGET_TYPES: &[&str] = &[
 ];
 
 /// Target types the replay runner can execute against today's `DriverApi`.
-/// Every other known target type is pending until the conversion mapping
-/// lands; the scenario's capture is still recorded in full.
-const SUPPORTED_TARGET_TYPES: &[&str] = &["SQL_C_CHAR"];
+/// Every known target type has a conversion mapping in this slice.
+const SUPPORTED_TARGET_TYPES: &[&str] = &[
+    "SQL_C_CHAR",
+    "SQL_C_WCHAR",
+    "SQL_C_BIT",
+    "SQL_C_STINYINT",
+    "SQL_C_UTINYINT",
+    "SQL_C_SSHORT",
+    "SQL_C_USHORT",
+    "SQL_C_SLONG",
+    "SQL_C_ULONG",
+    "SQL_C_SBIGINT",
+    "SQL_C_UBIGINT",
+    "SQL_C_FLOAT",
+    "SQL_C_DOUBLE",
+    "SQL_C_TYPE_DATE",
+    "SQL_C_TYPE_TIME",
+    "SQL_C_TYPE_TIMESTAMP",
+];
 
 /// Flex/portable scenarios that cannot replay yet, with the reason the
 /// coverage test reports. Every entry must name a real catalog scenario.
@@ -438,15 +460,7 @@ fn execute_step(
                     step.id
                 )
             })?;
-            let target_type = match arg_str(step, "targetType")? {
-                "SQL_C_CHAR" => SQL_C_CHAR,
-                other => {
-                    return Err(format!(
-                        "step '{}': unsupported target type '{other}'",
-                        step.id
-                    ));
-                }
-            };
+            let target_type = target_type_code(arg_str(step, "targetType")?)?;
             let buffer_length = arg_i64(step, "bufferLength")?;
             let buffer_length = SQLLEN::try_from(buffer_length).map_err(|_| {
                 format!(
@@ -454,13 +468,10 @@ fn execute_step(
                     step.id
                 )
             })?;
-            let (return_code, text, indicator) =
-                driver.get_data(state.stmt, column, target_type, buffer_length);
-            let result = if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
-                Some(serde_json::json!({ "indicator": indicator, "text": text }))
-            } else {
-                None
-            };
+            let (return_code, indicator, bytes) =
+                driver.get_data_raw(state.stmt, column, target_type, buffer_length);
+            let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                .then(|| get_data_result(target_type, indicator, &bytes));
             let sql_state = if return_code != SQL_SUCCESS {
                 resolve_sql_state(driver, SQL_HANDLE_STMT, state.stmt, pick)
             } else {
@@ -623,6 +634,84 @@ fn alloc_handle(
         }
         other => Err(format!("unsupported handle type '{other}'")),
     }
+}
+
+/// Map a captured target-type symbol onto its C type identifier.
+fn target_type_code(name: &str) -> Result<SQLSMALLINT, String> {
+    match name {
+        "SQL_C_CHAR" => Ok(SQL_C_CHAR),
+        "SQL_C_WCHAR" => Ok(SQL_C_WCHAR),
+        "SQL_C_BIT" => Ok(SQL_C_BIT),
+        "SQL_C_STINYINT" => Ok(SQL_C_STINYINT),
+        "SQL_C_UTINYINT" => Ok(SQL_C_UTINYINT),
+        "SQL_C_SSHORT" => Ok(SQL_C_SSHORT),
+        "SQL_C_USHORT" => Ok(SQL_C_USHORT),
+        "SQL_C_SLONG" => Ok(SQL_C_SLONG),
+        "SQL_C_ULONG" => Ok(SQL_C_ULONG),
+        "SQL_C_SBIGINT" => Ok(SQL_C_SBIGINT),
+        "SQL_C_UBIGINT" => Ok(SQL_C_UBIGINT),
+        "SQL_C_FLOAT" => Ok(SQL_C_FLOAT),
+        "SQL_C_DOUBLE" => Ok(SQL_C_DOUBLE),
+        "SQL_C_TYPE_DATE" => Ok(SQL_C_TYPE_DATE),
+        "SQL_C_TYPE_TIME" => Ok(SQL_C_TYPE_TIME),
+        "SQL_C_TYPE_TIMESTAMP" => Ok(SQL_C_TYPE_TIMESTAMP),
+        other => Err(format!("unknown SQLGetData target type '{other}'")),
+    }
+}
+
+fn is_character_target(target_type: SQLSMALLINT) -> bool {
+    matches!(target_type, SQL_C_CHAR | SQL_C_WCHAR)
+}
+
+/// Build the captured `result` shape: character targets report text, fixed
+/// targets report lowercase native bytes, and NULL reports only the indicator
+/// (with `text: null` for character targets).
+fn get_data_result(target_type: SQLSMALLINT, indicator: SQLLEN, bytes: &[u8]) -> serde_json::Value {
+    if indicator == SQL_NULL_DATA {
+        return if is_character_target(target_type) {
+            serde_json::json!({ "indicator": indicator, "text": null })
+        } else {
+            serde_json::json!({ "indicator": indicator })
+        };
+    }
+    if is_character_target(target_type) {
+        serde_json::json!({
+            "indicator": indicator,
+            "text": decode_target_text(target_type, bytes),
+        })
+    } else {
+        serde_json::json!({
+            "indicator": indicator,
+            "hex": hex_bytes(bytes),
+        })
+    }
+}
+
+fn decode_target_text(target_type: SQLSMALLINT, bytes: &[u8]) -> String {
+    if target_type == SQL_C_WCHAR {
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .take_while(|unit| *unit != 0)
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        let length = bytes
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(bytes.len());
+        crate::decode_ansi(&bytes[..length])
+    }
+}
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
 }
 
 fn handle_type_code(name: &str) -> Result<SQLSMALLINT, String> {
@@ -872,12 +961,20 @@ mod tests {
                 "free_stmt_reset_params",
                 "free_stmt_unbind",
                 "get_data_before_fetch",
+                "get_data_bit_targets",
                 "get_data_buffer_length_zero",
                 "get_data_by_column",
+                "get_data_decimal_targets",
+                "get_data_double_targets",
+                "get_data_integer_targets",
                 "get_data_invalid_column",
                 "get_data_no_data_after_read",
+                "get_data_null_targets",
                 "get_data_null_value",
+                "get_data_timestamp_targets",
                 "get_data_truncation",
+                "get_data_varchar_to_wchar",
+                "get_data_wvarchar_wchar_truncation",
                 "set_env_attr_after_alloc_connect",
                 "set_env_attr_invalid_value",
                 "set_env_attr_valid_odbc3",

@@ -4,7 +4,22 @@ use std::sync::Mutex;
 
 use flex_odbc_proto::{Page, Result as ResultMeta, Row};
 
+use crate::odbc::SQLSMALLINT;
 use crate::odbc::diag::DiagSink;
+
+/// The progress of a `SQLGetData` read on the current row. A read is keyed by
+/// the column and the C target type, so changing either starts over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadState {
+    /// The 0-based column being read.
+    pub column: usize,
+    /// The C target type the application requested.
+    pub target_type: SQLSMALLINT,
+    /// Bytes of the encoded target already returned.
+    pub offset: usize,
+    /// All data for the column was returned; the next read is `SQL_NO_DATA`.
+    pub consumed: bool,
+}
 
 /// The result metadata and current page buffered by the most recent successful
 /// execute, and the position of the cursor within the page.
@@ -17,11 +32,8 @@ pub struct Cursor {
     pub next_row: usize,
     /// No more rows can be returned from this result set.
     pub exhausted: bool,
-    /// The 0-based column whose bytes have been partly returned for the
-    /// current row, or `None` before the first `SQLGetData`.
-    pub read_column: Option<usize>,
-    /// ANSI bytes already copied from `read_column` for the current row.
-    pub read_offset: usize,
+    /// The partial `SQLGetData` read for the current row, if any.
+    pub read_state: Option<ReadState>,
 }
 
 /// Outcome of advancing the cursor without a sidecar round-trip.
@@ -42,8 +54,7 @@ impl Cursor {
             page,
             next_row: 0,
             exhausted: false,
-            read_column: None,
-            read_offset: 0,
+            read_state: None,
         }
     }
 
@@ -58,8 +69,7 @@ impl Cursor {
 
     /// Forget the partial `SQLGetData` read for the previous row.
     pub fn reset_read_position(&mut self) {
-        self.read_column = None;
-        self.read_offset = 0;
+        self.read_state = None;
     }
 
     /// Advance within the buffered page.
@@ -117,7 +127,7 @@ impl Statement {
 mod tests {
     use flex_odbc_proto::{Column, Page, Result as ResultMeta, Row};
 
-    use super::{Cursor, CursorStep};
+    use super::{Cursor, CursorStep, ReadState};
 
     fn result() -> ResultMeta {
         ResultMeta {
@@ -184,27 +194,32 @@ mod tests {
         assert_eq!(cursor.advance(), CursorStep::NoData);
     }
 
+    fn read_state() -> ReadState {
+        ReadState {
+            column: 0,
+            target_type: 1,
+            offset: 3,
+            consumed: false,
+        }
+    }
+
     #[test]
     fn advancing_to_a_new_row_resets_the_get_data_offset() {
         let mut cursor = Cursor::new(result(), page(2, false));
         assert_eq!(cursor.advance(), CursorStep::Row);
-        cursor.read_column = Some(0);
-        cursor.read_offset = 3;
+        cursor.read_state = Some(read_state());
 
         assert_eq!(cursor.advance(), CursorStep::Row);
-        assert_eq!(cursor.read_column, None);
-        assert_eq!(cursor.read_offset, 0);
+        assert_eq!(cursor.read_state, None);
     }
 
     #[test]
     fn replacing_a_page_resets_the_get_data_offset() {
         let mut cursor = Cursor::new(result(), page(1, true));
         assert_eq!(cursor.advance(), CursorStep::Row);
-        cursor.read_column = Some(0);
-        cursor.read_offset = 3;
+        cursor.read_state = Some(read_state());
 
         assert_eq!(cursor.replace_page(page(1, false)), CursorStep::Row);
-        assert_eq!(cursor.read_column, None);
-        assert_eq!(cursor.read_offset, 0);
+        assert_eq!(cursor.read_state, None);
     }
 }

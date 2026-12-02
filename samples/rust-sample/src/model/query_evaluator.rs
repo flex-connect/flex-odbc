@@ -25,6 +25,22 @@ impl QueryEvaluator {
             QueryKind::CustomerTypes => self.customer_type_rows(),
             QueryKind::OrderTypes => self.order_type_rows(),
             QueryKind::CountryRevenue => self.country_revenue_rows(),
+            QueryKind::CreditLimits => {
+                self.single_customer_column(|customer| DataCell::decimal(customer.credit_limit))
+            }
+            QueryKind::Ratings => {
+                self.single_customer_column(|customer| DataCell::double(customer.rating))
+            }
+            QueryKind::ActiveFlags => {
+                self.single_customer_column(|customer| DataCell::bit(customer.active))
+            }
+            QueryKind::CreatedAtValues => {
+                self.single_customer_column(|customer| DataCell::timestamp(customer.created_at))
+            }
+            QueryKind::Countries => {
+                self.single_customer_column(|customer| DataCell::text(customer.country.clone()))
+            }
+            QueryKind::CustomerMetadata => self.customer_metadata_rows(),
         };
         QuerySelection {
             schema: spec.schema.clone(),
@@ -36,6 +52,26 @@ impl QueryEvaluator {
         let mut customers: Vec<&Customer> = self.data.customers.iter().collect();
         customers.sort_by_key(|customer| customer.customer_id);
         customers
+    }
+
+    fn single_customer_column(&self, cell: impl Fn(&Customer) -> DataCell) -> Vec<DataRow> {
+        self.sorted_customers()
+            .into_iter()
+            .map(|customer| typed_row(vec![cell(customer)]))
+            .collect()
+    }
+
+    fn customer_metadata_rows(&self) -> Vec<DataRow> {
+        self.sorted_customers()
+            .into_iter()
+            .map(|customer| {
+                typed_row(vec![
+                    DataCell::timestamp(customer.created_at),
+                    DataCell::bit(customer.active),
+                    DataCell::double(customer.rating),
+                ])
+            })
+            .collect()
     }
 
     fn customer_id_rows(&self) -> Vec<DataRow> {
