@@ -443,7 +443,7 @@ internal sealed class ScenarioContext
         return Run(
             "close_cursor",
             "SQLCloseCursor",
-            Args(("handle", "stmt")),
+            Args(("handle", NameOf(statement))),
             "assert",
             match ?? ["return", "sql_state"],
             () => Odbc.SQLCloseCursor(statement),

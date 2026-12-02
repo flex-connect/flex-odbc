@@ -208,5 +208,57 @@ internal static partial class Scenarios
             context.Disconnect(dbc);
             context.FreeStmt(stmt, Odbc.SQL_CLOSE, ["return", "sql_state"]);
         }),
+        new("close_cursor_without_cursor", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            // No cursor was ever opened: unlike SQLFreeStmt(SQL_CLOSE), the
+            // reference requires 24000 rather than success.
+            context.CloseCursor(stmt, ["return", "sql_state"]);
+        }),
+        new("close_cursor_after_execute", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            // A cursor is open as soon as the statement produces a result set,
+            // before the first SQLFetch.
+            context.CloseCursor(stmt, ["return"]);
+        }),
+        new("close_cursor_twice", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.CloseCursor(stmt, ["return"]);
+            // The first close discards the cursor, so the second is 24000.
+            context.CloseCursor(stmt, ["return", "sql_state"]);
+        }),
+        new("close_cursor_then_execute", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.CloseCursor(stmt, ["return"]);
+            // A closed statement is re-executable and opens a new cursor.
+            context.ExecDirect(stmt, SelectCustomerIds);
+        }),
+        new("close_cursor_after_disconnect", 2, "flex", "portable", context =>
+        {
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            // D1: SQLDisconnect invalidates the connection's live statements.
+            context.Disconnect(dbc);
+            context.CloseCursor(stmt, ["return", "sql_state"]);
+        }),
+        new("close_cursor_invalid_handle", 2, "flex", "dm", context =>
+        {
+            // The Driver Manager screens a null statement handle.
+            context.CloseCursor(IntPtr.Zero, ["return"]);
+        }),
+        new("close_cursor_after_free", 2, "flex", "dm", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.FreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
+            // The Driver Manager rejects the stale handle before the driver.
+            context.CloseCursor(stmt, ["return"]);
+        }),
     ];
 }

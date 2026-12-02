@@ -93,6 +93,13 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "free_stmt_invalid_handle",
     "free_stmt_after_free",
     "free_stmt_after_disconnect",
+    "close_cursor_without_cursor",
+    "close_cursor_after_execute",
+    "close_cursor_twice",
+    "close_cursor_then_execute",
+    "close_cursor_after_disconnect",
+    "close_cursor_invalid_handle",
+    "close_cursor_after_free",
 ];
 
 #[derive(Debug, Deserialize)]
