@@ -130,7 +130,10 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 var columns = new List<ColumnSpec>();
                 for (int i = 0; i < reader.FieldCount; i++)
                 {
-                    columns.Add(new ColumnSpec(reader.GetName(i), 0, 0, 0, true));
+                    // Placeholder metadata: report every column as VARCHAR so
+                    // the host's SQL_C_CHAR path accepts the text cells until
+                    // the reader schema is mapped.
+                    columns.Add(new ColumnSpec(reader.GetName(i), 12, 0, 0, true));
                 }
                 var schema = new ResultSchema(columns);
 

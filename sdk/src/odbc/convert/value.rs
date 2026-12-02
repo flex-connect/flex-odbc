@@ -61,9 +61,12 @@ impl SqlValue {
         match &value.kind {
             Some(value::Kind::Integer(integer)) => Ok(Self::Integer(*integer)),
             Some(value::Kind::DecimalValue(decimal)) => {
-                if decimal.scale < 0 {
+                // ODBC's maximum numeric precision is 38 digits; a scale above
+                // it is malformed and would otherwise drive an unbounded text
+                // allocation in the renderer.
+                if !(0..=38).contains(&decimal.scale) {
                     return Err(ConvertError::protocol(format!(
-                        "decimal scale {} is negative",
+                        "decimal scale {} is outside 0..=38",
                         decimal.scale
                     )));
                 }
@@ -134,7 +137,11 @@ impl SqlValue {
         let detail = match self {
             Self::Integer(integer) => format!("integer {integer} is out of range"),
             Self::Decimal { scale, .. } => {
-                format!("decimal scale {scale} does not match decimal_digits")
+                if matches!(type_code, SQL_NUMERIC | SQL_DECIMAL) {
+                    format!("decimal scale {scale} does not match decimal_digits")
+                } else {
+                    "the cell carries a decimal".to_owned()
+                }
             }
             _ => format!("the cell carries {}", self.variant_name()),
         };

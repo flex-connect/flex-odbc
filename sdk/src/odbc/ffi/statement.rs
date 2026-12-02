@@ -298,14 +298,8 @@ pub unsafe extern "system" fn SQLGetData(
             return SQL_ERROR;
         }
 
-        let Some(column_metadata) = cursor.result.columns.get(column - 1) else {
-            stmt.diags.set(
-                "HY000",
-                0,
-                "The sidecar returned a row without column metadata",
-            );
-            return SQL_ERROR;
-        };
+        // The column bounds check above guarantees this metadata entry exists.
+        let column_metadata = &cursor.result.columns[column - 1];
         let Some(cell) = row.cells.get(column - 1) else {
             stmt.diags
                 .set("HY000", 0, "The sidecar returned a row with too few cells");

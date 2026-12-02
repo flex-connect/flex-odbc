@@ -197,8 +197,9 @@ fn null_cells_carry_no_value() {
 
 #[test]
 fn field_four_decodes_as_a_nested_value_message() {
-    // Field 4, wire type 2: tag = (4 << 3) | 2 = 0x22. A NULL marker and an
-    // integer value follow; the integer is zigzag-encoded (1 -> 2).
+    // Field 4, wire type 2: tag = (4 << 3) | 2 = 0x22. The null field is
+    // explicitly false and an integer value follows; the integer is
+    // zigzag-encoded (1 -> 2).
     let encoded = [0x08, 0x00, 0x22, 0x02, 0x08, 0x02];
     let decoded = Cell::decode(encoded.as_slice()).expect("decode");
     assert!(!decoded.null);

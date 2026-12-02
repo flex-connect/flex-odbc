@@ -56,13 +56,24 @@ behavior to resolve an item silently.
 - Found by: reviewer, while reviewing `SQLExecDirect` (Phase 0)
 - Observed: the C# sample's `OdbcBackend.ExecDirect` fills `Column` with
   zero type/size/decimal digits and `nullable = true`, and encodes every value
-  as UTF-8 text. Nothing in Phase 0 consumes the metadata or cells.
+  as UTF-8 text. The type code is now `SQL_VARCHAR` (12) so the typed-wire host
+  keeps accepting the text cells; the size/scale/nullability placeholders
+  remain. Nothing in Phase 0 consumes the metadata or cells.
 - Expected: Phase 1 `SQLDescribeCol`/`SQLColAttribute` and Phase 2
   `SQLGetData` need real descriptors and typed values.
 - Needed: map the reader schema/type information into the protocol in
   Phase 1-2; until then the sample is illustrative only.
 
 ## SQLGetData (Phase 2)
+
+### 2026-12-02 — Malformed typed cells have no transport-level test — open
+- Found by: reviewer, while reviewing the typed result-value wire foundation
+- Observed: `value_from_cell` maps a type-mismatched or malformed `Value` to
+  `SQL_ERROR`/`HY000`, but the mock cannot emit one, so no conformance test
+  exercises the path end to end.
+- Expected: PR 2's conversion tests (or a mock failure mode) assert the
+  `HY000` path without failing the fetch that produced the row.
+- Needed: add the mock mode/test in PR 2; no behavior change in PR 1.
 
 ### 2026-12-01 — Query tier and CSV backend are the next Phase 2 work — resolved
 - Found by: coder, while implementing `SQLGetData` (Phase 2)

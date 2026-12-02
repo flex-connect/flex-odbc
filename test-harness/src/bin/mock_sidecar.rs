@@ -441,6 +441,13 @@ fn page_from_typed(values: &[&str], type_code: i32, decimal_digits: i32) -> Page
 }
 
 fn page_from_rows(rows: &[&[&str]], columns: &[GoldenColumn]) -> Page {
+    for values in rows {
+        assert_eq!(
+            values.len(),
+            columns.len(),
+            "a golden row must have one value per column"
+        );
+    }
     Page {
         rows: rows
             .iter()

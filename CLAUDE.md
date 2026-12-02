@@ -122,8 +122,9 @@ process.
   decimal, double, bit, text, timestamp, or binary). The variant must belong to
   the SQL type family named by the column's `type_code`; a mismatch or malformed
   value is a protocol error (`SQL_ERROR`/`HY000`). Fields 2 (`indicator`) and 3
-  (raw bytes) are reserved because a nested message and `bytes` share wire type
-  2. Bulk reads are host-driven: `ExecDirectRequest.max_rows`
+  (raw bytes) are reserved; field 3 must not be reused because `bytes` and a
+  nested message share wire type 2, so an old decoder could silently read a
+  typed value as text. Bulk reads are host-driven: `ExecDirectRequest.max_rows`
   and `FetchRequest.max_rows` carry the host's page size (`PAGE_SIZE`, 100 rows
   in `sdk/src/odbc/mod.rs`), and a page is requested only when the buffered one
   reports `has_more`.

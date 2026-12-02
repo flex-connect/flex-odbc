@@ -291,8 +291,8 @@ message Result {
 
 message Cell {
   bool null = 1;             // SQL_NULL_DATA marker
-  sint64 indicator = 2;     // byte length of value
-  bytes value = 3;
+  reserved 2, 3;             // 2 was indicator; 3 was raw text bytes
+  Value value = 4;           // typed value (see proto/row.proto)
 }
 
 message Row {
