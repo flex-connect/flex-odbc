@@ -1,7 +1,7 @@
 # ADR 0003: ODBC object model, descriptors, and the host query pipeline
 
-- **Status:** Accepted; object model and explicit descriptor handles
-  implemented, metadata functions pending
+- **Status:** Accepted; object model, explicit descriptor handles, and the
+  Phase 1 metadata functions implemented
 - **Date:** 2026-12-02
 - **Deciders:** project owner
 - **Related:** ADR 0001 (sidecar lifecycle and envelope), ADR 0002 (IPC
