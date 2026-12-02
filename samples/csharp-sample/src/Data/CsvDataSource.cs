@@ -52,11 +52,11 @@ namespace FlexOdbc.Sidecar.CSharp.Data
                 {
                     customers.Add(new Customer
                     {
-                        CustomerId = ValueParsers.ParseU64(row.Fields[0]),
+                        CustomerId = ValueParsers.ParseI64(row.Fields[0]),
                         Name = row.Fields[1],
                         Country = row.Fields[2],
                         CreatedAt = ValueParsers.ParseTimestamp(row.Fields[3]),
-                        CreditLimit = ValueParsers.ParseF64(row.Fields[4]),
+                        CreditLimit = Money.ParseDecimal(row.Fields[4], 2),
                         Active = ValueParsers.ParseBool(row.Fields[5]),
                         Rating = ValueParsers.ParseF64(row.Fields[6]),
                     });
@@ -90,9 +90,9 @@ namespace FlexOdbc.Sidecar.CSharp.Data
                 {
                     orders.Add(new Order
                     {
-                        OrderId = ValueParsers.ParseU64(row.Fields[0]),
-                        CustomerId = ValueParsers.ParseU64(row.Fields[1]),
-                        RevenueCents = Money.ParseCents(row.Fields[2]),
+                        OrderId = ValueParsers.ParseI64(row.Fields[0]),
+                        CustomerId = ValueParsers.ParseI64(row.Fields[1]),
+                        Revenue = Money.ParseDecimal(row.Fields[2], 2),
                         OrderTs = ValueParsers.ParseTimestamp(row.Fields[3]),
                         DiscountRate = ValueParsers.ParseF64(row.Fields[4]),
                         Quantity = ValueParsers.ParseI64(row.Fields[5]),

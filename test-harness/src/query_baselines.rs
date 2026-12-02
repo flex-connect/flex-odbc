@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use flex_odbc::odbc::convert::cell_text;
 use flex_odbc_proto::Page;
 use serde::Deserialize;
 
@@ -145,13 +146,7 @@ pub fn compare_page(actual: &Page, expected: &[Vec<String>], ordered: bool) -> R
         .map(|row| {
             row.cells
                 .iter()
-                .map(|cell| {
-                    if cell.null {
-                        return Err("a null cell has no expected-text representation".to_owned());
-                    }
-                    String::from_utf8(cell.value.clone())
-                        .map_err(|error| format!("column is not UTF-8: {error}"))
-                })
+                .map(|cell| cell_text(cell).map_err(|error| error.message))
                 .collect::<Result<Vec<_>, _>>()
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -223,21 +218,28 @@ fn parse_bool_value(value: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flex_odbc_proto::{Cell, Row};
+    use flex_odbc_proto::{Cell, Row, Value, value};
+
+    fn typed_cell(text: &str) -> Cell {
+        let kind = if let Ok(integer) = text.parse::<i64>() {
+            value::Kind::Integer(integer)
+        } else if let Ok(double) = text.parse::<f64>() {
+            value::Kind::DoubleValue(double)
+        } else {
+            value::Kind::Text(text.to_owned())
+        };
+        Cell {
+            null: false,
+            value: Some(Value { kind: Some(kind) }),
+        }
+    }
 
     fn page(rows: &[&[&str]]) -> Page {
         Page {
             rows: rows
                 .iter()
                 .map(|row| Row {
-                    cells: row
-                        .iter()
-                        .map(|cell| Cell {
-                            null: false,
-                            indicator: cell.len() as i64,
-                            value: cell.as_bytes().to_vec(),
-                        })
-                        .collect(),
+                    cells: row.iter().map(|cell| typed_cell(cell)).collect(),
                 })
                 .collect(),
             has_more: false,

@@ -72,8 +72,8 @@ class CsvBackendTest {
         assertEquals("customer_id", response.getResult().getColumns(0).getName());
         assertEquals(2, response.getPage().getRowsCount());
         assertTrue(response.getPage().getHasMore());
-        assertEquals("1", response.getPage().getRows(0).getCells(0).getValue().toStringUtf8());
-        assertEquals("2", response.getPage().getRows(1).getCells(0).getValue().toStringUtf8());
+        assertEquals(1L, response.getPage().getRows(0).getCells(0).getValue().getInteger());
+        assertEquals(2L, response.getPage().getRows(1).getCells(0).getValue().getInteger());
     }
 
     @Test
@@ -163,17 +163,22 @@ class CsvBackendTest {
         assertEquals(7, customers.getResult().getColumnsCount());
         assertEquals("name", customers.getResult().getColumns(1).getName());
         assertEquals(2, customers.getPage().getRowsCount());
-        assertEquals("Alice", customers.getPage().getRows(0).getCells(1).getValue().toStringUtf8());
-        assertEquals("5000.00", customers.getPage().getRows(0).getCells(4).getValue().toStringUtf8());
-        assertEquals("true", customers.getPage().getRows(0).getCells(5).getValue().toStringUtf8());
+        assertEquals("Alice", customers.getPage().getRows(0)
+            .getCells(1).getValue().getText());
+        assertEquals(500_000L, customers.getPage().getRows(0)
+            .getCells(4).getValue().getDecimalValue().getUnscaled());
+        assertEquals(2, customers.getPage().getRows(0)
+            .getCells(4).getValue().getDecimalValue().getScale());
+        assertTrue(customers.getPage().getRows(0).getCells(5).getValue().getBit());
 
         OperationResponse revenue = fixture.backend().execDirect(
             fixture.connectionId(),
             2,
             "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country",
             0);
-        assertEquals("CA", revenue.getPage().getRows(0).getCells(0).getValue().toStringUtf8());
-        assertEquals("50.25", revenue.getPage().getRows(0).getCells(1).getValue().toStringUtf8());
+        assertEquals("CA", revenue.getPage().getRows(0).getCells(0).getValue().getText());
+        assertEquals(5_025L, revenue.getPage().getRows(0)
+            .getCells(1).getValue().getDecimalValue().getUnscaled());
     }
 
     @Test

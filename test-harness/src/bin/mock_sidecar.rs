@@ -26,8 +26,8 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 
 use flex_odbc_proto::{
-    Cell, Column, HelloResponse, OperationResponse, Page, Request, Response, Result as ResultMeta,
-    Row, request, response,
+    Cell, Column, DecimalValue, HelloResponse, OperationResponse, Page, Request, Response,
+    Result as ResultMeta, Row, TimestampValue, Value, request, response, value,
 };
 use prost::Message;
 
@@ -399,7 +399,7 @@ fn demo_page(query: &str) -> Page {
         return Page::default();
     }
     if let Some(case) = golden_case(query) {
-        return page_from_rows(case.rows);
+        return page_from_rows(case.rows, case.columns);
     }
     if query.contains("select cast(null as int) as nullable_value") {
         return Page {
@@ -413,10 +413,14 @@ fn demo_page(query: &str) -> Page {
         };
     }
     if query.contains("select name from customers order by customer_id") {
-        return page_from_texts(&["Alice", "Bob", "Carol", "Dan", "Eve", "Frank"]);
+        return page_from_typed(
+            &["Alice", "Bob", "Carol", "Dan", "Eve", "Frank"],
+            SQL_WVARCHAR,
+            0,
+        );
     }
     if query.contains("select customer_id from customers order by customer_id") {
-        return page_from_texts(&["1", "2", "3", "4", "5", "6"]);
+        return page_from_typed(&["1", "2", "3", "4", "5", "6"], SQL_INTEGER, 0);
     }
     Page {
         rows: (0..DEMO_ROW_COUNT).map(|_| Row::default()).collect(),
@@ -424,36 +428,123 @@ fn demo_page(query: &str) -> Page {
     }
 }
 
-fn page_from_texts(values: &[&str]) -> Page {
+fn page_from_typed(values: &[&str], type_code: i32, decimal_digits: i32) -> Page {
     Page {
         rows: values
             .iter()
             .map(|value| Row {
-                cells: vec![text_cell(value)],
+                cells: vec![typed_cell(type_code, decimal_digits, value)],
             })
             .collect(),
         has_more: false,
     }
 }
 
-fn page_from_rows(rows: &[&[&str]]) -> Page {
+fn page_from_rows(rows: &[&[&str]], columns: &[GoldenColumn]) -> Page {
     Page {
         rows: rows
             .iter()
             .map(|values| Row {
-                cells: values.iter().map(|value| text_cell(value)).collect(),
+                cells: values
+                    .iter()
+                    .zip(columns)
+                    .map(|(value, column)| golden_cell(column, value))
+                    .collect(),
             })
             .collect(),
         has_more: false,
     }
 }
 
-fn text_cell(value: &str) -> Cell {
+/// Parse one golden text literal into the typed value its column describes.
+fn golden_cell(column: &GoldenColumn, text: &str) -> Cell {
+    typed_cell(column.type_code, column.decimal_digits, text)
+}
+
+fn typed_cell(type_code: i32, decimal_digits: i32, text: &str) -> Cell {
+    let kind = match type_code {
+        SQL_INTEGER => value::Kind::Integer(
+            text.parse()
+                .unwrap_or_else(|error| panic!("invalid integer {text:?}: {error}")),
+        ),
+        SQL_DECIMAL => value::Kind::DecimalValue(DecimalValue {
+            unscaled: parse_decimal_unscaled(text, decimal_digits),
+            scale: decimal_digits,
+        }),
+        SQL_DOUBLE => value::Kind::DoubleValue(
+            text.parse()
+                .unwrap_or_else(|error| panic!("invalid double {text:?}: {error}")),
+        ),
+        SQL_BIT => value::Kind::Bit(matches!(text.to_ascii_lowercase().as_str(), "true" | "1")),
+        SQL_TYPE_TIMESTAMP => value::Kind::Timestamp(parse_timestamp(text)),
+        _ => value::Kind::Text(text.to_owned()),
+    };
     Cell {
         null: false,
-        indicator: value.len() as i64,
-        value: value.as_bytes().to_vec(),
+        value: Some(Value { kind: Some(kind) }),
     }
+}
+
+fn parse_decimal_unscaled(text: &str, scale: i32) -> i64 {
+    let text = text.trim();
+    let (sign, rest) = match text.strip_prefix('-') {
+        Some(rest) => (-1i64, rest),
+        None => (1i64, text),
+    };
+    let (whole, fraction) = rest.split_once('.').unwrap_or((rest, ""));
+    let scale = usize::try_from(scale).expect("decimal scale is non-negative");
+    assert!(
+        fraction.len() <= scale,
+        "decimal {text:?} has more than {scale} fraction digits"
+    );
+    let whole: i64 = whole
+        .parse()
+        .unwrap_or_else(|error| panic!("invalid decimal whole part {whole:?}: {error}"));
+    let fraction = format!("{fraction:0<scale$}");
+    let fraction: i64 = if fraction.is_empty() {
+        0
+    } else {
+        fraction
+            .parse()
+            .unwrap_or_else(|error| panic!("invalid decimal fraction {fraction:?}: {error}"))
+    };
+    sign * (whole * 10_i64.pow(scale as u32) + fraction)
+}
+
+fn parse_timestamp(text: &str) -> TimestampValue {
+    let rest = text
+        .strip_suffix('Z')
+        .unwrap_or_else(|| panic!("timestamp {text:?} must end with Z"));
+    let (date, time) = rest
+        .split_once('T')
+        .unwrap_or_else(|| panic!("timestamp {text:?} must contain T"));
+    let mut date = date.split('-');
+    let mut time = time.split(':');
+    let year: i32 = parse_field(date.next(), "year");
+    let month: u32 = parse_field(date.next(), "month");
+    let day: u32 = parse_field(date.next(), "day");
+    let hour: u32 = parse_field(time.next(), "hour");
+    let minute: u32 = parse_field(time.next(), "minute");
+    let second: u32 = parse_field(time.next(), "second");
+    TimestampValue {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        nanosecond: 0,
+    }
+}
+
+fn parse_field<T: std::str::FromStr>(field: Option<&str>, what: &str) -> T
+where
+    <T as std::str::FromStr>::Err: std::fmt::Display,
+{
+    let field = field.unwrap_or_else(|| panic!("timestamp is missing {what}"));
+    field
+        .parse()
+        .unwrap_or_else(|error| panic!("invalid timestamp {what} {field:?}: {error}"))
 }
 
 fn response(request_id: u64, body: response::Body) -> Response {
@@ -879,4 +970,86 @@ fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> std::io::Result<()> 
     writer.write_all(&(payload.len() as u32).to_le_bytes())?;
     writer.write_all(payload)?;
     writer.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn column(type_code: i32, decimal_digits: i32) -> GoldenColumn {
+        GoldenColumn {
+            name: "c",
+            type_code,
+            column_size: 10,
+            decimal_digits,
+            nullable: false,
+        }
+    }
+
+    fn kind(cell: Cell) -> value::Kind {
+        assert!(!cell.null);
+        cell.value.expect("value").kind.expect("kind")
+    }
+
+    #[test]
+    fn golden_cells_parse_by_column_type() {
+        assert_eq!(
+            kind(golden_cell(&column(SQL_INTEGER, 0), "42")),
+            value::Kind::Integer(42)
+        );
+        assert_eq!(
+            kind(golden_cell(&column(SQL_DECIMAL, 2), "5000.00")),
+            value::Kind::DecimalValue(DecimalValue {
+                unscaled: 500_000,
+                scale: 2,
+            })
+        );
+        assert_eq!(
+            kind(golden_cell(&column(SQL_DOUBLE, 0), "4.5")),
+            value::Kind::DoubleValue(4.5)
+        );
+        assert_eq!(
+            kind(golden_cell(&column(SQL_BIT, 0), "true")),
+            value::Kind::Bit(true)
+        );
+        assert_eq!(
+            kind(golden_cell(&column(SQL_BIT, 0), "false")),
+            value::Kind::Bit(false)
+        );
+        assert_eq!(
+            kind(golden_cell(
+                &column(SQL_TYPE_TIMESTAMP, 0),
+                "2023-01-15T10:30:00Z"
+            )),
+            value::Kind::Timestamp(TimestampValue {
+                year: 2023,
+                month: 1,
+                day: 15,
+                hour: 10,
+                minute: 30,
+                second: 0,
+                nanosecond: 0,
+            })
+        );
+        assert_eq!(
+            kind(golden_cell(&column(SQL_WVARCHAR, 0), "Alice")),
+            value::Kind::Text("Alice".to_owned())
+        );
+    }
+
+    #[test]
+    fn decimal_parsing_is_exact_at_scale() {
+        assert_eq!(parse_decimal_unscaled("0.01", 2), 1);
+        assert_eq!(parse_decimal_unscaled("-1.5", 2), -150);
+        assert_eq!(parse_decimal_unscaled("7", 2), 700);
+        assert_eq!(parse_decimal_unscaled("300.00", 2), 30_000);
+    }
+
+    #[test]
+    fn nullable_demo_row_is_a_null_cell() {
+        let page = demo_page("select cast(null as int) as nullable_value");
+        let cell = &page.rows[0].cells[0];
+        assert!(cell.null);
+        assert!(cell.value.is_none());
+    }
 }

@@ -1,11 +1,11 @@
 package dev.flexconnect.odbc.model;
 
-/** One order row from the fixture data; revenue is kept in exact cents. */
+/** One order row from the fixture data; revenue is an exact decimal at scale 2. */
 public record Order(
         long orderId,
         long customerId,
-        long revenueCents,
-        String orderTs,
+        DecimalValue revenue,
+        TimestampValue orderTs,
         double discountRate,
         long quantity,
         boolean paid) {

@@ -1,0 +1,231 @@
+//! The interim `SQL_C_CHAR` rendering of a typed value.
+//!
+//! This reproduces the producer text that the text-only wire carried, so the
+//! captured goldens do not change when the wire becomes typed: decimals keep
+//! their exact scale, doubles use Rust's shortest round-trip form, bits render
+//! `true`/`false`, and timestamps are ISO-8601 with a literal `Z`. Canonical
+//! ODBC text (bit `0`/`1`, `YYYY-MM-DD HH:MM:SS`) lands with the SQL-to-C
+//! conversion matrix.
+
+use flex_odbc_proto::{Cell, TimestampValue};
+
+use super::ConvertError;
+use super::value::SqlValue;
+
+/// Render a non-NULL value as the text the sidecars emitted before the wire
+/// became typed.
+pub fn render_sql_c_char(value: &SqlValue) -> Result<String, ConvertError> {
+    match value {
+        SqlValue::Null => Err(ConvertError::protocol(
+            "a NULL value has no SQL_C_CHAR form".to_owned(),
+        )),
+        SqlValue::Integer(integer) => Ok(integer.to_string()),
+        SqlValue::Decimal { unscaled, scale } => render_decimal(*unscaled, *scale),
+        SqlValue::Double(double) => Ok(double.to_string()),
+        SqlValue::Bit(bit) => Ok(if *bit { "true" } else { "false" }.to_owned()),
+        SqlValue::Text(text) => Ok(text.clone()),
+        SqlValue::Timestamp(timestamp) => render_timestamp(timestamp),
+        SqlValue::Binary(_) => Err(ConvertError::unsupported(
+            "SQL_C_CHAR conversion for binary data is not supported",
+        )),
+    }
+}
+
+/// Render a raw cell as text without a column descriptor. Used by the harness's
+/// typed page comparison, which has no result metadata.
+pub fn cell_text(cell: &Cell) -> Result<String, ConvertError> {
+    if cell.null {
+        return Err(ConvertError::protocol(
+            "a NULL cell has no text form".to_owned(),
+        ));
+    }
+    let Some(value) = &cell.value else {
+        return Err(ConvertError::protocol(
+            "a non-NULL cell has no value".to_owned(),
+        ));
+    };
+    let value = SqlValue::from_value(value)?;
+    render_sql_c_char(&value)
+}
+
+fn render_decimal(unscaled: i64, scale: i32) -> Result<String, ConvertError> {
+    if scale < 0 {
+        return Err(ConvertError::protocol(
+            "a decimal scale is negative".to_owned(),
+        ));
+    }
+    if scale == 0 {
+        return Ok(unscaled.to_string());
+    }
+
+    let scale = scale as usize;
+    let digits = unscaled.unsigned_abs().to_string();
+    let sign = if unscaled < 0 { "-" } else { "" };
+    if digits.len() <= scale {
+        let padded = format!("{}{digits}", "0".repeat(scale + 1 - digits.len()));
+        Ok(format!("{sign}{}.{}", &padded[..1], &padded[1..]))
+    } else {
+        let split = digits.len() - scale;
+        Ok(format!("{sign}{}.{}", &digits[..split], &digits[split..]))
+    }
+}
+
+fn render_timestamp(timestamp: &TimestampValue) -> Result<String, ConvertError> {
+    if !(1..=9999).contains(&timestamp.year)
+        || !(1..=12).contains(&timestamp.month)
+        || !(1..=31).contains(&timestamp.day)
+    {
+        return Err(ConvertError::protocol(
+            "a timestamp has an invalid calendar field".to_owned(),
+        ));
+    }
+
+    let mut text = format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        timestamp.year,
+        timestamp.month,
+        timestamp.day,
+        timestamp.hour,
+        timestamp.minute,
+        timestamp.second
+    );
+    if timestamp.nanosecond != 0 {
+        let mut fraction = format!("{:09}", timestamp.nanosecond);
+        while fraction.len() > 3 && fraction.ends_with('0') {
+            fraction.pop();
+        }
+        text.push('.');
+        text.push_str(&fraction);
+    }
+    text.push('Z');
+    Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use flex_odbc_proto::{DecimalValue, TimestampValue, Value, value};
+
+    use super::{cell_text, render_sql_c_char};
+    use crate::odbc::convert::SqlValue;
+
+    fn timestamp(nanosecond: u32) -> TimestampValue {
+        TimestampValue {
+            year: 2023,
+            month: 1,
+            day: 15,
+            hour: 10,
+            minute: 30,
+            second: 0,
+            nanosecond,
+        }
+    }
+
+    #[test]
+    fn integers_render_as_decimal_text() {
+        assert_eq!(
+            render_sql_c_char(&SqlValue::Integer(-42)).as_deref(),
+            Ok("-42")
+        );
+    }
+
+    #[test]
+    fn decimals_keep_their_exact_scale() {
+        let cases = [
+            (500_000, 2, "5000.00"),
+            (250_050, 2, "2500.50"),
+            (0, 2, "0.00"),
+            (1, 2, "0.01"),
+            (-123, 2, "-1.23"),
+            (42, 0, "42"),
+        ];
+        for (unscaled, scale, expected) in cases {
+            assert_eq!(
+                render_sql_c_char(&SqlValue::Decimal { unscaled, scale }).as_deref(),
+                Ok(expected),
+                "{unscaled} at scale {scale}"
+            );
+        }
+    }
+
+    #[test]
+    fn doubles_use_the_shortest_round_trip_form() {
+        for (value, expected) in [(4.5, "4.5"), (1.0, "1"), (0.0, "0"), (0.025, "0.025")] {
+            assert_eq!(
+                render_sql_c_char(&SqlValue::Double(value)).as_deref(),
+                Ok(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn bits_render_true_and_false() {
+        assert_eq!(
+            render_sql_c_char(&SqlValue::Bit(true)).as_deref(),
+            Ok("true")
+        );
+        assert_eq!(
+            render_sql_c_char(&SqlValue::Bit(false)).as_deref(),
+            Ok("false")
+        );
+    }
+
+    #[test]
+    fn text_is_unchanged() {
+        assert_eq!(
+            render_sql_c_char(&SqlValue::Text("Alice".to_owned())).as_deref(),
+            Ok("Alice")
+        );
+    }
+
+    #[test]
+    fn timestamps_render_iso_with_a_literal_z() {
+        assert_eq!(
+            render_sql_c_char(&SqlValue::Timestamp(timestamp(0))).as_deref(),
+            Ok("2023-01-15T10:30:00Z")
+        );
+        assert_eq!(
+            render_sql_c_char(&SqlValue::Timestamp(timestamp(123_000_000))).as_deref(),
+            Ok("2023-01-15T10:30:00.123Z")
+        );
+        assert_eq!(
+            render_sql_c_char(&SqlValue::Timestamp(timestamp(100_000_000))).as_deref(),
+            Ok("2023-01-15T10:30:00.100Z")
+        );
+        assert_eq!(
+            render_sql_c_char(&SqlValue::Timestamp(timestamp(123_456_789))).as_deref(),
+            Ok("2023-01-15T10:30:00.123456789Z")
+        );
+    }
+
+    #[test]
+    fn binary_and_null_have_no_text_form() {
+        let binary = render_sql_c_char(&SqlValue::Binary(vec![1]));
+        assert_eq!(binary.expect_err("binary").sql_state, "HYC00");
+
+        let null = render_sql_c_char(&SqlValue::Null);
+        assert_eq!(null.expect_err("null").sql_state, "HY000");
+    }
+
+    #[test]
+    fn cell_text_renders_a_typed_cell() {
+        let cell = flex_odbc_proto::Cell {
+            null: false,
+            value: Some(Value {
+                kind: Some(value::Kind::DecimalValue(DecimalValue {
+                    unscaled: 500_000,
+                    scale: 2,
+                })),
+            }),
+        };
+        assert_eq!(cell_text(&cell).as_deref(), Ok("5000.00"));
+    }
+
+    #[test]
+    fn cell_text_rejects_a_null_cell() {
+        let cell = flex_odbc_proto::Cell {
+            null: true,
+            value: None,
+        };
+        assert!(cell_text(&cell).is_err());
+    }
+}

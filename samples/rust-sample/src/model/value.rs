@@ -1,18 +1,45 @@
-/// One result cell: SQL NULL or its text form.
-#[derive(Debug, Clone, PartialEq, Eq)]
+use crate::model::{Decimal, Timestamp};
+
+/// One result cell: a typed SQL value or NULL.
+#[derive(Debug, Clone, PartialEq)]
 pub enum DataCell {
     Null,
+    Integer(i64),
+    Decimal(Decimal),
+    Double(f64),
+    Bit(bool),
     Text(String),
+    Timestamp(Timestamp),
 }
 
 impl DataCell {
+    pub fn integer(value: i64) -> Self {
+        Self::Integer(value)
+    }
+
+    pub fn decimal(value: Decimal) -> Self {
+        Self::Decimal(value)
+    }
+
+    pub fn double(value: f64) -> Self {
+        Self::Double(value)
+    }
+
+    pub fn bit(value: bool) -> Self {
+        Self::Bit(value)
+    }
+
     pub fn text(value: impl Into<String>) -> Self {
         Self::Text(value.into())
+    }
+
+    pub fn timestamp(value: Timestamp) -> Self {
+        Self::Timestamp(value)
     }
 }
 
 /// One ordered result row.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DataRow {
     pub cells: Vec<DataCell>,
 }
@@ -24,7 +51,7 @@ impl DataRow {
 }
 
 /// A bounded batch of result rows.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DataPage {
     pub rows: Vec<DataRow>,
     pub has_more: bool,

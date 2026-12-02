@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{ExecDirectRequest, FetchRequest, FreeStmtRequest, request, response};
 
+use crate::odbc::convert::{SqlValue, render_sql_c_char, value_from_cell};
 use crate::odbc::handles::{self, CursorStep};
 use crate::odbc::*;
 use crate::platform::encode_ansi;
@@ -297,13 +298,31 @@ pub unsafe extern "system" fn SQLGetData(
             return SQL_ERROR;
         }
 
+        let Some(column_metadata) = cursor.result.columns.get(column - 1) else {
+            stmt.diags.set(
+                "HY000",
+                0,
+                "The sidecar returned a row without column metadata",
+            );
+            return SQL_ERROR;
+        };
         let Some(cell) = row.cells.get(column - 1) else {
             stmt.diags
                 .set("HY000", 0, "The sidecar returned a row with too few cells");
             return SQL_ERROR;
         };
 
-        if cell.null {
+        // The wire carries a typed value; validate it against the column's SQL
+        // type and render the interim SQL_C_CHAR text.
+        let value = match value_from_cell(column_metadata, cell) {
+            Ok(value) => value,
+            Err(error) => {
+                stmt.diags.set(error.sql_state, 0, error.message);
+                return SQL_ERROR;
+            }
+        };
+
+        if value == SqlValue::Null {
             if !length_or_indicator.is_null() {
                 // SAFETY: the caller supplies a writable SQLLEN when the
                 // pointer is non-null.
@@ -312,10 +331,15 @@ pub unsafe extern "system" fn SQLGetData(
             return SQL_SUCCESS;
         }
 
-        // The protocol carries UTF-8 value bytes; the ANSI entrypoint returns
-        // the active-code-page conversion.
-        let value = String::from_utf8_lossy(&cell.value);
-        let ansi = encode_ansi(&value);
+        let text = match render_sql_c_char(&value) {
+            Ok(text) => text,
+            Err(error) => {
+                stmt.diags.set(error.sql_state, 0, error.message);
+                return SQL_ERROR;
+            }
+        };
+        // The ANSI entrypoint returns the active-code-page conversion.
+        let ansi = encode_ansi(&text);
 
         // A read of the same column continues from the prior offset; a
         // different column starts over.

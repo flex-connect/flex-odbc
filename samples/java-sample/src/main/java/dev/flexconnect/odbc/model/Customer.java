@@ -5,8 +5,8 @@ public record Customer(
         long customerId,
         String name,
         String country,
-        String createdAt,
-        double creditLimit,
+        TimestampValue createdAt,
+        DecimalValue creditLimit,
         boolean active,
         double rating) {
 }

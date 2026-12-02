@@ -3,6 +3,7 @@
 
 mod column_spec;
 mod customer;
+mod decimal;
 mod money;
 mod order;
 mod page_policy;
@@ -13,10 +14,12 @@ mod query_selection;
 mod result_schema;
 mod row_cursor;
 mod sample_data;
+mod timestamp;
 mod value;
 
 pub use column_spec::ColumnSpec;
 pub use customer::Customer;
+pub use decimal::Decimal;
 pub use money::Money;
 pub use order::Order;
 pub use page_policy::PagePolicy;
@@ -27,4 +30,5 @@ pub use query_selection::QuerySelection;
 pub use result_schema::ResultSchema;
 pub use row_cursor::RowCursor;
 pub use sample_data::SampleData;
+pub use timestamp::Timestamp;
 pub use value::{DataCell, DataPage, DataRow};

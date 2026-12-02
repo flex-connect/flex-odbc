@@ -1,16 +1,12 @@
 using System;
 using System.Globalization;
+using FlexOdbc.Sidecar.CSharp.Model;
 
 namespace FlexOdbc.Sidecar.CSharp.Data
 {
     /// <summary>Field parsers for the fixture CSV files.</summary>
     public static class ValueParsers
     {
-        public static ulong ParseU64(string value)
-        {
-            return ulong.Parse(value, NumberStyles.Integer, CultureInfo.InvariantCulture);
-        }
-
         public static long ParseI64(string value)
         {
             return long.Parse(value, NumberStyles.Integer, CultureInfo.InvariantCulture);
@@ -36,7 +32,11 @@ namespace FlexOdbc.Sidecar.CSharp.Data
             };
         }
 
-        public static string ParseTimestamp(string value)
+        /// <summary>
+        /// Parse YYYY-MM-DDTHH:MM:SSZ into components. The literal Z is dropped:
+        /// SQL_TYPE_TIMESTAMP has no time zone on the wire.
+        /// </summary>
+        public static TimestampValue ParseTimestamp(string value)
         {
             string text = value.Trim();
             bool validShape = text.Length == 20
@@ -72,7 +72,14 @@ namespace FlexOdbc.Sidecar.CSharp.Data
             {
                 throw new FormatException($"invalid timestamp {value}; expected YYYY-MM-DDTHH:MM:SSZ");
             }
-            return text;
+            return new TimestampValue(
+                Number(text, 0, 4),
+                (uint)Number(text, 5, 2),
+                (uint)Number(text, 8, 2),
+                (uint)Number(text, 11, 2),
+                (uint)Number(text, 14, 2),
+                (uint)Number(text, 17, 2),
+                0);
         }
 
         private static bool IsDigits(string value, int start, int length)

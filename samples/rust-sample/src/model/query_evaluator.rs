@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::model::{
-    Customer, DataCell, DataRow, Money, Order, QueryKind, QuerySelection, QuerySpec, SampleData,
+    Customer, DataCell, DataRow, Decimal, Order, QueryKind, QuerySelection, QuerySpec, SampleData,
 };
 
 /// Applies a query spec to the loaded fixture data.
@@ -41,21 +41,26 @@ impl QueryEvaluator {
     fn customer_id_rows(&self) -> Vec<DataRow> {
         self.sorted_customers()
             .into_iter()
-            .map(|customer| text_row(&[customer.customer_id.to_string()]))
+            .map(|customer| typed_row(vec![DataCell::integer(customer.customer_id)]))
             .collect()
     }
 
     fn name_rows(&self) -> Vec<DataRow> {
         self.sorted_customers()
             .into_iter()
-            .map(|customer| text_row(std::slice::from_ref(&customer.name)))
+            .map(|customer| typed_row(vec![DataCell::text(customer.name.clone())]))
             .collect()
     }
 
     fn customer_id_name_rows(&self) -> Vec<DataRow> {
         self.sorted_customers()
             .into_iter()
-            .map(|customer| text_row(&[customer.customer_id.to_string(), customer.name.clone()]))
+            .map(|customer| {
+                typed_row(vec![
+                    DataCell::integer(customer.customer_id),
+                    DataCell::text(customer.name.clone()),
+                ])
+            })
             .collect()
     }
 
@@ -63,14 +68,14 @@ impl QueryEvaluator {
         self.sorted_customers()
             .into_iter()
             .map(|customer| {
-                text_row(&[
-                    customer.customer_id.to_string(),
-                    customer.name.clone(),
-                    customer.country.clone(),
-                    customer.created_at.clone(),
-                    format!("{:.2}", customer.credit_limit),
-                    bool_text(customer.active).to_owned(),
-                    format!("{}", customer.rating),
+                typed_row(vec![
+                    DataCell::integer(customer.customer_id),
+                    DataCell::text(customer.name.clone()),
+                    DataCell::text(customer.country.clone()),
+                    DataCell::timestamp(customer.created_at),
+                    DataCell::decimal(customer.credit_limit),
+                    DataCell::bit(customer.active),
+                    DataCell::double(customer.rating),
                 ])
             })
             .collect()
@@ -82,14 +87,14 @@ impl QueryEvaluator {
         orders
             .into_iter()
             .map(|order| {
-                text_row(&[
-                    order.order_id.to_string(),
-                    order.customer_id.to_string(),
-                    Money::format_cents(order.revenue_cents),
-                    order.order_ts.clone(),
-                    format!("{}", order.discount_rate),
-                    order.quantity.to_string(),
-                    bool_text(order.paid).to_owned(),
+                typed_row(vec![
+                    DataCell::integer(order.order_id),
+                    DataCell::integer(order.customer_id),
+                    DataCell::decimal(order.revenue),
+                    DataCell::timestamp(order.order_ts),
+                    DataCell::double(order.discount_rate),
+                    DataCell::integer(order.quantity),
+                    DataCell::bit(order.paid),
                 ])
             })
             .collect()
@@ -104,25 +109,21 @@ impl QueryEvaluator {
                 .iter()
                 .find(|customer| customer.customer_id == order.customer_id)
             {
-                *totals.entry(customer.country.clone()).or_insert(0) += order.revenue_cents;
+                *totals.entry(customer.country.clone()).or_insert(0) += order.revenue.unscaled;
             }
         }
         totals
             .into_iter()
-            .map(|(country, cents)| text_row(&[country, Money::format_cents(cents)]))
+            .map(|(country, unscaled)| {
+                typed_row(vec![
+                    DataCell::text(country),
+                    DataCell::decimal(Decimal::new(unscaled, 2)),
+                ])
+            })
             .collect()
     }
 }
 
-fn text_row(values: &[String]) -> DataRow {
-    DataRow::new(
-        values
-            .iter()
-            .map(|value| DataCell::text(value.as_str()))
-            .collect(),
-    )
-}
-
-fn bool_text(value: bool) -> &'static str {
-    if value { "true" } else { "false" }
+fn typed_row(cells: Vec<DataCell>) -> DataRow {
+    DataRow::new(cells)
 }

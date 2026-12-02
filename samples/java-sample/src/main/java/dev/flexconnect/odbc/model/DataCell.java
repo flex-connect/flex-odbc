@@ -1,11 +1,51 @@
 package dev.flexconnect.odbc.model;
 
-/** One result cell: SQL NULL or its text form. */
-public record DataCell(boolean isNull, String text) {
-    public static final DataCell NULL = new DataCell(true, "");
+/** One result cell: a typed SQL value or NULL. */
+public sealed interface DataCell {
+    record NullCell() implements DataCell {
+    }
 
-    /** A non-NULL cell with the given text. */
-    public static DataCell text(String value) {
-        return new DataCell(false, value);
+    record IntegerCell(long value) implements DataCell {
+    }
+
+    record DecimalCell(DecimalValue value) implements DataCell {
+    }
+
+    record DoubleCell(double value) implements DataCell {
+    }
+
+    record BitCell(boolean value) implements DataCell {
+    }
+
+    record TextCell(String value) implements DataCell {
+    }
+
+    record TimestampCell(TimestampValue value) implements DataCell {
+    }
+
+    DataCell NULL = new NullCell();
+
+    static DataCell integer(long value) {
+        return new IntegerCell(value);
+    }
+
+    static DataCell decimal(DecimalValue value) {
+        return new DecimalCell(value);
+    }
+
+    static DataCell real(double value) {
+        return new DoubleCell(value);
+    }
+
+    static DataCell bit(boolean value) {
+        return new BitCell(value);
+    }
+
+    static DataCell text(String value) {
+        return new TextCell(value);
+    }
+
+    static DataCell timestamp(TimestampValue value) {
+        return new TimestampCell(value);
     }
 }

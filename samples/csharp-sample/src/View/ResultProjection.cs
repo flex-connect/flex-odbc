@@ -1,7 +1,8 @@
-using System.Text;
+using System;
 using FlexConnect.Odbc.Proto;
 using FlexOdbc.Sidecar.CSharp.Model;
-using Google.Protobuf;
+using ProtoDecimalValue = FlexConnect.Odbc.Proto.DecimalValue;
+using ProtoTimestampValue = FlexConnect.Odbc.Proto.TimestampValue;
 
 namespace FlexOdbc.Sidecar.CSharp.View
 {
@@ -32,16 +33,41 @@ namespace FlexOdbc.Sidecar.CSharp.View
 
         public static Cell ToCell(DataCell cell)
         {
-            if (cell.IsNull)
+            return cell switch
             {
-                return new Cell { Null = true };
-            }
-            return new Cell
-            {
-                Null = false,
-                Indicator = Encoding.UTF8.GetByteCount(cell.Text),
-                Value = ByteString.CopyFromUtf8(cell.Text),
+                DataCell.NullCell => new Cell { Null = true },
+                DataCell.IntegerCell integer => NonNull(new Value { Integer = integer.Value }),
+                DataCell.DecimalCell dec => NonNull(new Value
+                {
+                    DecimalValue = new ProtoDecimalValue
+                    {
+                        Unscaled = dec.Value.Unscaled,
+                        Scale = dec.Value.Scale,
+                    },
+                }),
+                DataCell.DoubleCell real => NonNull(new Value { DoubleValue = real.Value }),
+                DataCell.BitCell bit => NonNull(new Value { Bit = bit.Value }),
+                DataCell.TextCell text => NonNull(new Value { Text = text.Value }),
+                DataCell.TimestampCell timestamp => NonNull(new Value
+                {
+                    Timestamp = new ProtoTimestampValue
+                    {
+                        Year = timestamp.Value.Year,
+                        Month = timestamp.Value.Month,
+                        Day = timestamp.Value.Day,
+                        Hour = timestamp.Value.Hour,
+                        Minute = timestamp.Value.Minute,
+                        Second = timestamp.Value.Second,
+                        Nanosecond = timestamp.Value.Nanosecond,
+                    },
+                }),
+                _ => throw new ArgumentOutOfRangeException(nameof(cell), cell, "unknown cell type"),
             };
+        }
+
+        private static Cell NonNull(Value value)
+        {
+            return new Cell { Null = false, Value = value };
         }
 
         public static Row ToRow(DataRow row)

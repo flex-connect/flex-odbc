@@ -8,10 +8,44 @@ option java_package = "dev.flexconnect.odbc.proto";
 option java_multiple_files = true;
 option csharp_namespace = "FlexConnect.Odbc.Proto";
 
+// One result cell. `null` is explicit; a NULL cell carries no value. A non-NULL
+// cell carries exactly one typed value.
 message Cell {
-    bool null = 1;        // SQL_NULL_DATA marker
-    sint64 indicator = 2; // byte length of value
-    bytes value = 3;
+    bool null = 1;      // SQL_NULL_DATA marker
+    reserved 2, 3;       // 2 was sint64 indicator; 3 was bytes text
+    Value value = 4;     // present iff null == false
+}
+
+// The typed payload of a non-NULL cell. The variant must belong to the SQL type
+// family named by the column's `type_code`; the host enforces that and treats a
+// mismatch as a protocol error.
+message Value {
+    oneof kind {
+        sint64 integer = 1;              // TINYINT/SMALLINT/INTEGER/BIGINT
+        DecimalValue decimal_value = 2;  // NUMERIC/DECIMAL
+        double double_value = 3;         // REAL/FLOAT/DOUBLE
+        bool bit = 4;                    // SQL_BIT
+        string text = 5;                 // character SQL types, UTF-8
+        TimestampValue timestamp = 6;    // SQL_TYPE_TIMESTAMP components
+        bytes binary = 7;                // binary family (conversion deferred)
+    }
+}
+
+// An exact decimal: value = unscaled * 10^-scale.
+message DecimalValue {
+    sint64 unscaled = 1;
+    sint32 scale = 2;
+}
+
+// Date and time components. SQL_TYPE_TIMESTAMP has no time zone on the wire.
+message TimestampValue {
+    sint32 year = 1;
+    uint32 month = 2;
+    uint32 day = 3;
+    uint32 hour = 4;
+    uint32 minute = 5;
+    uint32 second = 6;
+    uint32 nanosecond = 7; // 0..999_999_999
 }
 
 message Row {
