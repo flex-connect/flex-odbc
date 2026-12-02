@@ -11,6 +11,12 @@ same commit that completes a phase.
 - The DLL exports 17 entrypoints: environment/connection lifecycle, connect,
   `SQLExecDirect`, `SQLFreeStmt`, `SQLCloseCursor`, `SQLFetch`, `SQLGetData`,
   and diagnostics (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
+- The object-model foundation landed (ADR 0003 step 1): `ResultSet`/`Cursor`
+  own the result and the `SQLGetData` state machine, statements own the four
+  implicit descriptors with the IRD materialized from result columns, and
+  explicit connection-scoped `SQL_HANDLE_DESC` handles can be allocated and
+  freed, block a parent free (`HY010`), and are invalidated by `SQLDisconnect`.
+  Descriptor field access, binding, and the metadata functions remain pending.
 - Statement handles are host-local tokens (`sdk/src/odbc/handles/`:
   `alloc_stmt`, `free`, free-with-live-children checks), and `SQLExecDirect` is
   exported. `SQLAllocHandle(SQL_HANDLE_STMT)` enforces the connected gate with
@@ -510,7 +516,7 @@ not change the ledger.
 |---|---|---|---|
 | 0a | done | `feature/function-baselines` | replay in 0; deviations in `docs/deferred.md` |
 | 0 | in progress | `main` (`SQLExecDirect` and `SQLFreeStmt` landed; `SQLPrepare`, `SQLExecute` remain) | `docs/deferred.md` |
-| 1 | planned | — | — |
+| 1 | in progress | `main` (object-model foundation and explicit descriptor handles landed; `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, and `SQLRowCount` remain) | `docs/deferred.md` |
 | 2 | in progress | `main` (`SQLFetch`, `SQLGetData` with the C target-type conversion matrix, and `SQLCloseCursor` landed; `SQLBindCol` and wide entrypoints remain) | `docs/deferred.md` |
 | 3 | planned | — | — |
 | 4 | planned | — | — |
