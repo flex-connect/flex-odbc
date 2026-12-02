@@ -48,6 +48,20 @@ internal static class Odbc
     internal const short SQL_C_TYPE_DATE = 91;
     internal const short SQL_C_TYPE_TIME = 92;
     internal const short SQL_C_TYPE_TIMESTAMP = 93;
+    // SQL data types used by SQLGetTypeInfo, from um/sql.h in the Windows SDK.
+    // SQL_ALL_TYPES (0) selects every supported type. SQL_INTERVAL_YEAR (101)
+    // is a valid ODBC 3.x type the SQL Server driver does not support, used to
+    // probe the reference's "valid but unsupported -> empty result set" rule.
+    internal const short SQL_ALL_TYPES = 0;
+    internal const short SQL_DECIMAL = 3;
+    internal const short SQL_INTEGER = 4;
+    internal const short SQL_DOUBLE = 8;
+    internal const short SQL_VARCHAR = 12;
+    internal const short SQL_TYPE_TIMESTAMP = 93;
+    internal const short SQL_INTERVAL_YEAR = 101;
+    internal const short SQL_BIT = -7;
+    internal const short SQL_WVARCHAR = -9;
+
     // Valid C types the host does not implement yet: captured so the bind and
     // fetch behavior is pinned before the conversion slices land.
     internal const short SQL_C_DEFAULT = 99;
@@ -323,6 +337,17 @@ internal static class Odbc
         IntPtr connectionHandle,
         ushort functionId,
         IntPtr supportedPtr);
+
+    /// <summary>
+    /// Return the data types the data source supports as a standard result set
+    /// on <paramref name="statementHandle"/>. SQL_ALL_TYPES (0) selects every
+    /// type. The caller reads the result set with the usual
+    /// SQLNumResultCols/SQLDescribeCol/SQLFetch/SQLGetData calls.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLGetTypeInfo(
+        IntPtr statementHandle,
+        short dataType);
 
     /// <summary>
     /// The byte size of a C target type on Windows (SQLWCHAR is two bytes and
