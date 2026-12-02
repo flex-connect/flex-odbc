@@ -121,7 +121,7 @@ behavior to resolve an item silently.
   deferred error. `prepare_invalid_sql` and `execute_prepared_invalid_sql` stay
   capture-only/server.
 
-### 2026-12-02 — Closing an executed prepared statement's cursor must restore the prepared IRD — open
+### 2026-12-02 — Closing an executed prepared statement's cursor must restore the prepared IRD — resolved
 - Found by: reviewer, while reviewing `SQLPrepare` (Phase 0)
 - Observed: `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` reset the executed
   state and clear the IRD but leave the prepared flag set. Today
@@ -134,10 +134,40 @@ behavior to resolve an item silently.
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecute-function?view=sql-server-ver17)
   says a prepared SELECT can be re-executed after `SQLCloseCursor`; closing the
   cursor returns the statement to the prepared state.
-- Needed: decide and implement in the `SQLExecute` PR whether the close restores
-  the prepare-time IRD (making the statement re-executable) or clears the
-  prepared state; capture the prepared→execute→close→metadata/re-execute
-  sequence first.
+- Resolution: the `SQLExecute` fixture captures the sequence three ways.
+  `num_result_cols_after_execute_close` reports the prepared count 2,
+  `describe_col_after_execute_close` reports `name`/`SQL_WVARCHAR`/64/not
+  nullable, and `col_attribute_after_execute_close` reports
+  `SQL_DESC_CONCISE_TYPE` 4 and `SQL_DESC_COUNT` 2 after the close.
+  `docs/test-specs/phase-0/sql-execute.md` pins them; the `SQLExecute` PR must
+  restore the prepared IRD when the close returns the statement to the
+  prepared state.
+
+## SQLExecute (Phase 0)
+
+### 2026-12-02 — Prepared non-query SQLRowCount is 0, not the direct path's -1 — resolved
+- Found by: tester, while capturing `row_count_after_execute_non_query`
+  (Phase 0 `SQLExecute`)
+- Observed: prepare `set nocount on`, `SQLExecute`, then `SQLRowCount` returns
+  `SQL_SUCCESS` with 0 (re-captured twice, stable). The direct-execute capture
+  `row_count_after_non_query` (`SQLExecDirect` of the same SQL and
+  `SQLRowCount`) returns `SQL_SUCCESS` with -1. The existing
+  `row_count_after_execute` (-1) and
+  `row_count_after_execute_empty_result` (0) otherwise match the direct
+  captures.
+- Expected: the [SQLRowCount
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlrowcount-function?view=sql-server-ver17)
+  leaves the count driver-defined for non-DML statements; ADR 0003 section 6
+  (and `CLAUDE.md`) pin the host's interim rule at 0 for an empty initial
+  result page and -1 for a non-empty SELECT or a successful non-query.
+- Decision (architect): follow each capture. A successful prepared non-query
+  `SQLExecute` reports 0; the direct `SQLExecDirect` non-query keeps -1. The
+  host sets 0 when `SQLExecute` succeeds with no page, and the direct path's
+  rule is unchanged. `row_count_after_execute_non_query` pins 0; the host-only
+  test asserts it. Do not change either capture.
+- Needed: implement the `SQLExecute` no-page 0 rule and update the
+  CLAUDE.md/ADR 0003 non-query wording to distinguish the direct (-1) and
+  prepared (0) paths.
 
 ## Driver Manager compatibility (DM tier)
 

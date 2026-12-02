@@ -229,6 +229,22 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "get_data_after_prepare",
     "close_cursor_after_prepare",
     "free_stmt_close_after_prepare",
+    "execute_after_close_cursor",
+    "execute_after_close_fetched",
+    "execute_after_free_stmt_close",
+    "execute_after_exec_direct_then_prepare",
+    "execute_after_exec_direct_non_query",
+    "execute_non_query_twice",
+    "execute_with_open_cursor_fetched",
+    "execute_null_handle",
+    "num_result_cols_after_execute_close",
+    "describe_col_after_execute_close",
+    "col_attribute_after_execute_close",
+    "row_count_after_execute",
+    "row_count_after_execute_empty_result",
+    "row_count_after_execute_non_query",
+    "fetch_after_execute_prepared",
+    "execute_empty_string_prepared",
 ];
 
 #[derive(Debug, Deserialize)]

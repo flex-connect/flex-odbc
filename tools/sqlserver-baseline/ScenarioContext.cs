@@ -351,12 +351,21 @@ internal sealed class ScenarioContext
             statement);
     }
 
-    internal short Execute(IntPtr statement, string role = "assert", string[]? match = null)
+    /// <summary>
+    /// Execute a prepared statement. <paramref name="handleName"/> is the
+    /// handle label recorded for the call; it defaults to "stmt" and a
+    /// null-handle scenario records "null".
+    /// </summary>
+    internal short Execute(
+        IntPtr statement,
+        string role = "assert",
+        string[]? match = null,
+        string handleName = "stmt")
     {
         return Run(
             "execute",
             "SQLExecute",
-            Args(("handle", "stmt")),
+            Args(("handle", handleName)),
             role,
             match ?? ["return", "sql_state"],
             () => Odbc.SQLExecute(statement),
