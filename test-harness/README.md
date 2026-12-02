@@ -59,8 +59,8 @@ remains connection-level.
 
 ## Result fixtures
 
-`data/customers.csv` and `data/orders.csv` are the source data the CSV-backed
-samples load from `FLEX_ODBC_SAMPLE_DATA`. The SQL Server capture is the oracle:
+`test-data/customers.csv` and `test-data/orders.csv` are the source data the
+CSV-backed samples load from `FLEX_ODBC_SAMPLE_DATA`. The SQL Server capture is the oracle:
 
 - `test-data/expected/query-baselines.json` — the machine-readable cases. The JSON
   keys are `name`, `sql`, `ordered`, `columns`, and `rows`;

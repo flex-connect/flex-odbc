@@ -187,7 +187,7 @@ serialization (D11) is unrelated. `SQLAllocHandle(SQL_HANDLE_STMT)` returns
    follow-up list where relevant.
 8. fmt, clippy, and `.\scripts\test.ps1` green.
 9. Expectations come from SQL Server: function-level codes and diagnostics from
-   `function-baselines.json`, result rows from `data/expected/query-baselines.json`. Never
+   `function-baselines.json`, result rows from `test-data/expected/query-baselines.json`. Never
    hand-write either; extend the capture catalog instead.
 10. Cross-process entrypoints record their timeout and cancellation status:
     until #1 lands the per-request deadline and cancellation (ADR 0002), the

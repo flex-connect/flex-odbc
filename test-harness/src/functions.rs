@@ -2,7 +2,7 @@
 //!
 //! `tools/sqlserver-baseline` (the `functions` command) runs the scenario
 //! catalog against the installed SQL Server driver and writes
-//! `data/expected/function-baselines.json`. This module validates the
+//! `test-data/expected/function-baselines.json`. This module validates the
 //! checked-in document in CI (which has no SQL Server) and provides the matcher
 //! used when replaying the scenarios against flex-odbc.
 

@@ -38,7 +38,7 @@ Rules:
   `test-data/expected/function-baselines.json` (function behavior) or
   `test-data/expected/query-baselines.json` (query SQL, columns, and
   rows); cite scenario/step or case ids, never invented values. The
-  `data/expected/*.csv` files are generated human-readable views.
+  `test-data/expected/*.csv` files are generated human-readable views.
 - If a scenario cannot replay yet, say which `PENDING_REPLAY` entry covers it
   and why (see the replay policy in `docs/roadmap.md#orchestration-protocol`).
 - Driver-Manager-origin behavior (the DM screens a call before the driver sees
