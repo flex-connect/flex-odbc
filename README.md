@@ -14,7 +14,7 @@ The host layer is written in Rust: safe handle management, bounded frame parsing
 
 * **Contract-First Design:** Defined by the flat `proto/*.proto` set (`driver.proto` envelope plus domain files). All communication is typed and validated.
 * **Polyglot Sidecar Support:** Write your data-fetching logic in the language of your choice (Rust, C#, Java, ...).
-* **Result + Page Contract:** `Result`/`Column` messages carry column metadata and `Page`/`Row`/`Cell` messages carry bounded batches with NULL cells and indicators; `SQLExecDirect` returns the first page, `SQLFetch` advances a cursor over it, `SQLGetData` reads unbound character columns, and `SQLFreeStmt` closes the cursor or drops the statement handle.
+* **Result + Page Contract:** `Result`/`Column` messages carry column metadata and `Page`/`Row`/`Cell` messages carry bounded batches with NULL cells and indicators; `SQLExecDirect` returns the first page, `SQLFetch` advances a cursor over it, `SQLGetData` reads unbound character columns, `SQLFreeStmt` closes the cursor or drops the statement handle, and `SQLCloseCursor` closes an open cursor (`24000` when no cursor is open).
 * **Real CSV Backend and Query Tier:** the Rust, C#, and Java samples load `customers.csv`/`orders.csv` from `FLEX_ODBC_SAMPLE_DATA`; the harness `--queries` tier drives execute → fetch → get-data and compares the rows with the SQL Server-captured `query-baselines.json`.
 * **Memory-Safe Host:** Opaque handle registry, bounded framing, and no unwinding across the ODBC C ABI.
 * **Cross-Platform Ready:** Windows (MSVC) today; the transport and platform layers are isolated for a Linux/unixODBC port.
@@ -76,10 +76,10 @@ DLL. `--sidecar` is repeatable; without it, the harness reads newline-separated
 commands from `FLEX_ODBC_CONFORMANCE_SIDECARS`. It currently covers the
 implemented lifecycle (environment/connection allocation, connect/disconnect,
 diagnostics, reconnect, truncation, non-ASCII, and free/reap); `--replay` also
-drives the captured `SQLExecDirect`, `SQLFetch`, `SQLGetData`, and `SQLFreeStmt`
-scenarios, and `--queries` compares the samples' execute/fetch/get-data results
-with `query-baselines.json`. It does not yet cover hung sidecars, cancellation, or
-idle reuse (see #1 and #22).
+drives the captured `SQLExecDirect`, `SQLFetch`, `SQLGetData`, `SQLFreeStmt`,
+and `SQLCloseCursor` scenarios, and `--queries` compares the samples'
+execute/fetch/get-data results with `query-baselines.json`. It does not yet
+cover hung sidecars, cancellation, or idle reuse (see #1 and #22).
 
 Expected query results and function-level ODBC responses are captured from SQL
 Server, never hand-written; see [BUILD.md](./BUILD.md) for the baseline tool.

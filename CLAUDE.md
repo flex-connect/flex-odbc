@@ -198,6 +198,12 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   with nothing bound; an unknown option is `SQL_ERROR`/`HY092`. `SQL_DROP`
   sends the best-effort `free_stmt` notification and frees the local handle, so
   later calls are `SQL_INVALID_HANDLE`.
+- `SQLCloseCursor` closes the cursor opened on the statement and discards the
+  buffered `Page`. It is host-local and sends nothing to the sidecar (D19).
+  With no cursor open it is `SQL_ERROR`/`24000` (unlike `SQLFreeStmt(SQL_CLOSE)`,
+  which succeeds); a stale handle or a disconnected connection is
+  `SQL_INVALID_HANDLE`. A closed statement can still execute and open a new
+  cursor.
 - `SQLFreeHandle(SQL_HANDLE_STMT)` sends the same best-effort `free_stmt` with
   the connection and statement ids before the local free; the reply and any IPC
   error are ignored.

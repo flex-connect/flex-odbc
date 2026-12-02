@@ -44,8 +44,8 @@ artifact rather than the Rust API, so it must run after the driver is built.
   `ffi/connection.rs`, `ffi/statement.rs`, `ffi/allocation.rs`,
   `handles/env.rs`, `handles/connection.rs`, and `handles/statement.rs`.
   Statement-scoped entrypoints (`SQLExecDirect`, `SQLFetch`, `SQLGetData`,
-  `SQLFreeStmt`) share `ffi/statement.rs`; there is no `fetch.rs` or
-  `get_data.rs`.
+  `SQLFreeStmt`, `SQLCloseCursor`) share `ffi/statement.rs`; there is no
+  `fetch.rs` or `get_data.rs`.
 - Exported functions keep the exact ODBC name (`SQLFetch`, `SQLGetData`).
   Internal wrappers and helpers drop the `SQL` prefix and are named for what
   they do (`connect`, `release_connection`, `alloc_env`).
@@ -122,7 +122,7 @@ The test tiers are:
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 58 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 16 | CSV backend, data parsing, and envelope handling |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 3 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
 | SDK conformance | `test-harness/tests/statement_free_stmt.rs` | 1 | `SQLFreeStmt(SQL_DROP)` and the `free_stmt` notification |
@@ -181,6 +181,11 @@ drift fails that test.
   invalid for later statement calls. The captured `SQLFreeStmt` scenarios
   (CLOSE with and without a cursor, CLOSE then fetch, UNBIND, RESET_PARAMS,
   invalid option, and disconnect invalidation) are replay-covered.
+- `SQLCloseCursor` is host-local (D19): it discards the buffered cursor and
+  sends nothing to the sidecar. The captured `SQLCloseCursor` scenarios (close
+  after execute, close twice, close then fetch/execute, and disconnect
+  invalidation) are replay-covered; `sdk/abi-tests` pins the `24000` no-cursor
+  and `SQL_INVALID_HANDLE` after-disconnect paths through the DLL.
 - `statement_exec_direct` keeps host-only `SQLExecDirect` coverage: `HY009` for
   a null pointer, `HY090` for a bad length, a length above `i16::MAX`, the
   explicit-prefix `FAIL` marker, invalid handles, `SQLDisconnect`

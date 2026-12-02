@@ -233,6 +233,9 @@ pub trait DriverApi {
     /// `SQLFreeStmt`.
     fn free_stmt(&self, stmt: SQLHSTMT, option: SQLUSMALLINT) -> SQLRETURN;
 
+    /// `SQLCloseCursor`.
+    fn close_cursor(&self, stmt: SQLHSTMT) -> SQLRETURN;
+
     /// `SQLFreeHandle`.
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN;
 
@@ -314,6 +317,10 @@ impl DriverApi for LibraryDriver {
         free_stmt(stmt, option)
     }
 
+    fn close_cursor(&self, stmt: SQLHSTMT) -> SQLRETURN {
+        close_cursor(stmt)
+    }
+
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
         free_handle(handle_type, handle)
     }
@@ -371,6 +378,7 @@ type GetDataFn = unsafe extern "system" fn(
     *mut SQLLEN,
 ) -> SQLRETURN;
 type FreeStmtFn = unsafe extern "system" fn(SQLHSTMT, SQLUSMALLINT) -> SQLRETURN;
+type CloseCursorFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
 type GetDiagFieldFn = unsafe extern "system" fn(
     SQLSMALLINT,
     SQLHANDLE,
@@ -404,6 +412,7 @@ pub struct DllDriver {
     fetch: FetchFn,
     get_data: GetDataFn,
     free_stmt: FreeStmtFn,
+    close_cursor: CloseCursorFn,
     get_diag_rec: GetDiagRecFn,
     get_diag_field: GetDiagFieldFn,
 }
@@ -435,6 +444,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLGetData: {error}"))?;
         let free_stmt = *unsafe { library.get::<FreeStmtFn>(b"SQLFreeStmt\0") }
             .map_err(|error| format!("missing SQLFreeStmt: {error}"))?;
+        let close_cursor = *unsafe { library.get::<CloseCursorFn>(b"SQLCloseCursor\0") }
+            .map_err(|error| format!("missing SQLCloseCursor: {error}"))?;
         let get_diag_rec = *unsafe { library.get::<GetDiagRecFn>(b"SQLGetDiagRec\0") }
             .map_err(|error| format!("missing SQLGetDiagRec: {error}"))?;
         let get_diag_field = *unsafe { library.get::<GetDiagFieldFn>(b"SQLGetDiagField\0") }
@@ -452,6 +463,7 @@ impl DllDriver {
             fetch,
             get_data,
             free_stmt,
+            close_cursor,
             get_diag_rec,
             get_diag_field,
         })
@@ -574,6 +586,11 @@ impl DriverApi for DllDriver {
     fn free_stmt(&self, stmt: SQLHSTMT, option: SQLUSMALLINT) -> SQLRETURN {
         // SAFETY: the statement handle is live.
         unsafe { (self.free_stmt)(stmt, option) }
+    }
+
+    fn close_cursor(&self, stmt: SQLHSTMT) -> SQLRETURN {
+        // SAFETY: the statement handle is live.
+        unsafe { (self.close_cursor)(stmt) }
     }
 
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
@@ -906,6 +923,12 @@ fn get_data_outcome(
 pub fn free_stmt(stmt: SQLHSTMT, option: SQLUSMALLINT) -> SQLRETURN {
     // SAFETY: the statement handle is live.
     unsafe { SQLFreeStmt(stmt, option) }
+}
+
+/// `SQLCloseCursor`.
+pub fn close_cursor(stmt: SQLHSTMT) -> SQLRETURN {
+    // SAFETY: the statement handle is live.
+    unsafe { SQLCloseCursor(stmt) }
 }
 
 pub fn free_handle(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
