@@ -111,7 +111,9 @@ impl Cursor {
 /// A result set: the column metadata from the most recent successful execute
 /// plus the cursor over its buffered page.
 pub struct ResultSet {
-    /// The column metadata; it survives across fetched pages.
+    /// The column metadata used for conversion; it survives across fetched
+    /// pages. The statement's implicit IRD mirrors these columns for the
+    /// metadata functions.
     pub result: ResultMeta,
     /// The cursor over the current page.
     pub cursor: Cursor,

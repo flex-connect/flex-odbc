@@ -124,7 +124,7 @@ The test tiers are:
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 115 | One module, including private items |
-| Unit | `samples/rust-sample/src/**` | 16 | CSV backend, data parsing, and envelope handling |
+| Unit | `samples/rust-sample/src/**` | 17 | CSV backend, data parsing, and envelope handling |
 | Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 5 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/descriptor_handles.rs` | 1 | Explicit `SQL_HANDLE_DESC` lifetime and host-local behavior |

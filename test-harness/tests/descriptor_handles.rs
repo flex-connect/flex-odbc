@@ -30,7 +30,8 @@ fn descriptor_handles_are_host_local_and_follow_the_captured_states() {
     let (connected, _) = driver_connect(dbc, &mut input, &mut out);
     expect_success(connected, "connect");
 
-    // Everything after connect is host-local; the report file must not grow.
+    // No descriptor operation is reported to the sidecar; the report file must
+    // not grow.
     let reported = config.reported();
 
     let (return_code, desc) = alloc_handle(SQL_HANDLE_DESC, dbc);
