@@ -117,7 +117,7 @@ pub fn decimal_to_fixed(
             Ok(fixed(as_f32.to_le_bytes().to_vec(), None))
         }
         SQL_C_DOUBLE => Ok(fixed(as_f64.to_le_bytes().to_vec(), None)),
-        SQL_C_BIT => bit_from_number(as_f64),
+        SQL_C_BIT => decimal_to_bit(unscaled, scale),
         _ => Err(ConvertError::restricted(format!(
             "SQL_C_BIT conversion from a SQL decimal to C type {target} is not defined"
         ))),
@@ -182,6 +182,31 @@ pub fn bit_to_fixed(bit: bool, target: i16) -> Result<Conversion, ConvertError> 
 /// SQL numeric to `SQL_C_BIT`: `0`/`1` are exact, a value strictly between
 /// them truncates with `01S07`, and a negative value or one at least 2 is out
 /// of range.
+/// SQL exact numeric to `SQL_C_BIT`, compared exactly rather than through
+/// `f64` so a value just below 2 does not round to 2.
+fn decimal_to_bit(unscaled: i64, scale: i32) -> Result<Conversion, ConvertError> {
+    let divisor = 10_i128.pow(scale as u32);
+    let value = i128::from(unscaled);
+    if value < 0 {
+        return Err(range_error(format!("{unscaled}e-{scale}")));
+    }
+    if value == 0 {
+        return Ok(fixed(vec![0], None));
+    }
+    if value == divisor {
+        return Ok(fixed(vec![1], None));
+    }
+    if value < divisor.saturating_mul(2) {
+        // 0 < value < 2 and value != 1: truncate toward zero with 01S07.
+        let truncated = u8::from(value >= divisor);
+        return Ok(fixed(
+            vec![truncated],
+            Some(SQL_STATE_FRACTIONAL_TRUNCATION),
+        ));
+    }
+    Err(range_error(format!("{unscaled}e-{scale}")))
+}
+
 fn bit_from_number(value: f64) -> Result<Conversion, ConvertError> {
     if !(0.0..2.0).contains(&value) {
         return Err(range_error(value));
@@ -317,6 +342,18 @@ mod tests {
         assert_eq!(bytes(conversion), [0]);
         assert_eq!(
             decimal_to_fixed(200, 2, SQL_C_BIT).unwrap_err().sql_state,
+            "22003"
+        );
+
+        // A long fraction just below 2 must not round to 2 through f64:
+        // 1.9999999999999999 at scale 16 truncates to 1 with 01S07.
+        let conversion = decimal_to_fixed(19_999_999_999_999_999, 16, SQL_C_BIT).unwrap();
+        assert_eq!(conversion.warning, Some("01S07"));
+        assert_eq!(bytes(conversion), [1]);
+        assert_eq!(
+            decimal_to_fixed(20_000_000_000_000_000, 16, SQL_C_BIT)
+                .unwrap_err()
+                .sql_state,
             "22003"
         );
     }
