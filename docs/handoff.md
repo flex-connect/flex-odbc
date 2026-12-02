@@ -101,13 +101,15 @@ The `SQLAllocHandle(STMT)` connected-connection gate,
 `SQLFreeHandle(SQL_HANDLE_STMT)` (a best-effort `free_stmt` before the local
 free), `SQLExecDirect` (including `SQLDisconnect` statement invalidation),
 `SQLFreeStmt` (all four options, `SQL_DROP` sending the same `free_stmt`
-notification), `SQLFetch`, and `SQLGetData` (ANSI, `SQL_C_CHAR`) have landed, per
+notification), `SQLFetch`, `SQLGetData` (ANSI, `SQL_C_CHAR`), and
+`SQLCloseCursor` (host-local, `24000` when no cursor is open) have landed, per
 `docs/test-specs/phase-0/sql-alloc-handle-stmt-gate.md`,
 `docs/test-specs/phase-0/sql-free-handle-stmt.md`,
 `docs/test-specs/phase-0/sql-exec-direct.md`,
 `docs/test-specs/phase-0/sql-free-stmt.md`,
-`docs/test-specs/phase-2/sql-fetch.md`, and
-`docs/test-specs/phase-2/sql-get-data.md`. `SQLFetch` landed early in Phase 2
+`docs/test-specs/phase-2/sql-fetch.md`,
+`docs/test-specs/phase-2/sql-get-data.md`, and
+`docs/test-specs/phase-2/sql-close-cursor.md`. `SQLFetch` landed early in Phase 2
 per roadmap D19: it advances the cursor over the `Page` buffered by
 `SQLExecDirect` and sends `FetchRequest` only when that page reports
 `has_more`. `SQLGetData` reads unbound character columns from the buffered page
@@ -115,7 +117,6 @@ with reference indicator semantics. The CSV backend and the query tier
 (`--queries`) landed: the samples read the fixture CSVs from
 `FLEX_ODBC_SAMPLE_DATA`, and the tier compares their execute/fetch/get-data
 rows with `query-baselines.json`. The next Phase 2 work is the metadata functions
-(`SQLNumResultCols`, `SQLDescribeCol`, `SQLRowCount`) and `SQLBindCol`;
-`SQLCloseCursor`, `SQLPrepare`, and `SQLExecute` also remain. `SQLCloseCursor`
-is the next function requested by the user, followed by `SQLPrepare` and
-`SQLExecute`.
+(`SQLNumResultCols`, `SQLDescribeCol`, `SQLRowCount`) and `SQLBindCol`.
+`SQLPrepare` and `SQLExecute` also remain; `SQLPrepare` is the next function
+requested by the user, followed by `SQLExecute`.

@@ -8,9 +8,9 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 16 entrypoints: environment/connection lifecycle, connect,
-  `SQLExecDirect`, `SQLFreeStmt`, `SQLFetch`, `SQLGetData`, and diagnostics
-  (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
+- The DLL exports 17 entrypoints: environment/connection lifecycle, connect,
+  `SQLExecDirect`, `SQLFreeStmt`, `SQLCloseCursor`, `SQLFetch`, `SQLGetData`,
+  and diagnostics (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
 - Statement handles are host-local tokens (`sdk/src/odbc/handles/`:
   `alloc_stmt`, `free`, free-with-live-children checks), and `SQLExecDirect` is
   exported. `SQLAllocHandle(SQL_HANDLE_STMT)` enforces the connected gate with
@@ -58,6 +58,13 @@ same commit that completes a phase.
   are ignored. `SQL_CLOSE` clears the buffered cursor so the next `SQLFetch` is
   `HY010`; `SQL_UNBIND` and `SQL_RESET_PARAMS` succeed with nothing bound; an
   unknown option is `SQL_ERROR`/`HY092`.
+- `SQLCloseCursor` closes the cursor opened on the statement and discards the
+  buffered `Page`; it is host-local and sends nothing to the sidecar (D19).
+  With no cursor open it is `SQL_ERROR`/`24000`, a stale handle or a
+  disconnected connection is `SQL_INVALID_HANDLE`, and a closed statement can
+  still execute and open a new cursor. Six of its scenarios replay green
+  (`close_cursor_*`); the null and after-free paths are Driver-Manager
+  reference-only.
 - Three sidecar samples implement v1 (Rust, C#, Java). `test-harness` provides
   a reusable library and the `flex-odbc-test-harness` CLI to run the connection
   lifecycle against any sidecar (linked library or built DLL), and `--replay`
@@ -232,8 +239,8 @@ D19 slice is a subset of Phases 0 and 2 (connect, `SQLExecDirect`, `SQLFetch`,
 `SQLGetData`, `SQLFreeHandle(SQL_HANDLE_STMT)`, and the minimum lifecycle and
 diagnostics), while widening steps also live inside those phases —
 `SQLPrepare`/`SQLExecute` in Phase 0, result metadata in Phase 1, and
-`SQLBindCol`/`SQLCloseCursor` in Phase 2. Phases 3–5 remain the larger
-horizontal additions.
+`SQLBindCol` in Phase 2 (with `SQLCloseCursor` now landed). Phases 3–5 remain
+the larger horizontal additions.
 
 Phase 4 is the one place a deterministic `Workflow` pipeline (implement →
 review per function) is likely cheaper than sequential driver work, because the
@@ -495,7 +502,7 @@ not change the ledger.
 | 0a | done | `feature/function-baselines` | replay in 0; deviations in `docs/deferred.md` |
 | 0 | in progress | `main` (`SQLExecDirect` and `SQLFreeStmt` landed; `SQLPrepare`, `SQLExecute` remain) | `docs/deferred.md` |
 | 1 | planned | — | — |
-| 2 | in progress | `main` (`SQLFetch`, `SQLGetData` landed per D19; `SQLBindCol`, `SQLCloseCursor` remain) | `docs/deferred.md` |
+| 2 | in progress | `main` (`SQLFetch`, `SQLGetData`, and `SQLCloseCursor` landed per D19; `SQLBindCol` remains) | `docs/deferred.md` |
 | 3 | planned | — | — |
 | 4 | planned | — | — |
 | 5 | planned | — | — |

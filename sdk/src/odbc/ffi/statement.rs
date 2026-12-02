@@ -367,6 +367,42 @@ pub unsafe extern "system" fn SQLGetData(
     })
 }
 
+/// Close the cursor opened on the statement and discard pending results.
+///
+/// This is host-local and sends nothing to the sidecar. Closing when no cursor
+/// is open is `SQL_ERROR`/`24000`, which distinguishes it from
+/// `SQLFreeStmt(SQL_CLOSE)` (that option succeeds with no cursor).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        if handles::lock(&stmt.cursor).take().is_none() {
+            stmt.diags.set(
+                "24000",
+                0,
+                "Invalid cursor state: the statement has no open cursor",
+            );
+            return SQL_ERROR;
+        }
+        SQL_SUCCESS
+    })
+}
+
 /// Close the cursor, release bindings or parameters, or drop the statement
 /// handle.
 #[unsafe(no_mangle)]

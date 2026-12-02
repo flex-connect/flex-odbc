@@ -37,6 +37,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLFreeHandle",
     "SQLExecDirect",
     "SQLFreeStmt",
+    "SQLCloseCursor",
     "SQLFetch",
     "SQLGetData",
     "SQLGetDiagRec",
@@ -356,6 +357,11 @@ fn execute_step(
             let handle = state.handle(arg_str(step, "handle")?)?;
             let option = free_stmt_option(step)?;
             let return_code = driver.free_stmt(handle, option);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
+        "SQLCloseCursor" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let return_code = driver.close_cursor(handle);
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLFetch" => {
@@ -757,6 +763,12 @@ mod tests {
             [
                 "alloc_stmt_after_disconnect",
                 "alloc_stmt_on_allocated_connection",
+                "close_cursor_after_disconnect",
+                "close_cursor_after_execute",
+                "close_cursor_then_execute",
+                "close_cursor_then_fetch",
+                "close_cursor_twice",
+                "close_cursor_without_cursor",
                 "connect_reconnect",
                 "connect_truncated_output",
                 "disconnect_when_closed",
