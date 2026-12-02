@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use crate::odbc::descriptor::Descriptor;
 use crate::odbc::{
-    SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_INVALID_HANDLE, SQL_SUCCESS,
-    SQLHANDLE, SQLRETURN,
+    SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
+    SQL_INVALID_HANDLE, SQL_SUCCESS, SQLHANDLE, SQLRETURN,
 };
 
 use super::connection::Connection;
@@ -19,6 +20,7 @@ pub enum HandleObject {
     Env(Arc<Environment>),
     Dbc(Arc<Connection>),
     Stmt(Arc<Statement>),
+    Desc(Arc<Descriptor>),
 }
 
 static REGISTRY: OnceLock<Mutex<HashMap<usize, HandleObject>>> = OnceLock::new();
@@ -31,10 +33,14 @@ fn registry() -> MutexGuard<'static, HashMap<usize, HandleObject>> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn register(object: HandleObject) -> usize {
+fn register_with(build: impl FnOnce(usize) -> HandleObject) -> usize {
     let id = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
-    registry().insert(id, object);
+    registry().insert(id, build(id));
     id
+}
+
+fn register(object: HandleObject) -> usize {
+    register_with(|_| object)
 }
 
 /// Look up a handle, returning a clonable view of the object.
@@ -66,6 +72,13 @@ pub fn get_stmt(id: usize) -> Option<Arc<Statement>> {
     }
 }
 
+pub fn get_desc(id: usize) -> Option<Arc<Descriptor>> {
+    match get(id)? {
+        HandleObject::Desc(desc) => Some(desc),
+        _ => None,
+    }
+}
+
 /// Convert an opaque token to the pointer the application sees.
 pub fn to_handle(id: usize) -> SQLHANDLE {
     id as SQLHANDLE
@@ -93,8 +106,15 @@ pub fn alloc_dbc(env_id: usize, connection_id: u64) -> Option<usize> {
 
 pub fn alloc_stmt(dbc_id: usize) -> Option<usize> {
     let dbc = get_dbc(dbc_id)?;
-    let id = register(HandleObject::Stmt(Arc::new(Statement::new(dbc_id))));
+    let id = register_with(|id| HandleObject::Stmt(Arc::new(Statement::new(id, dbc_id))));
     lock(&dbc.statements).insert(id);
+    Some(id)
+}
+
+pub fn alloc_desc(dbc_id: usize) -> Option<usize> {
+    let dbc = get_dbc(dbc_id)?;
+    let id = register(HandleObject::Desc(Arc::new(Descriptor::explicit(dbc_id))));
+    lock(&dbc.descriptors).insert(id);
     Some(id)
 }
 
@@ -110,6 +130,22 @@ pub fn free_statements(dbc_id: usize) {
     let ids: Vec<usize> = {
         let mut statements = lock(&dbc.statements);
         statements.drain().collect()
+    };
+    let mut registry = registry();
+    for id in ids {
+        registry.remove(&id);
+    }
+}
+
+/// Drop every explicit descriptor allocated under a connection, invalidating
+/// their tokens. `SQLDisconnect` drops descriptors together with statements.
+pub fn free_descriptors(dbc_id: usize) {
+    let Some(dbc) = get_dbc(dbc_id) else {
+        return;
+    };
+    let ids: Vec<usize> = {
+        let mut descriptors = lock(&dbc.descriptors);
+        descriptors.drain().collect()
     };
     let mut registry = registry();
     for id in ids {
@@ -151,6 +187,14 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
                 );
                 return SQL_ERROR;
             }
+            if !lock(&dbc.descriptors).is_empty() {
+                dbc.diags.set(
+                    "HY010",
+                    0,
+                    "Function sequence error: the connection still has allocated descriptors",
+                );
+                return SQL_ERROR;
+            }
             if let Some(env) = get_env(dbc.env) {
                 lock(&env.connections).remove(&id);
             }
@@ -164,6 +208,14 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
             }
             registry().remove(&id);
             drop(stmt);
+            SQL_SUCCESS
+        }
+        (SQL_HANDLE_DESC, HandleObject::Desc(desc)) => {
+            if let Some(dbc) = get_dbc(desc.parent()) {
+                lock(&dbc.descriptors).remove(&id);
+            }
+            registry().remove(&id);
+            drop(desc);
             SQL_SUCCESS
         }
         // Valid handle, wrong handle type (or a type with no object).
@@ -249,6 +301,61 @@ mod tests {
         let env = alloc_env();
         // A statement cannot be allocated from an environment.
         assert!(alloc_stmt(env).is_none());
+        // A descriptor cannot be allocated from an environment either.
+        assert!(alloc_desc(env).is_none());
+        assert_eq!(free(SQL_HANDLE_ENV, to_handle(env)), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn alloc_and_free_descriptor() {
+        let env = alloc_env();
+        let dbc = alloc_dbc(env, 1).expect("dbc");
+        let desc = alloc_desc(dbc).expect("desc");
+
+        assert!(get_desc(desc).is_some());
+        assert_eq!(
+            get_desc(desc).expect("desc").parent(),
+            dbc,
+            "the descriptor parent token is the connection"
+        );
+        assert!(lock(&get_dbc(dbc).expect("dbc").descriptors).contains(&desc));
+
+        assert_eq!(free(SQL_HANDLE_DESC, to_handle(desc)), SQL_SUCCESS);
+        assert!(get_desc(desc).is_none());
+        assert!(lock(&get_dbc(dbc).expect("dbc").descriptors).is_empty());
+        assert_eq!(free(SQL_HANDLE_DESC, to_handle(desc)), SQL_INVALID_HANDLE);
+
+        assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc)), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, to_handle(env)), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn freeing_dbc_with_live_descriptor_fails() {
+        let env = alloc_env();
+        let dbc = alloc_dbc(env, 1).expect("dbc");
+        let desc = alloc_desc(dbc).expect("desc");
+
+        assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc)), SQL_ERROR);
+        let records = get_dbc(dbc).expect("dbc").diags.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state_str(), "HY010");
+
+        assert_eq!(free(SQL_HANDLE_DESC, to_handle(desc)), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc)), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, to_handle(env)), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn free_descriptors_invalidates_tokens_and_unblocks_the_parent() {
+        let env = alloc_env();
+        let dbc = alloc_dbc(env, 1).expect("dbc");
+        let desc = alloc_desc(dbc).expect("desc");
+
+        free_descriptors(dbc);
+
+        assert!(get_desc(desc).is_none());
+        assert!(lock(&get_dbc(dbc).expect("dbc").descriptors).is_empty());
+        assert_eq!(free(SQL_HANDLE_DBC, to_handle(dbc)), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, to_handle(env)), SQL_SUCCESS);
     }
 

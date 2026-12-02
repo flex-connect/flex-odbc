@@ -177,6 +177,7 @@ fn with_diags<T>(
         (SQL_HANDLE_ENV, HandleObject::Env(env)) => Some(use_sink(&env.diags)),
         (SQL_HANDLE_DBC, HandleObject::Dbc(dbc)) => Some(use_sink(&dbc.diags)),
         (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)) => Some(use_sink(&stmt.diags)),
+        (SQL_HANDLE_DESC, HandleObject::Desc(desc)) => Some(use_sink(&desc.diags)),
         _ => None,
     }
 }

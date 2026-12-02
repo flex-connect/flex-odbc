@@ -49,6 +49,7 @@ type CloseCursorFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 const SQL_HANDLE_ENV: i16 = 1;
 const SQL_HANDLE_DBC: i16 = 2;
 const SQL_HANDLE_STMT: i16 = 3;
+const SQL_HANDLE_DESC: i16 = 4;
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
 const SQL_C_CHAR: i16 = 1;
 const SQL_C_WCHAR: i16 = -8;
@@ -515,6 +516,129 @@ fn close_cursor_follows_the_captured_states() {
         // SQLDisconnect invalidates the connection's live statements (D1).
         assert_eq!(disconnect(dbc), SQL_SUCCESS);
         assert_eq!(close_cursor(stmt), SQL_INVALID_HANDLE);
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // SAFETY: cleanup matches the set above.
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+}
+
+#[test]
+fn descriptor_handles_follow_the_captured_states() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut desc: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        // A connection that is allocated but not open cannot allocate a
+        // descriptor; the diagnostic belongs on the DBC.
+        assert_eq!(alloc(SQL_HANDLE_DESC, dbc, &mut desc), SQL_ERROR);
+        assert!(desc.is_null());
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"08003"
+        );
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+
+        assert_eq!(alloc(SQL_HANDLE_DESC, dbc, &mut desc), SQL_SUCCESS);
+        assert!(!desc.is_null());
+
+        // A live descriptor is a subsidiary handle: the connection cannot be
+        // freed until it is released.
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HY010"
+        );
+
+        // A descriptor handle type cannot name a connection handle.
+        assert_eq!(free(SQL_HANDLE_DESC, dbc), SQL_INVALID_HANDLE);
+
+        assert_eq!(free(SQL_HANDLE_DESC, desc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DESC, desc), SQL_INVALID_HANDLE);
+
+        // SQLDisconnect drops descriptors with statements; the stale token is
+        // invalid afterwards.
+        assert_eq!(alloc(SQL_HANDLE_DESC, dbc, &mut desc), SQL_SUCCESS);
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DESC, desc), SQL_INVALID_HANDLE);
+
+        // Allocation after disconnect is 08003, on the still-allocated DBC.
+        assert_eq!(alloc(SQL_HANDLE_DESC, dbc, &mut desc), SQL_ERROR);
+        assert!(desc.is_null());
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"08003"
+        );
 
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);

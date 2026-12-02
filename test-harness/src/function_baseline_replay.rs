@@ -22,9 +22,10 @@ use flex_odbc::odbc::convert::types::{
 
 use crate::function_baselines::{ActualOutcome, BaselineDocument, Scenario, Step, step_matches};
 use crate::{
-    DriverApi, SQL_CLOSE, SQL_DROP, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NULL_DATA,
-    SQL_RESET_PARAMS, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_UNBIND, SQLHANDLE, SQLHDBC, SQLHENV,
-    SQLHSTMT, SQLINTEGER, SQLLEN, SQLRETURN, SQLSMALLINT, SQLUSMALLINT,
+    DriverApi, SQL_CLOSE, SQL_DROP, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV,
+    SQL_HANDLE_STMT, SQL_NULL_DATA, SQL_RESET_PARAMS, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO,
+    SQL_UNBIND, SQLHANDLE, SQLHDBC, SQLHDESC, SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLRETURN,
+    SQLSMALLINT, SQLUSMALLINT,
 };
 
 /// The connection string the replay uses for "default"/"given" connect steps.
@@ -115,30 +116,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "get_data_null_repeated",
         "known host deviation: SQLGetData does not consume a NULL column, so the second read returns SQL_NULL_DATA instead of SQL_NO_DATA (docs/deferred.md)",
     ),
-    (
-        "alloc_desc_on_connected_connection",
-        "descriptor handle allocation/free lands with the foundation implementation",
-    ),
-    (
-        "alloc_desc_on_allocated_connection",
-        "descriptor handle allocation/free lands with the foundation implementation",
-    ),
-    (
-        "alloc_desc_after_disconnect",
-        "descriptor handle allocation/free lands with the foundation implementation",
-    ),
-    (
-        "free_desc_handle",
-        "descriptor handle allocation/free lands with the foundation implementation",
-    ),
-    (
-        "free_dbc_with_live_desc",
-        "descriptor handle allocation/free lands with the foundation implementation",
-    ),
-    (
-        "disconnect_with_live_desc",
-        "descriptor handle allocation/free lands with the foundation implementation",
-    ),
 ];
 
 /// Whether the replay policy admits a scenario.
@@ -226,12 +203,14 @@ pub fn replay_document(driver: &dyn DriverApi, document: &BaselineDocument) -> R
 }
 
 /// The handles a replayed scenario holds. Capture scenarios use one env, one
-/// dbc, and one stmt, named "env"/"dbc"/"stmt" in step args.
+/// dbc, one stmt, and one explicit descriptor, named "env"/"dbc"/"stmt"/"desc"
+/// in step args.
 #[derive(Default)]
 struct ReplayState {
     env: SQLHENV,
     dbc: SQLHDBC,
     stmt: SQLHSTMT,
+    desc: SQLHDESC,
 }
 
 impl ReplayState {
@@ -240,6 +219,7 @@ impl ReplayState {
             "env" => Ok(self.env),
             "dbc" => Ok(self.dbc),
             "stmt" => Ok(self.stmt),
+            "desc" => Ok(self.desc),
             // The capture names null and bogus handles in `dm` scenarios;
             // both go to the driver, which returns SQL_INVALID_HANDLE.
             "null" | "bogus" => Ok(std::ptr::null_mut()),
@@ -252,6 +232,7 @@ impl ReplayState {
             "SQL_HANDLE_ENV" => Ok(self.env),
             "SQL_HANDLE_DBC" => Ok(self.dbc),
             "SQL_HANDLE_STMT" => Ok(self.stmt),
+            "SQL_HANDLE_DESC" => Ok(self.desc),
             other => Err(format!("unknown handle type '{other}'")),
         }
     }
@@ -280,11 +261,19 @@ impl ReplayState {
         Ok(())
     }
 
+    fn remember_desc(&mut self, desc: SQLHDESC) -> Result<(), String> {
+        if !self.desc.is_null() {
+            return Err(self.second_allocation("desc"));
+        }
+        self.desc = desc;
+        Ok(())
+    }
+
     fn second_allocation(&self, kind: &str) -> String {
         format!(
             "the scenario allocates a second {kind}; the replay runner supports \
-             one env, one dbc, and one stmt per scenario (what the capture \
-             catalog writes today)"
+             one env, one dbc, one stmt, and one desc per scenario (what the \
+             capture catalog writes today)"
         )
     }
 }
@@ -307,6 +296,9 @@ pub fn replay_scenario(driver: &dyn DriverApi, scenario: &Scenario) -> Result<()
 }
 
 fn teardown(driver: &dyn DriverApi, state: &ReplayState) {
+    if !state.desc.is_null() {
+        let _ = driver.free_handle(SQL_HANDLE_DESC, state.desc);
+    }
     if !state.stmt.is_null() {
         let _ = driver.free_handle(SQL_HANDLE_STMT, state.stmt);
     }
@@ -630,6 +622,18 @@ fn alloc_handle(
                 pick,
             ))
         }
+        "SQL_HANDLE_DESC" => {
+            expect_arg(step, "input", "dbc")?;
+            let (return_code, desc) = driver.alloc_handle(SQL_HANDLE_DESC, state.dbc);
+            state.remember_desc(desc)?;
+            Ok(outcome(
+                driver,
+                return_code,
+                SQL_HANDLE_DBC,
+                state.dbc,
+                pick,
+            ))
+        }
         other => Err(format!("unsupported handle type '{other}'")),
     }
 }
@@ -717,6 +721,7 @@ fn handle_type_code(name: &str) -> Result<SQLSMALLINT, String> {
         "SQL_HANDLE_ENV" => Ok(SQL_HANDLE_ENV),
         "SQL_HANDLE_DBC" => Ok(SQL_HANDLE_DBC),
         "SQL_HANDLE_STMT" => Ok(SQL_HANDLE_STMT),
+        "SQL_HANDLE_DESC" => Ok(SQL_HANDLE_DESC),
         other => Err(format!("unknown handle type '{other}'")),
     }
 }
@@ -929,6 +934,9 @@ mod tests {
         assert_eq!(
             replayable,
             [
+                "alloc_desc_after_disconnect",
+                "alloc_desc_on_allocated_connection",
+                "alloc_desc_on_connected_connection",
                 "alloc_stmt_after_disconnect",
                 "alloc_stmt_on_allocated_connection",
                 "close_cursor_after_disconnect",
@@ -940,6 +948,7 @@ mod tests {
                 "connect_reconnect",
                 "connect_truncated_output",
                 "disconnect_when_closed",
+                "disconnect_with_live_desc",
                 "exec_direct_before_connect",
                 "exec_direct_empty_string",
                 "exec_direct_explicit_length",
@@ -947,7 +956,9 @@ mod tests {
                 "fetch_before_exec_direct",
                 "fetch_empty_result_set",
                 "fetch_until_end",
+                "free_dbc_with_live_desc",
                 "free_dbc_with_live_stmt",
+                "free_desc_handle",
                 "free_env_with_live_dbc",
                 "free_handle_stmt",
                 "free_handle_stmt_with_open_cursor",

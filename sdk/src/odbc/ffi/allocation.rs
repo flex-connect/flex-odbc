@@ -21,7 +21,7 @@ pub unsafe extern "system" fn SQLAllocHandle(
     // When allocation fails, the diagnostic belongs on the parent handle.
     let parent_type = match handle_type {
         SQL_HANDLE_DBC => SQL_HANDLE_ENV,
-        SQL_HANDLE_STMT => SQL_HANDLE_DBC,
+        SQL_HANDLE_STMT | SQL_HANDLE_DESC => SQL_HANDLE_DBC,
         _ => 0,
     };
 
@@ -95,7 +95,7 @@ pub unsafe extern "system" fn SQLAllocHandle(
                     }
                 }
             }
-            SQL_HANDLE_STMT => {
+            SQL_HANDLE_STMT | SQL_HANDLE_DESC => {
                 let Some(dbc_id) = handles::from_handle(input_handle) else {
                     return SQL_INVALID_HANDLE;
                 };
@@ -108,7 +108,14 @@ pub unsafe extern "system" fn SQLAllocHandle(
                     dbc.diags.set("08003", 0, "Connection not open");
                     return SQL_ERROR;
                 }
-                match handles::alloc_stmt(dbc_id) {
+                // Statements and descriptors share the connection's
+                // allocation gate and diagnostic behavior.
+                let allocated = if handle_type == SQL_HANDLE_STMT {
+                    handles::alloc_stmt(dbc_id)
+                } else {
+                    handles::alloc_desc(dbc_id)
+                };
+                match allocated {
                     Some(id) => {
                         // SAFETY: checked non-null above.
                         unsafe { *output_handle = handles::to_handle(id) };
@@ -140,6 +147,14 @@ pub unsafe extern "system" fn SQLFreeHandle(
                             "HY010",
                             0,
                             "Function sequence error: the connection still has allocated statements",
+                        );
+                        return SQL_ERROR;
+                    }
+                    if !handles::lock(&dbc.descriptors).is_empty() {
+                        dbc.diags.set(
+                            "HY010",
+                            0,
+                            "Function sequence error: the connection still has allocated descriptors",
                         );
                         return SQL_ERROR;
                     }

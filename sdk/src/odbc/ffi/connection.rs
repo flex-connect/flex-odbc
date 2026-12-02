@@ -161,6 +161,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
             Ok(response::Body::Operation(operation)) if operation.success => {
                 dbc.connected.store(false, Ordering::Release);
                 handles::free_statements(dbc_id);
+                handles::free_descriptors(dbc_id);
                 SQL_SUCCESS
             }
             Ok(response::Body::Operation(operation)) => {
@@ -169,6 +170,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                 if operation.sql_state == "08003" {
                     dbc.connected.store(false, Ordering::Release);
                     handles::free_statements(dbc_id);
+                    handles::free_descriptors(dbc_id);
                 }
                 handle_operation(&dbc.diags, operation)
             }
@@ -189,6 +191,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                 env.shutdown();
                 dbc.connected.store(false, Ordering::Release);
                 handles::free_statements(dbc_id);
+                handles::free_descriptors(dbc_id);
                 SQL_ERROR
             }
         }
