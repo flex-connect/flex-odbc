@@ -3,6 +3,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
+use super::lock;
 use crate::odbc::descriptor::{Descriptor, DescriptorKind};
 use crate::odbc::diag::DiagSink;
 use crate::odbc::result_set::ResultSet;
@@ -25,6 +26,12 @@ pub struct Statement {
     /// The row count cached by that execute. It is fixed when the result is
     /// installed, so later fetches do not change it.
     row_count: AtomicIsize,
+    /// A successful prepare installed the query and its IRD; no cursor or row
+    /// count exists until an execute runs it.
+    prepared: AtomicBool,
+    /// The SQL text installed by the last successful prepare. `SQLExecute`
+    /// reads it to run the prepared statement.
+    prepared_query: Mutex<Option<String>>,
     /// Application row descriptor.
     pub ard: Descriptor,
     /// Application parameter descriptor.
@@ -43,6 +50,8 @@ impl Statement {
             result: Mutex::new(None),
             executed: AtomicBool::new(false),
             row_count: AtomicIsize::new(UNKNOWN_ROW_COUNT),
+            prepared: AtomicBool::new(false),
+            prepared_query: Mutex::new(None),
             ard: Descriptor::implicit(DescriptorKind::Ard, handle),
             apd: Descriptor::implicit(DescriptorKind::Apd, handle),
             ird: Descriptor::implicit(DescriptorKind::Ird, handle),
@@ -66,7 +75,7 @@ impl Statement {
     }
 
     /// The row count cached by the last successful execute, or `None` when the
-    /// statement has not completed one.
+    /// statement has not completed one. A prepare installs no count.
     pub fn row_count(&self) -> Option<SQLLEN> {
         if !self.executed.load(Ordering::Acquire) {
             return None;
@@ -74,10 +83,36 @@ impl Statement {
         Some(self.row_count.load(Ordering::Acquire))
     }
 
+    /// Record a successful prepare: the query text and the IRD installed from
+    /// the sidecar's metadata. Preparing replaces the statement, so any prior
+    /// execution state is cleared.
+    pub fn mark_prepared(&self, query: String) {
+        *lock(&self.prepared_query) = Some(query);
+        self.prepared.store(true, Ordering::Release);
+        self.reset_execution();
+    }
+
+    /// Discard the prepared query, returning the statement to the idle state.
+    pub fn clear_prepared(&self) {
+        *lock(&self.prepared_query) = None;
+        self.prepared.store(false, Ordering::Release);
+    }
+
+    /// Whether a successful prepare installed a query that has not been
+    /// replaced or executed.
+    pub fn is_prepared(&self) -> bool {
+        self.prepared.load(Ordering::Acquire)
+    }
+
+    /// The SQL text installed by the last successful prepare.
+    pub fn prepared_query(&self) -> Option<String> {
+        lock(&self.prepared_query).clone()
+    }
+
     /// The number of columns in the implementation row descriptor, or `None`
-    /// when the statement has not completed a successful execute.
+    /// when the statement is neither prepared nor executed.
     pub fn num_result_cols(&self) -> Option<SQLSMALLINT> {
-        if !self.executed.load(Ordering::Acquire) {
+        if !self.executed.load(Ordering::Acquire) && !self.prepared.load(Ordering::Acquire) {
             return None;
         }
         // A descriptor cannot realistically exceed SQLSMALLINT, but the count
@@ -121,6 +156,47 @@ mod tests {
 
         statement.reset_execution();
         assert_eq!(statement.num_result_cols(), None);
+    }
+
+    #[test]
+    fn a_prepared_statement_reports_its_descriptor_without_a_row_count() {
+        let statement = Statement::new(1, 2);
+        statement.ird.materialize(&[
+            flex_odbc_proto::Column {
+                name: "customer_id".to_owned(),
+                ..Default::default()
+            },
+            flex_odbc_proto::Column {
+                name: "name".to_owned(),
+                ..Default::default()
+            },
+        ]);
+
+        statement.mark_prepared("select customer_id, name".to_owned());
+
+        assert!(statement.is_prepared());
+        assert_eq!(
+            statement.prepared_query().as_deref(),
+            Some("select customer_id, name")
+        );
+        assert_eq!(statement.num_result_cols(), Some(2));
+        assert_eq!(statement.row_count(), None);
+
+        statement.clear_prepared();
+        assert!(!statement.is_prepared());
+        assert_eq!(statement.prepared_query(), None);
+        assert_eq!(statement.num_result_cols(), None);
+    }
+
+    #[test]
+    fn preparing_replaces_the_previous_execution_state() {
+        let statement = Statement::new(1, 2);
+        statement.mark_executed(UNKNOWN_ROW_COUNT);
+
+        statement.mark_prepared("select 1".to_owned());
+
+        assert_eq!(statement.row_count(), None);
+        assert_eq!(statement.prepared_query().as_deref(), Some("select 1"));
     }
 
     #[test]

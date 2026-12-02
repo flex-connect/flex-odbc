@@ -8,11 +8,19 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 23 entrypoints: environment/connection lifecycle, connect,
-  `SQLExecDirect`, `SQLFreeStmt`, `SQLCloseCursor`, `SQLFetch`, `SQLGetData`,
-  `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, `SQLRowCount`,
-  `SQLBindCol`, `SQLGetInfo`, and diagnostics (`sdk/abi-tests/tests/exports.rs`,
-  `scripts/test.ps1`).
+- The DLL exports 24 entrypoints: environment/connection lifecycle, connect,
+  `SQLPrepare`, `SQLExecDirect`, `SQLFreeStmt`, `SQLCloseCursor`, `SQLFetch`,
+  `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`,
+  `SQLRowCount`, `SQLBindCol`, `SQLGetInfo`, and diagnostics
+  (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
+- `SQLPrepare` (ANSI) sends `prepare` with the query and installs the IRD from
+  `OperationResponse.result`; it opens no cursor and caches no row count. An
+  open cursor is `24000` before the request, text validation matches
+  `SQLExecDirect` (`HY009`/`HY090`), and server-side validation is deferred to
+  `SQLExecute`. The prepared state serves `SQLNumResultCols`, `SQLDescribeCol`,
+  and `SQLColAttribute` while `SQLRowCount`/`SQLGetData` stay `HY010` and
+  `SQLCloseCursor` stays `24000`. The 16 prepared-only flex/portable scenarios
+  replay green against the mock and the samples.
 - The object-model foundation landed (ADR 0003 step 1): `ResultSet`/`Cursor`
   own the result and the `SQLGetData` state machine, statements own the four
   implicit descriptors with the IRD materialized from result columns, and
@@ -54,8 +62,7 @@ same commit that completes a phase.
   `alloc_stmt_after_disconnect`) replay green. `SQLDisconnect` invalidates a
   connection's live statement handles (D1), so a subsequent statement call on
   one returns `SQL_INVALID_HANDLE`.
-- `SQLFetch` landed early in Phase 2 (D19), before `SQLPrepare`, `SQLExecute`,
-  and the Phase 1 metadata functions.
+- `SQLFetch` landed early in Phase 2 (D19), before `SQLExecute`.
   It advances a cursor over the `Page` that `SQLExecDirect` buffered on the
   statement: no open cursor is `SQL_ERROR`/`HY010`, a buffered row advances and
   returns `SQL_SUCCESS`, and the end of the result set returns `SQL_NO_DATA` and
@@ -85,8 +92,8 @@ same commit that completes a phase.
   `set_env_attr`, `alloc_connect`, `connect`, `disconnect`, `free_connect`,
   `get_info = 23`, and the Phase 0 statement entries `prepare = 18`,
   `execute = 19`, `exec_direct = 20`, `fetch = 21`, and `free_stmt = 22`; the
-  host sends `connect`, `disconnect`, `exec_direct`, `fetch`, `free_stmt`, and
-  `get_info` today. The remaining statement entries are answered `HY010` by
+  host sends `connect`, `disconnect`, `prepare`, `exec_direct`, `fetch`,
+  `free_stmt`, and `get_info` today. The remaining statement entries are answered `HY010` by
   sidecars until their entrypoints land.
 - The result shape is split: `OperationResponse.result` carries `Result`/`Column`
   metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
@@ -164,8 +171,7 @@ scrollable fetch (`SQLFetchScroll`/`SQLExtendedFetch`), a C target type
 across every layer (proto, host, mock, three samples, tests, docs) rather than
 one layer for many functions. Minimum-viable support is acceptable when the
 spec records the deferred arguments and types; this is why `SQLFetch`,
-`SQLGetData`, and `SQLFreeStmt` landed before `SQLPrepare`, `SQLExecute`, and
-the Phase 1 metadata functions.
+`SQLGetData`, and `SQLFreeStmt` landed before `SQLExecute`.
 
 **D3 — every phase is gated** by `cargo fmt --all -- --check`, `cargo clippy
 --workspace --all-targets -- -D warnings`, and `.\scripts\test.ps1`, plus the
@@ -611,7 +617,7 @@ not change the ledger.
 | Phase | Status | Branch / PR | Deferred items |
 |---|---|---|---|
 | 0a | done | `feature/function-baselines` | replay in 0; deviations in `docs/deferred.md` |
-| 0 | in progress | `main` (`SQLExecDirect` and `SQLFreeStmt` landed; `SQLPrepare`, `SQLExecute` remain) | `docs/deferred.md` |
+| 0 | in progress | `main` (`SQLPrepare`, `SQLExecDirect`, and `SQLFreeStmt` landed; `SQLExecute` remains) | `docs/deferred.md` |
 | 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 3 | planned | — | — |

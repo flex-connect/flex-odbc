@@ -198,6 +198,47 @@ class CsvBackendTest {
     }
 
     @Test
+    void prepareReturnsTheCatalogMetadataForAKnownSelect() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().prepare(
+            fixture.connectionId(),
+            1,
+            "select customer_id, name from customers order by customer_id");
+
+        assertTrue(response.getSuccess());
+        assertEquals(2, response.getResult().getColumnsCount());
+        assertEquals("customer_id", response.getResult().getColumns(0).getName());
+        assertEquals("name", response.getResult().getColumns(1).getName());
+        assertFalse(response.hasPage());
+    }
+
+    @Test
+    void prepareSucceedsWithoutMetadataForNonQueryOrUnknownSql() {
+        Connected fixture = connected();
+
+        OperationResponse nonQuery = fixture.backend().prepare(
+            fixture.connectionId(), 1, "set nocount on");
+        assertTrue(nonQuery.getSuccess());
+        assertFalse(nonQuery.hasResult());
+        assertFalse(nonQuery.hasPage());
+
+        OperationResponse unknown = fixture.backend().prepare(
+            fixture.connectionId(), 2, "select * from missing_table");
+        assertTrue(unknown.getSuccess());
+        assertFalse(unknown.hasResult());
+    }
+
+    @Test
+    void prepareRequiresConnectedConnection() {
+        CsvBackend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+
+        assertEquals("08003", backend.prepare(connectionId, 1, "select 1").getSqlState());
+        assertEquals("08003", backend.prepare(99, 1, "select 1").getSqlState());
+    }
+
+    @Test
     void freesAStatementAndItsCursor() {
         Connected fixture = connected();
         assertTrue(fixture.backend().execDirect(

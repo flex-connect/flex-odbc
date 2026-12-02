@@ -196,6 +196,49 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void PrepareReturnsTheCatalogMetadataForAKnownSelect()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse response = backend.Prepare(
+                connectionId,
+                1,
+                "select customer_id, name from customers order by customer_id");
+
+            Assert.True(response.Success);
+            Assert.Equal(2, response.Result.Columns.Count);
+            Assert.Equal("customer_id", response.Result.Columns[0].Name);
+            Assert.Equal("name", response.Result.Columns[1].Name);
+            Assert.Null(response.Page);
+        }
+
+        [Fact]
+        public void PrepareSucceedsWithoutMetadataForNonQueryOrUnknownSql()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse nonQuery = backend.Prepare(connectionId, 1, "set nocount on");
+            Assert.True(nonQuery.Success);
+            Assert.Null(nonQuery.Result);
+            Assert.Null(nonQuery.Page);
+
+            OperationResponse unknown =
+                backend.Prepare(connectionId, 2, "select * from missing_table");
+            Assert.True(unknown.Success);
+            Assert.Null(unknown.Result);
+        }
+
+        [Fact]
+        public void PrepareRequiresAConnectedConnection()
+        {
+            CsvBackend backend = FixtureData.Backend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+
+            Assert.Equal("08003", backend.Prepare(connectionId, 1, "select 1").SqlState);
+            Assert.Equal("08003", backend.Prepare(99, 1, "select 1").SqlState);
+        }
+
+        [Fact]
         public void FreesAStatementAndItsCursor()
         {
             (CsvBackend backend, ulong connectionId) = Connected();

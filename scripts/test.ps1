@@ -74,6 +74,7 @@ try {
             'SQLAllocConnect', 'SQLFreeConnect',
             'SQLSetEnvAttr',
             'SQLConnect', 'SQLDriverConnect', 'SQLDisconnect',
+            'SQLPrepare',
             'SQLExecDirect',
             'SQLFreeStmt',
             'SQLCloseCursor',

@@ -27,6 +27,16 @@ namespace FlexOdbc.Sidecar.CSharp.View
             };
         }
 
+        public static OperationResponse SuccessWithResult(ulong connectionId, Result result)
+        {
+            return new OperationResponse
+            {
+                Success = true,
+                ConnectionId = connectionId,
+                Result = result,
+            };
+        }
+
         public static OperationResponse SuccessWithPage(ulong connectionId, Page page)
         {
             return new OperationResponse

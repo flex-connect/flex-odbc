@@ -204,19 +204,33 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   `i16::MAX` are valid). The request carries the query and `max_rows =
   PAGE_SIZE`; a successful reply stores its `Result` and first `Page` on the
   statement, and a transport failure is `08S01` with the sidecar shut down.
+- `SQLPrepare` validates the text pointer and length like `SQLExecDirect`
+  (null `StatementText` → `HY009`; zero or negative `TextLength` other than
+  `SQL_NTS` → `HY090`; a positive explicit length selects that prefix) and
+  sends `PrepareRequest { connection_id, statement_id, query }`. An open cursor
+  on the statement is `SQL_ERROR`/`24000` before any request, whether or not it
+  was fetched; close it first. A successful reply installs the IRD from
+  `OperationResponse.result` (empty for a non-query) and records the prepared
+  query, opening no cursor and caching no row count; it replaces the previous
+  query and execution state but keeps the ARD bindings. A sidecar failure is
+  mapped through the operation reply, an unexpected response is `HY000`, and a
+  transport failure is `08S01` with the sidecar shut down. Server-side
+  validation is deferred to `SQLExecute`, so SQL the backend will reject still
+  prepares successfully.
 - `SQLFreeStmt` validates the handle and connection state like `SQLExecDirect`
   (a stale handle or a disconnected connection is `SQL_INVALID_HANDLE`).
   `SQL_CLOSE` discards the buffered cursor so the next `SQLFetch` is `HY010`
-  and succeeds even with no cursor; `SQL_UNBIND` and `SQL_RESET_PARAMS` succeed
+  and succeeds even with no cursor (a prepared statement keeps its query and
+  IRD); `SQL_UNBIND` and `SQL_RESET_PARAMS` succeed
   with nothing bound; an unknown option is `SQL_ERROR`/`HY092`. `SQL_DROP`
   sends the best-effort `free_stmt` notification and frees the local handle, so
   later calls are `SQL_INVALID_HANDLE`.
 - `SQLCloseCursor` closes the cursor opened on the statement and discards the
   buffered `Page`. It is host-local and sends nothing to the sidecar (D19).
   With no cursor open it is `SQL_ERROR`/`24000` (unlike `SQLFreeStmt(SQL_CLOSE)`,
-  which succeeds); a stale handle or a disconnected connection is
-  `SQL_INVALID_HANDLE`. A closed statement can still execute and open a new
-  cursor.
+  which succeeds), including in the prepared state; a stale handle or a
+  disconnected connection is `SQL_INVALID_HANDLE`. A closed statement can still
+  execute and open a new cursor.
 - `SQLFreeHandle(SQL_HANDLE_STMT)` sends the same best-effort `free_stmt` with
   the connection and statement ids before the local free; the reply and any IPC
   error are ignored.
@@ -240,23 +254,25 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   the `SQLGetData` conversion matrix (NULL data with no indicator is
   `22002`; character truncation is `SQL_SUCCESS_WITH_INFO`/`01004` with the
   converted length). `SQLFetch` landed early in Phase 2 (roadmap D19), before
-  `SQLPrepare`, `SQLExecute`, and the Phase 1 metadata functions; Phase 2 is not
-  complete.
+  `SQLExecute`.
 - `SQLNumResultCols` is host-local and reads the statement's IRD record count; it
-  sends nothing to the sidecar. A successful execute reports the IRD count (0
-  for a successful non-query execute); a never-executed or failed execute, and
-  a statement whose open cursor was closed with `SQLCloseCursor` or
-  `SQLFreeStmt(SQL_CLOSE)`, is `SQL_ERROR`/`HY010`; a stale handle or
+  sends nothing to the sidecar. A successful prepare or execute reports the IRD
+  count (0 for a prepared or successfully executed non-query); a statement that
+  is neither prepared nor executed, and a statement whose open cursor was
+  closed with `SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)`, is
+  `SQL_ERROR`/`HY010`; a stale handle or
   disconnected connection is `SQL_INVALID_HANDLE`. Closing with no open cursor
-  has no effect on the count (`SQLFreeStmt(SQL_CLOSE)` succeeds;
-  `SQLCloseCursor` reports `24000`). A null `ColumnCountPtr` is not dereferenced
-  (the captured behavior is undefined/reference-only).
+  has no effect on the count: `SQLFreeStmt(SQL_CLOSE)` succeeds and preserves a
+  prepared count, while `SQLCloseCursor` reports `24000`. A null
+  `ColumnCountPtr` is not dereferenced (the captured behavior is
+  undefined/reference-only).
 - `SQLDescribeCol` is host-local and reads the statement's IRD record; it sends
   nothing to the sidecar. It maps `name`/`type_code`/`column_size`/
   `decimal_digits`/`nullable` to `ColumnName`/`NameLengthPtr`, `DataTypePtr`,
   `ColumnSizePtr`, `DecimalDigitsPtr`, and `NullablePtr` (`SQL_NO_NULLS` 0 /
-  `SQL_NULLABLE` 1). A never-executed or closed statement is `HY010`; a
-  successful non-query is `07005` (checked before the column index); column 0
+  `SQL_NULLABLE` 1). A statement that is neither prepared nor executed, or
+  whose cursor was closed, is `HY010`; a prepared or executed non-query is
+  `07005` (checked before the column index); column 0
   (bookmarks off) and a number past the result columns are `07009`; a negative
   `BufferLength` is `HY090`; a stale handle or disconnected connection is
   `SQL_INVALID_HANDLE`. The ANSI name is encoded in the active code page, at
@@ -266,8 +282,9 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   pointers are guarded, never dereferenced. The wide entrypoint is Phase 5.
 - `SQLColAttribute` is host-local and reads the statement's IRD field; it sends
   nothing to the sidecar. `SQL_DESC_COUNT` reports the IRD record count and
-  ignores `ColumnNumber`; a successful non-query reports 0 for the count and
-  `07005` for every other field. A never-executed or closed statement is
+  ignores `ColumnNumber`; a prepared or executed non-query reports 0 for the
+  count and `07005` for every other field. A statement that is neither prepared
+  nor executed, or whose cursor was closed, is
   `HY010`; column 0 (bookmarks off) and a number past the result columns are
   `07009`; an unknown field identifier is `HY091`; a negative `BufferLength` is
   `HY090`; a stale handle or disconnected connection is `SQL_INVALID_HANDLE`.
@@ -284,9 +301,10 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
 - `SQLRowCount` is host-local and reads the count cached by the last successful
   execute; it sends nothing to the sidecar. The count is fixed when the result is
   installed: `0` when the initial result page is empty (a zero-row SELECT) and
-  `-1` for a non-empty SELECT or a successful non-query. A never-executed or
-  failed execute, and a statement whose open cursor was closed with
-  `SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)`, is `SQL_ERROR`/`HY010`; a stale
+  `-1` for a non-empty SELECT or a successful non-query. A prepared but not
+  executed statement, a never-executed or failed execute, and a statement whose
+  open cursor was closed with `SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)`, is
+  `SQL_ERROR`/`HY010`; a stale
   handle or disconnected connection is `SQL_INVALID_HANDLE`. Later fetches do
   not change the cached count. A null `RowCountPtr` is guarded, never
   dereferenced. Searched-DML counts wait for the `OperationResponse` status
@@ -294,13 +312,14 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
 - `SQLBindCol` is host-local ARD state and sends nothing to the sidecar; the
   next `SQLFetch` writes the binding (column-wise, single-row only). A null
   `TargetValuePtr` unbinds and succeeds even when the column was not bound;
-  column 0 (bookmarks off) and a column past an executed result are `07009`;
+  column 0 (bookmarks off) and a column past an executed or prepared result
+  are `07009`;
   an unknown C target is `HY003`; a negative `BufferLength` is `HY090`; a stale
   handle or disconnected connection is `SQL_INVALID_HANDLE`. Before an execute
   the column check is deferred. Known-but-deferred C targets
   (`SQL_C_DEFAULT`/`BINARY`/`NUMERIC`/`GUID`/interval) bind successfully but
   their fetch conversion is `HYC00`. A failed bind leaves the earlier binding
-  unchanged and does not grow `SQL_DESC_COUNT`. Bindings survive
+  unchanged and does not grow `SQL_DESC_COUNT`. Bindings survive `SQLPrepare`,
   `SQLExecDirect`, `SQLCloseCursor`, and `SQLFreeStmt(SQL_CLOSE)`;
   `SQLFreeStmt(SQL_UNBIND)` clears them, and statement free drops them. A
   bound fetch writes fixed targets at the C type's size (ignoring
@@ -327,7 +346,8 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   `InfoValuePtr` ignore it. A transport failure is `08S01` and shuts the
   sidecar down; a malformed reply is `HY000`. The wide entrypoint is Phase 5.
 - `SQLGetData` reads the buffered `Page` without IPC. A never-executed/no-result
-  statement is `HY010`; an executed statement without a fetched row (nothing
+  statement, including a prepared but not executed statement, is `HY010`; an
+  executed statement without a fetched row (nothing
   fetched, or the cursor ran past the end) is `24000`; a column outside
   `1..=result.columns.len()` is `07009`. The ANSI entrypoint supports the C
   targets in `docs/test-specs/phase-2/sql-get-data-c-data-types.md`:

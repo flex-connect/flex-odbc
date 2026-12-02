@@ -50,6 +50,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLConnect",
     "SQLDisconnect",
     "SQLFreeHandle",
+    "SQLPrepare",
     "SQLExecDirect",
     "SQLFreeStmt",
     "SQLCloseCursor",
@@ -424,23 +425,23 @@ fn execute_step(
             let return_code = driver.free_handle(handle_type, handle);
             Ok(outcome(driver, return_code, handle_type, handle, pick))
         }
+        "SQLPrepare" => {
+            expect_arg(step, "handle", "stmt")?;
+            let mut text = statement_text(step)?;
+            let length = statement_text_length(step)?;
+            let return_code = driver.prepare(state.stmt, text.as_deref_mut(), length);
+            Ok(outcome(
+                driver,
+                return_code,
+                SQL_HANDLE_STMT,
+                state.stmt,
+                pick,
+            ))
+        }
         "SQLExecDirect" => {
             expect_arg(step, "handle", "stmt")?;
-            let mut text = match step.args.get("sql") {
-                None | Some(serde_json::Value::Null) => None,
-                Some(serde_json::Value::String(sql)) => {
-                    let mut bytes = sql.as_bytes().to_vec();
-                    bytes.push(0);
-                    Some(bytes)
-                }
-                Some(other) => {
-                    return Err(format!(
-                        "step '{}': unsupported sql argument {other:?}",
-                        step.id
-                    ));
-                }
-            };
-            let length = exec_direct_length(step)?;
+            let mut text = statement_text(step)?;
+            let length = statement_text_length(step)?;
             let return_code = driver.exec_direct(state.stmt, text.as_deref_mut(), length);
             Ok(outcome(
                 driver,
@@ -1332,9 +1333,25 @@ fn free_stmt_option(step: &Step) -> Result<SQLUSMALLINT, String> {
     }
 }
 
-/// The `SQLExecDirect` text length: the recorded `textLength`, or `SQL_NTS`
-/// when the capture used a NUL-terminated buffer.
-fn exec_direct_length(step: &Step) -> Result<SQLINTEGER, String> {
+/// The captured SQL text buffer, or `None` for a null `StatementText` pointer.
+fn statement_text(step: &Step) -> Result<Option<Vec<u8>>, String> {
+    match step.args.get("sql") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(sql)) => {
+            let mut bytes = sql.as_bytes().to_vec();
+            bytes.push(0);
+            Ok(Some(bytes))
+        }
+        Some(other) => Err(format!(
+            "step '{}': unsupported sql argument {other:?}",
+            step.id
+        )),
+    }
+}
+
+/// The `SQLPrepare`/`SQLExecDirect` text length: the recorded `textLength`, or
+/// `SQL_NTS` when the capture used a NUL-terminated buffer.
+fn statement_text_length(step: &Step) -> Result<SQLINTEGER, String> {
     match step.args.get("textLength") {
         None | Some(serde_json::Value::Null) => Ok(crate::SQL_NTS_LEN as SQLINTEGER),
         Some(value) => {
@@ -1484,6 +1501,7 @@ mod tests {
                 "bind_col_wchar_target",
                 "close_cursor_after_disconnect",
                 "close_cursor_after_execute",
+                "close_cursor_after_prepare",
                 "close_cursor_then_execute",
                 "close_cursor_then_fetch",
                 "close_cursor_twice",
@@ -1492,6 +1510,7 @@ mod tests {
                 "col_attribute_after_disconnect",
                 "col_attribute_after_free_stmt_close",
                 "col_attribute_after_non_query",
+                "col_attribute_after_prepare",
                 "col_attribute_before_execute",
                 "col_attribute_character_integer",
                 "col_attribute_column_out_of_range",
@@ -1516,6 +1535,7 @@ mod tests {
                 "describe_col_after_disconnect",
                 "describe_col_after_free_stmt_close",
                 "describe_col_after_non_query",
+                "describe_col_after_prepare",
                 "describe_col_before_execute",
                 "describe_col_bit",
                 "describe_col_bookmark_zero",
@@ -1531,11 +1551,13 @@ mod tests {
                 "describe_col_type",
                 "disconnect_when_closed",
                 "disconnect_with_live_desc",
+                "exec_direct_after_prepare",
                 "exec_direct_before_connect",
                 "exec_direct_empty_string",
                 "exec_direct_explicit_length",
                 "exec_direct_valid_select",
                 "fetch_before_exec_direct",
+                "fetch_before_execute",
                 "fetch_empty_result_set",
                 "fetch_until_end",
                 "free_dbc_with_live_desc",
@@ -1545,12 +1567,14 @@ mod tests {
                 "free_handle_stmt",
                 "free_handle_stmt_with_open_cursor",
                 "free_stmt_after_disconnect",
+                "free_stmt_close_after_prepare",
                 "free_stmt_close_then_fetch",
                 "free_stmt_close_with_open_cursor",
                 "free_stmt_close_without_cursor",
                 "free_stmt_invalid_option",
                 "free_stmt_reset_params",
                 "free_stmt_unbind",
+                "get_data_after_prepare",
                 "get_data_before_fetch",
                 "get_data_bit_targets",
                 "get_data_buffer_length_zero",
@@ -1584,13 +1608,22 @@ mod tests {
                 "num_result_cols_after_failed_execute",
                 "num_result_cols_after_free_stmt_close",
                 "num_result_cols_after_non_query",
+                "num_result_cols_after_prepare",
+                "num_result_cols_after_prepare_non_query",
                 "num_result_cols_before_execute",
                 "num_result_cols_country_revenue",
+                "prepare_after_close_cursor",
+                "prepare_empty_string",
+                "prepare_explicit_length",
+                "prepare_null_string",
+                "prepare_on_disconnected_connection",
+                "prepare_twice",
                 "row_count_after_close_cursor",
                 "row_count_after_disconnect",
                 "row_count_after_failed_execute",
                 "row_count_after_free_stmt_close",
                 "row_count_after_non_query",
+                "row_count_after_prepare",
                 "row_count_before_execute",
                 "row_count_empty_result_set",
                 "row_count_for_select",

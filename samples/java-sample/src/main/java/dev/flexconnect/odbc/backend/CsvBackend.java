@@ -23,6 +23,7 @@ public final class CsvBackend implements SidecarBackend {
     private final QueryEvaluator evaluator;
     private final Map<Long, Boolean> connections = new HashMap<>();
     private final Map<Key, RowCursor> cursors = new HashMap<>();
+    private final Map<Key, String> prepared = new HashMap<>();
     private long nextConnectionId = 1;
 
     private CsvBackend(SampleData data) {
@@ -48,6 +49,7 @@ public final class CsvBackend implements SidecarBackend {
     public OperationResponse freeEnv() {
         connections.clear();
         cursors.clear();
+        prepared.clear();
         return ResponseFactory.success(0);
     }
 
@@ -92,6 +94,7 @@ public final class CsvBackend implements SidecarBackend {
         if (Boolean.TRUE.equals(connections.get(connectionId))) {
             connections.put(connectionId, Boolean.FALSE);
             dropCursors(connectionId);
+            dropPrepared(connectionId);
             return ResponseFactory.success(connectionId);
         }
         return ResponseFactory.failure("08003", "connection not open");
@@ -101,13 +104,32 @@ public final class CsvBackend implements SidecarBackend {
     public OperationResponse freeConnect(long connectionId) {
         connections.remove(connectionId);
         dropCursors(connectionId);
+        dropPrepared(connectionId);
         return ResponseFactory.success(connectionId);
     }
 
     @Override
     public OperationResponse freeStmt(long connectionId, long statementId) {
         cursors.remove(new Key(connectionId, statementId));
+        prepared.remove(new Key(connectionId, statementId));
         return ResponseFactory.success(connectionId);
+    }
+
+    @Override
+    public OperationResponse prepare(long connectionId, long statementId, String query) {
+        if (!Boolean.TRUE.equals(connections.get(connectionId))) {
+            return ResponseFactory.failure("08003", "connection not open");
+        }
+        QueryCatalog.Spec selected = QueryCatalog.lookup(QueryNormalizer.normalize(query));
+        prepared.put(new Key(connectionId, statementId), query);
+
+        // A non-query prepares without a result set, and unknown SQL also
+        // succeeds with no metadata because validation is deferred to execute.
+        if (selected == null || selected.kind() == QueryCatalog.Kind.NON_QUERY) {
+            return ResponseFactory.success(connectionId);
+        }
+        return ResponseFactory.successWithResult(
+            connectionId, ResultProjection.toResult(selected.schema()));
     }
 
     @Override
@@ -158,6 +180,10 @@ public final class CsvBackend implements SidecarBackend {
 
     private void dropCursors(long connectionId) {
         cursors.keySet().removeIf(key -> key.connection() == connectionId);
+    }
+
+    private void dropPrepared(long connectionId) {
+        prepared.keySet().removeIf(key -> key.connection() == connectionId);
     }
 
     private record Key(long connection, long statement) {

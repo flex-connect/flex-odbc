@@ -363,6 +363,10 @@ pub trait DriverApi {
     /// `SQLDisconnect`.
     fn disconnect(&self, dbc: SQLHDBC) -> SQLRETURN;
 
+    /// `SQLPrepare`. `text` is null when the caller supplies a null
+    /// `StatementText` pointer.
+    fn prepare(&self, stmt: SQLHSTMT, text: Option<&mut [u8]>, length: SQLINTEGER) -> SQLRETURN;
+
     /// `SQLExecDirect`. `text` is null when the caller supplies a null
     /// `StatementText` pointer.
     fn exec_direct(&self, stmt: SQLHSTMT, text: Option<&mut [u8]>, length: SQLINTEGER)
@@ -529,6 +533,10 @@ impl DriverApi for LibraryDriver {
 
     fn disconnect(&self, dbc: SQLHDBC) -> SQLRETURN {
         disconnect(dbc)
+    }
+
+    fn prepare(&self, stmt: SQLHSTMT, text: Option<&mut [u8]>, length: SQLINTEGER) -> SQLRETURN {
+        prepare(stmt, text, length)
     }
 
     fn exec_direct(
@@ -798,6 +806,7 @@ pub struct DllDriver {
     driver_connect: DriverConnectFn,
     connect: SqlConnectFn,
     disconnect: DisconnectFn,
+    prepare: ExecDirectFn,
     exec_direct: ExecDirectFn,
     fetch: FetchFn,
     bind_col: BindColFn,
@@ -833,6 +842,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLConnect: {error}"))?;
         let disconnect = *unsafe { library.get::<DisconnectFn>(b"SQLDisconnect\0") }
             .map_err(|error| format!("missing SQLDisconnect: {error}"))?;
+        let prepare = *unsafe { library.get::<ExecDirectFn>(b"SQLPrepare\0") }
+            .map_err(|error| format!("missing SQLPrepare: {error}"))?;
         let exec_direct = *unsafe { library.get::<ExecDirectFn>(b"SQLExecDirect\0") }
             .map_err(|error| format!("missing SQLExecDirect: {error}"))?;
         let fetch = *unsafe { library.get::<FetchFn>(b"SQLFetch\0") }
@@ -868,6 +879,7 @@ impl DllDriver {
             driver_connect,
             connect,
             disconnect,
+            prepare,
             exec_direct,
             fetch,
             bind_col,
@@ -950,6 +962,13 @@ impl DriverApi for DllDriver {
     fn disconnect(&self, dbc: SQLHDBC) -> SQLRETURN {
         // SAFETY: the handle is live.
         unsafe { (self.disconnect)(dbc) }
+    }
+
+    fn prepare(&self, stmt: SQLHSTMT, text: Option<&mut [u8]>, length: SQLINTEGER) -> SQLRETURN {
+        let pointer = text.map_or(std::ptr::null_mut(), |bytes| bytes.as_mut_ptr());
+        // SAFETY: the statement handle is live and the text buffer (when
+        // present) is readable for the supplied length or NUL-terminated.
+        unsafe { (self.prepare)(stmt, pointer, length) }
     }
 
     fn exec_direct(
@@ -1487,6 +1506,15 @@ fn connect_argument(value: Option<&mut [u8]>) -> (*mut SQLCHAR, SQLSMALLINT) {
 pub fn disconnect(dbc: SQLHDBC) -> SQLRETURN {
     // SAFETY: the handle is live.
     unsafe { SQLDisconnect(dbc) }
+}
+
+/// `SQLPrepare`. `text` is null when the caller supplies a null
+/// `StatementText` pointer.
+pub fn prepare(stmt: SQLHSTMT, text: Option<&mut [u8]>, length: SQLINTEGER) -> SQLRETURN {
+    let pointer = text.map_or(std::ptr::null_mut(), |bytes| bytes.as_mut_ptr());
+    // SAFETY: the statement handle is live and the text buffer (when present)
+    // is readable for the supplied length or NUL-terminated.
+    unsafe { SQLPrepare(stmt, pointer, length) }
 }
 
 /// `SQLExecDirect`. `text` is null when the caller supplies a null
