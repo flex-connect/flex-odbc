@@ -1,5 +1,4 @@
-using System.Data.Odbc;
-using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -7,9 +6,20 @@ using System.Text.RegularExpressions;
 
 namespace SqlServerBaseline;
 
+/// <summary>
+/// Captures the query cases through the ODBC API exactly as a host application
+/// would: execute with SQLExecDirect, describe the columns, fetch, and read
+/// every cell with SQLGetData(SQL_C_CHAR) part reads. The expected text is the
+/// driver's own canonical conversion, not a .NET client-side re-formatting, so
+/// bit values read <c>"0"</c>/<c>"1"</c> and timestamps read
+/// <c>YYYY-MM-DD HH:MM:SS[.f...]</c>.
+/// </summary>
 internal static class QueryBaselines
 {
-    private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
+    private const int CellBufferLength = 256;
+    private const int ConnectionStringBufferLength = 1024;
+    private const int NameBufferLength = 256;
+
     private static readonly Regex QueryPattern = new(@"^#\s*query:\s*(.+)$", RegexOptions.Compiled);
     private static readonly Regex NamePattern = new(@"^#\s*name:\s*(.+)$", RegexOptions.Compiled);
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -47,7 +57,6 @@ internal static class QueryBaselines
         // into the checked-in expected directory.
         string? csvDirectory = onlyCase is null ? null : Path.GetDirectoryName(fullPath);
 
-        using OdbcConnection connection = Sql.Open(connectionString);
         List<string> files = Directory.GetFiles(expectedDirectory, "*.csv")
             .OrderBy(path => path, StringComparer.Ordinal)
             .ToList();
@@ -65,34 +74,56 @@ internal static class QueryBaselines
             }
         }
 
-        List<QueryCaseRecord> cases = new();
-        foreach (string file in files)
+        IntPtr environment = IntPtr.Zero;
+        IntPtr connection = IntPtr.Zero;
+        try
         {
-            string csvPath = csvDirectory is null
-                ? file
-                : Path.Combine(csvDirectory, Path.GetFileName(file));
-            cases.Add(Update(connection, file, csvPath));
-        }
+            environment = AllocHandle(Odbc.SQL_HANDLE_ENV, IntPtr.Zero, "SQLAllocHandle(ENV)");
+            SetEnvAttr(environment);
+            connection = AllocHandle(Odbc.SQL_HANDLE_DBC, environment, "SQLAllocHandle(DBC)");
+            Connect(connection, connectionString);
 
-        QueryBaselineDocument document = new()
-        {
-            CapturedWith = capturedWith,
-            Cases = cases,
-        };
-        string json = JsonSerializer.Serialize(document, JsonOptions).Replace("\r\n", "\n");
-        string? directory = Path.GetDirectoryName(fullPath);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
+            List<QueryCaseRecord> cases = new();
+            foreach (string file in files)
+            {
+                string csvPath = csvDirectory is null
+                    ? file
+                    : Path.Combine(csvDirectory, Path.GetFileName(file));
+                cases.Add(Update(connection, file, csvPath));
+            }
+
+            QueryBaselineDocument document = new()
+            {
+                CapturedWith = capturedWith,
+                Cases = cases,
+            };
+            string json = JsonSerializer.Serialize(document, JsonOptions).Replace("\r\n", "\n");
+            string? directory = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+            string temporary = fullPath + ".tmp";
+            File.WriteAllText(temporary, json + "\n", new UTF8Encoding(false));
+            File.Move(temporary, fullPath, overwrite: true);
+            Console.WriteLine($"wrote {fullPath} ({cases.Count} cases)");
         }
-        string temporary = fullPath + ".tmp";
-        File.WriteAllText(temporary, json + "\n", new UTF8Encoding(false));
-        File.Move(temporary, fullPath, overwrite: true);
-        Console.WriteLine($"wrote {fullPath} ({cases.Count} cases)");
+        finally
+        {
+            if (connection != IntPtr.Zero)
+            {
+                Odbc.SQLDisconnect(connection);
+                Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_DBC, connection);
+            }
+            if (environment != IntPtr.Zero)
+            {
+                Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_ENV, environment);
+            }
+        }
     }
 
     private static QueryCaseRecord Update(
-        OdbcConnection connection,
+        IntPtr connection,
         string path,
         string csvOutputPath)
     {
@@ -131,69 +162,317 @@ internal static class QueryBaselines
             ? Path.GetFileNameWithoutExtension(path)
             : name;
 
-        using OdbcCommand command = connection.CreateCommand();
-        command.CommandText = sql;
-        using OdbcDataReader reader = command.ExecuteReader();
-
-        List<string> header = Enumerable.Range(0, reader.FieldCount)
-            .Select(reader.GetName)
-            .ToList();
-        foreach (string columnName in header)
+        IntPtr statement = IntPtr.Zero;
+        try
         {
-            Validate(path, "column name", columnName);
-        }
+            statement = AllocHandle(
+                Odbc.SQL_HANDLE_STMT,
+                connection,
+                "SQLAllocHandle(STMT)");
+            ExecDirect(statement, sql);
 
-        List<List<string>> rows = new();
-        while (reader.Read())
-        {
-            List<string> cells = Enumerable.Range(0, reader.FieldCount)
-                .Select(index => FormatCell(reader.GetValue(index), reader.GetFieldType(index)))
-                .ToList();
-            foreach (string cell in cells)
+            short columnCount = NumResultCols(statement);
+            List<string> header = new(columnCount);
+            for (int index = 0; index < columnCount; index++)
             {
-                Validate(path, "cell", cell);
+                header.Add(DescribeColumnName(statement, checked((ushort)(index + 1))));
             }
-            rows.Add(cells);
-        }
+            foreach (string columnName in header)
+            {
+                Validate(path, "column name", columnName);
+            }
 
-        List<string> output = lines.Take(metadataCount).ToList();
-        output.Add(string.Join(",", header));
-        output.AddRange(rows.Select(cells => string.Join(",", cells)));
-        string? csvDirectory = Path.GetDirectoryName(Path.GetFullPath(csvOutputPath));
-        if (!string.IsNullOrEmpty(csvDirectory))
-        {
-            Directory.CreateDirectory(csvDirectory);
-        }
-        string text = string.Join("\n", output) + "\n";
-        File.WriteAllText(csvOutputPath, text, new UTF8Encoding(false));
-        Console.WriteLine($"regenerated {Path.GetFileName(csvOutputPath)}");
+            List<List<string>> rows = new();
+            while (true)
+            {
+                short rc = Odbc.SQLFetch(statement);
+                if (rc == Odbc.SQL_NO_DATA)
+                {
+                    break;
+                }
+                if (rc != Odbc.SQL_SUCCESS && rc != Odbc.SQL_SUCCESS_WITH_INFO)
+                {
+                    throw Failure("SQLFetch", rc, Odbc.SQL_HANDLE_STMT, statement);
+                }
 
-        return new QueryCaseRecord
+                List<string> cells = new(columnCount);
+                for (int index = 0; index < columnCount; index++)
+                {
+                    string? cell = GetDataText(
+                        statement,
+                        checked((ushort)(index + 1)),
+                        name,
+                        checked((ushort)(index + 1)));
+                    if (cell is null)
+                    {
+                        throw new InvalidOperationException(
+                            $"{Path.GetFileName(path)}: case '{name}' returned a NULL cell in "
+                            + $"column {index + 1}; the fixture query cases have no NULLs");
+                    }
+                    cells.Add(cell);
+                }
+                foreach (string cell in cells)
+                {
+                    Validate(path, "cell", cell);
+                }
+                rows.Add(cells);
+            }
+
+            List<string> output = lines.Take(metadataCount).ToList();
+            output.Add(string.Join(",", header));
+            output.AddRange(rows.Select(cells => string.Join(",", cells)));
+            string? csvDirectory = Path.GetDirectoryName(Path.GetFullPath(csvOutputPath));
+            if (!string.IsNullOrEmpty(csvDirectory))
+            {
+                Directory.CreateDirectory(csvDirectory);
+            }
+            string text = string.Join("\n", output) + "\n";
+            File.WriteAllText(csvOutputPath, text, new UTF8Encoding(false));
+            Console.WriteLine($"regenerated {Path.GetFileName(csvOutputPath)}");
+
+            return new QueryCaseRecord
+            {
+                Name = name,
+                Sql = sql,
+                Ordered = true,
+                Columns = header,
+                Rows = rows,
+            };
+        }
+        finally
         {
-            Name = name,
-            Sql = sql,
-            Ordered = true,
-            Columns = header,
-            Rows = rows,
-        };
+            if (statement != IntPtr.Zero)
+            {
+                Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_STMT, statement);
+            }
+        }
     }
 
-    private static string FormatCell(object? value, Type type)
+    /// <summary>
+    /// Read one cell as canonical SQL_C_CHAR text, repeating the call for each
+    /// truncated part (`SQL_SUCCESS_WITH_INFO` / `01004`) and concatenating.
+    /// </summary>
+    private static string? GetDataText(
+        IntPtr statement,
+        ushort column,
+        string caseName,
+        ushort columnNumber)
     {
-        if (value is null or DBNull)
+        IntPtr buffer = Marshal.AllocHGlobal(CellBufferLength);
+        try
+        {
+            StringBuilder text = new();
+            while (true)
+            {
+                short rc = Odbc.SQLGetData(
+                    statement,
+                    column,
+                    Odbc.SQL_C_CHAR,
+                    buffer,
+                    CellBufferLength,
+                    out nint indicator);
+                if (rc == Odbc.SQL_SUCCESS || rc == Odbc.SQL_SUCCESS_WITH_INFO)
+                {
+                    if (indicator == Odbc.SQL_NULL_DATA)
+                    {
+                        return null;
+                    }
+
+                    byte[] bytes = new byte[CellBufferLength];
+                    Marshal.Copy(buffer, bytes, 0, CellBufferLength);
+                    text.Append(AnsiCodePage.Decode(bytes, CellBufferLength));
+
+                    if (rc == Odbc.SQL_SUCCESS)
+                    {
+                        return text.ToString();
+                    }
+                    string? sqlState = FirstSqlState(Odbc.SQL_HANDLE_STMT, statement);
+                    if (sqlState == "01004")
+                    {
+                        continue;
+                    }
+                    // Any other informational warning is not a truncation;
+                    // accept the part already read rather than loop forever.
+                    return text.ToString();
+                }
+
+                if (rc == Odbc.SQL_NO_DATA)
+                {
+                    throw new InvalidOperationException(
+                        $"case '{caseName}' column {columnNumber}: SQLGetData returned "
+                        + "SQL_NO_DATA before the value was complete");
+                }
+                throw Failure("SQLGetData", rc, Odbc.SQL_HANDLE_STMT, statement);
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    private static string DescribeColumnName(IntPtr statement, ushort column)
+    {
+        byte[] name = new byte[NameBufferLength];
+        short rc = Odbc.SQLDescribeCol(
+            statement,
+            column,
+            name,
+            (short)name.Length,
+            out short nameLength,
+            out _,
+            out _,
+            out _,
+            out _);
+        if (rc != Odbc.SQL_SUCCESS && rc != Odbc.SQL_SUCCESS_WITH_INFO)
+        {
+            throw Failure("SQLDescribeCol", rc, Odbc.SQL_HANDLE_STMT, statement);
+        }
+        return AnsiCodePage.Decode(name, nameLength);
+    }
+
+    private static short NumResultCols(IntPtr statement)
+    {
+        short rc = Odbc.SQLNumResultCols(statement, out short columns);
+        if (rc != Odbc.SQL_SUCCESS && rc != Odbc.SQL_SUCCESS_WITH_INFO)
+        {
+            throw Failure("SQLNumResultCols", rc, Odbc.SQL_HANDLE_STMT, statement);
+        }
+        if (columns <= 0)
+        {
+            throw new InvalidOperationException(
+                $"SQLNumResultCols reported {columns} columns for a query case");
+        }
+        return columns;
+    }
+
+    private static void ExecDirect(IntPtr statement, string sql)
+    {
+        byte[] text = AnsiCodePage.Encode(sql);
+        short rc = Odbc.SQLExecDirect(statement, text, Odbc.SQL_NTS);
+        if (rc != Odbc.SQL_SUCCESS && rc != Odbc.SQL_SUCCESS_WITH_INFO)
+        {
+            throw Failure("SQLExecDirect", rc, Odbc.SQL_HANDLE_STMT, statement);
+        }
+    }
+
+    private static IntPtr AllocHandle(short handleType, IntPtr input, string call)
+    {
+        IntPtr output = Marshal.AllocHGlobal(IntPtr.Size);
+        try
+        {
+            short rc = Odbc.SQLAllocHandle(handleType, input, output);
+            if (rc != Odbc.SQL_SUCCESS)
+            {
+                // Diagnostics live on the input parent; allocating the
+                // environment has none.
+                short diagType = input == IntPtr.Zero
+                    ? (short)0
+                    : handleType == Odbc.SQL_HANDLE_DBC
+                        ? Odbc.SQL_HANDLE_ENV
+                        : Odbc.SQL_HANDLE_DBC;
+                throw Failure(call, rc, diagType, input);
+            }
+            return Marshal.ReadIntPtr(output);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(output);
+        }
+    }
+
+    private static void SetEnvAttr(IntPtr environment)
+    {
+        short rc = Odbc.SQLSetEnvAttr(
+            environment,
+            Odbc.SQL_ATTR_ODBC_VERSION,
+            new IntPtr(Odbc.SQL_OV_ODBC3),
+            0);
+        if (rc != Odbc.SQL_SUCCESS)
+        {
+            throw Failure("SQLSetEnvAttr", rc, Odbc.SQL_HANDLE_ENV, environment);
+        }
+    }
+
+    private static void Connect(IntPtr connection, string connectionString)
+    {
+        byte[] input = AnsiCodePage.Encode(connectionString);
+        IntPtr output = Marshal.AllocHGlobal(ConnectionStringBufferLength);
+        try
+        {
+            short rc = Odbc.SQLDriverConnect(
+                connection,
+                IntPtr.Zero,
+                input,
+                Odbc.SQL_NTS,
+                output,
+                ConnectionStringBufferLength,
+                out _,
+                Odbc.SQL_DRIVER_NOPROMPT);
+            if (rc != Odbc.SQL_SUCCESS && rc != Odbc.SQL_SUCCESS_WITH_INFO)
+            {
+                throw Failure("SQLDriverConnect", rc, Odbc.SQL_HANDLE_DBC, connection);
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(output);
+        }
+    }
+
+    private static string? FirstSqlState(short handleType, IntPtr handle)
+    {
+        byte[] state = new byte[6];
+        byte[] message = new byte[1024];
+        short rc = Odbc.SQLGetDiagRec(
+            handleType,
+            handle,
+            1,
+            state,
+            out _,
+            message,
+            (short)message.Length,
+            out _);
+        if (rc != Odbc.SQL_SUCCESS && rc != Odbc.SQL_SUCCESS_WITH_INFO)
+        {
+            return null;
+        }
+        return AnsiCodePage.Decode(state, 5);
+    }
+
+    private static InvalidOperationException Failure(
+        string call,
+        short returnCode,
+        short handleType,
+        IntPtr handle)
+    {
+        return new InvalidOperationException(
+            $"{call} failed: SQLRETURN({returnCode}){DiagnosticDetail(handleType, handle)}");
+    }
+
+    private static string DiagnosticDetail(short handleType, IntPtr handle)
+    {
+        if (handle == IntPtr.Zero)
         {
             return string.Empty;
         }
-
-        return type.FullName switch
+        byte[] state = new byte[6];
+        byte[] message = new byte[1024];
+        short rc = Odbc.SQLGetDiagRec(
+            handleType,
+            handle,
+            1,
+            state,
+            out _,
+            message,
+            (short)message.Length,
+            out short textLength);
+        if (rc != Odbc.SQL_SUCCESS && rc != Odbc.SQL_SUCCESS_WITH_INFO)
         {
-            "System.Boolean" => (bool)value ? "true" : "false",
-            "System.DateTime" => ((DateTime)value).ToString("yyyy-MM-ddTHH:mm:ssZ", Invariant),
-            "System.Decimal" => ((decimal)value).ToString("0.00", Invariant),
-            "System.Double" => ((double)value).ToString("0.0############", Invariant),
-            "System.Single" => ((float)value).ToString("0.0############", Invariant),
-            _ => Convert.ToString(value, Invariant) ?? string.Empty,
-        };
+            return string.Empty;
+        }
+        return $" SQLSTATE {AnsiCodePage.Decode(state, 5)}: "
+            + AnsiCodePage.Decode(message, textLength);
     }
 
     private static void Validate(string path, string what, string value)
