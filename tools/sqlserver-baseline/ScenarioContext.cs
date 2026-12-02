@@ -279,21 +279,41 @@ internal sealed class ScenarioContext
         return rc;
     }
 
+    /// <summary>
+    /// Prepare a statement. A <paramref name="nullPointer"/> call passes a null
+    /// <c>StatementText</c>; an explicit <paramref name="textLength"/> is passed
+    /// through unchanged (including a negative value) and records the prefix the
+    /// length covers. <paramref name="handleName"/> lets a null-handle scenario
+    /// record the handle it actually passed; existing scenarios keep the
+    /// historical "stmt" label.
+    /// </summary>
     internal short Prepare(
         IntPtr statement,
         string? sql,
         bool nullPointer = false,
+        int? textLength = null,
+        string? handleName = null,
         string role = "assert",
         string[]? match = null)
     {
         byte[]? text = nullPointer ? null : Ansi(sql ?? string.Empty);
+        int length = textLength ?? Odbc.SQL_NTS;
+        Dictionary<string, object?> args = textLength is null
+            ? Args(("handle", handleName ?? "stmt"), ("sql", nullPointer ? null : sql))
+            : Args(
+                ("handle", handleName ?? "stmt"),
+                ("sql", sql),
+                ("textLength", textLength.Value),
+                ("preparedText", sql is null
+                    ? null
+                    : sql[..Math.Clamp(textLength.Value, 0, sql.Length)]));
         return Run(
             "prepare",
             "SQLPrepare",
-            Args(("handle", "stmt"), ("sql", nullPointer ? null : sql)),
+            args,
             role,
             match ?? ["return"],
-            () => Odbc.SQLPrepare(statement, text!, Odbc.SQL_NTS),
+            () => Odbc.SQLPrepare(statement, text!, length),
             Odbc.SQL_HANDLE_STMT,
             statement);
     }
