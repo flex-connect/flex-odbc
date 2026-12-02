@@ -213,6 +213,22 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "get_info_after_disconnect",
     "get_info_negative_buffer_length",
     "get_info_invalid_handle",
+    "prepare_after_exec_direct",
+    "prepare_twice",
+    "prepare_after_open_cursor",
+    "prepare_after_open_cursor_no_fetch",
+    "prepare_after_close_cursor",
+    "prepare_explicit_length",
+    "prepare_negative_length",
+    "prepare_null_handle",
+    "num_result_cols_after_prepare",
+    "num_result_cols_after_prepare_non_query",
+    "describe_col_after_prepare",
+    "col_attribute_after_prepare",
+    "row_count_after_prepare",
+    "get_data_after_prepare",
+    "close_cursor_after_prepare",
+    "free_stmt_close_after_prepare",
 ];
 
 #[derive(Debug, Deserialize)]

@@ -85,6 +85,42 @@ behavior to resolve an item silently.
   not pinned. The DM wide-byte artifact remains on the capture path; revisit
   only if the DM tier needs the captured value pinned.
 
+## SQLPrepare (Phase 0)
+
+### 2026-12-02 — Parameter markers are not captured or supported — open
+- Found by: tester, while capturing `SQLPrepare` (Phase 0)
+- Observed: no scenario embeds a `?` parameter marker. `SQLBindParameter` does
+  not exist, the sidecar catalogs have no parameterized query, and the captured
+  `prepare_execute_valid_select` uses literal SQL.
+- Expected: the
+  [SQLPrepare reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlprepare-function?view=sql-server-ver17)
+  allows one or more parameter markers in `StatementText` and says parameter
+  information may be checked at prepare or execute; the
+  [SQLExecute reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecute-function?view=sql-server-ver17)
+  defines the parameter SQLSTATEs.
+- Needed: choose the parameter surface (`SQLBindParameter` and the descriptor
+  work) and capture a prepared statement with markers before implementing it.
+  The first `SQLPrepare` slice accepts text only and does not parse markers.
+
+### 2026-12-02 — Server-side prepare validation is deferred to SQLExecute — open
+- Found by: tester, while capturing `prepare_invalid_sql` and
+  `execute_prepared_invalid_sql` (Phase 0)
+- Observed: preparing `select * from missing_table` returns `SQL_SUCCESS`; the
+  later `SQLExecute` returns `SQL_ERROR`/`42S02` with a second `42000`
+  "Statement(s) could not be prepared." record. The reference notes that some
+  drivers cannot return syntax/access errors at prepare and tells applications
+  to handle them at `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, and
+  `SQLExecute`.
+- Expected: [SQLPrepare
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlprepare-function?view=sql-server-ver17),
+  "Comments"; [SQLExecute
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecute-function?view=sql-server-ver17),
+  "SQLExecute can return any SQLSTATE that can be returned by SQLPrepare".
+- Needed: the `SQLPrepare` slice stores the query and must not fabricate a
+  prepare-time validation error; the `SQLExecute` PR surfaces the sidecar's
+  deferred error. `prepare_invalid_sql` and `execute_prepared_invalid_sql` stay
+  capture-only/server.
+
 ## Driver Manager compatibility (DM tier)
 
 ### 2026-12-02 — Power BI Import trace pins the Phase 4/5 gap as PENDING, not failure — open
@@ -370,7 +406,7 @@ behavior to resolve an item silently.
 - Decision (architect): follow the capture — SQL_BIT is treated as exact numeric
   (`SQL_DESC_NUM_PREC_RADIX` 10, precision 1, unsigned 1).
 
-### 2026-12-02 — SQLColAttribute in the prepared state is deferred — open
+### 2026-12-02 — SQLColAttribute in the prepared state is deferred — resolved
 - Found by: coder, while implementing `SQLColAttribute` (Phase 1)
 - Observed: the host reports descriptor fields only after a successful
   `SQLExecDirect`; `SQLPrepare`/`SQLExecute` do not exist yet, so a
@@ -380,8 +416,11 @@ behavior to resolve an item silently.
   [SQLColAttribute reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcolattribute-function?view=sql-server-ver17)
   allows the prepared state; ADR 0003 sequencing step 4 assigns it to the
   `SQLPrepare`/`SQLExecute` PR.
-- Needed: implement prepared-state support with `SQLPrepare`/`SQLExecute` and
-  capture the prepared-but-not-executed scenario before pinning it.
+- Resolved: `col_attribute_after_prepare` (Phase 0 `SQLPrepare` fixture)
+  captures a prepared SELECT: `SQL_DESC_CONCISE_TYPE` 4, `SQL_DESC_NAME`
+  `"name"`, and `SQL_DESC_COUNT` 2. The host installs the IRD from the prepare
+  reply; `docs/test-specs/phase-0/sql-prepare.md` pins it. `SQLExecute` remains
+  a separate PR.
 
 ### 2026-12-02 — Null NumericAttributePtr and a negative BufferLength are not captured below the Driver Manager — open
 - Found by: coder, while implementing `SQLColAttribute` (Phase 1)
@@ -476,7 +515,7 @@ behavior to resolve an item silently.
 
 ## SQLNumResultCols (Phase 1)
 
-### 2026-12-02 — SQLNumResultCols in the prepared state is deferred — open
+### 2026-12-02 — SQLNumResultCols in the prepared state is deferred — resolved
 - Found by: coder, while implementing `SQLNumResultCols` (Phase 1)
 - Observed: the host reports the IRD count only after a successful
   `SQLExecDirect`; `SQLPrepare`/`SQLExecute` do not exist yet, so a
@@ -487,8 +526,11 @@ behavior to resolve an item silently.
   allows the prepared, executed, or positioned state (the prepared-state
   scenario belongs to the `SQLPrepare`/`SQLExecute` PR per ADR 0003 sequencing
   step 3).
-- Needed: implement prepared-state support with `SQLPrepare`/`SQLExecute` and
-  capture the prepared-but-not-executed scenario before pinning it.
+- Resolved: `num_result_cols_after_prepare` and
+  `num_result_cols_after_prepare_non_query` (Phase 0 `SQLPrepare` fixture)
+  capture a prepared SELECT (count 2) and a prepared non-query (count 0). The
+  host installs the IRD from the prepare reply;
+  `docs/test-specs/phase-0/sql-prepare.md` pins both.
 
 ### 2026-12-02 — SQLNumResultCols with a null ColumnCountPtr is undefined — open
 - Found by: coder, while implementing `SQLNumResultCols` (Phase 1)
@@ -502,7 +544,7 @@ behavior to resolve an item silently.
 
 ## SQLDescribeCol (Phase 1)
 
-### 2026-12-02 — SQLDescribeCol in the prepared state is deferred — open
+### 2026-12-02 — SQLDescribeCol in the prepared state is deferred — resolved
 - Found by: coder, while implementing `SQLDescribeCol` (Phase 1)
 - Observed: the host reports descriptor values only after a successful
   `SQLExecDirect`; `SQLPrepare`/`SQLExecute` do not exist yet, so a
@@ -512,8 +554,10 @@ behavior to resolve an item silently.
   [SQLDescribeCol reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldescribecol-function?view=sql-server-ver17)
   allows the prepared state; ADR 0003 sequencing step 4 assigns it to the
   `SQLPrepare`/`SQLExecute` PR.
-- Needed: implement prepared-state support with `SQLPrepare`/`SQLExecute` and
-  capture the prepared-but-not-executed scenario before pinning it.
+- Resolved: `describe_col_after_prepare` (Phase 0 `SQLPrepare` fixture)
+  captures column 2 of a prepared SELECT (`name`, `SQL_WVARCHAR`, size 64, not
+  nullable). The host installs the IRD from the prepare reply;
+  `docs/test-specs/phase-0/sql-prepare.md` pins it.
 
 ### 2026-12-02 — SQL_NULLABLE_UNKNOWN is not representable on the wire — open
 - Found by: tester, while capturing `SQLDescribeCol` (Phase 1)
