@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use flex_odbc_proto::Page;
 use serde::Deserialize;
 
-use crate::functions::CapturedWith;
+use crate::function_baselines::CapturedWith;
 
 /// The query-baseline schema this module understands.
 pub const QUERY_SCHEMA_VERSION: u32 = 1;

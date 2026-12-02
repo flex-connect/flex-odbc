@@ -177,14 +177,14 @@ pub unsafe extern "system" fn SQLAllocEnv(output_handle: *mut SQLHENV) -> SQLRET
     // SAFETY: the application guarantees a null or writable `output_handle`
     // pointer; `SQLAllocHandle` checks it for null before writing.
     guard(|| unsafe {
-        super::handles::SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, output_handle)
+        super::allocation::SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, output_handle)
     })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLFreeEnv(environment_handle: SQLHENV) -> SQLRETURN {
     // SAFETY: the handle is only used as an opaque token and never dereferenced.
-    guard(|| unsafe { super::handles::SQLFreeHandle(SQL_HANDLE_ENV, environment_handle) })
+    guard(|| unsafe { super::allocation::SQLFreeHandle(SQL_HANDLE_ENV, environment_handle) })
 }
 
 #[cfg(test)]

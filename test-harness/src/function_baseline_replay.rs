@@ -14,7 +14,7 @@
 //! runner does not map yet; the classification tests in this module and the
 //! coverage test in `test-harness/tests` fail otherwise.
 
-use crate::functions::{ActualOutcome, BaselineDocument, Scenario, Step, step_matches};
+use crate::function_baselines::{ActualOutcome, BaselineDocument, Scenario, Step, step_matches};
 use crate::{
     DriverApi, SQL_C_CHAR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_SUCCESS,
     SQL_SUCCESS_WITH_INFO, SQLHANDLE, SQLHDBC, SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLRETURN,
@@ -645,7 +645,7 @@ fn exec_direct_length(step: &Step) -> Result<SQLINTEGER, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::functions::{baselines_path, load};
+    use crate::function_baselines::{baselines_path, load};
 
     fn document() -> BaselineDocument {
         load(&baselines_path()).expect("the checked-in function baselines load")

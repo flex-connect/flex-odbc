@@ -119,8 +119,8 @@ native error is asserted by this slice.
     recompute it from the string length.
   - Existing mappings already used by these steps: `alloc_handle`,
     `prepare`, `execute`, `disconnect`, `free_handle`, `get_diag_rec`.
-- Replay test location: `test-harness/tests/function_replay.rs`
-  (`function_replay_against_the_mock`), driven through the harness replay
+- Replay test location: `test-harness/tests/function_baseline_replay.rs`
+  (`function_baselines_replay_against_the_mock`), driven through the harness replay
   runner; a focused scenario can be selected through the harness CLI.
 - Assertions: `step_matches` (only `return` and `sql_state`, per the step's
   `match` list; setup steps skipped). The replay asserts only the return code
@@ -131,7 +131,7 @@ native error is asserted by this slice.
 - Golden replayable set: **unchanged by this fixture commit.** None of the new
   scenarios joins the golden list yet; the
   `replayable_scenarios_are_the_expected_set` pin in
-  `test-harness/src/replay.rs` stays at 12 names and is not edited.
+  `test-harness/src/function_baseline_replay.rs` stays at 12 names and is not edited.
 - `PENDING_REPLAY` entries this spec adds: **none**. All new flex/portable
   scenarios are auto-pending because the replay runner has no mapping for
   `SQLExecDirect` (and `SQLPrepare` for `exec_direct_after_prepare`). No

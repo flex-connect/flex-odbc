@@ -59,7 +59,7 @@ In both scenarios the `alloc_stmt` step's captured diagnostic is
 - `DriverApi` methods needed: `alloc_handle(SQL_HANDLE_STMT, dbc)`,
   `disconnect(dbc)`; the setup steps use `alloc_handle(ENV/DBC)`,
   `set_env_attr`, and `driver_connect`.
-- Replay test location: the `function_replay` coverage/test in
+- Replay test location: the `function_baseline_replay` coverage/test in
   `test-harness/tests` drives the harness replay runner; per-function replay
   filters go through the harness CLI (`--replay`) or a focused conformance test.
 - `PENDING_REPLAY`: the fixture commit added `alloc_stmt_after_disconnect` (the
@@ -67,7 +67,7 @@ In both scenarios the `alloc_stmt` step's captured diagnostic is
   because the host allocated a statement on a connection that is not open. The
   implementation commit removed both entries and added both names to the golden
   set in `replayable_scenarios_are_the_expected_set`
-  (`test-harness/src/replay.rs`); the fixture commit left that set unchanged
+  (`test-harness/src/function_baseline_replay.rs`); the fixture commit left that set unchanged
   because both scenarios were pending. Both scenarios now replay green.
 - Assertions: `step_matches` over the steps above; setup steps are skipped.
 - The driver already exports `SQLAllocHandle`, so the red replay tests for the

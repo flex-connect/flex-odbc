@@ -207,14 +207,14 @@ pub unsafe extern "system" fn SQLAllocConnect(
     // SAFETY: the application guarantees a null or writable `connection_handle`
     // pointer, and the environment handle is only used as an opaque token.
     guard(|| unsafe {
-        super::handles::SQLAllocHandle(SQL_HANDLE_DBC, environment_handle, connection_handle)
+        super::allocation::SQLAllocHandle(SQL_HANDLE_DBC, environment_handle, connection_handle)
     })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLFreeConnect(connection_handle: SQLHDBC) -> SQLRETURN {
     // SAFETY: the handle is only used as an opaque token and never dereferenced.
-    guard(|| unsafe { super::handles::SQLFreeHandle(SQL_HANDLE_DBC, connection_handle) })
+    guard(|| unsafe { super::allocation::SQLFreeHandle(SQL_HANDLE_DBC, connection_handle) })
 }
 
 /// Open the data source on an allocated connection object.

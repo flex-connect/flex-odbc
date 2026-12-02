@@ -104,8 +104,8 @@ behavior to resolve an item silently.
 
 ### 2026-12-01 — Repeated SQLGetData on a NULL column returns SQL_NULL_DATA again — open
 - Found by: reviewer, while reviewing `SQLGetData` (Phase 2)
-- Observed: `sdk/src/odbc/ffi/get_data.rs` returns `SQL_SUCCESS`/
-  `SQL_NULL_DATA` on every call for a NULL cell; the reference says
+- Observed: `SQLGetData` in `sdk/src/odbc/ffi/statement.rs` returns
+  `SQL_SUCCESS`/`SQL_NULL_DATA` on every call for a NULL cell; the reference says
   `SQL_NO_DATA` once all data for the column has been returned. No capture
   covers a repeated NULL read.
 - Expected: [SQLGetData reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
@@ -126,8 +126,8 @@ behavior to resolve an item silently.
 ## Function baselines (Phase 0a)
 
 - **Replay the captured scenarios against flex-odbc.** The JSON and matcher live
-  in `test-harness/src/functions.rs`, and replay lives in
-  `test-harness/src/replay.rs`. The lifecycle, `SQLExecDirect`, `SQLFetch`,
+  in `test-harness/src/function_baselines.rs`, and replay lives in
+  `test-harness/src/function_baseline_replay.rs`. The lifecycle, `SQLExecDirect`, `SQLFetch`,
   `SQLGetData`, and free-handle scenarios replay green; the prepare/execute,
   metadata, `SQLFreeStmt`, and `SQLCloseCursor` scenarios are pending their
   entrypoints.
@@ -195,8 +195,8 @@ behavior to resolve an item silently.
 
 ### 2026-12-01 — SQLFetch/SQLGetData conflate never-executed and executed-without-result — open
 - Found by: reviewer, while reviewing `SQLFetch` and `SQLGetData` (Phase 2)
-- Observed: `sdk/src/odbc/ffi/fetch.rs` and `sdk/src/odbc/ffi/get_data.rs`
-  return `SQL_ERROR`/`HY010` whenever the statement has no cursor. The
+- Observed: `sdk/src/odbc/ffi/statement.rs` returns `SQL_ERROR`/`HY010` for
+  both `SQLFetch` and `SQLGetData` whenever the statement has no cursor. The
   captured `fetch_before_exec_direct` proves the never-executed case; there is
   no capture for a statement that executed successfully but produced no result
   set.

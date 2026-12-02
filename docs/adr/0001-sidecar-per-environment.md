@@ -223,7 +223,7 @@ prepare/execute, metadata, binding, and cursor-close functions remain.
 - Long-lived per-environment sidecars make orphan prevention more important;
   a Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` should be added
   (follow-up).
-- `tests/abi` allocation tests now need a configuration and mock sidecar, or must
+- `sdk/abi-tests` allocation tests now need a configuration and mock sidecar, or must
   use the export-table test only.
 
 ## Amendment (2026-12-01)

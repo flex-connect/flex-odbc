@@ -182,11 +182,11 @@ exhausted. A NULL cell returns `SQL_NULL_DATA` in the indicator.
   - Existing mappings already used by the green scenarios: `alloc_handle`,
     `set_env_attr`, `driver_connect`, `exec_direct`, `fetch`.
 - Replay test location and scenario filter: the coverage test
-  `function_replay_against_the_mock` in
-  `test-harness/tests/function_replay.rs` drives
-  `replay::replay_document`; the harness CLI runs the whole replay with
+  `function_baselines_replay_against_the_mock` in
+  `test-harness/tests/function_baseline_replay.rs` drives
+  `function_baseline_replay::replay_document`; the harness CLI runs the whole replay with
   `--replay`, and a focused conformance test can call
-  `replay::replay_scenario` for one scenario.
+  `function_baseline_replay::replay_scenario` for one scenario.
 - `PENDING_REPLAY` entries this spec adds or removes: **none**. The replay
   runner has no mapping for `SQLGetData`, so all seven scenarios are
   auto-pending; the golden set pin in `replayable_scenarios_are_the_expected_set`

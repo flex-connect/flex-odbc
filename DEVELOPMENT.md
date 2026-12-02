@@ -23,7 +23,7 @@ test-harness/              shared harness (lib + CLI) and SDK conformance tests
   tests/                   SDK conformance against the mock sidecar
   src/bin/mock_sidecar.rs  protocol-speaking test double (binary)
 tools/sqlserver-baseline/  captures query and function baselines from SQL Server
-tests/abi/                 loads the built DLL and checks the C ABI (SDK)
+sdk/abi-tests/             loads the built DLL and checks the C ABI (SDK)
 samples/                   sidecar samples, each with its own source and tests
   rust-sample/src/         Rust sidecar: library + thin binary (MVC layers)
   csharp-sample/           C# sidecar (src/ and test/)
@@ -31,6 +31,28 @@ samples/                   sidecar samples, each with its own source and tests
 scripts/                   build, test, tool setup
 config/driver.properties   default sidecar configuration
 ```
+
+Two crate boundaries are deliberate. `crates/flex-odbc-proto` is standalone
+because the host, the harness, and the Rust sample all consume the same
+generated bindings without depending on the driver crate. `sdk/abi-tests` is a
+separate workspace member because it tests the built DLL as an external
+artifact rather than the Rust API, so it must run after the driver is built.
+
+### Naming conventions
+
+- A module names a domain, not one function: `ffi/env.rs`,
+  `ffi/connection.rs`, `ffi/statement.rs`, `ffi/allocation.rs`,
+  `handles/env.rs`, `handles/connection.rs`, and `handles/statement.rs`.
+  Statement-scoped entrypoints (`SQLExecDirect`, `SQLFetch`, `SQLGetData`)
+  share `ffi/statement.rs`; there is no `fetch.rs` or `get_data.rs`.
+- Exported functions keep the exact ODBC name (`SQLFetch`, `SQLGetData`).
+  Internal wrappers and helpers drop the `SQL` prefix and are named for what
+  they do (`connect`, `release_connection`, `alloc_env`).
+- Test modules use `<domain>_<aspect>.rs`: `process_lifecycle.rs`,
+  `statement_exec_direct.rs`, `function_baseline_replay.rs`. The harness splits
+  baseline I/O from execution: `function_baselines.rs`/`query_baselines.rs`
+  load, validate, and compare the captured JSON;
+  `function_baseline_replay.rs`/`query_baseline_replay.rs` execute it.
 
 All three samples use the same layers:
 
@@ -99,15 +121,15 @@ The test tiers are:
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 58 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 16 | CSV backend, data parsing, and envelope handling |
-| Integration / ABI | `tests/abi/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
-| SDK conformance | `test-harness/tests/connection_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 2 | The built `flex_odbc.dll`, resolved via `libloading` |
+| SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
 | SDK conformance | `test-harness/tests/statement_exec_direct.rs` | 1 | Host input validation, sidecar errors, and disconnect invalidation |
 | SDK conformance | `test-harness/tests/statement_fetch.rs` | 1 | `fetch-batches` (`FetchRequest`) and disconnect invalidation |
 | SDK conformance | `test-harness/tests/statement_get_data.rs` | 1 | Host-defined indicator/text translation and validation |
 | SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
-| SDK conformance | `test-harness/tests/function_replay.rs` | 2 | Captured function baselines replayed against the mock |
-| SDK conformance | `test-harness/tests/query_tier.rs` | 1 | Captured query cases replayed against the mock |
+| SDK conformance | `test-harness/tests/function_baseline_replay.rs` | 2 | Captured function baselines replayed against the mock |
+| SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
 | C# sample | `samples/csharp-sample/test` | 27 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 23 | Envelope routing and `CsvBackend` |
 
@@ -126,14 +148,14 @@ non-ASCII values, `SQLConnect` (including an empty DSN), empty connection
 strings, and freeing the environment while connections remain (HY010).
 
 The harness also replays the captured function baselines
-(`test-harness/src/replay.rs`): flex/portable scenarios run against the driver
+(`test-harness/src/function_baseline_replay.rs`): flex/portable scenarios run against the driver
 and are asserted with the baseline matcher; scenarios that cannot replay yet
 are listed in `PENDING_REPLAY` with reasons (a known deviation, or an
 entrypoint that has not landed). `test-harness/tests` runs the replay against
 the mock; the CLI runs it against any sidecar with `--replay`.
 
-The `--queries` tier (`test-harness/src/query_tier.rs`) drives
-execute → fetch → `SQLGetData` against `queries::query_cases()` and compares
+The `--queries` tier (`test-harness/src/query_baseline_replay.rs`) drives
+execute → fetch → `SQLGetData` against `query_baselines::query_cases()` and compares
 the accumulated text rows with `test-data/expected/query-baselines.json`. It derives
 the column count from the captured column descriptor (metadata functions do
 not exist yet), allocates a fresh environment per case, and reports PASS/FAIL
@@ -278,7 +300,7 @@ with `MOCK_SIDECAR_MODE` (`ok`, `fail`, `exec-fail`, `fetch-batches`, `close`,
 `free-stmt-fail`), plus `MOCK_SIDECAR_REPORT` and `MOCK_SIDECAR_PIDFILE` for
 assertions. `exec_direct` returns a `Result` and a `Page` with real UTF-8
 cells. The three golden query cases hard-code the rows captured in
-`test-data/expected/query-baselines.json`; `test-harness/tests/query_tier.rs`
+`test-data/expected/query-baselines.json`; `test-harness/tests/query_baseline_replay.rs`
 fails if they drift. The one-column customer-id, name, and NULL shapes answer
 the function-replay scenarios. `fetch` returns the next `Page` or an empty one,
 and `fetch-batches` splits the rows between the `exec_direct` page and one

@@ -15,7 +15,7 @@ single blocking stdin/stdout pipe.
   `recv_frame` pair. It has no request id, timeout, or non-blocking variant.
 - `sdk/src/ipc/frame.rs` reads with `Read::read_exact` and no deadline.
 - `sdk/src/sidecar.rs` sends one frame and then blocks in `recv_frame`.
-- `sdk/src/odbc/handles/environment.rs` holds `Mutex<Option<Sidecar>>` across
+- `sdk/src/odbc/handles/env.rs` holds `Mutex<Option<Sidecar>>` across
   the entire send/receive round trip and allocates `request_id` under the lock.
 - One sidecar serves every connection under an environment, so a slow or hung
   sidecar blocks every connection and `Environment::shutdown`.

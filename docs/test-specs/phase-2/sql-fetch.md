@@ -149,11 +149,11 @@ Captured detail the coder needs:
     scenarios: `alloc_handle`, `set_env_attr`, `driver_connect`, `exec_direct`,
     and `free_handle`. `SQLFetch` is the only missing call in them.
 - Replay test location and scenario filter: the coverage test
-  `function_replay_against_the_mock` in
-  `test-harness/tests/function_replay.rs` drives
-  `replay::replay_document` over the checked-in baselines against the mock
+  `function_baselines_replay_against_the_mock` in
+  `test-harness/tests/function_baseline_replay.rs` drives
+  `function_baseline_replay::replay_document` over the checked-in baselines against the mock
   sidecar; the harness CLI runs the whole replay with `--replay`, and a focused
-  conformance test can call `replay::replay_scenario` for one scenario.
+  conformance test can call `function_baseline_replay::replay_scenario` for one scenario.
 - `PENDING_REPLAY` entries this spec adds or removes: **none**. The replay
   runner has no mapping for `SQLFetch`, so both new flex/portable scenarios
   are auto-pending via `classify_scenario`; no explicit entry is needed until a

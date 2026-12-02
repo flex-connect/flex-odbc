@@ -1,7 +1,7 @@
 //! The `--queries` tier: drive execute -> fetch -> get-data against a sidecar
 //! and compare the accumulated rows with the captured query baselines.
 
-use crate::queries::{QueryCase, compare_rows};
+use crate::query_baselines::{QueryCase, compare_rows};
 use crate::{
     DriverApi, SQL_ATTR_ODBC_VERSION, SQL_C_CHAR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
     SQL_NO_DATA, SQL_NTS, SQL_NULL_DATA, SQL_OV_ODBC3, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO,
@@ -22,7 +22,7 @@ pub struct QueryOutcome {
 }
 
 /// Run every query case against one driver.
-pub fn run_query_tier(driver: &dyn DriverApi, cases: &[QueryCase]) -> Vec<QueryOutcome> {
+pub fn run_query_cases(driver: &dyn DriverApi, cases: &[QueryCase]) -> Vec<QueryOutcome> {
     cases
         .iter()
         .map(|case| QueryOutcome {
