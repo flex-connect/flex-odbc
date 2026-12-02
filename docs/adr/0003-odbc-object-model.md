@@ -1,7 +1,8 @@
 # ADR 0003: ODBC object model, descriptors, and the host query pipeline
 
-- **Status:** Accepted; object model, explicit descriptor handles, and the
-  Phase 1 metadata functions implemented
+- **Status:** Accepted; object model, explicit descriptor handles, the Phase 1
+  metadata functions, and column-wise `SQLBindCol` implemented (row-wise/array
+  binding and the descriptor field API pending)
 - **Date:** 2026-12-02
 - **Deciders:** project owner
 - **Related:** ADR 0001 (sidecar lifecycle and envelope), ADR 0002 (IPC
@@ -125,10 +126,11 @@ handles**:
 - No `SQLSetDescField`/`SQLGetDescField`, `SQLSetDescRec`/`SQLGetDescRec`,
   `SQLCopyDesc`, `SQLSetStmtAttr`, or `SQLGetStmtAttr` yet.
 
-The descriptor field API, descriptor binding via `SQL_ATTR_APP_ROW_DESC` /
-`SQL_ATTR_APP_PARAM_DESC`, and `SQLGetStmtAttr`-based access to implicit
-descriptor handles arrive with `SQLBindCol`/`SQLBindParameter` and the general
-statement-attribute work, where they become usable. Each ODBC function still
+Column-wise `SQLBindCol` has landed with an internal ARD binding store. The
+descriptor field API, descriptor binding via `SQL_ATTR_APP_ROW_DESC` /
+`SQL_ATTR_APP_PARAM_DESC`, row-wise/array binding, and `SQLGetStmtAttr`-based
+access to implicit descriptor handles arrive with `SQLBindParameter` and the
+general statement-attribute work. Each ODBC function still
 gets its own PR (D18). Descriptor lifetime semantics — freeing a connection
 with live descriptors, disconnect, and freeing a bound descriptor — are
 captured before they are pinned.
