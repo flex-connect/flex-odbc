@@ -253,6 +253,22 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "get_functions_before_connect",
     "get_functions_after_disconnect",
     "get_functions_null_handle",
+    "get_type_info_all_types",
+    "get_type_info_integer",
+    "get_type_info_decimal",
+    "get_type_info_double",
+    "get_type_info_bit",
+    "get_type_info_varchar",
+    "get_type_info_wvarchar",
+    "get_type_info_timestamp",
+    "get_type_info_unknown_type",
+    "get_type_info_invalid_type",
+    "get_type_info_after_disconnect",
+    "get_type_info_null_handle",
+    "get_type_info_with_open_cursor",
+    "get_type_info_after_prepare",
+    "get_type_info_then_metadata",
+    "get_type_info_then_fetch",
 ];
 
 #[derive(Debug, Deserialize)]

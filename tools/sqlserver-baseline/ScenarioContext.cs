@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 
 namespace SqlServerBaseline;
@@ -996,6 +997,221 @@ internal sealed class ScenarioContext
         };
     }
 
+    // The seven ODBC SQL types this driver slice reports from SQLGetTypeInfo.
+    // The helper records only these rows (plus the total row count and the
+    // distinct DATA_TYPE values) so the capture stays compact and the
+    // server-specific rows of the other types are not carried into the
+    // fixture.
+    private static readonly int[] BasicTypeCodes =
+    [
+        Odbc.SQL_DECIMAL,
+        Odbc.SQL_INTEGER,
+        Odbc.SQL_DOUBLE,
+        Odbc.SQL_VARCHAR,
+        Odbc.SQL_TYPE_TIMESTAMP,
+        Odbc.SQL_BIT,
+        Odbc.SQL_WVARCHAR,
+    ];
+
+    /// <summary>
+    /// Call SQLGetTypeInfo. The step records the handle, the numeric
+    /// <c>DataType</c>, its symbol, and (for <c>SQL_ALL_TYPES</c>) that flag.
+    /// On success the helper reads the returned catalog result set with
+    /// SQLNumResultCols/SQLDescribeCol/SQLFetch/SQLGetData -- the same way the
+    /// query tier reads a result -- and records the column definitions (the
+    /// reference's 19 plus any driver-defined extras) and the basic-type rows
+    /// for reference. Those reads are not steps and
+    /// are not asserted; a scenario that wants to exercise the cursor itself
+    /// passes <paramref name="readResult"/> false so the helper leaves the
+    /// cursor untouched. A null-handle scenario names the handle it passed.
+    /// </summary>
+    internal short GetTypeInfo(
+        IntPtr statement,
+        short dataType,
+        string[]? match = null,
+        bool readResult = true,
+        string? handleName = null)
+    {
+        bool succeeded = false;
+        Dictionary<string, object?> args = Args(
+            ("handle", handleName ?? NameOf(statement)),
+            ("dataType", (int)dataType),
+            ("dataTypeName", DataTypeName(dataType)));
+        if (dataType == Odbc.SQL_ALL_TYPES)
+        {
+            args["sqlAllTypes"] = true;
+        }
+        return Run(
+            "get_type_info",
+            "SQLGetTypeInfo",
+            args,
+            "assert",
+            match ?? ["return"],
+            () =>
+            {
+                short code = Odbc.SQLGetTypeInfo(statement, dataType);
+                succeeded = Succeeded(code);
+                return code;
+            },
+            Odbc.SQL_HANDLE_STMT,
+            statement,
+            step =>
+            {
+                if (readResult && succeeded)
+                {
+                    step.Result = TypeInfoResult(statement);
+                }
+            });
+    }
+
+    /// <summary>
+    /// Read the SQLGetTypeInfo result set. The column definitions are recorded
+    /// in full (name, concise type, size, decimal digits, nullability); rows
+    /// are read as ANSI text, and only rows whose DATA_TYPE is one of the seven
+    /// basic types are kept. <c>rowCount</c> and <c>dataTypes</c> describe the
+    /// whole result so an empty or server-specific result set is still
+    /// visible. A failing read records the return symbol instead.
+    /// </summary>
+    private static Dictionary<string, object?> TypeInfoResult(IntPtr statement)
+    {
+        short countRc = Odbc.SQLNumResultCols(statement, out short columnCount);
+        if (!Succeeded(countRc))
+        {
+            return new Dictionary<string, object?>
+            {
+                ["columnCountReturn"] = ReturnSymbol(countRc),
+            };
+        }
+
+        List<Dictionary<string, object?>> columns = new();
+        for (ushort column = 1; column <= (ushort)columnCount; column++)
+        {
+            columns.Add(TypeInfoColumn(statement, column));
+        }
+
+        int rowCount = 0;
+        SortedSet<int> dataTypes = new();
+        List<object?[]> rows = new();
+        while (true)
+        {
+            short fetchRc = Odbc.SQLFetch(statement);
+            if (fetchRc == Odbc.SQL_NO_DATA)
+            {
+                break;
+            }
+            if (!Succeeded(fetchRc))
+            {
+                break;
+            }
+            rowCount++;
+            object?[] cells = new object?[columnCount];
+            for (ushort column = 1; column <= (ushort)columnCount; column++)
+            {
+                cells[column - 1] = ReadTypeInfoCell(statement, column);
+            }
+            // Column 2 is DATA_TYPE. A malformed or NULL cell (which the
+            // reference forbids) simply does not contribute a data type.
+            if (columnCount >= 2
+                && cells[1] is string dataTypeText
+                && int.TryParse(
+                    dataTypeText,
+                    NumberStyles.Integer,
+                    CultureInfo.InvariantCulture,
+                    out int dataType))
+            {
+                dataTypes.Add(dataType);
+                if (BasicTypeCodes.Contains(dataType))
+                {
+                    rows.Add(cells);
+                }
+            }
+        }
+
+        return new Dictionary<string, object?>
+        {
+            ["columnCount"] = (int)columnCount,
+            ["columns"] = columns,
+            ["rowCount"] = rowCount,
+            ["dataTypes"] = dataTypes.ToList(),
+            ["rows"] = rows,
+        };
+    }
+
+    private static Dictionary<string, object?> TypeInfoColumn(IntPtr statement, ushort column)
+    {
+        byte[] name = new byte[256];
+        short rc = Odbc.SQLDescribeCol(
+            statement,
+            column,
+            name,
+            (short)name.Length,
+            out short nameLength,
+            out short dataType,
+            out nuint columnSize,
+            out short decimalDigits,
+            out short nullable);
+        if (!Succeeded(rc))
+        {
+            return new Dictionary<string, object?>
+            {
+                ["column"] = (int)column,
+                ["return"] = ReturnSymbol(rc),
+            };
+        }
+        int stored = Math.Clamp((int)nameLength, 0, name.Length - 1);
+        return new Dictionary<string, object?>
+        {
+            ["column"] = (int)column,
+            ["name"] = AnsiString(name, stored),
+            ["dataType"] = DataTypeName(dataType),
+            ["dataTypeCode"] = (int)dataType,
+            ["columnSize"] = (ulong)columnSize,
+            ["decimalDigits"] = (int)decimalDigits,
+            ["nullable"] = (int)nullable,
+        };
+    }
+
+    /// <summary>
+    /// Read one catalog cell as ANSI text. NULL data is recorded as null; a
+    /// failed read is also recorded as null (the catalog columns are
+    /// reference-defined, so a failure is not expected and would show up in
+    /// the step's own diagnostics).
+    /// </summary>
+    private static object? ReadTypeInfoCell(IntPtr statement, ushort column)
+    {
+        const int BufferLength = 512;
+        IntPtr buffer = Marshal.AllocHGlobal(BufferLength);
+        try
+        {
+            short rc = Odbc.SQLGetData(
+                statement,
+                column,
+                Odbc.SQL_C_CHAR,
+                buffer,
+                BufferLength,
+                out nint indicator);
+            long length = (long)indicator;
+            if (!Succeeded(rc) || length == Odbc.SQL_NULL_DATA)
+            {
+                return null;
+            }
+            int available = length < 0
+                ? BufferLength
+                : (int)Math.Min(length, BufferLength);
+            if (available <= 0)
+            {
+                return string.Empty;
+            }
+            byte[] bytes = new byte[available];
+            Marshal.Copy(buffer, bytes, 0, available);
+            return AnsiString(bytes, available);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
     /// <summary>
     /// Bind a column with SQLBindCol. A <paramref name="nullTarget"/> call
     /// passes a null <c>TargetValuePtr</c> (the reference's unbind) and keeps
@@ -1891,6 +2107,7 @@ internal sealed class ScenarioContext
     {
         return dataType switch
         {
+            0 => "SQL_ALL_TYPES",
             1 => "SQL_CHAR",
             2 => "SQL_NUMERIC",
             3 => "SQL_DECIMAL",
@@ -1903,6 +2120,7 @@ internal sealed class ScenarioContext
             91 => "SQL_TYPE_DATE",
             92 => "SQL_TYPE_TIME",
             93 => "SQL_TYPE_TIMESTAMP",
+            101 => "SQL_INTERVAL_YEAR",
             -2 => "SQL_BINARY",
             -3 => "SQL_VARBINARY",
             -4 => "SQL_LONGVARBINARY",
