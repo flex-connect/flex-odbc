@@ -288,7 +288,7 @@ internal sealed class ScenarioContext
         short rc = Run(
             $"free_stmt_{OptionName(option)}",
             "SQLFreeStmt",
-            Args(("handle", "stmt"), ("option", OptionName(option))),
+            Args(("handle", NameOf(statement)), ("option", OptionName(option))),
             "assert",
             match ?? ["return"],
             () => Odbc.SQLFreeStmt(statement, option),

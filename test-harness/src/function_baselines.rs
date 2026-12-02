@@ -89,6 +89,10 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "get_data_invalid_column",
     "get_data_no_data_after_read",
     "get_data_buffer_length_zero",
+    "free_stmt_close_then_fetch",
+    "free_stmt_invalid_handle",
+    "free_stmt_after_free",
+    "free_stmt_after_disconnect",
 ];
 
 #[derive(Debug, Deserialize)]
