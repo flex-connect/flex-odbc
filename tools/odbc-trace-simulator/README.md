@@ -1,0 +1,232 @@
+# odbc-trace-simulator
+
+Replay a captured ODBC application trace against flex-odbc without writing a
+new test program for each application.
+
+The simulator has two halves:
+
+- `extract` parses a Windows Driver Manager (`odbc32.dll`) `SQL.LOG` trace,
+  keeps a compact per-connection call sequence, and writes a credential-free
+  JSON fixture.
+- `replay` drives flex-odbc with the captured calls, directly (linked library
+  or built DLL) or through the Driver Manager, and reports PASS / DIFF /
+  PENDING / FAIL per call.
+
+The first fixture is Power BI Desktop's Import-mode load of `customers` and
+`orders`. The tool is generic: a DirectQuery capture uses the same schema and
+commands.
+
+## Capture recipe
+
+1. In Power BI Desktop, choose **Get Data → ODBC** and point the connector at
+   the SQL Server DSN used for the baseline database.
+2. Enable ODBC tracing (the 64-bit ODBC Data Source Administrator → Tracing) and
+   clear `%TEMP%\SQL.LOG`.
+3. Perform the Import load (or DirectQuery flow).
+4. Disable tracing and keep `%TEMP%\SQL.LOG` locally. **Do not check the raw
+   trace in**: it is large, machine-specific, and interleaved with other
+   processes.
+5. Extract the fixture:
+
+   ```powershell
+   cargo run -p odbc-trace-simulator -- extract `
+       --trace "$env:TEMP\SQL.LOG" `
+       --out test-data\power-bi\import\power-bi-import.json
+   ```
+
+The extractor selects the **last two sessions that execute a table SELECT**
+unless `--thread <id>` is given. For the checked-in Power BI capture those are
+`7250-48a4` (orders) and `18f4-66cc` (customers). The session name comes from
+the table in the executed statement.
+
+## CLI
+
+```text
+odbc-trace-simulator extract --trace <SQL.LOG> [--thread <id>]... \
+    [--sessions last-import] [--application <name>] [--mode <name>] --out <fixture.json>
+
+odbc-trace-simulator replay --fixture <fixture.json> \
+    (--direct --library | --direct --dll <dll>) [--sidecar <cmd>]... \
+    [--summary] [--strict] [--check-data]
+
+odbc-trace-simulator replay --fixture <fixture.json> --dm --dsn <name> \
+    [--summary] [--strict]
+```
+
+Direct mode is hermetic. `--sidecar` defaults to
+`target\debug\rust-sidecar.exe`; pass any sidecar command line, including the
+mock (`target\debug\flex-odbc-mock-sidecar.exe`), the C# sidecar (`dotnet ...`),
+or the Java sidecar (`java -jar ...`). `--sidecar` may be repeated; the replay
+runs once per command and fails if any run does.
+
+- `--summary` prints only the counts and grouped pending functions.
+- `--strict` makes a DIFF fail the process (PENDING never fails).
+- `--check-data` compares `SQLGetData` indicator/text with the capture. The
+  first milestone does not require it; call/support status is the primary
+  result.
+
+## Fixture schema
+
+```json
+{
+  "schemaVersion": 1,
+  "capturedWith": {
+    "tool": "odbc-trace-simulator/1",
+    "application": "Power BI Desktop",
+    "mode": "import",
+    "driver": "SQLSRV32.DLL",
+    "driverVersion": "10.00.26100",
+    "dbms": "Microsoft SQL Server 16.00.4245"
+  },
+  "knownMissingFunctions": ["SQLGetInfoW", "SQLTablesW"],
+  "sessions": [
+    {
+      "name": "orders",
+      "process": "Microsoft.Mashu",
+      "thread": "7250-48a4",
+      "steps": [
+        { "id": "001-alloc_env", "call": "SQLAllocHandle",
+          "args": { "handle": "env", "handleType": 1,
+                    "handleTypeName": "SQL_HANDLE_ENV" },
+          "expect": { "returnCode": 0, "returnName": "SQL_SUCCESS" } },
+        { "id": "014-exec_direct", "call": "SQLExecDirectW",
+          "args": { "handle": "stmt",
+                    "sql": "select \"order_id\", ... from \"flex_odbc_test\".\"dbo\".\"orders\"",
+                    "sampleSql": "select order_id, ... from orders order by order_id" },
+          "expect": { "returnCode": 0, "returnName": "SQL_SUCCESS" } }
+      ]
+    }
+  ]
+}
+```
+
+Properties:
+
+- Handles are symbolic (`env`, `dbc`, `stmt`, or numbered variants). Raw
+  addresses are never stored; `Fixture::validate` rejects them.
+- The connection string is always `******`; the extractor never writes a
+  credential even if a future trace is not masked.
+- `knownMissingFunctions` lists functions observed anywhere in the raw trace
+  that direct replay does not support (catalog probes happen on Power BI
+  threads outside the two data sessions, so they are documented here rather
+  than as steps).
+- A step with no `returnCode` is one whose `ENTER` or `EXIT` line the trace
+  lost. The replay still executes it and reports PASS if it succeeds.
+- `synthesized: true` marks an allocation the trace lost entirely (the
+  customers session is missing its DBC allocation); the extractor inferred it
+  from the handles later calls use and inserted a `SQLAllocHandle` step so the
+  session can run.
+- `dmOnly: true` marks a call the Driver Manager screens before the driver
+  (`SQLSetEnvAttr(SQL_ATTR_CONNECTION_POOLING)` and `SQLGetFunctions`). Direct
+  replay reports those PENDING instead of calling the driver; DM mode executes
+  them as captured.
+
+## SQL mapping
+
+Power BI sends quoted, three-part SQL
+(`select "order_id", ... from "flex_odbc_test"."dbo"."orders"`). The sample
+catalogs intentionally do not accept it. The fixture keeps the captured text in
+`args.sql` (the trace's CRLF escapes normalized to spaces, with the NTS NUL
+removed) and adds `args.sampleSql` for direct replay:
+
+- orders → `select order_id, customer_id, revenue, order_ts, discount_rate,
+  quantity, paid from orders order by order_id`
+- customers → `select customer_id, name, country, created_at, credit_limit,
+  active, rating from customers order by customer_id`
+
+Direct mode executes `sampleSql` and prints the original SQL in the report. DM
+mode executes `args.sql` as-is, because the point of the DM tier is to exercise
+the real driver path.
+
+## Wide entrypoints
+
+The capture is Unicode-first: `SQLDriverConnectW`, `SQLExecDirectW`,
+`SQLColAttributeW`, `SQLGetInfoW`, `SQLSetConnectAttrW`, `SQLSetStmtAttrW`, and
+catalog `...W` calls. flex-odbc does not export wide entrypoints yet (Phase 5).
+
+- Direct replay normalizes a wide call to its ANSI export when that export is
+  implemented and records the thunk in the pending note/report.
+- A wide call whose ANSI export does not exist (`SQLGetInfoW`,
+  `SQLSetConnectAttrW`, `SQLSetStmtAttrW`, the catalog functions) is PENDING
+  with the reason "not exported by flex-odbc (W entrypoint deferred to
+  Phase 5)".
+- `SQLGetData` is not a wide entrypoint, but the fixture exercises
+  `SQL_C_WCHAR` as a C target; that target is implemented.
+
+## Classification
+
+- **PASS** — supported and executed; when the capture has a return code it
+  matches (success and success-with-info are equivalent). A call whose
+  `ENTER`/`EXIT` record was lost is still PASS but is counted as **unasserted**
+  and carries a `captured return missing` note; the summary reports the
+  subtotal.
+- **DIFF** — supported but the return code, SQLSTATE, or compared value
+  differs. `--strict` turns DIFF into a process failure.
+- **PENDING** — not exported by flex-odbc, a wide entrypoint that direct replay
+  cannot dispatch, or a DM-managed call in direct mode.
+- **FAIL** — a call could not be dispatched (a fixture/symbolization defect),
+  or an unexpected panic/error. Never expected in the checked-in fixture.
+
+Metadata values are reported (captured vs actual) but not classified in the
+first milestone: the CSV sample catalog legitimately differs from SQL Server
+(column sizes, type names, and display sizes). `--check-data` opts into
+comparing `SQLGetData` values.
+
+## DM prerequisites and limits
+
+DM mode loads `odbc32.dll` and calls the captured wide entrypoints as-is. It is
+opt-in, is not in CI, and needs a driver/DSN registered in advance, for example
+a 64-bit DSN named `flex-odbc-trace` pointing at the built `flex_odbc.dll` and
+the Rust sample. Run:
+
+```powershell
+cargo run -p odbc-trace-simulator -- replay `
+    --fixture test-data\power-bi\import\power-bi-import.json `
+    --dm --dsn flex-odbc-trace --summary
+```
+
+If `SQLDriverConnectW` reports `IM002`/`IM003`/`IM004`/`IM005` (data source or
+driver not found/loaded), the simulator prints a skip message and exits
+successfully; registration is not automated. A real connection failure such as
+`08001` is reported as a DIFF instead. Expect the current DM run to expose the Phase 4/5 gaps
+(`SQLGetInfo`, `SQLGetFunctions`, and the wide entrypoints) rather than a green
+flow.
+
+Known limits:
+
+- The raw `SQL.LOG` is not checked in and the capture recipe is manual.
+- The trace can lose `ENTER`/`EXIT` lines and whole allocations; the extractor
+  tolerates missing calls and synthesizes missing handle allocations, but it
+  cannot recover an allocation whose parent handle is also absent. An `EXIT`
+  whose `ENTER` was lost becomes a call with the captured return (and the
+  `EXIT` arguments); an `ENTER` whose `EXIT` was lost becomes a call with no
+  captured return. Metadata probes are idempotent, so a reconstructed sequence
+  can contain more calls than the application visibly issued.
+- The checked-in Import fixture reconstructs 228 calls; 51 supported calls have
+  no captured return because the interleaved trace lost their `ENTER`/`EXIT`
+  record (for example 7 of 40 `SQLColAttributeW` exits per connection and the
+  orders connect exit). They execute but are not asserted, and the summary
+  prints `PASS 204 (51 unasserted: captured EXIT lost)`.
+- Row-value comparison is opt-in (`--check-data`) and only covers the values
+  the trace prints; fixed-target values are reported as bytes/described values.
+- Catalog functions are not replayed (no fixture includes them yet); they are
+  reported PENDING and listed in `knownMissingFunctions`.
+- DirectQuery needs its own capture and fixture; the tool and schema are
+  unchanged.
+
+## Tests
+
+```powershell
+cargo test -p odbc-trace-simulator -- --test-threads=1
+```
+
+- `src/**` unit tests cover the parser (interleaving, escapes, wrapped lines,
+  missing `ENTER`/`EXIT`, diagnostics), the fixture builder (symbolic handles,
+  redaction, sample mapping, synthesis, selection), classification, and the
+  report.
+- `tests/trace_parse.rs` builds a fixture from a synthetic interleaved trace.
+- `tests/replay_direct.rs` replays the checked-in Power BI fixture against the
+  mock sidecar and asserts no DIFF/FAIL and the known PENDING set.
+
+The full repository gate builds the crate because it is a workspace member:
+`scripts/test.ps1` runs `cargo test --workspace`.

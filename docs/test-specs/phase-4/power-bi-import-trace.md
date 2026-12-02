@@ -1,0 +1,157 @@
+# Power BI Import trace — simulator specification
+
+The first captured real-application trace: Power BI Desktop's Import-mode load
+of `customers` and `orders` through the Windows ODBC Driver Manager
+(`odbc32.dll`). The raw 11.5 MB `%TEMP%\SQL.LOG` is not checked in;
+`tools/odbc-trace-simulator` extracts a compact fixture from it.
+
+## Artifacts
+
+- Fixture: `test-data/power-bi/import/power-bi-import.json` (schema version 1).
+- Extractor/replay: `tools/odbc-trace-simulator` (`extract` and `replay`).
+- Capture tool: the Windows ODBC Data Source Administrator trace, driven by
+  Power BI Desktop and the SQL Server ODBC driver (`SQLSRV32.DLL`, 10.00.26100,
+  SQL Server 16.00.4245).
+
+Regenerate the fixture with:
+
+```powershell
+cargo run -p odbc-trace-simulator -- extract `
+    --trace "$env:TEMP\SQL.LOG" `
+    --out test-data\power-bi\import\power-bi-import.json
+```
+
+The extractor auto-selects the last two sessions that execute a table SELECT.
+For this capture they are:
+
+| Session | Process / thread | Query |
+|---|---|---|
+| `orders` | `Microsoft.Mashu` / `7250-48a4` | `orders` (7 columns) |
+| `customers` | `Microsoft.Mashu` / `18f4-66cc` | `customers` (7 columns) |
+
+## Captured sequence
+
+The two data sessions run concurrently in separate threads but share the
+process, so the trace interleaves their lines. Each session is one environment,
+one connection, and one statement:
+
+1. `SQLAllocHandle(SQL_HANDLE_ENV)`.
+2. `SQLSetEnvAttr(SQL_ATTR_ODBC_VERSION = SQL_OV_ODBC3)`.
+3. `SQLSetEnvAttr(SQL_ATTR_CONNECTION_POOLING = SQL_CP_ONE_PER_HENV)`.
+4. `SQLAllocHandle(SQL_HANDLE_DBC)` (the customers thread's line is lost in the
+   trace; the extractor synthesizes it from the later handle use).
+5. `SQLSetConnectAttrW(SQL_ATTR_LOGIN_TIMEOUT = 15)`.
+6. `SQLDriverConnectW` with a masked connection string.
+7. `SQLGetInfoW` for `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`, `SQL_DBMS_NAME`,
+   `SQL_DBMS_VER`, and `SQL_DRIVER_ODBC_VER` (repeated after the statement
+   allocation and after `SQLGetFunctions`).
+8. `SQLAllocHandle(SQL_HANDLE_STMT)`.
+9. `SQLExecDirectW` with Power BI's quoted, three-part SQL.
+10. `SQLNumResultCols` (7).
+11. About 40 `SQLColAttributeW` probes per connection
+    (`SQL_DESC_CONCISE_TYPE`, `SQL_DESC_UNSIGNED`, `SQL_DESC_NAME`,
+    `SQL_DESC_TYPE_NAME`, `SQL_DESC_LENGTH`, `SQL_DESC_NULLABLE`,
+    `SQL_DESC_SCALE`, `SQL_DESC_OCTET_LENGTH`, `SQL_DESC_NUM_PREC_RADIX`).
+12. `SQLGetFunctions(1021)`.
+13. `SQLSetStmtAttrW(SQL_ATTR_ROWS_FETCHED_PTR, NULL)`.
+14. `SQLFetch` + seven unbound `SQLGetData` calls per row; the C targets are
+    `SQL_C_SLONG`, `SQL_C_WCHAR`, `SQL_C_TYPE_TIMESTAMP`, `SQL_C_DOUBLE`, and
+    `SQL_C_BIT`, with 2048-byte buffers and an `SQLLEN` indicator
+    (`-1` for NULL). End of result set is `SQL_NO_DATA`.
+15. `SQLMoreResults` → `SQL_NO_DATA`.
+16. `SQLFreeHandle(SQL_HANDLE_STMT)`, `SQLDisconnect`,
+    `SQLFreeHandle(SQL_HANDLE_DBC)`; the environment is freed at teardown.
+
+The trace is lossy: `ENTER`/`EXIT` lines and whole calls can be missing (the
+customers DBC allocation is completely absent). The extractor pairs calls per
+process/thread in file order, synthesizes unpaired calls, and rejects nothing
+that can still be replayed. A synthesized step is marked `"synthesized": true`;
+a call with a missing `EXIT` has no captured return.
+
+## Power BI is Unicode-first
+
+Every character-bearing call in the capture is the wide form:
+`SQLDriverConnectW`, `SQLExecDirectW`, `SQLColAttributeW`, `SQLGetInfoW`,
+`SQLSetConnectAttrW`, `SQLSetStmtAttrW`, and the catalog probes
+(`SQLTablesW`, `SQLColumnsW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`). The
+application never calls the ANSI exports; a DM that thunks would still hand the
+driver wide calls.
+
+flex-odbc has no wide entrypoints yet (Phase 5). The simulator therefore:
+
+- normalizes a wide call to its ANSI export **when that export exists and the
+  simulator dispatches it** (`SQLDriverConnectW`, `SQLExecDirectW`,
+  `SQLColAttributeW`), decodes the captured UTF-16 text, and notes the thunk;
+- reports a wide call whose ANSI export does not exist as PENDING
+  (`SQLGetInfoW`, `SQLSetConnectAttrW`, `SQLSetStmtAttrW`, catalog functions);
+- reports `SQLGetDiagRecW` as a Phase 5 wide-entrypoint gap even though the ANSI
+  `SQLGetDiagRec` is exported, because direct replay does not dispatch it.
+
+`SQLGetData` is not a wide entrypoint, but the fixture uses `SQL_C_WCHAR` as a
+C target. The ANSI `SQLGetData` supports it; the simulator decodes the UTF-16
+result buffer and records the byte indicator.
+
+## Missing surface observed in the trace
+
+Direct replay does not implement these functions, so they are PENDING, not
+failures:
+
+- `SQLGetInfoW` (and no `SQLGetInfo` ANSI export).
+- `SQLGetFunctions`.
+- `SQLSetConnectAttrW` / `SQLSetStmtAttrW` (no ANSI attribute exports).
+- `SQLMoreResults`.
+- Catalog probes: `SQLTablesW`, `SQLColumnsW`, `SQLPrimaryKeysW`,
+  `SQLForeignKeysW`, `SQLGetTypeInfo` (the catalog calls are on Power BI's
+  metadata threads, not the two data sessions, so they appear in the fixture's
+  `knownMissingFunctions`, not as steps).
+- The wide forms of `SQLDriverConnect`, `SQLExecDirect`, `SQLColAttribute`, and
+  `SQLGetDiagRec` (Phase 5).
+
+The fixture's `knownMissingFunctions` records the whole observed list:
+`SQLColumnsW`, `SQLForeignKeysW`, `SQLGetDiagRecW`, `SQLGetFunctions`,
+`SQLGetInfoW`, `SQLGetTypeInfo`, `SQLMoreResults`, `SQLPrimaryKeysW`,
+`SQLSetConnectAttrW`, `SQLSetStmtAttrW`, `SQLTablesW`.
+
+## SQL mapping
+
+The sample catalogs do not accept Power BI's quoted, three-part SQL. The
+fixture keeps both forms:
+
+- `args.sql`: the captured statement, for the report and DM mode.
+- `args.sampleSql`: the sample-catalog query direct replay executes.
+
+| Table | `sampleSql` |
+|---|---|
+| `orders` | `select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id` |
+| `customers` | `select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id` |
+
+The samples and the mock sidecar already answer both queries; no sample catalog
+change is part of this work.
+
+## Replay result
+
+Direct replay of the checked-in fixture against the Rust sample or the mock
+sidecar reports:
+
+- 204 PASS, of which 153 are asserted and 51 are **unasserted**: the captured
+  alloc/env/connect/exec/num-cols/col-attribute/fetch/get-data/free/disconnect
+  sequence, including the `SQL_C_WCHAR` reads. The 51 unasserted calls lost
+  their `ENTER`/`EXIT` record in the interleaved trace (for example 7 of 40
+  `SQLColAttributeW` exits per connection, 7 and 3 `SQLGetData` exits, and the
+  orders connect exit); they execute but are not compared. The summary prints
+  `PASS 204 (51 unasserted: captured EXIT lost)`.
+- 0 DIFF and 0 FAIL.
+- 24 PENDING: 14 `SQLGetInfoW`, 2 `SQLGetFunctions`, 2 `SQLSetConnectAttrW`,
+  2 `SQLSetStmtAttrW`, 2 `SQLMoreResults`, and 2 `SQLSetEnvAttr` (only the
+  `SQL_ATTR_CONNECTION_POOLING` step, which the DM screens).
+
+`--check-data` also passes: the captured row values are the sample fixture
+values. The comparison remains opt-in.
+
+## DM decision
+
+Implementing any wide entrypoint, `SQLGetInfo`, `SQLGetFunctions`, the
+attribute calls, `SQLMoreResults`, or the catalog functions is Phase 4/5 work;
+this fixture is evidence, not a driver change. The DM tier can consume the same
+fixture later with `--dm --dsn <name>`; until Phase 4/5 land, that run is
+diagnostic and skips when the DSN is not registered.
