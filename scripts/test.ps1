@@ -79,6 +79,7 @@ try {
             'SQLCloseCursor',
             'SQLFetch',
             'SQLGetData',
+            'SQLNumResultCols',
             'SQLGetDiagRec', 'SQLGetDiagField'
         )
         $exports = (& $Dumpbin /nologo /exports $Dll) -join "`n"

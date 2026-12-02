@@ -221,6 +221,9 @@ pub trait DriverApi {
     /// `SQLFetch`.
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN;
 
+    /// `SQLNumResultCols`: the return code and the reported column count.
+    fn num_result_cols(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT);
+
     /// `SQLGetData` for ANSI character data. Returns the return code, the
     /// decoded text (`None` for `SQL_NULL_DATA`), and the indicator.
     fn get_data(
@@ -317,6 +320,10 @@ impl DriverApi for LibraryDriver {
         fetch(stmt)
     }
 
+    fn num_result_cols(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT) {
+        num_result_cols(stmt)
+    }
+
     fn get_data(
         &self,
         stmt: SQLHSTMT,
@@ -393,6 +400,7 @@ type SqlConnectFn = unsafe extern "system" fn(
 type DisconnectFn = unsafe extern "system" fn(SQLHDBC) -> SQLRETURN;
 type ExecDirectFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLCHAR, SQLINTEGER) -> SQLRETURN;
 type FetchFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
+type NumResultColsFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLSMALLINT) -> SQLRETURN;
 type GetDataFn = unsafe extern "system" fn(
     SQLHSTMT,
     SQLUSMALLINT,
@@ -434,6 +442,7 @@ pub struct DllDriver {
     disconnect: DisconnectFn,
     exec_direct: ExecDirectFn,
     fetch: FetchFn,
+    num_result_cols: NumResultColsFn,
     get_data: GetDataFn,
     free_stmt: FreeStmtFn,
     close_cursor: CloseCursorFn,
@@ -464,6 +473,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLExecDirect: {error}"))?;
         let fetch = *unsafe { library.get::<FetchFn>(b"SQLFetch\0") }
             .map_err(|error| format!("missing SQLFetch: {error}"))?;
+        let num_result_cols = *unsafe { library.get::<NumResultColsFn>(b"SQLNumResultCols\0") }
+            .map_err(|error| format!("missing SQLNumResultCols: {error}"))?;
         let get_data = *unsafe { library.get::<GetDataFn>(b"SQLGetData\0") }
             .map_err(|error| format!("missing SQLGetData: {error}"))?;
         let free_stmt = *unsafe { library.get::<FreeStmtFn>(b"SQLFreeStmt\0") }
@@ -485,6 +496,7 @@ impl DllDriver {
             disconnect,
             exec_direct,
             fetch,
+            num_result_cols,
             get_data,
             free_stmt,
             close_cursor,
@@ -575,6 +587,13 @@ impl DriverApi for DllDriver {
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN {
         // SAFETY: the statement handle is live.
         unsafe { (self.fetch)(stmt) }
+    }
+
+    fn num_result_cols(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT) {
+        let mut count: SQLSMALLINT = 0;
+        // SAFETY: the statement handle is live and the output pointer is valid.
+        let return_code = unsafe { (self.num_result_cols)(stmt, &mut count) };
+        (return_code, count)
     }
 
     fn get_data(
@@ -914,6 +933,14 @@ pub fn exec_direct(stmt: SQLHSTMT, text: Option<&mut [u8]>, length: SQLINTEGER) 
 pub fn fetch(stmt: SQLHSTMT) -> SQLRETURN {
     // SAFETY: the statement handle is live.
     unsafe { SQLFetch(stmt) }
+}
+
+/// `SQLNumResultCols`: the return code and the reported column count.
+pub fn num_result_cols(stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT) {
+    let mut count: SQLSMALLINT = 0;
+    // SAFETY: the statement handle is live and the output pointer is valid.
+    let return_code = unsafe { SQLNumResultCols(stmt, &mut count) };
+    (return_code, count)
 }
 
 /// `SQLGetData` for ANSI character data.

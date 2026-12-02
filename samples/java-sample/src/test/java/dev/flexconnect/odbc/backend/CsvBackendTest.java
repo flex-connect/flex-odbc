@@ -152,6 +152,21 @@ class CsvBackendTest {
     }
 
     @Test
+    void nonQuerySucceedsWithoutAResultOrPage() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "set nocount on",
+            0);
+
+        assertTrue(response.getSuccess());
+        assertFalse(response.hasResult());
+        assertFalse(response.hasPage());
+    }
+
+    @Test
     void queryCasesReturnTheExpectedShapes() {
         Connected fixture = connected();
 

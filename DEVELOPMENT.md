@@ -123,9 +123,9 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 115 | One module, including private items |
-| Unit | `samples/rust-sample/src/**` | 17 | CSV backend, data parsing, and envelope handling |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 5 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 117 | One module, including private items |
+| Unit | `samples/rust-sample/src/**` | 18 | CSV backend, data parsing, and envelope handling |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 6 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/descriptor_handles.rs` | 1 | Explicit `SQL_HANDLE_DESC` lifetime and host-local behavior |
 | SDK conformance | `test-harness/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
@@ -133,16 +133,17 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/statement_exec_direct.rs` | 1 | Host input validation, sidecar errors, and disconnect invalidation |
 | SDK conformance | `test-harness/tests/statement_fetch.rs` | 1 | `fetch-batches` (`FetchRequest`) and disconnect invalidation |
 | SDK conformance | `test-harness/tests/statement_get_data.rs` | 1 | Host-defined indicator/text translation and validation |
+| SDK conformance | `test-harness/tests/statement_num_result_cols.rs` | 1 | Host-local count, execution state, and invalidation |
 | SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
 | SDK conformance | `test-harness/tests/function_baseline_replay.rs` | 2 | Captured function baselines replayed against the mock |
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
-| C# sample | `samples/csharp-sample/test` | 27 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 23 | Envelope routing and `CsvBackend` |
+| C# sample | `samples/csharp-sample/test` | 28 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 24 | Envelope routing and `CsvBackend` |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (51),
 `odbc/descriptor.rs` (3), `odbc/diag.rs` (3), `odbc/ffi/` (16: common 2,
-diagnostics 2, env 2, strings 10), `odbc/handles/` (12: registry 12),
-`odbc/result_set.rs` (7), `platform.rs` (7).
+diagnostics 2, env 2, strings 10), `odbc/handles/` (14: registry 12,
+statement 2), `odbc/result_set.rs` (7), `platform.rs` (7).
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`
 write a temporary `driver.properties`, set `FLEX_ODBC_CONFIG`, provide the ODBC
@@ -156,7 +157,8 @@ strings, and freeing the environment while connections remain (HY010).
 
 The harness also replays the captured function baselines
 (`test-harness/src/function_baseline_replay.rs`): flex/portable scenarios run against the driver
-and are asserted with the baseline matcher; scenarios that cannot replay yet
+and are asserted with the baseline matcher, including the host-local
+`SQLNumResultCols` scenarios; scenarios that cannot replay yet
 are listed in `PENDING_REPLAY` with reasons (a known deviation, or an
 entrypoint that has not landed). `test-harness/tests` runs the replay against
 the mock; the CLI runs it against any sidecar with `--replay`.
@@ -212,6 +214,12 @@ drift fails that test.
   a null target, and `SQL_INVALID_HANDLE` after `SQLDisconnect`. Captured
   `get_data_*` scenarios cover invalid columns, before-fetch, NULL values, and
   consumed columns.
+- `statement_num_result_cols` covers the host-local `SQLNumResultCols` contract:
+  the IRD count after a successful select, 0 after a successful non-query,
+  `HY010` before execute and after `SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)`,
+  `SQL_INVALID_HANDLE` for a stale or disconnected statement, and a null output
+  pointer that is not dereferenced. The captured `num_result_cols_*` scenarios
+  cover the rest through the replay tier.
 - `scripts/test.ps1` builds `rust-sidecar.exe` first, then runs the harness CLI
   in library and DLL modes against it; the sample crate has no dependency on
   the harness. CI's `sample-conformance` job drives the compiled Rust, C#, and
@@ -322,12 +330,13 @@ sidecars inherit (`FLEX_ODBC_CONFIG`, `MOCK_SIDECAR_*`,
 with `MOCK_SIDECAR_MODE` (`ok`, `fail`, `exec-fail`, `fetch-batches`, `close`,
 `garbage`, `bad-version`, `die-after-env`, `die-after-connect`,
 `free-stmt-fail`), plus `MOCK_SIDECAR_REPORT` and `MOCK_SIDECAR_PIDFILE` for
-assertions. `exec_direct` returns a `Result` and a `Page` with typed cells
-(integer, decimal, double, bit, text, timestamp, binary). The three golden query
+assertions. `exec_direct` returns a `Result` and a `Page` for queries (typed
+cells: integer, decimal, double, bit, text, timestamp, binary) and a bare
+success for the `set nocount on` non-query. The three golden query
 cases hard-code the rows captured in
 `test-data/expected/query-baselines.json`; `test-harness/tests/query_baseline_replay.rs`
-fails if they drift. The one-column customer-id, name, and NULL shapes answer
-the function-replay scenarios. `fetch` returns the next `Page` or an empty one,
+fails if they drift. The one- and two-column customer, name, and NULL shapes
+answer the function-replay scenarios. `fetch` returns the next `Page` or an empty one,
 and `fetch-batches` splits the rows between the `exec_direct` page and one
 `fetch` page (`has_more = true` on the first).
 `exec-fail` answers `exec_direct` with the

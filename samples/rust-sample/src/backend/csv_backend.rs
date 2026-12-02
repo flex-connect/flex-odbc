@@ -4,7 +4,9 @@ use std::path::Path;
 use flex_odbc_proto::OperationResponse;
 
 use crate::data::CsvDataSource;
-use crate::model::{QueryCatalog, QueryEvaluator, QueryNormalizer, RowCursor, SampleData};
+use crate::model::{
+    QueryCatalog, QueryEvaluator, QueryKind, QueryNormalizer, RowCursor, SampleData,
+};
 use crate::view::{ResponseFactory, ResultProjection};
 
 use super::Backend;
@@ -110,6 +112,10 @@ impl Backend for CsvBackend {
         let Some(spec) = QueryCatalog::lookup(&normalized) else {
             return ResponseFactory::failure("HY000", "unknown query");
         };
+        // A non-query succeeds without a result set or page.
+        if spec.kind == QueryKind::NonQuery {
+            return ResponseFactory::success(connection_id);
+        }
         let selection = self.evaluator.evaluate(&spec);
         let mut cursor = RowCursor::new(selection.rows);
         let page = cursor.take_page(max_rows);
@@ -270,6 +276,16 @@ mod tests {
         let response = backend.exec_direct(id, 1, "select * from nowhere", 0);
         assert!(!response.success);
         assert_eq!(response.sql_state, "HY000");
+    }
+
+    #[test]
+    fn a_non_query_succeeds_without_a_result_or_page() {
+        let (mut backend, id) = connected();
+        let response = backend.exec_direct(id, 1, "set nocount on", 0);
+
+        assert!(response.success);
+        assert!(response.result.is_none());
+        assert!(response.page.is_none());
     }
 
     #[test]

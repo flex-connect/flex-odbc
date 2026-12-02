@@ -126,6 +126,11 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             {
                 return ResponseFactory.Failure("HY000", "unknown query");
             }
+            // A non-query succeeds without a result set or page.
+            if (selected.Kind == QueryKind.NonQuery)
+            {
+                return ResponseFactory.Success(connectionId);
+            }
 
             QuerySelection selection = evaluator.Evaluate(selected);
             var cursor = new RowCursor(selection.Rows);

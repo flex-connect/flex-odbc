@@ -328,6 +328,33 @@ const GOLDEN_CASES: &[GoldenCase] = &[
 /// remaining rows match the fixture CSVs.
 const REPLAY_CASES: &[GoldenCase] = &[
     GoldenCase {
+        sql: "select customer_id, name from customers order by customer_id",
+        columns: &[
+            GoldenColumn {
+                name: "customer_id",
+                type_code: SQL_INTEGER,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "name",
+                type_code: SQL_WVARCHAR,
+                column_size: 64,
+                decimal_digits: 0,
+                nullable: false,
+            },
+        ],
+        rows: &[
+            &["1", "Alice"],
+            &["2", "Bob"],
+            &["3", "Carol"],
+            &["4", "Dan"],
+            &["5", "Eve"],
+            &["6", "Frank"],
+        ],
+    },
+    GoldenCase {
         sql: "select credit_limit from customers order by customer_id",
         columns: &[GoldenColumn {
             name: "credit_limit",
@@ -954,6 +981,11 @@ fn main() {
                         exec.connection_id,
                         None,
                     )
+                }
+                // A successful non-query has no result set and no page, so
+                // the host reports a column count of 0.
+                Some(true) if normalize_sql(&exec.query) == "set nocount on" => {
+                    operation(request_id, true, "", "", exec.connection_id, None)
                 }
                 Some(true) if mode == "fetch-batches" && !exec.query.contains("where 1 = 0") => {
                     let mut full = demo_page(&exec.query);
