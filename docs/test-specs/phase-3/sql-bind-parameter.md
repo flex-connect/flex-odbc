@@ -1,0 +1,196 @@
+# SQLBindParameter, SQLNumParams, SQLDescribeParam (Phase 3, host-local slice)
+
+## Reference
+
+- SQLBindParameter:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17
+- SQLNumParams:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnumparams-function?view=sql-server-ver17
+- SQLDescribeParam:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldescribeparam-function?view=sql-server-ver17
+
+## Reference digest
+
+Verbatim from the pages above. Do not paraphrase.
+
+### SQLBindParameter — Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+### SQLBindParameter — SQLSTATE
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 07006 | Restricted data type attribute violation | The data type identified by the *ValueType* argument cannot be converted to the data type identified by the *ParameterType* argument. Notice that this error may be returned by **SQLExecDirect**, **SQLExecute**, or **SQLPutData** at execution time, instead of by **SQLBindParameter**. |
+| 07009 | Invalid descriptor index | (DM) The value specified for the argument *ParameterNumber* was less than 1. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the \**MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory that is required to support execution or completion of the function. |
+| HY003 | Invalid application buffer type | The value specified by the argument *ValueType* was not a valid C data type or SQL_C_DEFAULT. |
+| HY004 | Invalid SQL data type | The value specified for the argument *ParameterType* was neither a valid ODBC SQL data type identifier nor a driver-specific SQL data type identifier supported by the driver. |
+| HY009 | Invalid argument value | (DM) The argument *ParameterValuePtr* was a null pointer, the argument *StrLen_or_IndPtr* was a null pointer, and the argument *InputOutputType* was not SQL_PARAM_OUTPUT. (DM) SQL_PARAM_OUTPUT, where the argument *ParameterValuePtr* was a null pointer, the C type was char or binary, and the BufferLength (*cbValueMax*) was greater than 0. |
+| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. ... |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY021 | Inconsistent descriptor information | The descriptor information checked during a consistency check was not consistent. ... |
+| HY090 | Invalid string or buffer length | (DM) The value in *BufferLength* was less than 0. (See the description of the SQL_DESC_DATA_PTR field in **SQLSetDescField**.) |
+| HY104 | Invalid precision or scale value | The value specified for the argument *ColumnSize* or *DecimalDigits* was outside the range of values supported by the data source for a column of the SQL data type specified by the *ParameterType* argument. |
+| HY105 | Invalid parameter type | (DM) The value specified for the argument *InputOutputType* was invalid. (See "Comments.") |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see [SQLEndTran Function](sqlendtran-function). |
+| HYC00 | Optional feature not implemented | The driver or data source does not support the conversion specified by the combination of the value specified for the argument *ValueType* and the driver-specific value specified for the argument *ParameterType*. ... |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. ... |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+
+### SQLBindParameter — argument rules
+
+- "If *ParameterNumber* in the call to **SQLBindParameter** is greater than the value of SQL_DESC_COUNT, **SQLSetDescField** is called to increase the value of SQL_DESC_COUNT to *ParameterNumber*."
+- *InputOutputType* is one of `SQL_PARAM_INPUT`, `SQL_PARAM_INPUT_OUTPUT`, `SQL_PARAM_OUTPUT`, `SQL_PARAM_INPUT_OUTPUT_STREAM`, or `SQL_PARAM_OUTPUT_STREAM`. "Except in calls to procedures, all parameters in SQL statements are input parameters."
+- *ValueType* "sets the SQL_DESC_TYPE, SQL_DESC_CONCISE_TYPE, and SQL_DESC_DATETIME_INTERVAL_CODE fields of the APD" and must be one of the C data types.
+- *ParameterType* "must be one of the values listed in the SQL Data Types section of Appendix D ... This argument sets the SQL_DESC_TYPE, SQL_DESC_CONCISE_TYPE, and SQL_DESC_DATETIME_INTERVAL_CODE fields of the IPD."
+- "An application calls **SQLBindParameter** to bind each parameter marker in a SQL statement. Bindings remain in effect until the application calls **SQLBindParameter** again, calls **SQLFreeStmt** with the SQL_RESET_PARAMS option, or calls **SQLSetDescField** to set the SQL_DESC_COUNT header field of the APD to 0."
+
+### SQLNumParams — Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+### SQLNumParams — SQLSTATE
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. ... |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY008 | Operation canceled | Asynchronous processing was enabled for the *StatementHandle*. ... |
+| HY010 | Function sequence error | (DM) The function was called prior to calling **SQLPrepare** or **SQLExecDirect** for the *StatementHandle*. ... |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) ... |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. ... |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+| IM017 | Polling is disabled in asynchronous notification mode | Whenever the notification model is used, polling is disabled. |
+| IM018 | **SQLCompleteAsync** has not been called to complete the previous asynchronous operation on this handle. | ... |
+
+### SQLNumParams — argument rules
+
+- "**SQLNumParams** can be called only after **SQLPrepare** has been called."
+- "If the statement associated with *StatementHandle* does not contain parameters, **SQLNumParams** sets \**ParameterCountPtr* to 0."
+- "The number of parameters returned by **SQLNumParams** is the same value as the SQL_DESC_COUNT field of the IPD."
+
+### SQLDescribeParam — Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+### SQLDescribeParam — SQLSTATE
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 07009 | Invalid descriptor index | (DM) The value specified for the argument *ParameterNumber* is less than 1. The value specified for the argument *ParameterNumber* was greater than the number of parameters in the associated SQL statement. The parameter marker was part of a non-DML statement. The parameter marker was part of a **SELECT** list. |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| 21S01 | Insert value list does not match column list | The number of parameters in the **INSERT** statement did not match the number of columns in the table named in the statement. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. ... |
+| HY001 | Memory allocation error | The driver was unable to allocate memory that is required to support execution or completion of the function. |
+| HY008 | Operation canceled | Asynchronous processing was enabled for the *StatementHandle*. ... |
+| HY010 | Function sequence error | (DM) The function was called before calling **SQLPrepare** or **SQLExecDirect** for the *StatementHandle*. ... |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) ... |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. ... |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+| IM017 | Polling is disabled in asynchronous notification mode | Whenever the notification model is used, polling is disabled. |
+| IM018 | **SQLCompleteAsync** has not been called to complete the previous asynchronous operation on this handle. | ... |
+
+### SQLDescribeParam — argument rules
+
+- *ParameterNumber* is "ordered sequentially in increasing parameter order, starting at 1."
+- *DataTypePtr* "is read from the SQL_DESC_CONCISE_TYPE record field of the IPD."
+- *ParameterSizePtr* returns "the size, in characters, of the column or expression of the corresponding parameter marker as defined by the data source."
+- *NullablePtr* "is read from the SQL_DESC_NULLABLE field of the IPD": `SQL_NO_NULLS` (default), `SQL_NULLABLE`, or `SQL_NULLABLE_UNKNOWN`.
+
+## Scope of this slice
+
+Host-local only. The three entrypoints bind, count, and describe parameter state on
+the statement's APD/IPD; none of them sends a sidecar frame. Sending bound values
+to the sidecar at `SQLExecute`/`SQLExecDirect`, and deriving a parameter's SQL
+type from the data source, are deferred (see "Conflicts / pending").
+
+## Scenarios
+
+These are direct SDK conformance tests (`test-harness/tests/statement_bind_parameter.rs`),
+not captured SQL Server scenarios. Each test's `SidecarConfig` runs the mock so a
+stray frame would be observable.
+
+| Scenario | Portability | What it proves |
+|---|---|---|
+| `bind_parameter_is_host_local_and_stores_the_apd_binding` | host-local | Bind and rebind succeed; a null `ParameterValuePtr` with `SQL_NULL_DATA` binds a NULL parameter (it does not unbind); no sidecar frame is sent. |
+| `bind_parameter_argument_rules_match_the_reference` | host-local | `07009` (number < 1), `HY003`, `HY004`, `HY090`, `HY105`, `HY009` (null value with a null or ordinary indicator; null indicator with a value), `HY104`, and `HYC00` for output/streamed parameters. |
+| `num_params_and_describe_param_report_the_bound_parameters` | host-local | `HY010` before prepare; 0 after prepare with nothing bound; a NULL binding counts and describes; count follows the highest bound number; `SQLDescribeParam` reports type/size/digits/nullability; `07009` out of range; `SQL_RESET_PARAMS` returns the count to 0. |
+
+## Expected outcomes
+
+| Call | Return | SQLSTATE | State |
+|---|---|---|---|
+| `SQLBindParameter(stmt, 0, ...)` | `SQL_ERROR` | `07009` | after a successful prepare |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, 9999, ...)` | `SQL_ERROR` | `HY003` | any |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, 9999, ...)` | `SQL_ERROR` | `HY004` | any |
+| `SQLBindParameter(stmt, 1, ..., BufferLength = -1)` | `SQL_ERROR` | `HY090` | any |
+| `SQLBindParameter(stmt, 1, 99, ...)` | `SQL_ERROR` | `HY105` | any |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_OUTPUT` / `INPUT_OUTPUT` / streamed, ...)` | `SQL_ERROR` | `HYC00` | any |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., StrLen_or_IndPtr = null)` | `SQL_ERROR` | `HY009` | any |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = SQL_NULL_DATA)` | `SQL_SUCCESS` | — | a NULL parameter is bound |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = 9)` | `SQL_ERROR` | `HY009` | any |
+| `SQLBindParameter(stmt, 1, ..., DecimalDigits = -1)` | `SQL_ERROR` | `HY104` | any |
+| `SQLNumParams(stmt)` | `SQL_ERROR` | `HY010` | before a successful prepare |
+| `SQLNumParams(stmt)` | `SQL_SUCCESS`, count = highest bound parameter | — | prepared |
+| `SQLDescribeParam(stmt, 1)` | `SQL_ERROR` | `HY010` | before a successful prepare |
+| `SQLDescribeParam(stmt, 4)` | `SQL_ERROR` | `07009` | three parameters bound |
+| `SQLDescribeParam(stmt, 1)` | `SQL_SUCCESS`, `ParameterType`/`ColumnSize`/`DecimalDigits` from the bind | — | bound |
+
+## Replay plan
+
+- No `function-baselines.json` scenarios are added: there is no SQL Server capture
+  for these functions (see below), so the golden replay set and `PENDING_REPLAY`
+  are unchanged.
+- `DriverApi` surface: the harness gains free functions `bind_parameter`,
+  `num_params`, and `describe_param`; the ABI tier resolves the three exports by
+  name in `bind_parameter_through_the_dll`.
+- Assertions: direct return codes and `SQLSTATE`s; the host-local no-frame check
+  compares the mock report file before and after the binds.
+
+## Conflicts / pending
+
+- **No SQL Server capture for the Phase 3 functions.** `tools/sqlserver-baseline`
+  has no `SQLBindParameter`/`SQLNumParams`/`SQLDescribeParam` P/Invoke wrappers,
+  and the SQL Server container credentials are not available to the agent in this
+  session. The expectations above are reference-derived and mock-verified, not
+  SQL-Server-captured. Recorded in `docs/deferred.md`.
+- **`SQLNumParams` counts bound parameters, not statement markers.**
+  The reference defines the answer as the IPD `SQL_DESC_COUNT`, i.e. the number of
+  parameter markers the statement contains. This slice has no host SQL parsing
+  and the sidecar reports no parameter metadata, so the count is the APD record
+  count (the highest number `SQLBindParameter` bound). A statement with markers
+  and no binds reports 0. Deferred with the execution work.
+- **`SQLDescribeParam` describes the binding, not the data source.**
+  The reference reads `SQL_DESC_CONCISE_TYPE`/`SQL_DESC_NULLABLE` from the IPD,
+  which the driver normally populates from the data source. This slice reports
+  the `ParameterType`/`ColumnSize`/`DecimalDigits` the application passed to
+  `SQLBindParameter` and always reports `SQL_NULLABLE`; an unbound parameter is
+  `07009`.
+- **A null `ParameterValuePtr` is a NULL/DAE parameter, not an unbind.** The
+  reference allows a null value pointer when `*StrLen_or_IndPtr` is
+  `SQL_NULL_DATA` or a data-at-execution marker; an ordinary indicator is
+  `HY009`. Bindings are cleared with `SQLFreeStmt(SQL_RESET_PARAMS)` (or by
+  setting the APD `SQL_DESC_COUNT` to 0), not by a null value pointer.
+- **`SQLBindParameter` requires `StrLen_or_IndPtr` for input parameters.**
+  The reference's `HY009` covers a null value pointer *and* a null indicator; it
+  also permits a null indicator with a non-null value (the driver then assumes
+  the value is non-NULL and character/binary data is null-terminated). This
+  driver rejects the null indicator in both cases, because a NULL value could
+  not otherwise be expressed. Deferred as a narrow deviation.
+- **Output parameters and data-at-execution are `HYC00`/deferred.** The
+  reference defines `SQL_PARAM_OUTPUT`/`SQL_PARAM_INPUT_OUTPUT` and the streamed
+  kinds; this driver cannot return output values, so it reports "optional
+  feature not implemented". A NULL value with a data-at-execution marker is
+  accepted at bind, but `SQLParamData`/`SQLPutData` are not exported.
+- **Driver-Manager-screened SQLSTATEs.** `07009`, `HY009`, and `HY105` are marked
+  "(DM)" in the reference. The Driver Manager screens them before the driver for
+  DM callers; the host also enforces them directly so direct-FFI callers see the
+  same answer, as with the existing `HY095` `SQLGetFunctions` path.
