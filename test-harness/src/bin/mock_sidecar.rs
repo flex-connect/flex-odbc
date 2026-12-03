@@ -34,9 +34,9 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 
 use flex_odbc_proto::{
-    Cell, Column, DecimalValue, GetInfoResponse, HelloResponse, OperationResponse, Page, Request,
-    Response, Result as ResultMeta, Row, TimestampValue, Value, get_info_response, request,
-    response, value,
+    Cell, Column, DecimalValue, DescribeParamResponse, GetInfoResponse, HelloResponse,
+    OperationResponse, Page, ParameterMetadata, Request, Response, Result as ResultMeta, Row,
+    TimestampValue, Value, get_info_response, request, response, value,
 };
 use prost::Message;
 
@@ -53,6 +53,7 @@ const SQL_DECIMAL: i32 = 3;
 const SQL_FLOAT: i32 = 6;
 const SQL_VARCHAR: i32 = 12;
 const SQL_BIT: i32 = -7;
+const SQL_NULLABLE: i32 = 1;
 const SQL_DOUBLE: i32 = 8;
 
 /// The sample catalog's tables, in the reference's `TABLE_TYPE`, `TABLE_CAT`,
@@ -668,6 +669,7 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::GetInfo(_) => "get_info",
         request::Body::GetTables(_) => "get_tables",
         request::Body::GetColumns(_) => "get_columns",
+        request::Body::DescribeParam(_) => "describe_param",
         request::Body::ExecDirect(_) => "exec_direct",
         request::Body::Prepare(_) => "prepare",
         request::Body::Execute(_) => "execute",
@@ -1365,6 +1367,39 @@ fn prepared_operation(request_id: u64, connection_id: u64, result: Option<Result
     )
 }
 
+/// A successful `describe_param` reply carrying one parameter's metadata. The
+/// shape is deterministic so the host's indexing is observable: parameter `n`
+/// is a VARCHAR whose column size is `10 * n`.
+fn describe_param_success(request_id: u64, parameter_number: u32) -> Response {
+    response(
+        request_id,
+        response::Body::DescribeParam(DescribeParamResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            parameter: Some(ParameterMetadata {
+                data_type: SQL_VARCHAR,
+                column_size: 10 * u64::from(parameter_number),
+                decimal_digits: 0,
+                nullable: SQL_NULLABLE,
+            }),
+        }),
+    )
+}
+
+/// A failed `describe_param` reply.
+fn describe_param_failure(request_id: u64, sql_state: &str, error_message: &str) -> Response {
+    response(
+        request_id,
+        response::Body::DescribeParam(DescribeParamResponse {
+            success: false,
+            sql_state: sql_state.to_owned(),
+            error_message: error_message.to_owned(),
+            parameter: None,
+        }),
+    )
+}
+
 /// A successful `get_info` reply carrying a character value.
 fn info_text(request_id: u64, text: &str) -> Response {
     response(
@@ -1931,6 +1966,25 @@ fn main() {
                     operation(request_id, true, "", "", fetch.connection_id, Some(page))
                 }
             },
+            request::Body::DescribeParam(describe) => {
+                if session.connections.get(&describe.connection_id) != Some(&true) {
+                    describe_param_failure(request_id, "08003", "connection not open")
+                } else if let Some(query) = session
+                    .prepared
+                    .get(&(describe.connection_id, describe.statement_id))
+                {
+                    // The mock parses markers so the host's SQLDescribeParam
+                    // path is exercised without a real data source.
+                    let count = query.matches('?').count() as u32;
+                    if describe.parameter_number == 0 || describe.parameter_number > count {
+                        describe_param_failure(request_id, "07009", "invalid parameter number")
+                    } else {
+                        describe_param_success(request_id, describe.parameter_number)
+                    }
+                } else {
+                    describe_param_failure(request_id, "HY010", "statement is not prepared")
+                }
+            }
             request::Body::FreeStmt(free) => {
                 session
                     .pending_fetch

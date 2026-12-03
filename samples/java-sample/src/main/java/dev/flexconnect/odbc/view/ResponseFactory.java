@@ -1,5 +1,6 @@
 package dev.flexconnect.odbc.view;
 
+import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.HelloResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
@@ -92,6 +93,26 @@ public final class ResponseFactory {
             .setProtocolVersion(PROTOCOL_VERSION)
             .setRequestId(requestId)
             .setGetInfo(info)
+            .build();
+    }
+
+    /**
+     * The samples are CSV-backed and do not parse parameter markers, so
+     * SQLDescribeParam always fails with HYC00.
+     */
+    public static DescribeParamResponse describeParamFailure(String sqlState, String message) {
+        return DescribeParamResponse.newBuilder()
+            .setSuccess(false)
+            .setSqlState(sqlState)
+            .setErrorMessage(message)
+            .build();
+    }
+
+    public static Response describeParam(long requestId, DescribeParamResponse parameter) {
+        return Response.newBuilder()
+            .setProtocolVersion(PROTOCOL_VERSION)
+            .setRequestId(requestId)
+            .setDescribeParam(parameter)
             .build();
     }
 }

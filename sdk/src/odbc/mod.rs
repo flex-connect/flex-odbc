@@ -70,9 +70,10 @@ pub const SQL_DROP: SQLUSMALLINT = 1;
 pub const SQL_UNBIND: SQLUSMALLINT = 2;
 pub const SQL_RESET_PARAMS: SQLUSMALLINT = 3;
 
-/// `SQLDescribeCol` nullability (`SQL_DESC_NULLABLE`).
+/// `SQLDescribeCol`/`SQLDescribeParam` nullability (`SQL_DESC_NULLABLE`).
 pub const SQL_NO_NULLS: SQLSMALLINT = 0;
 pub const SQL_NULLABLE: SQLSMALLINT = 1;
+pub const SQL_NULLABLE_UNKNOWN: SQLSMALLINT = 2;
 
 /// `SQLColAttribute` numeric field identifiers.
 pub const SQL_DESC_CONCISE_TYPE: SQLUSMALLINT = 2;

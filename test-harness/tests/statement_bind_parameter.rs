@@ -318,7 +318,7 @@ fn bind_parameter_argument_rules_match_the_reference() {
 }
 
 #[test]
-fn num_params_and_describe_param_report_the_bound_parameters() {
+fn num_params_is_a_zero_placeholder_after_prepare() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
@@ -326,7 +326,7 @@ fn num_params_and_describe_param_report_the_bound_parameters() {
     let mut filter = b"customers\0".to_vec();
     let mut length: SQLLEN = 9;
 
-    // Before a successful prepare the functions are a sequence error.
+    // Before a successful prepare both functions are a sequence error.
     assert_eq!(num_params(stmt).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY010", "num_params before prepare");
     assert_eq!(describe_param(stmt, 1).0, SQL_ERROR);
@@ -337,9 +337,7 @@ fn num_params_and_describe_param_report_the_bound_parameters() {
         "describe_param before prepare",
     );
 
-    // Prepare a catalog call. The mock does not parse markers; the statement is
-    // prepared with its text and reports no result metadata.
-    let mut sql = b"select * from customers\0".to_vec();
+    let mut sql = b"select * from customers where name = ? and id = ?\0".to_vec();
     assert_eq!(
         prepare(stmt, Some(sql.as_mut_slice()), NTS),
         SQL_SUCCESS,
@@ -347,64 +345,80 @@ fn num_params_and_describe_param_report_the_bound_parameters() {
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
 
-    assert_eq!(
-        num_params(stmt),
-        (SQL_SUCCESS, 0),
-        "no parameters bound yet"
-    );
-    assert_eq!(describe_param(stmt, 1).0, SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "07009", "unbound parameter");
-
-    // A null value pointer with SQL_NULL_DATA is a NULL parameter: it is
-    // bound and describable, not unbound.
-    let mut null_indicator: SQLLEN = SQL_NULL_DATA;
-    assert_eq!(
-        bind_parameter(
-            stmt,
-            1,
-            SQL_PARAM_INPUT,
-            SQL_C_CHAR,
-            SQL_TYPE_VARCHAR,
-            10,
-            0,
-            std::ptr::null_mut(),
-            0,
-            &mut null_indicator,
-        ),
-        SQL_SUCCESS
-    );
-    assert_eq!(num_params(stmt), (SQL_SUCCESS, 1));
-    let (return_code, data_type, _, _, nullable) = describe_param(stmt, 1);
-    assert_eq!(return_code, SQL_SUCCESS);
-    assert_eq!(data_type, SQL_TYPE_VARCHAR);
-    assert_eq!(nullable, SQL_NULLABLE);
-
-    // Clearing is SQLFreeStmt(SQL_RESET_PARAMS), not a null value pointer.
-    assert_eq!(free_stmt(stmt, SQL_RESET_PARAMS), SQL_SUCCESS);
+    // The marker count needs sidecar-side parsing; until a sidecar reports it,
+    // SQLNumParams stays a 0 placeholder whether or not anything is bound.
     assert_eq!(num_params(stmt), (SQL_SUCCESS, 0));
-
-    // Bind three parameters; the APD count is the highest bound number.
-    for number in 1..=3 {
+    for number in 1..=2 {
         assert_eq!(
             bind_text(stmt, number, &mut filter, &mut length),
             SQL_SUCCESS
         );
     }
-    assert_eq!(num_params(stmt), (SQL_SUCCESS, 3));
+    assert_eq!(
+        num_params(stmt),
+        (SQL_SUCCESS, 0),
+        "bindings do not change the placeholder count"
+    );
 
-    // Describe reports the parameter's SQL type and size.
-    let (return_code, data_type, column_size, decimal_digits, nullable) = describe_param(stmt, 2);
+    // Clearing the bindings keeps the placeholder count at 0.
+    assert_eq!(free_stmt(stmt, SQL_RESET_PARAMS), SQL_SUCCESS);
+    assert_eq!(num_params(stmt), (SQL_SUCCESS, 0));
+}
+
+#[test]
+fn describe_param_reports_the_sidecar_parameter_metadata() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+    let mut filter = b"customers\0".to_vec();
+    let mut length: SQLLEN = 9;
+
+    let mut sql = b"select * from customers where name = ? and id = ?\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(sql.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // The mock parses the markers in the prepared text and answers with one
+    // deterministic record per parameter: a VARCHAR whose ColumnSize is
+    // 10 * ParameterNumber.
+    let (return_code, data_type, column_size, decimal_digits, nullable) = describe_param(stmt, 1);
     assert_eq!(return_code, SQL_SUCCESS);
     assert_eq!(data_type, SQL_TYPE_VARCHAR);
-    assert_eq!(column_size, 10, "the bound ColumnSize");
+    assert_eq!(column_size, 10);
     assert_eq!(decimal_digits, 0);
     assert_eq!(nullable, SQL_NULLABLE);
 
-    // A parameter past the bound count is an invalid descriptor index.
-    assert_eq!(describe_param(stmt, 4).0, SQL_ERROR);
+    let (return_code, data_type, column_size, _, _) = describe_param(stmt, 2);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(data_type, SQL_TYPE_VARCHAR);
+    assert_eq!(column_size, 20);
+
+    // A parameter past the markers is the sidecar's invalid descriptor index.
+    assert_eq!(describe_param(stmt, 3).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "07009", "parameter out of range");
 
-    // SQLFreeStmt(SQL_RESET_PARAMS) clears the APD count.
-    assert_eq!(free_stmt(stmt, SQL_RESET_PARAMS), SQL_SUCCESS);
-    assert_eq!(num_params(stmt), (SQL_SUCCESS, 0));
+    // Parameter 0 is rejected by the host before any request.
+    assert_eq!(describe_param(stmt, 0).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "07009", "parameter number 0");
+
+    // Bindings are host-local APD state and do not supply the metadata.
+    assert_eq!(bind_text(stmt, 1, &mut filter, &mut length), SQL_SUCCESS);
+    let (return_code, _, column_size, _, _) = describe_param(stmt, 1);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(column_size, 10, "the sidecar's record, not the binding");
+
+    // A prepared statement with no markers reports no parameters.
+    let mut plain = b"select * from customers\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(plain.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(describe_param(stmt, 1).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "07009", "no parameter markers");
 }

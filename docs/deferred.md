@@ -336,7 +336,8 @@ behavior to resolve an item silently.
 - Needed: add a `parameters` field to the execute requests (protocol change,
   ADR required) and convert each APD value with the `SQLGetData` matrix, then
   teach the mock and the three samples to substitute markers. This is the next
-  Phase 3 increment; the host-local bind/count/describe surface is complete.
+  Phase 3 increment; the bind surface and the `SQLDescribeParam` channel are in
+  place.
 
 ### 2026-12-02 — No SQL Server capture for the Phase 3 functions — open
 - Found by: tester, while writing `docs/test-specs/phase-3/sql-bind-parameter.md`
@@ -348,26 +349,44 @@ behavior to resolve an item silently.
   against SQL Server when credentials are available; reconcile any expectation
   that differs.
 
-### 2026-12-02 — SQLNumParams counts bound parameters, not statement markers — open
-- Found by: tester, while writing the Phase 3 spec
-- Observed: the answer is the APD `SQL_DESC_COUNT` (the highest number
-  `SQLBindParameter` bound). With markers in the text and no binds it reports 0.
+### 2026-12-03 — SQLNumParams reports 0 until marker parsing lands — open
+- Found by: architect, on the user's direction (placeholder until sidecar
+  parsing)
+- Observed: after a successful prepare the host reports 0 whether or not
+  anything is bound; it is a placeholder, not the marker count.
 - Expected: the [SQLNumParams
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnumparams-function?view=sql-server-ver17)
   defines the answer as the IPD `SQL_DESC_COUNT`, i.e. the markers in the
-  statement.
-- Needed: count markers when the backend or a host parser reports them; resolve
-  with the parameter-execution work above.
+  statement. Bindings do not define it.
+- Needed: report the sidecar's marker count once the wire answers it; the
+  `describe_param` request already proves the sidecar can parse markers, so the
+  count can ride on the same parsing or a dedicated reply.
 
-### 2026-12-02 — SQLDescribeParam describes the binding, not the data source — open
-- Found by: tester, while writing the Phase 3 spec
-- Observed: it reports the `ParameterType`/`ColumnSize`/`DecimalDigits` passed to
-  `SQLBindParameter` and always `SQL_NULLABLE`; an unbound number is `07009`.
+### 2026-12-03 — The samples answer SQLDescribeParam with HYC00 — open
+- Found by: architect, on the user's direction (sidecar-backed, mock only)
+- Observed: `SQLDescribeParam` forwards `describe_param` to the sidecar. The
+  mock parses the prepared text's `?` markers and returns a deterministic
+  record per parameter; the three CSV samples do not parse markers and answer
+  `HYC00` "parameter metadata is not implemented".
 - Expected: the [SQLDescribeParam
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldescribeparam-function?view=sql-server-ver17)
-  reads the IPD fields the driver normally populates from the data source.
-- Needed: report data-source-derived metadata once the backend describes
-  parameters (part of the execution work).
+  reads the IPD fields populated from the data source; a backend that cannot
+  describe a parameter may return `HYC00`.
+- Needed: make the samples parse markers (and substitute values) with the
+  parameter-execution work; the host channel and the mock are complete.
+
+### 2026-12-03 — SQLDescribeParam after SQLExecDirect is HY010 — open
+- Found by: architect, while wiring the sidecar-backed describe
+- Observed: the host accepts `SQLDescribeParam` only after a successful
+  `SQLPrepare`; a directly executed statement is `SQL_ERROR`/`HY010`. The
+  statement does not retain the `SQLExecDirect` text, so the request could not
+  name it.
+- Expected: the [SQLDescribeParam
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldescribeparam-function?view=sql-server-ver17)
+  lists `HY010` for a call "before calling SQLPrepare or SQLExecDirect", so
+  describing a directly executed statement is permitted.
+- Needed: keep the executed text (and its statement identity) on the statement
+  and let the request name it; do this with the parameter-execution work.
 
 ### 2026-12-02 — SQLBindParameter requires StrLen_or_IndPtr for input parameters — open
 - Found by: tester, while writing the Phase 3 spec

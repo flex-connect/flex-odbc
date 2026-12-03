@@ -1,4 +1,4 @@
-# SQLBindParameter, SQLNumParams, SQLDescribeParam (Phase 3, host-local slice)
+# SQLBindParameter, SQLNumParams, SQLDescribeParam (Phase 3)
 
 ## Reference
 
@@ -107,10 +107,14 @@ SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVAL
 
 ## Scope of this slice
 
-Host-local only. The three entrypoints bind, count, and describe parameter state on
-the statement's APD/IPD; none of them sends a sidecar frame. Sending bound values
-to the sidecar at `SQLExecute`/`SQLExecDirect`, and deriving a parameter's SQL
-type from the data source, are deferred (see "Conflicts / pending").
+`SQLBindParameter` is host-local APD state and sends nothing to the sidecar.
+`SQLNumParams` is host-local and reports 0 as a placeholder: the real count is
+the number of parameter markers in the prepared text, and the host does not
+parse markers. `SQLDescribeParam` is sidecar-backed: the host forwards a
+`describe_param` request and the sidecar parses the markers. The mock sidecar
+implements that parsing so the SDK and ABI tiers exercise the channel; the three
+CSV samples answer `HYC00` until they parse markers. Sending bound values to the
+sidecar at `SQLExecute`/`SQLExecDirect` is deferred (see "Conflicts / pending").
 
 ## Scenarios
 
@@ -122,7 +126,8 @@ stray frame would be observable.
 |---|---|---|
 | `bind_parameter_is_host_local_and_stores_the_apd_binding` | host-local | Bind and rebind succeed; a null `ParameterValuePtr` with `SQL_NULL_DATA` binds a NULL parameter (it does not unbind); no sidecar frame is sent. |
 | `bind_parameter_argument_rules_match_the_reference` | host-local | `07009` (number < 1), `HY003`, `HY004`, `HY090`, `HY105`, `HY009` (null value with a null or ordinary indicator; null indicator with a value), `HY104`, and `HYC00` for output/streamed parameters. |
-| `num_params_and_describe_param_report_the_bound_parameters` | host-local | `HY010` before prepare; 0 after prepare with nothing bound; a NULL binding counts and describes; count follows the highest bound number; `SQLDescribeParam` reports type/size/digits/nullability; `07009` out of range; `SQL_RESET_PARAMS` returns the count to 0. |
+| `num_params_is_a_zero_placeholder_after_prepare` | mock sidecar | `HY010` before prepare; 0 after prepare; bindings and `SQL_RESET_PARAMS` do not change the reported count. |
+| `describe_param_reports_the_sidecar_parameter_metadata` | mock sidecar | `HY010` before prepare; the mock's per-marker records (VARCHAR, ColumnSize `10 * n`, digits 0, `SQL_NULLABLE`) for parameters 1 and 2; `07009` for 0 and for a number past the markers; a binding does not change the answer; a statement with no markers reports no parameters. |
 
 ## Expected outcomes
 
@@ -139,10 +144,11 @@ stray frame would be observable.
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = 9)` | `SQL_ERROR` | `HY009` | any |
 | `SQLBindParameter(stmt, 1, ..., DecimalDigits = -1)` | `SQL_ERROR` | `HY104` | any |
 | `SQLNumParams(stmt)` | `SQL_ERROR` | `HY010` | before a successful prepare |
-| `SQLNumParams(stmt)` | `SQL_SUCCESS`, count = highest bound parameter | — | prepared |
+| `SQLNumParams(stmt)` | `SQL_SUCCESS`, count = 0 | — | prepared (placeholder) |
 | `SQLDescribeParam(stmt, 1)` | `SQL_ERROR` | `HY010` | before a successful prepare |
-| `SQLDescribeParam(stmt, 4)` | `SQL_ERROR` | `07009` | three parameters bound |
-| `SQLDescribeParam(stmt, 1)` | `SQL_SUCCESS`, `ParameterType`/`ColumnSize`/`DecimalDigits` from the bind | — | bound |
+| `SQLDescribeParam(stmt, 0)` | `SQL_ERROR` | `07009` | prepared |
+| `SQLDescribeParam(stmt, n)` past the markers | `SQL_ERROR` | `07009` | prepared (sidecar reply) |
+| `SQLDescribeParam(stmt, 1)` on `select ... where name = ? and id = ?` | `SQL_SUCCESS`, VARCHAR/10/0/`SQL_NULLABLE` | — | prepared (mock record) |
 
 ## Replay plan
 
@@ -153,7 +159,8 @@ stray frame would be observable.
   `num_params`, and `describe_param`; the ABI tier resolves the three exports by
   name in `bind_parameter_through_the_dll`.
 - Assertions: direct return codes and `SQLSTATE`s; the host-local no-frame check
-  compares the mock report file before and after the binds.
+  compares the mock report file before and after the binds; the describe tests
+  read the mock's deterministic per-parameter records.
 
 ## Conflicts / pending
 
@@ -162,18 +169,22 @@ stray frame would be observable.
   and the SQL Server container credentials are not available to the agent in this
   session. The expectations above are reference-derived and mock-verified, not
   SQL-Server-captured. Recorded in `docs/deferred.md`.
-- **`SQLNumParams` counts bound parameters, not statement markers.**
+- **`SQLNumParams` reports 0 as a placeholder.**
   The reference defines the answer as the IPD `SQL_DESC_COUNT`, i.e. the number of
-  parameter markers the statement contains. This slice has no host SQL parsing
-  and the sidecar reports no parameter metadata, so the count is the APD record
-  count (the highest number `SQLBindParameter` bound). A statement with markers
-  and no binds reports 0. Deferred with the execution work.
-- **`SQLDescribeParam` describes the binding, not the data source.**
+  parameter markers the statement contains. The real count requires sidecar-side
+  marker parsing; until the wire answers it, the host reports 0 regardless of
+  bindings. Deferred with the execution work.
+- **`SQLDescribeParam` needs a sidecar that parses markers.**
   The reference reads `SQL_DESC_CONCISE_TYPE`/`SQL_DESC_NULLABLE` from the IPD,
-  which the driver normally populates from the data source. This slice reports
-  the `ParameterType`/`ColumnSize`/`DecimalDigits` the application passed to
-  `SQLBindParameter` and always reports `SQL_NULLABLE`; an unbound parameter is
-  `07009`.
+  which the driver normally populates from the data source. The host forwards
+  `describe_param` and reports the sidecar's record. The mock parses markers; the
+  three CSV samples do not and answer `HYC00`. Marker parsing and value
+  substitution in the samples are deferred with the execution work.
+- **`SQLDescribeParam` after `SQLExecDirect` is `HY010`.**
+  The reference permits it (its `HY010` covers calls before either prepare or
+  exec-direct), but the statement does not retain the directly executed text, so
+  the host accepts the function only after a successful prepare. Deferred with
+  the parameter-execution work.
 - **A null `ParameterValuePtr` is a NULL/DAE parameter, not an unbind.** The
   reference allows a null value pointer when `*StrLen_or_IndPtr` is
   `SQL_NULL_DATA` or a data-at-execution marker; an ordinary indicator is

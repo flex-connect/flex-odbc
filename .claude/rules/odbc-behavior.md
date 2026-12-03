@@ -217,18 +217,29 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   `ColumnSize`, and `DecimalDigits`; a failed bind leaves the earlier binding
   unchanged. Input execution values are not converted or sent yet.
 - `SQLNumParams` is host-local and sends nothing to the sidecar. It is
-  `SQL_ERROR`/`HY010` before a successful prepare; afterwards it reports the
-  APD `SQL_DESC_COUNT` (the highest bound parameter number, 0 with nothing
-  bound) as an `SQLSMALLINT`. The count is the number of bound parameters, not
-  the parameter markers parsed from the prepared text (the host does not parse
-  markers). A null `ParameterCountPtr` is guarded. The wide entrypoint does not
+  `SQL_ERROR`/`HY010` before a successful prepare; afterwards it reports 0 as a
+  placeholder, because the real count is the number of parameter markers in the
+  prepared text and the host does not parse markers. A sidecar-side marker count
+  has not landed. Bindings do not change the reported count. A null
+  `ParameterCountPtr` is guarded. The wide entrypoint does not
   exist (no wide form is needed for this function).
-- `SQLDescribeParam` is host-local and sends nothing to the sidecar. It is
-  `SQL_ERROR`/`HY010` before a successful prepare; a number below 1 or past the
-  APD record count, or a record with no binding, is `07009`. For a bound
-  parameter it reports the `ParameterType`, `ColumnSize`, and `DecimalDigits`
-  stored by `SQLBindParameter` and always `SQL_NULLABLE`; it does not query the
-  data source. Null output pointers are guarded.
+- `SQLDescribeParam` is sidecar-backed. It is `SQL_ERROR`/`HY010` before a
+  successful prepare (a directly executed statement is also `HY010`; describing
+  after `SQLExecDirect` is deferred) and `07009` for a parameter number below 1,
+  both checked
+  before any request. It sends `DescribeParamRequest { connection_id,
+  statement_id, parameter_number }`; the sidecar parses the prepared statement's
+  markers and answers with one `ParameterMetadata` record or a failure. A
+  successful reply reports the record's `data_type`, `column_size`,
+  `decimal_digits`, and `nullable`; a failure is mapped from the reply's
+  SQLSTATE (for example `07009` for a number past the markers, `08003`, or
+  `HY010`), an empty or missing record is `HY000`, a malformed record (unknown
+  SQL type, negative decimal digits, unrepresentable size, or an invalid
+  nullability) is `HY000`, an unexpected response is `HY000`, and a transport
+  failure is `08S01` with the sidecar shut down. Null output pointers are
+  guarded. The mock sidecar parses markers so the SDK and ABI tiers exercise
+  the channel; the three samples answer `HYC00` until they parse markers. The
+  wide entrypoint does not exist (no wide form is needed for this function).
 - `SQLGetInfo` is connection-scoped. `SQL_DRIVER_NAME` (`"flex_odbc.dll"`),
   `SQL_DRIVER_VER` (the crate version in `##.##.####` form),
   `SQL_DRIVER_ODBC_VER` (`"03.52"`), `SQL_MAX_CONCURRENT_ACTIVITIES` and its

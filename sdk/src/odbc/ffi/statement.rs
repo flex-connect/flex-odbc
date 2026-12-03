@@ -3,12 +3,12 @@
 use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{
-    ExecDirectRequest, ExecuteRequest, FetchRequest, FreeStmtRequest, PrepareRequest, request,
-    response,
+    DescribeParamRequest, ExecDirectRequest, ExecuteRequest, FetchRequest, FreeStmtRequest,
+    PrepareRequest, request, response,
 };
 
 use crate::odbc::convert::types::{is_known_c_type, is_known_sql_type};
-use crate::odbc::descriptor::{ColumnBinding, ParameterBinding};
+use crate::odbc::descriptor::{ColumnBinding, ParameterBinding, ParameterMetadata};
 use crate::odbc::handles;
 use crate::odbc::result_set::{CursorStep, ResultSet};
 use crate::odbc::*;
@@ -268,6 +268,34 @@ pub unsafe extern "system" fn SQLPrepare(
                 SQL_ERROR
             }
         }
+    })
+}
+
+/// Convert one sidecar parameter record into the descriptor's domain type.
+///
+/// Returns `None` when the record cannot be an ODBC parameter description: an
+/// unknown SQL type, a negative or oversized decimal-digit count, an
+/// unrepresentable column size, or a nullability outside `SQL_NO_NULLS`,
+/// `SQL_NULLABLE`, and `SQL_NULLABLE_UNKNOWN`. Such a reply is malformed.
+fn parameter_metadata(parameter: flex_odbc_proto::ParameterMetadata) -> Option<ParameterMetadata> {
+    let data_type = SQLSMALLINT::try_from(parameter.data_type).ok()?;
+    if !is_known_sql_type(data_type) {
+        return None;
+    }
+    let column_size = SQLLEN::try_from(parameter.column_size).ok()?;
+    let decimal_digits = SQLSMALLINT::try_from(parameter.decimal_digits).ok()?;
+    if decimal_digits < 0 {
+        return None;
+    }
+    let nullable = SQLSMALLINT::try_from(parameter.nullable).ok()?;
+    if !matches!(nullable, SQL_NO_NULLS | SQL_NULLABLE | SQL_NULLABLE_UNKNOWN) {
+        return None;
+    }
+    Some(ParameterMetadata {
+        data_type,
+        column_size,
+        decimal_digits: SQLLEN::from(decimal_digits),
+        nullable,
     })
 }
 
@@ -562,11 +590,11 @@ pub unsafe extern "system" fn SQLBindParameter(
 
 /// Report the number of parameter markers in the statement's prepared SQL.
 ///
-/// This is host-local: the count is the APD's `SQL_DESC_COUNT`, which is the
-/// highest bound parameter number, and no request is sent to the sidecar. A
-/// statement that has not completed a successful prepare is
-/// `SQL_ERROR`/`HY010`; a successful prepare with no bound parameters reports
-/// 0. A stale handle or disconnected connection is `SQL_INVALID_HANDLE`.
+/// This is a host-local placeholder that reports 0: the real answer requires
+/// the sidecar to parse the statement's parameter markers, and no sidecar
+/// reports a marker count yet. A statement that has not completed a successful
+/// prepare is `SQL_ERROR`/`HY010`. A stale handle or disconnected connection is
+/// `SQL_INVALID_HANDLE`.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLNumParams(
     statement_handle: SQLHSTMT,
@@ -597,9 +625,10 @@ pub unsafe extern "system" fn SQLNumParams(
         }
 
         if !parameter_count_ptr.is_null() {
-            let count = SQLSMALLINT::try_from(stmt.apd.record_count()).unwrap_or(SQLSMALLINT::MAX);
             // SAFETY: the caller supplies a writable SQLSMALLINT output buffer.
-            unsafe { *parameter_count_ptr = count };
+            // Placeholder: parameter parsing is sidecar work that has not
+            // landed, so no marker count is available.
+            unsafe { *parameter_count_ptr = 0 };
         }
         SQL_SUCCESS
     })
@@ -607,12 +636,14 @@ pub unsafe extern "system" fn SQLNumParams(
 
 /// Report one parameter's SQL type, size, decimal digits, and nullability.
 ///
-/// This is host-local: the values are the APD/IPD record a successful
-/// `SQLBindParameter` stored, and no request is sent to the sidecar. A
-/// statement that has not completed a successful prepare is
-/// `SQL_ERROR`/`HY010`; a parameter number below 1 or past the bound parameter
-/// count is `SQL_ERROR`/`07009`. A stale handle or disconnected connection is
-/// `SQL_INVALID_HANDLE`, and null output pointers are guarded.
+/// The values come from a `describe_param` request: the sidecar parses the
+/// prepared statement's parameter markers and answers with one parameter's
+/// metadata. The mock sidecar implements that parsing; the samples answer
+/// `HYC00` until they do. A statement that has not completed a successful
+/// prepare is `SQL_ERROR`/`HY010`; a parameter number below 1 is `07009` and a
+/// number the sidecar does not report is mapped from its reply. A stale handle
+/// or disconnected connection is `SQL_INVALID_HANDLE`, and null output pointers
+/// are guarded.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLDescribeParam(
     statement_handle: SQLHSTMT,
@@ -646,14 +677,69 @@ pub unsafe extern "system" fn SQLDescribeParam(
             return SQL_ERROR;
         }
 
-        if parameter_number < 1 || usize::from(parameter_number) > stmt.apd.record_count() {
+        if parameter_number < 1 {
             stmt.diags.set("07009", 0, "Invalid descriptor index");
             return SQL_ERROR;
         }
 
-        let Some(metadata) = stmt.apd.parameter_metadata(parameter_number) else {
-            stmt.diags.set("07009", 0, "Invalid descriptor index");
+        let Some(env) = handles::get_env(dbc.env) else {
+            stmt.diags
+                .set("08001", 0, "The environment is not available");
             return SQL_ERROR;
+        };
+
+        let request = request::Body::DescribeParam(DescribeParamRequest {
+            connection_id: dbc.connection_id,
+            statement_id: stmt_id as u64,
+            parameter_number: u32::from(parameter_number),
+        });
+        let metadata = match env.request(request) {
+            Ok(response::Body::DescribeParam(reply)) if reply.success => match reply.parameter {
+                Some(parameter) => match parameter_metadata(parameter) {
+                    Some(metadata) => metadata,
+                    None => {
+                        stmt.diags.set(
+                            "HY000",
+                            0,
+                            "The sidecar returned malformed parameter metadata",
+                        );
+                        return SQL_ERROR;
+                    }
+                },
+                None => {
+                    stmt.diags
+                        .set("HY000", 0, "The sidecar returned no parameter metadata");
+                    return SQL_ERROR;
+                }
+            },
+            Ok(response::Body::DescribeParam(reply)) => {
+                let state = if reply.sql_state.is_empty() {
+                    "HY000"
+                } else {
+                    reply.sql_state.as_str()
+                };
+                let message = if reply.error_message.is_empty() {
+                    "The sidecar rejected SQLDescribeParam"
+                } else {
+                    reply.error_message.as_str()
+                };
+                stmt.diags.set(state, 0, message);
+                return SQL_ERROR;
+            }
+            Ok(_) => {
+                stmt.diags.set(
+                    "HY000",
+                    0,
+                    "The sidecar returned an unexpected response to describe_param",
+                );
+                return SQL_ERROR;
+            }
+            Err(error) => {
+                stmt.diags
+                    .set("08S01", 0, format!("Sidecar communication failed: {error}"));
+                env.shutdown();
+                return SQL_ERROR;
+            }
         };
 
         if !data_type_ptr.is_null() {

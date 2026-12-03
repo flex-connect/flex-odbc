@@ -155,6 +155,12 @@ public final class RequestRouter {
                         request.getExecute().getStatementId(),
                         request.getExecute().getMaxRows()));
                 break;
+            case DESCRIBE_PARAM:
+                response = ResponseFactory.describeParam(
+                    request.getRequestId(),
+                    ResponseFactory.describeParamFailure(
+                        "HYC00", "parameter metadata is not implemented"));
+                break;
             case BODY_NOT_SET:
             default:
                 response = ResponseFactory.response(

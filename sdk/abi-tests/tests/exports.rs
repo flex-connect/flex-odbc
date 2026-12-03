@@ -1185,10 +1185,15 @@ fn bind_parameter_through_the_dll() {
             *b"HY010"
         );
 
-        let mut text = b"select * from customers\0".to_vec();
+        let mut text = b"select * from customers where name = ? and id = ?\0".to_vec();
         assert_eq!(prepare(stmt, text.as_mut_ptr(), -3), SQL_SUCCESS);
 
-        // A text input parameter binds; the APD count follows it.
+        // The marker count needs sidecar-side parsing that has not landed, so
+        // SQLNumParams reports 0 whether or not anything is bound.
+        assert_eq!(num_params(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 0);
+
+        // A text input parameter binds.
         let mut value = b"customers\0".to_vec();
         let mut indicator: isize = 9;
         assert_eq!(
@@ -1207,9 +1212,10 @@ fn bind_parameter_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!(num_params(stmt, &mut count), SQL_SUCCESS);
-        assert_eq!(count, 1);
+        assert_eq!(count, 0);
 
-        // SQLDescribeParam reports the bound SQL type and size.
+        // SQLDescribeParam forwards the question to the mock sidecar, which
+        // reports a VARCHAR whose ColumnSize is 10 * ParameterNumber.
         let mut data_type: i16 = 0;
         let mut parameter_size: usize = 0;
         let mut decimal_digits: i16 = 0;
@@ -1226,9 +1232,39 @@ fn bind_parameter_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!(data_type, 12);
-        assert_eq!(parameter_size, value.len());
+        assert_eq!(parameter_size, 10);
         assert_eq!(decimal_digits, 0);
         assert_eq!(nullable, 1);
+
+        assert_eq!(
+            describe_param(
+                stmt,
+                2,
+                &mut data_type,
+                &mut parameter_size,
+                &mut decimal_digits,
+                &mut nullable,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(parameter_size, 20);
+
+        // A parameter past the markers is the sidecar's 07009.
+        assert_eq!(
+            describe_param(
+                stmt,
+                3,
+                &mut data_type,
+                &mut parameter_size,
+                &mut decimal_digits,
+                &mut nullable,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"07009"
+        );
 
         // Parameter 0 is an invalid descriptor index.
         assert_eq!(

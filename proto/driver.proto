@@ -38,6 +38,7 @@ message Request {
         GetInfoRequest get_info = 23;
         GetTablesRequest get_tables = 24;
         GetColumnsRequest get_columns = 25;
+        DescribeParamRequest describe_param = 26;
     }
 }
 
@@ -48,6 +49,7 @@ message Response {
         HelloResponse hello = 10;
         OperationResponse operation = 11;
         GetInfoResponse get_info = 12;
+        DescribeParamResponse describe_param = 13;
     }
 }
 
