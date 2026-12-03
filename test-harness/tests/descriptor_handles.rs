@@ -58,7 +58,22 @@ fn descriptor_handles_are_host_local_and_follow_the_captured_states() {
     // SQLDisconnect drops descriptors; the stale token is invalid afterwards.
     let (return_code, desc) = alloc_handle(SQL_HANDLE_DESC, dbc);
     expect_success(return_code, "alloc DESC before disconnect");
+    // Every descriptor operation so far is host-local.
+    assert_eq!(
+        config.reported(),
+        reported,
+        "descriptor operations are host-local and must send no sidecar frame"
+    );
+    let before_disconnect = config.reported();
     expect_success(disconnect(dbc), "disconnect");
+    // Disconnect itself is the only sidecar frame; the descriptor operations
+    // around it are host-local.
+    assert_eq!(
+        config.reported(),
+        format!("{before_disconnect}request disconnect\n"),
+        "SQLDisconnect must send exactly one frame"
+    );
+    let after_disconnect = config.reported();
     assert_eq!(
         free_handle(SQL_HANDLE_DESC, desc),
         SQL_INVALID_HANDLE,
@@ -76,7 +91,7 @@ fn descriptor_handles_are_host_local_and_follow_the_captured_states() {
 
     assert_eq!(
         config.reported(),
-        reported,
+        after_disconnect,
         "descriptor operations are host-local and must send no sidecar frame"
     );
 

@@ -30,7 +30,7 @@ pub use connection::{
 pub use diagnostics::{SQLGetDiagField, SQLGetDiagRec};
 pub use env::{SQLAllocEnv, SQLFreeEnv, SQLSetEnvAttr};
 pub use statement::{
-    SQLBindCol, SQLCloseCursor, SQLColAttribute, SQLColumns, SQLDescribeCol, SQLExecDirect,
-    SQLExecute, SQLFetch, SQLFreeStmt, SQLGetData, SQLGetTypeInfo, SQLNumResultCols, SQLPrepare,
-    SQLRowCount, SQLTables,
+    SQLBindCol, SQLBindParameter, SQLCloseCursor, SQLColAttribute, SQLColumns, SQLDescribeCol,
+    SQLDescribeParam, SQLExecDirect, SQLExecute, SQLFetch, SQLFreeStmt, SQLGetData, SQLGetTypeInfo,
+    SQLNumParams, SQLNumResultCols, SQLPrepare, SQLRowCount, SQLTables,
 };

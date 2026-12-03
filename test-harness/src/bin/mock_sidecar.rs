@@ -18,9 +18,10 @@
 //! - `MOCK_SIDECAR_SQLSTATE`, `MOCK_SIDECAR_MESSAGE` (failure record for
 //!   connect, exec_direct, execute, and prepare; an `exec_direct` query containing
 //!   `FAIL` also fails with the connection-failure defaults)
-//! - `MOCK_SIDECAR_REPORT=<file>` — append every connection string received,
-//!   every `prepare` (as `prepare <connection_id> <statement_id> <query>`), and
-//!   every `free_stmt` (as `free_stmt <connection_id> <statement_id>`)
+//! - `MOCK_SIDECAR_REPORT=<file>` — append one `request <name>` line per frame,
+//!   every connection string received, every `prepare` (as `prepare
+//!   <connection_id> <statement_id> <query>`), and every `free_stmt` (as
+//!   `free_stmt <connection_id> <statement_id>`)
 //! - `MOCK_SIDECAR_PIDFILE=<file>` — write this process id at startup
 //!
 //! `exec_direct` returns a `Result` and a `Page`. The three golden query cases
@@ -649,6 +650,30 @@ fn golden_case(query: &str) -> Option<&'static GoldenCase> {
 
 fn env_var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// The operation name of a request body, logged as `request <name>` in the
+/// report file so a host-local test can observe every frame that reached the
+/// sidecar.
+fn request_name(body: &request::Body) -> &'static str {
+    match body {
+        request::Body::Hello(_) => "hello",
+        request::Body::AllocEnv(_) => "alloc_env",
+        request::Body::FreeEnv(_) => "free_env",
+        request::Body::SetEnvAttr(_) => "set_env_attr",
+        request::Body::AllocConnect(_) => "alloc_connect",
+        request::Body::Connect(_) => "connect",
+        request::Body::Disconnect(_) => "disconnect",
+        request::Body::FreeConnect(_) => "free_connect",
+        request::Body::GetInfo(_) => "get_info",
+        request::Body::GetTables(_) => "get_tables",
+        request::Body::GetColumns(_) => "get_columns",
+        request::Body::ExecDirect(_) => "exec_direct",
+        request::Body::Prepare(_) => "prepare",
+        request::Body::Execute(_) => "execute",
+        request::Body::Fetch(_) => "fetch",
+        request::Body::FreeStmt(_) => "free_stmt",
+    }
 }
 
 struct Session {
@@ -1447,6 +1472,14 @@ fn main() {
             );
             break;
         };
+
+        if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(report)
+                .and_then(|mut file| writeln!(file, "request {}", request_name(&body)));
+        }
 
         let mut free_env = false;
         let mut die_after = false;

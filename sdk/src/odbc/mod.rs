@@ -111,6 +111,23 @@ pub const SQL_DESC_NAME: SQLUSMALLINT = 1011;
 
 /// `StrLen_or_IndPtr` value for NULL data.
 pub const SQL_NULL_DATA: SQLLEN = -1;
+/// `StrLen_or_IndPtr` value for a data-at-execution parameter (ODBC 1.0 form).
+pub const SQL_DATA_AT_EXEC: SQLLEN = -2;
+/// `SQL_LEN_DATA_AT_EXEC(length)` is `SQL_LEN_DATA_AT_EXEC_OFFSET - length`; any
+/// indicator at or below this offset is a data-at-execution marker.
+pub const SQL_LEN_DATA_AT_EXEC_OFFSET: SQLLEN = -100;
+
+/// `InputOutputType` values (`SQL_DESC_PARAMETER_TYPE`). The values match the
+/// Windows SDK (`um/sqlext.h`): input 1, input/output 2, output 4, and the
+/// ODBC 3.8 streamed kinds 8 and 16.
+pub const SQL_PARAM_INPUT: SQLSMALLINT = 1;
+pub const SQL_PARAM_INPUT_OUTPUT: SQLSMALLINT = 2;
+pub const SQL_PARAM_OUTPUT: SQLSMALLINT = 4;
+/// Data-at-execution and streamed parameter types. These are defined by the
+/// reference but not implemented: `SQLBindParameter` reports `HYC00`.
+pub const SQL_PARAM_TYPE_UNKNOWN: SQLSMALLINT = 0;
+pub const SQL_PARAM_INPUT_OUTPUT_STREAM: SQLSMALLINT = 8;
+pub const SQL_PARAM_OUTPUT_STREAM: SQLSMALLINT = 16;
 
 /// Maximum number of rows the host requests in one result `Page`.
 ///

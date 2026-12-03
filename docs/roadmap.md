@@ -8,10 +8,11 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 29 entrypoints: environment/connection lifecycle, connect,
+- The DLL exports 32 entrypoints: environment/connection lifecycle, connect,
   `SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFreeStmt`, `SQLCloseCursor`,
   `SQLFetch`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
-  `SQLColAttribute`, `SQLRowCount`, `SQLBindCol`, `SQLGetInfo`,
+  `SQLColAttribute`, `SQLRowCount`, `SQLBindCol`, `SQLBindParameter`,
+  `SQLNumParams`, `SQLDescribeParam`, `SQLGetInfo`,
   `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, and
   diagnostics (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
 - `SQLPrepare` (ANSI) sends `prepare` with the query and installs the IRD from
@@ -70,6 +71,17 @@ same commit that completes a phase.
   truncation). Bindings survive execute and both close paths; `SQL_UNBIND`
   clears them. Row-wise/array binding and the descriptor field API are not
   implemented.
+- `SQLBindParameter` is host-local APD state: it validates the reference's
+  argument rules (`07009`, `HY105`, `HY003`, `HY004`, `HY009`, `HY090`,
+  `HY104`, and `HYC00` for output/streamed parameters) and stores the binding
+  for the execution path, which does not yet send bound values. A null value
+  pointer binds a NULL or data-at-execution parameter (it does not unbind);
+  `SQL_RESET_PARAMS` clears the bindings. `SQLNumParams` reports the APD record
+  count after a successful prepare (`HY010` before it), and `SQLDescribeParam`
+  reports a bound parameter's SQL type, size, digits, and nullability
+  (`SQL_NULLABLE`), with `07009` for an unbound number. There is no SQL Server
+  capture for these functions; the expectations are reference-derived and
+  mock-verified (`docs/test-specs/phase-3/sql-bind-parameter.md`).
 - `SQLGetTypeInfo` is host-local and sends nothing to the sidecar. It installs
   the host's seven basic types (`SQL_WVARCHAR`, `SQL_BIT`, `SQL_DECIMAL`,
   `SQL_INTEGER`, `SQL_DOUBLE`, `SQL_VARCHAR`, `SQL_TYPE_TIMESTAMP`) as the
@@ -684,6 +696,6 @@ not change the ledger.
 | 0 | done | `feature/sql-execute` (`SQLPrepare` and `SQLExecute` landed; the statement spine is complete) | `docs/deferred.md` |
 | 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
-| 3 | planned | — | — |
+| 3 | done (host-local bind/count/describe; parameter execution deferred) | `feature/sql-bind-parameter-2` | `docs/deferred.md` (no capture, marker counting, describe-from-binding, HY009 deviation, output parameters, sending bound values) |
 | 4 | done | `feature/sql-columns` (all five catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and `SQLColumns`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 5 | planned | — | — |
