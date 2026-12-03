@@ -124,6 +124,8 @@ public final class CsvBackend implements SidecarBackend {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
+        // A new statement operation replaces the statement's catalog cursor.
+        cursors.remove(new Key(connectionId, statementId));
         QueryCatalog.Spec selected = QueryCatalog.lookup(QueryNormalizer.normalize(query));
         prepared.put(new Key(connectionId, statementId), query);
 
@@ -146,6 +148,8 @@ public final class CsvBackend implements SidecarBackend {
         if (selected == null) {
             return ResponseFactory.failure("HY000", "unknown query");
         }
+        // A direct execution replaces the statement's catalog cursor.
+        cursors.remove(new Key(connectionId, statementId));
         // A non-query succeeds without a result set or page.
         if (selected.kind() == QueryCatalog.Kind.NON_QUERY) {
             return ResponseFactory.success(connectionId);
@@ -169,6 +173,9 @@ public final class CsvBackend implements SidecarBackend {
         if (query == null) {
             return ResponseFactory.failure("HY010", "statement is not prepared");
         }
+        // Executing the prepared statement replaces the statement's catalog
+        // cursor, including when the statement is a non-query.
+        cursors.remove(new Key(connectionId, statementId));
         QueryCatalog.Spec selected = QueryCatalog.lookup(QueryNormalizer.normalize(query));
         if (selected == null) {
             return ResponseFactory.failure("HY000", "unknown query");

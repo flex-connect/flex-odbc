@@ -247,6 +247,22 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void PrepareClearsTheCatalogCursor()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+            Assert.True(backend.GetTables(
+                connectionId, 1, null, null, null, null, 1).Success);
+            Assert.NotEmpty(backend.Fetch(connectionId, 1, 0).Page.Rows);
+
+            Assert.True(backend.Prepare(
+                connectionId,
+                1,
+                "select customer_id from customers order by customer_id").Success);
+
+            Assert.Empty(backend.Fetch(connectionId, 1, 0).Page.Rows);
+        }
+
+        [Fact]
         public void PrepareRequiresAConnectedConnection()
         {
             CsvBackend backend = FixtureData.Backend();
@@ -310,6 +326,36 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             Assert.True(empty.Success);
             Assert.Null(empty.Result);
             Assert.Null(empty.Page);
+        }
+
+        [Fact]
+        public void ExecDirectClearsTheCatalogCursorForANonQuery()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+            Assert.True(backend.GetTables(
+                connectionId, 1, null, null, null, null, 1).Success);
+
+            Assert.True(backend.ExecDirect(connectionId, 1, "set nocount on", 0).Success);
+
+            Assert.Empty(backend.Fetch(connectionId, 1, 0).Page.Rows);
+        }
+
+        [Fact]
+        public void ExecuteClearsTheCatalogCursorForANonQuery()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+            Assert.True(backend.Prepare(connectionId, 1, "set nocount on").Success);
+            // A direct execution after prepare installs a query cursor while
+            // the prepared statement stays in place.
+            Assert.True(backend.ExecDirect(
+                connectionId,
+                1,
+                "select customer_id from customers order by customer_id",
+                1).Success);
+            Assert.NotEmpty(backend.Fetch(connectionId, 1, 0).Page.Rows);
+
+            Assert.True(backend.Execute(connectionId, 1, 0).Success);
+            Assert.Empty(backend.Fetch(connectionId, 1, 0).Page.Rows);
         }
 
         [Fact]

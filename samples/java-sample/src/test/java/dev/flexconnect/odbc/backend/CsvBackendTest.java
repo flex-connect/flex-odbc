@@ -248,6 +248,23 @@ class CsvBackendTest {
     }
 
     @Test
+    void prepareClearsTheCatalogCursor() {
+        Connected fixture = connected();
+        assertTrue(fixture.backend().getTables(
+            fixture.connectionId(), 1, null, null, null, null, 1).getSuccess());
+        assertFalse(fixture.backend().fetch(
+            fixture.connectionId(), 1, 0).getPage().getRowsList().isEmpty());
+
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(),
+            1,
+            "select customer_id from customers order by customer_id").getSuccess());
+
+        assertTrue(fixture.backend().fetch(
+            fixture.connectionId(), 1, 0).getPage().getRowsList().isEmpty());
+    }
+
+    @Test
     void prepareRequiresConnectedConnection() {
         CsvBackend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
@@ -309,6 +326,39 @@ class CsvBackendTest {
         assertTrue(empty.getSuccess());
         assertFalse(empty.hasResult());
         assertFalse(empty.hasPage());
+    }
+
+    @Test
+    void execDirectClearsTheCatalogCursorForANonQuery() {
+        Connected fixture = connected();
+        assertTrue(fixture.backend().getTables(
+            fixture.connectionId(), 1, null, null, null, null, 1).getSuccess());
+
+        assertTrue(fixture.backend().execDirect(
+            fixture.connectionId(), 1, "set nocount on", 0).getSuccess());
+
+        assertTrue(fixture.backend().fetch(
+            fixture.connectionId(), 1, 0).getPage().getRowsList().isEmpty());
+    }
+
+    @Test
+    void executeClearsTheCatalogCursorForANonQuery() {
+        Connected fixture = connected();
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(), 1, "set nocount on").getSuccess());
+        // A direct execution after prepare installs a query cursor while the
+        // prepared statement stays in place.
+        assertTrue(fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select customer_id from customers order by customer_id",
+            1).getSuccess());
+        assertFalse(fixture.backend().fetch(
+            fixture.connectionId(), 1, 0).getPage().getRowsList().isEmpty());
+
+        assertTrue(fixture.backend().execute(fixture.connectionId(), 1, 0).getSuccess());
+        assertTrue(fixture.backend().fetch(
+            fixture.connectionId(), 1, 0).getPage().getRowsList().isEmpty());
     }
 
     @Test
