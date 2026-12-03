@@ -4,11 +4,14 @@ use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{ConnectRequest, DisconnectRequest, FreeConnectRequest, request, response};
 
+use crate::odbc::attributes::AttributeValue;
 use crate::odbc::handles::{self, Connection};
 use crate::odbc::info::{self, InfoError, InfoValue};
 use crate::odbc::*;
 
-use super::common::{guard, guard_with_handle, handle_operation};
+use super::common::{
+    guard, guard_with_handle, handle_operation, set_attribute_error, write_attribute_output,
+};
 use super::strings::{quote_value, read_string, write_output_string};
 
 #[unsafe(no_mangle)]
@@ -480,4 +483,102 @@ pub(super) fn release_connection(dbc: &Connection) {
     let _ = env.request(request::Body::FreeConnect(FreeConnectRequest {
         connection_id: dbc.connection_id,
     }));
+}
+
+// -------------------------------------------------------------------------
+// Connection attributes
+// -------------------------------------------------------------------------
+
+/// `SQLSetConnectAttr`: record one host-local connection attribute.
+///
+/// These attributes are host-local, so a live connection handle accepts them
+/// before or after `SQLConnect`; the reference's `08003` applies to attributes
+/// whose behavior needs an open connection, and none of the recorded ones do.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLSetConnectAttr(
+    connection_handle: SQLHDBC,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    string_length: SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+        let Some(dbc_id) = handles::from_handle(connection_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(dbc_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        dbc.diags.clear();
+
+        let result = if attribute == SQL_ATTR_CURRENT_CATALOG {
+            if value_pointer.is_null() {
+                dbc.diags.set("HY009", 0, "Invalid use of null pointer");
+                return SQL_ERROR;
+            }
+            // SAFETY: the caller guarantees the pointer/length pair is valid.
+            match unsafe { read_string(value_pointer.cast(), string_length) } {
+                Ok(catalog) => dbc.attributes.set_catalog(catalog),
+                Err(error) => {
+                    dbc.diags.set(
+                        "HY090",
+                        0,
+                        format!("Invalid current catalog value: {error}"),
+                    );
+                    return SQL_ERROR;
+                }
+            }
+        } else {
+            dbc.attributes
+                .set_integer(attribute, value_pointer as isize)
+        };
+
+        match result {
+            Ok(()) => SQL_SUCCESS,
+            Err(error) => set_attribute_error(&dbc.diags, error),
+        }
+    })
+}
+
+/// `SQLGetConnectAttr`: read one host-local connection attribute.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLGetConnectAttr(
+    connection_handle: SQLHDBC,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+    string_length_pointer: *mut SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+        let Some(dbc_id) = handles::from_handle(connection_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(dbc_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        dbc.diags.clear();
+
+        let value = if attribute == SQL_ATTR_CONNECTION_DEAD {
+            AttributeValue::Integer(if dbc.connected.load(Ordering::Acquire) {
+                SQL_CD_FALSE
+            } else {
+                SQL_CD_TRUE
+            })
+        } else {
+            match dbc.attributes.get(attribute) {
+                Ok(value) => value,
+                Err(error) => return set_attribute_error(&dbc.diags, error),
+            }
+        };
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            write_attribute_output(
+                &dbc.diags,
+                attribute,
+                value,
+                value_pointer,
+                buffer_length,
+                string_length_pointer,
+            )
+        }
+    })
 }

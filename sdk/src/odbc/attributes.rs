@@ -1,0 +1,680 @@
+//! Host-local statement and connection attributes.
+//!
+//! `SQLSetStmtAttr`/`SQLGetStmtAttr` and `SQLSetConnectAttr`/
+//! `SQLGetConnectAttr` are host-local: the values are recorded on the object
+//! and no sidecar frame is sent ([ADR 0003](../../../docs/adr/0003-odbc-object-model.md)).
+//!
+//! The tables below are the whole policy:
+//!
+//! - an attribute whose behavior the host honors is stored and read back;
+//! - an attribute with a fixed value the host already provides reads back that
+//!   value and rejects any other with `HYC00`;
+//! - an attribute that is defined but whose behavior is not implemented is
+//!   `HYC00`;
+//! - a read-only attribute rejects a set and reads back its live value;
+//! - anything else is not an attribute this driver defines (`HY092`).
+//!
+//! `SQL_ATTR_MAX_ROWS` is the one stored attribute with behavior: the cursor
+//! returns at most that many rows per result set.
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+
+use crate::odbc::*;
+
+// The disconnect-behavior values are `SQLUSMALLINT` constants; patterns need
+// their `isize` forms.
+const DISCONNECT_NOPROMPT: isize = SQL_DRIVER_NOPROMPT as isize;
+const DISCONNECT_COMPLETE: isize = SQL_DRIVER_COMPLETE as isize;
+const DISCONNECT_PROMPT: isize = SQL_DRIVER_PROMPT as isize;
+const DISCONNECT_COMPLETE_REQUIRED: isize = SQL_DRIVER_COMPLETE_REQUIRED as isize;
+
+impl AttributeError {
+    /// The SQLSTATE the reference assigns to this failure.
+    pub fn sql_state(&self) -> &'static str {
+        match self {
+            Self::Unknown(_) | Self::ReadOnly(_) => "HY092",
+            Self::Unsupported(_) => "HYC00",
+            Self::InvalidValue(_) => "HY024",
+        }
+    }
+
+    /// The diagnostic message for this failure.
+    pub fn message(&self) -> String {
+        match self {
+            Self::Unknown(attribute) => {
+                format!("Invalid attribute/option identifier: {attribute}")
+            }
+            Self::Unsupported(what) => {
+                format!("Optional feature not implemented: {what}")
+            }
+            Self::InvalidValue(detail) => {
+                format!("Invalid attribute value: {detail}")
+            }
+            Self::ReadOnly(detail) => {
+                format!("Invalid attribute/option identifier: {detail}")
+            }
+        }
+    }
+}
+
+/// A value an attribute read returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttributeValue {
+    /// An integer attribute, in the width [`value_width`] names.
+    Integer(isize),
+    /// A character attribute, in the active code page.
+    Text(String),
+}
+
+/// Why an attribute set or get failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttributeError {
+    /// The identifier is not an attribute this driver defines (`HY092`).
+    Unknown(SQLINTEGER),
+    /// The attribute is defined and the value is legal, but the driver does not
+    /// implement its behavior (`HYC00`).
+    Unsupported(&'static str),
+    /// The attribute is defined but the value is not legal (`HY024`).
+    InvalidValue(String),
+    /// The attribute is defined but read-only (`HY092`).
+    ReadOnly(&'static str),
+}
+
+/// The width of an attribute's integer output.
+///
+/// The row-count attributes are `SQLULEN` values; the rest are `SQLUINTEGER`,
+/// and the quiet-mode window handle is a pointer.
+pub fn value_width(attribute: SQLINTEGER) -> usize {
+    match attribute {
+        SQL_ATTR_MAX_ROWS | SQL_ATTR_ROW_ARRAY_SIZE | SQL_ATTR_ROW_NUMBER => {
+            std::mem::size_of::<SQLULEN>()
+        }
+        SQL_ATTR_QUIET_MODE => std::mem::size_of::<SQLPOINTER>(),
+        _ => std::mem::size_of::<SQLUINTEGER>(),
+    }
+}
+
+/// The statement attributes the host can honor or report.
+pub struct StatementAttributes {
+    max_rows: AtomicUsize,
+    noscan: AtomicIsize,
+    retrieve_data: AtomicIsize,
+}
+
+impl StatementAttributes {
+    pub fn new() -> Self {
+        Self {
+            max_rows: AtomicUsize::new(0),
+            noscan: AtomicIsize::new(SQL_NOSCAN_OFF),
+            retrieve_data: AtomicIsize::new(SQL_RD_ON),
+        }
+    }
+
+    /// The `SQL_ATTR_MAX_ROWS` limit; 0 means unlimited.
+    pub fn max_rows(&self) -> usize {
+        self.max_rows.load(Ordering::Acquire)
+    }
+
+    /// Record one attribute. `value` is the application's `ValuePtr` cast to an
+    /// integer.
+    pub fn set(&self, attribute: SQLINTEGER, value: isize) -> Result<(), AttributeError> {
+        match attribute {
+            SQL_ATTR_MAX_ROWS => {
+                if value < 0 {
+                    return Err(AttributeError::InvalidValue(
+                        "SQL_ATTR_MAX_ROWS must not be negative".to_owned(),
+                    ));
+                }
+                self.max_rows.store(value as usize, Ordering::Release);
+                Ok(())
+            }
+            SQL_ATTR_NOSCAN => match value {
+                SQL_NOSCAN_OFF | SQL_NOSCAN_ON => {
+                    self.noscan.store(value, Ordering::Release);
+                    Ok(())
+                }
+                _ => Err(AttributeError::InvalidValue(format!(
+                    "SQL_ATTR_NOSCAN does not accept {value}"
+                ))),
+            },
+            SQL_ATTR_RETRIEVE_DATA => match value {
+                SQL_RD_OFF | SQL_RD_ON => {
+                    self.retrieve_data.store(value, Ordering::Release);
+                    Ok(())
+                }
+                _ => Err(AttributeError::InvalidValue(format!(
+                    "SQL_ATTR_RETRIEVE_DATA does not accept {value}"
+                ))),
+            },
+            // The host has no deadline or cancel frame yet (issue #1), so only
+            // the default of "no timeout" is honest.
+            SQL_ATTR_QUERY_TIMEOUT => match value {
+                0 => Ok(()),
+                _ => Err(AttributeError::Unsupported(
+                    "query timeouts are not implemented",
+                )),
+            },
+            SQL_ATTR_ROW_ARRAY_SIZE => match value {
+                1 => Ok(()),
+                value if value > 1 => Err(AttributeError::Unsupported(
+                    "row-wise binding and block cursors are not implemented",
+                )),
+                _ => Err(AttributeError::InvalidValue(
+                    "SQL_ATTR_ROW_ARRAY_SIZE must be at least 1".to_owned(),
+                )),
+            },
+            SQL_ATTR_ROW_BIND_TYPE => match value {
+                SQL_BIND_BY_COLUMN => Ok(()),
+                value if value > 0 => Err(AttributeError::Unsupported(
+                    "row-wise binding is not implemented",
+                )),
+                _ => Err(AttributeError::InvalidValue(
+                    "SQL_ATTR_ROW_BIND_TYPE must be SQL_BIND_BY_COLUMN or a row size".to_owned(),
+                )),
+            },
+            SQL_ATTR_USE_BOOKMARKS => match value {
+                SQL_UB_OFF => Ok(()),
+                SQL_UB_ON => Err(AttributeError::Unsupported("bookmarks are not implemented")),
+                _ => Err(AttributeError::InvalidValue(format!(
+                    "SQL_ATTR_USE_BOOKMARKS does not accept {value}"
+                ))),
+            },
+            SQL_ATTR_ASYNC_ENABLE => match value {
+                SQL_ASYNC_ENABLE_OFF => Ok(()),
+                SQL_ASYNC_ENABLE_ON => Err(AttributeError::Unsupported(
+                    "asynchronous execution is not implemented",
+                )),
+                _ => Err(AttributeError::InvalidValue(format!(
+                    "SQL_ATTR_ASYNC_ENABLE does not accept {value}"
+                ))),
+            },
+            SQL_ATTR_CURSOR_TYPE => match value {
+                SQL_CURSOR_FORWARD_ONLY => Ok(()),
+                SQL_CURSOR_KEYSET_DRIVEN | SQL_CURSOR_DYNAMIC | SQL_CURSOR_STATIC => Err(
+                    AttributeError::Unsupported("scrollable cursors are not implemented"),
+                ),
+                _ => Err(AttributeError::InvalidValue(format!(
+                    "SQL_ATTR_CURSOR_TYPE does not accept {value}"
+                ))),
+            },
+            SQL_ATTR_CONCURRENCY => match value {
+                SQL_CONCUR_READ_ONLY => Ok(()),
+                SQL_CONCUR_LOCK | SQL_CONCUR_ROWVER | SQL_CONCUR_VALUES => Err(
+                    AttributeError::Unsupported("updatable cursors are not implemented"),
+                ),
+                _ => Err(AttributeError::InvalidValue(format!(
+                    "SQL_ATTR_CONCURRENCY does not accept {value}"
+                ))),
+            },
+            SQL_ATTR_CURSOR_SCROLLABLE => match value {
+                SQL_NONSCROLLABLE => Ok(()),
+                SQL_SCROLLABLE => Err(AttributeError::Unsupported(
+                    "scrollable cursors are not implemented",
+                )),
+                _ => Err(AttributeError::InvalidValue(format!(
+                    "SQL_ATTR_CURSOR_SCROLLABLE does not accept {value}"
+                ))),
+            },
+            SQL_ATTR_CURSOR_SENSITIVITY => match value {
+                SQL_SENSITIVITY_UNSPECIFIED => Ok(()),
+                SQL_SENSITIVITY_INSENSITIVE | SQL_SENSITIVITY_SENSITIVE => Err(
+                    AttributeError::Unsupported("cursor sensitivity is not implemented"),
+                ),
+                _ => Err(AttributeError::InvalidValue(format!(
+                    "SQL_ATTR_CURSOR_SENSITIVITY does not accept {value}"
+                ))),
+            },
+            SQL_ATTR_ENABLE_AUTO_IPD => match value {
+                0 => Ok(()),
+                1 => Err(AttributeError::Unsupported(
+                    "automatic IPD population is not implemented",
+                )),
+                _ => Err(AttributeError::InvalidValue(format!(
+                    "SQL_ATTR_ENABLE_AUTO_IPD does not accept {value}"
+                ))),
+            },
+            SQL_ATTR_ROW_NUMBER => Err(AttributeError::ReadOnly(
+                "SQL_ATTR_ROW_NUMBER is a read-only attribute",
+            )),
+            SQL_ATTR_MAX_LENGTH => Err(AttributeError::Unsupported(
+                "SQL_ATTR_MAX_LENGTH is not implemented",
+            )),
+            SQL_ATTR_SIMULATE_CURSOR => Err(AttributeError::Unsupported(
+                "SQL_ATTR_SIMULATE_CURSOR is not implemented",
+            )),
+            SQL_ATTR_FETCH_BOOKMARK_PTR
+            | SQL_ATTR_PARAM_BIND_OFFSET_PTR
+            | SQL_ATTR_PARAM_BIND_TYPE
+            | SQL_ATTR_PARAM_OPERATION_PTR
+            | SQL_ATTR_PARAM_STATUS_PTR
+            | SQL_ATTR_PARAMS_PROCESSED_PTR
+            | SQL_ATTR_PARAMSET_SIZE
+            | SQL_ATTR_ROW_BIND_OFFSET_PTR
+            | SQL_ATTR_ROW_OPERATION_PTR
+            | SQL_ATTR_ROW_STATUS_PTR
+            | SQL_ATTR_ROWS_FETCHED_PTR => Err(AttributeError::Unsupported(
+                "parameter arrays, block cursors, and bookmarks are not implemented",
+            )),
+            SQL_ATTR_APP_ROW_DESC
+            | SQL_ATTR_APP_PARAM_DESC
+            | SQL_ATTR_IMP_ROW_DESC
+            | SQL_ATTR_IMP_PARAM_DESC => Err(AttributeError::Unsupported(
+                "explicit descriptor attributes are not implemented",
+            )),
+            _ => Err(AttributeError::Unknown(attribute)),
+        }
+    }
+
+    /// Read one attribute. `SQL_ATTR_ROW_NUMBER` is answered by the statement,
+    /// not here, because it depends on the cursor.
+    pub fn get(&self, attribute: SQLINTEGER) -> Result<AttributeValue, AttributeError> {
+        let integer = |value: isize| Ok(AttributeValue::Integer(value));
+        match attribute {
+            SQL_ATTR_MAX_ROWS => integer(self.max_rows.load(Ordering::Acquire) as isize),
+            SQL_ATTR_NOSCAN => integer(self.noscan.load(Ordering::Acquire)),
+            SQL_ATTR_RETRIEVE_DATA => integer(self.retrieve_data.load(Ordering::Acquire)),
+            SQL_ATTR_QUERY_TIMEOUT => integer(0),
+            SQL_ATTR_ROW_ARRAY_SIZE => integer(1),
+            SQL_ATTR_ROW_BIND_TYPE => integer(SQL_BIND_BY_COLUMN),
+            SQL_ATTR_USE_BOOKMARKS => integer(SQL_UB_OFF),
+            SQL_ATTR_ASYNC_ENABLE => integer(SQL_ASYNC_ENABLE_OFF),
+            SQL_ATTR_CURSOR_TYPE => integer(SQL_CURSOR_FORWARD_ONLY),
+            SQL_ATTR_CONCURRENCY => integer(SQL_CONCUR_READ_ONLY),
+            SQL_ATTR_CURSOR_SCROLLABLE => integer(SQL_NONSCROLLABLE),
+            SQL_ATTR_CURSOR_SENSITIVITY => integer(SQL_SENSITIVITY_UNSPECIFIED),
+            SQL_ATTR_ENABLE_AUTO_IPD => integer(0),
+            SQL_ATTR_MAX_LENGTH => Err(AttributeError::Unsupported(
+                "SQL_ATTR_MAX_LENGTH is not implemented",
+            )),
+            SQL_ATTR_SIMULATE_CURSOR => Err(AttributeError::Unsupported(
+                "SQL_ATTR_SIMULATE_CURSOR is not implemented",
+            )),
+            SQL_ATTR_FETCH_BOOKMARK_PTR
+            | SQL_ATTR_PARAM_BIND_OFFSET_PTR
+            | SQL_ATTR_PARAM_BIND_TYPE
+            | SQL_ATTR_PARAM_OPERATION_PTR
+            | SQL_ATTR_PARAM_STATUS_PTR
+            | SQL_ATTR_PARAMS_PROCESSED_PTR
+            | SQL_ATTR_PARAMSET_SIZE
+            | SQL_ATTR_ROW_BIND_OFFSET_PTR
+            | SQL_ATTR_ROW_OPERATION_PTR
+            | SQL_ATTR_ROW_STATUS_PTR
+            | SQL_ATTR_ROWS_FETCHED_PTR => Err(AttributeError::Unsupported(
+                "parameter arrays, block cursors, and bookmarks are not implemented",
+            )),
+            SQL_ATTR_APP_ROW_DESC
+            | SQL_ATTR_APP_PARAM_DESC
+            | SQL_ATTR_IMP_ROW_DESC
+            | SQL_ATTR_IMP_PARAM_DESC => Err(AttributeError::Unsupported(
+                "explicit descriptor attributes are not implemented",
+            )),
+            _ => Err(AttributeError::Unknown(attribute)),
+        }
+    }
+}
+
+impl Default for StatementAttributes {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The connection attributes the host can honor or report.
+pub struct ConnectionAttributes {
+    access_mode: AtomicIsize,
+    login_timeout: AtomicIsize,
+    packet_size: AtomicIsize,
+    connection_timeout: AtomicIsize,
+    quiet_mode: AtomicUsize,
+    current_catalog: Mutex<String>,
+}
+
+impl ConnectionAttributes {
+    pub fn new() -> Self {
+        Self {
+            access_mode: AtomicIsize::new(SQL_MODE_READ_WRITE),
+            login_timeout: AtomicIsize::new(0),
+            packet_size: AtomicIsize::new(0),
+            connection_timeout: AtomicIsize::new(0),
+            quiet_mode: AtomicUsize::new(0),
+            current_catalog: Mutex::new(String::new()),
+        }
+    }
+
+    /// Record one integer-valued attribute.
+    pub fn set_integer(&self, attribute: SQLINTEGER, value: isize) -> Result<(), AttributeError> {
+        match attribute {
+            SQL_ATTR_ACCESS_MODE => match value {
+                SQL_MODE_READ_WRITE | SQL_MODE_READ_ONLY => {
+                    self.access_mode.store(value, Ordering::Release);
+                    Ok(())
+                }
+                _ => Err(AttributeError::InvalidValue(format!(
+                    "SQL_ATTR_ACCESS_MODE does not accept {value}"
+                ))),
+            },
+            // Login, packet, connection, and quiet-mode values are recorded for
+            // the application to read back; the pipe transport has no knob for
+            // them, and the reference makes ignoring them the driver's choice.
+            SQL_ATTR_LOGIN_TIMEOUT => {
+                if value < 0 {
+                    return Err(AttributeError::InvalidValue(
+                        "SQL_ATTR_LOGIN_TIMEOUT must not be negative".to_owned(),
+                    ));
+                }
+                self.login_timeout.store(value, Ordering::Release);
+                Ok(())
+            }
+            SQL_ATTR_PACKET_SIZE => {
+                if value < 0 {
+                    return Err(AttributeError::InvalidValue(
+                        "SQL_ATTR_PACKET_SIZE must not be negative".to_owned(),
+                    ));
+                }
+                self.packet_size.store(value, Ordering::Release);
+                Ok(())
+            }
+            SQL_ATTR_CONNECTION_TIMEOUT => {
+                if value < 0 {
+                    return Err(AttributeError::InvalidValue(
+                        "SQL_ATTR_CONNECTION_TIMEOUT must not be negative".to_owned(),
+                    ));
+                }
+                self.connection_timeout.store(value, Ordering::Release);
+                Ok(())
+            }
+            SQL_ATTR_QUIET_MODE => {
+                self.quiet_mode.store(value as usize, Ordering::Release);
+                Ok(())
+            }
+            SQL_ATTR_CURRENT_CATALOG => Err(AttributeError::Unsupported(
+                "setting the current catalog is not implemented",
+            )),
+            SQL_ATTR_AUTOCOMMIT => match value {
+                SQL_AUTOCOMMIT_ON => Ok(()),
+                SQL_AUTOCOMMIT_OFF => Err(AttributeError::Unsupported(
+                    "transaction support is not implemented",
+                )),
+                _ => Err(AttributeError::InvalidValue(format!(
+                    "SQL_ATTR_AUTOCOMMIT does not accept {value}"
+                ))),
+            },
+            SQL_ATTR_TXN_ISOLATION => match value {
+                SQL_TXN_READ_COMMITTED => Ok(()),
+                SQL_TXN_READ_UNCOMMITTED | SQL_TXN_REPEATABLE_READ | SQL_TXN_SERIALIZABLE => Err(
+                    AttributeError::Unsupported("transaction isolation levels are not implemented"),
+                ),
+                _ => Err(AttributeError::InvalidValue(format!(
+                    "SQL_ATTR_TXN_ISOLATION does not accept {value}"
+                ))),
+            },
+            SQL_ATTR_ASYNC_ENABLE => match value {
+                SQL_ASYNC_ENABLE_OFF => Ok(()),
+                SQL_ASYNC_ENABLE_ON => Err(AttributeError::Unsupported(
+                    "asynchronous execution is not implemented",
+                )),
+                _ => Err(AttributeError::InvalidValue(format!(
+                    "SQL_ATTR_ASYNC_ENABLE does not accept {value}"
+                ))),
+            },
+            SQL_ATTR_DISCONNECT_BEHAVIOR => match value {
+                DISCONNECT_NOPROMPT => Ok(()),
+                DISCONNECT_COMPLETE | DISCONNECT_PROMPT | DISCONNECT_COMPLETE_REQUIRED => Err(
+                    AttributeError::Unsupported("disconnect prompting is not implemented"),
+                ),
+                _ => Err(AttributeError::InvalidValue(format!(
+                    "SQL_ATTR_DISCONNECT_BEHAVIOR does not accept {value}"
+                ))),
+            },
+            SQL_ATTR_TRACE
+            | SQL_ATTR_TRACEFILE
+            | SQL_ATTR_TRANSLATE_LIB
+            | SQL_ATTR_TRANSLATE_OPTION
+            | SQL_ATTR_ODBC_CURSORS
+            | SQL_ATTR_ENLIST_IN_DTC
+            | SQL_ATTR_ENLIST_IN_XA => Err(AttributeError::Unsupported(
+                "this attribute is managed by the Driver Manager or the environment",
+            )),
+            SQL_ATTR_AUTO_IPD | SQL_ATTR_CONNECTION_DEAD => {
+                Err(AttributeError::ReadOnly("the attribute is read-only"))
+            }
+            _ => Err(AttributeError::Unknown(attribute)),
+        }
+    }
+
+    /// Record the current catalog. The fixture backend exposes no catalog
+    /// hierarchy, so this is an informational string.
+    pub fn set_catalog(&self, catalog: String) -> Result<(), AttributeError> {
+        *lock(&self.current_catalog) = catalog;
+        Ok(())
+    }
+
+    /// Read one attribute. `SQL_ATTR_CONNECTION_DEAD` is answered by the
+    /// connection, not here, because it depends on the connection state.
+    pub fn get(&self, attribute: SQLINTEGER) -> Result<AttributeValue, AttributeError> {
+        let integer = |value: isize| Ok(AttributeValue::Integer(value));
+        match attribute {
+            SQL_ATTR_ACCESS_MODE => integer(self.access_mode.load(Ordering::Acquire)),
+            SQL_ATTR_LOGIN_TIMEOUT => integer(self.login_timeout.load(Ordering::Acquire)),
+            SQL_ATTR_PACKET_SIZE => integer(self.packet_size.load(Ordering::Acquire)),
+            SQL_ATTR_CONNECTION_TIMEOUT => integer(self.connection_timeout.load(Ordering::Acquire)),
+            SQL_ATTR_QUIET_MODE => integer(self.quiet_mode.load(Ordering::Acquire) as isize),
+            SQL_ATTR_CURRENT_CATALOG => {
+                Ok(AttributeValue::Text(lock(&self.current_catalog).clone()))
+            }
+            SQL_ATTR_AUTOCOMMIT => integer(SQL_AUTOCOMMIT_ON),
+            SQL_ATTR_TXN_ISOLATION => integer(SQL_TXN_READ_COMMITTED),
+            SQL_ATTR_ASYNC_ENABLE => integer(SQL_ASYNC_ENABLE_OFF),
+            SQL_ATTR_DISCONNECT_BEHAVIOR => integer(SQL_DRIVER_NOPROMPT as isize),
+            SQL_ATTR_AUTO_IPD => integer(0),
+            SQL_ATTR_TRACE
+            | SQL_ATTR_TRACEFILE
+            | SQL_ATTR_TRANSLATE_LIB
+            | SQL_ATTR_TRANSLATE_OPTION
+            | SQL_ATTR_ODBC_CURSORS
+            | SQL_ATTR_ENLIST_IN_DTC
+            | SQL_ATTR_ENLIST_IN_XA => Err(AttributeError::Unsupported(
+                "this attribute is managed by the Driver Manager or the environment",
+            )),
+            _ => Err(AttributeError::Unknown(attribute)),
+        }
+    }
+}
+
+impl Default for ConnectionAttributes {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn statement_defaults_are_reported() {
+        let attributes = StatementAttributes::new();
+        assert_eq!(attributes.max_rows(), 0);
+        assert_eq!(
+            attributes.get(SQL_ATTR_MAX_ROWS),
+            Ok(AttributeValue::Integer(0))
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_NOSCAN),
+            Ok(AttributeValue::Integer(SQL_NOSCAN_OFF))
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_RETRIEVE_DATA),
+            Ok(AttributeValue::Integer(SQL_RD_ON))
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_CURSOR_TYPE),
+            Ok(AttributeValue::Integer(SQL_CURSOR_FORWARD_ONLY))
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_CONCURRENCY),
+            Ok(AttributeValue::Integer(SQL_CONCUR_READ_ONLY))
+        );
+    }
+
+    #[test]
+    fn statement_max_rows_is_stored_and_negative_is_rejected() {
+        let attributes = StatementAttributes::new();
+        assert_eq!(attributes.set(SQL_ATTR_MAX_ROWS, 5), Ok(()));
+        assert_eq!(attributes.max_rows(), 5);
+        assert_eq!(
+            attributes.get(SQL_ATTR_MAX_ROWS),
+            Ok(AttributeValue::Integer(5))
+        );
+        assert!(matches!(
+            attributes.set(SQL_ATTR_MAX_ROWS, -1),
+            Err(AttributeError::InvalidValue(_))
+        ));
+        assert_eq!(attributes.max_rows(), 5);
+    }
+
+    #[test]
+    fn statement_fixed_attributes_accept_only_their_value() {
+        let attributes = StatementAttributes::new();
+        assert_eq!(
+            attributes.set(SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+            Err(AttributeError::Unsupported(
+                "scrollable cursors are not implemented"
+            ))
+        );
+        assert_eq!(
+            attributes.set(SQL_ATTR_ROW_ARRAY_SIZE, 2),
+            Err(AttributeError::Unsupported(
+                "row-wise binding and block cursors are not implemented"
+            ))
+        );
+        assert_eq!(
+            attributes.set(SQL_ATTR_ROW_ARRAY_SIZE, 0),
+            Err(AttributeError::InvalidValue(
+                "SQL_ATTR_ROW_ARRAY_SIZE must be at least 1".to_owned()
+            ))
+        );
+        assert_eq!(
+            attributes.set(SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON),
+            Err(AttributeError::Unsupported("bookmarks are not implemented"))
+        );
+        assert_eq!(attributes.set(SQL_ATTR_USE_BOOKMARKS, SQL_UB_OFF), Ok(()));
+        assert!(matches!(
+            attributes.set(SQL_ATTR_USE_BOOKMARKS, 99),
+            Err(AttributeError::InvalidValue(_))
+        ));
+    }
+
+    #[test]
+    fn statement_unknown_and_read_only_attributes_are_distinct() {
+        let attributes = StatementAttributes::new();
+        assert_eq!(
+            attributes.set(SQL_ATTR_ROW_NUMBER, 1),
+            Err(AttributeError::ReadOnly(
+                "SQL_ATTR_ROW_NUMBER is a read-only attribute"
+            ))
+        );
+        assert_eq!(attributes.set(9999, 1), Err(AttributeError::Unknown(9999)));
+        assert_eq!(attributes.get(9999), Err(AttributeError::Unknown(9999)));
+    }
+
+    #[test]
+    fn connection_defaults_and_stored_values_round_trip() {
+        let attributes = ConnectionAttributes::new();
+        assert_eq!(
+            attributes.get(SQL_ATTR_ACCESS_MODE),
+            Ok(AttributeValue::Integer(SQL_MODE_READ_WRITE))
+        );
+        assert_eq!(
+            attributes.set_integer(SQL_ATTR_ACCESS_MODE, SQL_MODE_READ_ONLY),
+            Ok(())
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_ACCESS_MODE),
+            Ok(AttributeValue::Integer(SQL_MODE_READ_ONLY))
+        );
+        assert_eq!(attributes.set_integer(SQL_ATTR_LOGIN_TIMEOUT, 30), Ok(()));
+        assert_eq!(
+            attributes.get(SQL_ATTR_LOGIN_TIMEOUT),
+            Ok(AttributeValue::Integer(30))
+        );
+        assert_eq!(attributes.set_integer(SQL_ATTR_QUIET_MODE, 0x1234), Ok(()));
+        assert_eq!(
+            attributes.get(SQL_ATTR_QUIET_MODE),
+            Ok(AttributeValue::Integer(0x1234))
+        );
+        assert_eq!(attributes.set_catalog("sales".to_owned()), Ok(()));
+        assert_eq!(
+            attributes.get(SQL_ATTR_CURRENT_CATALOG),
+            Ok(AttributeValue::Text("sales".to_owned()))
+        );
+    }
+
+    #[test]
+    fn connection_refuses_unsupported_behavior() {
+        let attributes = ConnectionAttributes::new();
+        assert_eq!(
+            attributes.set_integer(SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF),
+            Err(AttributeError::Unsupported(
+                "transaction support is not implemented"
+            ))
+        );
+        assert_eq!(
+            attributes.set_integer(SQL_ATTR_TXN_ISOLATION, SQL_TXN_SERIALIZABLE),
+            Err(AttributeError::Unsupported(
+                "transaction isolation levels are not implemented"
+            ))
+        );
+        assert_eq!(
+            attributes.set_integer(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON),
+            Err(AttributeError::Unsupported(
+                "asynchronous execution is not implemented"
+            ))
+        );
+        assert_eq!(
+            attributes.set_integer(SQL_ATTR_DISCONNECT_BEHAVIOR, SQL_DRIVER_PROMPT as isize),
+            Err(AttributeError::Unsupported(
+                "disconnect prompting is not implemented"
+            ))
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_AUTO_IPD),
+            Ok(AttributeValue::Integer(0))
+        );
+        assert_eq!(
+            attributes.set_integer(SQL_ATTR_AUTO_IPD, 0),
+            Err(AttributeError::ReadOnly("the attribute is read-only"))
+        );
+        assert_eq!(
+            attributes.set_integer(9999, 0),
+            Err(AttributeError::Unknown(9999))
+        );
+    }
+
+    #[test]
+    fn value_widths_match_the_reference() {
+        assert_eq!(
+            value_width(SQL_ATTR_MAX_ROWS),
+            std::mem::size_of::<SQLULEN>()
+        );
+        assert_eq!(
+            value_width(SQL_ATTR_ROW_ARRAY_SIZE),
+            std::mem::size_of::<SQLULEN>()
+        );
+        assert_eq!(
+            value_width(SQL_ATTR_NOSCAN),
+            std::mem::size_of::<SQLUINTEGER>()
+        );
+        assert_eq!(
+            value_width(SQL_ATTR_QUIET_MODE),
+            std::mem::size_of::<SQLPOINTER>()
+        );
+    }
+}

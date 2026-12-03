@@ -49,14 +49,18 @@ artifact rather than the Rust API, so it must run after the driver is built.
   `SQLFetch`, `SQLBindCol`, `SQLBindParameter`, `SQLGetData`, `SQLNumParams`,
   `SQLDescribeParam`, `SQLNumResultCols`, `SQLDescribeCol`,
   `SQLColAttribute`, `SQLRowCount`, `SQLFreeStmt`, `SQLCloseCursor`,
-  `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`) are
+  `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, `SQLSetStmtAttr`,
+  `SQLGetStmtAttr`) are
   exported from
   `ffi/statement.rs`; the
   binding storage and `SQLGetData` read state live on
   `odbc/result_set.rs` (`ResultSet`/`Cursor`) and the ARD/APD in
-  `odbc/descriptor.rs`, and SQL-to-C conversion lives under `odbc/convert/`.
+  `odbc/descriptor.rs`, the host-local attribute tables live in
+  `odbc/attributes.rs`, and SQL-to-C conversion lives under `odbc/convert/`.
   `SQLGetInfo` is exported from `ffi/connection.rs` and resolves its
-  information types in `odbc/info.rs`; `SQLGetFunctions` shares
+  information types in `odbc/info.rs`; `SQLSetConnectAttr`/`SQLGetConnectAttr`
+  share `ffi/connection.rs` and delegate to `odbc/attributes.rs`;
+  `SQLGetFunctions` shares
   `ffi/connection.rs` and reads the single supported-function table in
   `odbc/functions.rs`; `SQLGetTypeInfo` shares `ffi/statement.rs` and builds its
   basic-type catalog in `odbc/type_info.rs`; `SQLTables` and `SQLColumns`
@@ -139,12 +143,13 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 155 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 167 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 54 | CSV backend, data parsing, and envelope handling |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 17 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 19 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
 | SDK conformance | `test-harness/tests/connection_get_functions.rs` | 1 | Host supported-function table, both array shapes, and direct-FFI state errors |
+| SDK conformance | `test-harness/tests/connection_attributes.rs` | 1 | Host-local connection attributes, defaults, truncation, and error mapping |
 | SDK conformance | `test-harness/tests/descriptor_handles.rs` | 1 | Explicit `SQL_HANDLE_DESC` lifetime and host-local behavior |
 | SDK conformance | `test-harness/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
 | SDK conformance | `test-harness/tests/statement_free_stmt.rs` | 1 | `SQLFreeStmt(SQL_DROP)` and the `free_stmt` notification |
@@ -157,6 +162,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/statement_describe_col.rs` | 1 | Host-local descriptor values, truncation, state, and invalidation |
 | SDK conformance | `test-harness/tests/statement_col_attribute.rs` | 1 | Host-local descriptor fields, count, truncation, state, and invalidation |
 | SDK conformance | `test-harness/tests/statement_row_count.rs` | 1 | Host-local cached row count, execution state, and invalidation |
+| SDK conformance | `test-harness/tests/statement_attributes.rs` | 1 | Host-local statement attributes, `SQL_ATTR_MAX_ROWS`, cursor state, and error mapping |
 | SDK conformance | `test-harness/tests/statement_get_type_info.rs` | 1 | Host-local basic-type catalog, columns/attributes, and state errors |
 | SDK conformance | `test-harness/tests/statement_tables.rs` | 1 | Sidecar-backed catalog columns/rows, filter semantics, cursor state, and failure modes |
 | SDK conformance | `test-harness/tests/statement_columns.rs` | 1 | Sidecar-backed column catalog, filters/metadata, cursor state, and failure modes |
@@ -168,11 +174,12 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 55 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 51 | Envelope routing and `CsvBackend` |
 
-Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (52),
-`odbc/descriptor.rs` (14), `odbc/diag.rs` (3), `odbc/functions.rs` (8),
-`odbc/info.rs` (3), `odbc/type_info.rs` (6), `odbc/ffi/` (16: common 2,
-diagnostics 2, env 2, strings 10), `odbc/handles/` (19: registry 12,
-statement 7), `odbc/result_set.rs` (11), `platform.rs` (7).
+Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/attributes.rs` (7),
+`odbc/convert/` (52), `odbc/descriptor.rs` (16), `odbc/diag.rs` (3),
+`odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/type_info.rs` (6),
+`odbc/ffi/` (16: common 2, diagnostics 2, env 2, strings 10),
+`odbc/handles/` (19: registry 12, statement 7), `odbc/result_set.rs` (14),
+`platform.rs` (7).
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`
 write a temporary `driver.properties`, set `FLEX_ODBC_CONFIG`, provide the ODBC

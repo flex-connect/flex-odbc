@@ -4,9 +4,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use flex_odbc_proto::OperationResponse;
 
+use crate::odbc::attributes::{AttributeValue, value_width};
 use crate::odbc::diag::DiagSink;
 use crate::odbc::handles::{self, HandleObject};
 use crate::odbc::*;
+
+use super::strings::write_output_string;
 
 /// Panic firewall for the FFI boundary.
 pub(super) fn guard(body: impl FnOnce() -> SQLRETURN) -> SQLRETURN {
@@ -49,6 +52,85 @@ pub(super) fn guard_with_handle(
             SQL_ERROR
         }
     }
+}
+
+/// Write an attribute value into the application's buffer.
+///
+/// Integer attributes use the width [`value_width`] names; a character
+/// attribute is copied in the active code page, and `StringLengthPtr` receives
+/// the untruncated byte count.
+///
+/// # Safety
+///
+/// `value_pointer` must be null or writable for the width the attribute's
+/// documented type selects (`BufferLength` bytes for a character attribute),
+/// and `string_length_pointer` must be null or writable.
+pub(super) unsafe fn write_attribute_output(
+    diags: &DiagSink,
+    attribute: SQLINTEGER,
+    value: AttributeValue,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+    string_length_pointer: *mut SQLINTEGER,
+) -> SQLRETURN {
+    match value {
+        AttributeValue::Integer(value) => {
+            if !value_pointer.is_null() {
+                // SAFETY: the caller supplies a buffer of the documented
+                // width; unaligned writes tolerate buffers that are not
+                // naturally aligned.
+                unsafe {
+                    match value_width(attribute) {
+                        width if width == std::mem::size_of::<SQLULEN>() => {
+                            value_pointer
+                                .cast::<SQLULEN>()
+                                .write_unaligned(value as SQLULEN);
+                        }
+                        width if width == std::mem::size_of::<SQLPOINTER>() => {
+                            value_pointer
+                                .cast::<SQLPOINTER>()
+                                .write_unaligned(value as SQLPOINTER);
+                        }
+                        _ => {
+                            value_pointer
+                                .cast::<SQLUINTEGER>()
+                                .write_unaligned(value as SQLUINTEGER);
+                        }
+                    }
+                }
+            }
+            SQL_SUCCESS
+        }
+        AttributeValue::Text(text) => {
+            if buffer_length < 0 {
+                diags.set("HY090", 0, "Invalid string or buffer length");
+                return SQL_ERROR;
+            }
+            let buffer_length = buffer_length.min(SQLSMALLINT::MAX as SQLINTEGER) as SQLSMALLINT;
+            let mut length: SQLSMALLINT = 0;
+            // SAFETY: forwarded from the caller.
+            let return_code = unsafe {
+                write_output_string(value_pointer.cast(), buffer_length, &text, &mut length)
+            };
+            if !string_length_pointer.is_null() {
+                // SAFETY: checked non-null above.
+                unsafe { *string_length_pointer = SQLINTEGER::from(length) };
+            }
+            if return_code == SQL_SUCCESS_WITH_INFO {
+                diags.push("01004", 0, "String data, right truncated");
+            }
+            return_code
+        }
+    }
+}
+
+/// Map an attribute error onto `SQL_ERROR` and its diagnostic.
+pub(super) fn set_attribute_error(
+    diags: &DiagSink,
+    error: crate::odbc::attributes::AttributeError,
+) -> SQLRETURN {
+    diags.set(error.sql_state(), 0, error.message());
+    SQL_ERROR
 }
 
 /// Map a sidecar operation result onto an ODBC return code and diagnostics.

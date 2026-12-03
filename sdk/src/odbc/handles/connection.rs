@@ -15,6 +15,8 @@ pub struct Connection {
     /// Explicit descriptors allocated under this connection.
     pub descriptors: Mutex<HashSet<usize>>,
     pub connected: AtomicBool,
+    /// Host-local `SQLSetConnectAttr`/`SQLGetConnectAttr` state.
+    pub attributes: crate::odbc::attributes::ConnectionAttributes,
     pub diags: DiagSink,
 }
 
@@ -26,6 +28,7 @@ impl Connection {
             statements: Mutex::new(HashSet::new()),
             descriptors: Mutex::new(HashSet::new()),
             connected: AtomicBool::new(false),
+            attributes: crate::odbc::attributes::ConnectionAttributes::new(),
             diags: DiagSink::new(),
         }
     }

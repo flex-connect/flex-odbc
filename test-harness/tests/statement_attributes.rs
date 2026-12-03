@@ -1,0 +1,253 @@
+//! SDK conformance: host-local `SQLSetStmtAttr`/`SQLGetStmtAttr`.
+//!
+//! These attributes send no sidecar frame. The file pins the default values,
+//! the stored `SQL_ATTR_MAX_ROWS` behavior, the read-only live
+//! `SQL_ATTR_ROW_NUMBER`, and the reference's error mapping: an unknown
+//! attribute is `HY092`, an unimplemented behavior is `HYC00`, an illegal value
+//! is `HY024`, and a stale or disconnected statement is `SQL_INVALID_HANDLE`.
+
+use flex_odbc_test_harness::*;
+
+fn set_attribute(stmt: SQLHSTMT, attribute: SQLINTEGER, value: isize) -> SQLRETURN {
+    // SAFETY: the statement handle is live and integer attributes are passed by
+    // value in ValuePtr.
+    unsafe { SQLSetStmtAttr(stmt, attribute, value as SQLPOINTER, 0) }
+}
+
+fn get_ulen(stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLULEN) {
+    let mut value: SQLULEN = 0;
+    let mut length: SQLINTEGER = 0;
+    // SAFETY: the statement handle is live and the output buffer is a SQLULEN,
+    // the documented width for the row-count attributes read here.
+    let return_code = unsafe {
+        SQLGetStmtAttr(
+            stmt,
+            attribute,
+            std::ptr::addr_of_mut!(value).cast(),
+            std::mem::size_of::<SQLULEN>() as SQLINTEGER,
+            &mut length,
+        )
+    };
+    (return_code, value)
+}
+
+fn get_uinteger(stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLUINTEGER) {
+    let mut value: SQLUINTEGER = 0;
+    let mut length: SQLINTEGER = 0;
+    // SAFETY: as above, with the SQLUINTEGER width the remaining attributes use.
+    let return_code = unsafe {
+        SQLGetStmtAttr(
+            stmt,
+            attribute,
+            std::ptr::addr_of_mut!(value).cast(),
+            std::mem::size_of::<SQLUINTEGER>() as SQLINTEGER,
+            &mut length,
+        )
+    };
+    (return_code, value)
+}
+
+#[test]
+fn statement_attributes() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(
+        connected,
+        SQL_SUCCESS,
+        "connect: {}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+
+    // --- Defaults are reported and no frame is sent ---
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 0));
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_ARRAY_SIZE), (SQL_SUCCESS, 1));
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER), (SQL_SUCCESS, 0));
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_NOSCAN),
+        (SQL_SUCCESS, SQL_NOSCAN_OFF as SQLUINTEGER)
+    );
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_RETRIEVE_DATA),
+        (SQL_SUCCESS, SQL_RD_ON as SQLUINTEGER)
+    );
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_CURSOR_TYPE),
+        (SQL_SUCCESS, SQL_CURSOR_FORWARD_ONLY as SQLUINTEGER)
+    );
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_CONCURRENCY),
+        (SQL_SUCCESS, SQL_CONCUR_READ_ONLY as SQLUINTEGER)
+    );
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_ROW_BIND_TYPE), (SQL_SUCCESS, 0));
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 0));
+
+    // A null output pointer is guarded and still succeeds.
+    let mut length: SQLINTEGER = 0;
+    // SAFETY: the statement handle is live; the null output pointer writes
+    // nothing.
+    assert_eq!(
+        unsafe {
+            SQLGetStmtAttr(
+                stmt,
+                SQL_ATTR_MAX_ROWS,
+                std::ptr::null_mut(),
+                0,
+                &mut length,
+            )
+        },
+        SQL_SUCCESS
+    );
+
+    // --- SQL_ATTR_MAX_ROWS limits the rows a result set returns ---
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_ROWS, 1), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 1));
+
+    let mut text = b"select customer_id from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(text.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(
+        get_ulen(stmt, SQL_ATTR_ROW_NUMBER),
+        (SQL_SUCCESS, 1),
+        "the first fetched row is row 1"
+    );
+    assert_eq!(fetch(stmt), SQL_NO_DATA);
+
+    // Zero restores the unlimited default: all six customer rows come back.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_ROWS, 0), SQL_SUCCESS);
+    assert_eq!(
+        exec_direct(stmt, Some(text.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS
+    );
+    for row in 1..=6 {
+        assert_eq!(fetch(stmt), SQL_SUCCESS, "unlimited fetch {row}");
+    }
+    assert_eq!(fetch(stmt), SQL_NO_DATA);
+
+    // The cursor-shaping attributes cannot change while the cursor is open.
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "24000", "open cursor");
+
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // The same cap applies to a sidecar-backed catalog result.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_ROWS, 1), SQL_SUCCESS);
+    assert_eq!(
+        tables(
+            stmt,
+            FilterArg::null(),
+            FilterArg::null(),
+            FilterArg::null(),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(fetch(stmt), SQL_NO_DATA);
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_ROWS, 0), SQL_SUCCESS);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+    // --- Legal sets and read-backs ---
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_NOSCAN, SQL_NOSCAN_ON),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_NOSCAN),
+        (SQL_SUCCESS, SQL_NOSCAN_ON as SQLUINTEGER)
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_RETRIEVE_DATA, SQL_RD_OFF),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_RETRIEVE_DATA),
+        (SQL_SUCCESS, SQL_RD_OFF as SQLUINTEGER)
+    );
+    assert_eq!(set_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, 0), SQL_SUCCESS);
+
+    // --- Error mapping ---
+    assert_eq!(set_attribute(stmt, 9999, 0), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY092", "unknown attribute");
+    assert_eq!(
+        get_uinteger(stmt, 9999).0,
+        SQL_ERROR,
+        "an unknown attribute is an error on get too"
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY092", "unknown attribute on get");
+
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_ROWS, -1), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "negative MAX_ROWS");
+
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_BIND_TYPE, 8), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "row-wise binding");
+
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 0), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "zero row array size");
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 2), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "block cursor");
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "static cursor");
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "bookmarks");
+
+    assert_eq!(set_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, 30), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "query timeout");
+
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_NUMBER, 1), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY092", "read-only row number");
+
+    // A prepared statement rejects the cursor-shaping attributes with HY011.
+    let mut query = b"select customer_id from customers\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY011", "prepared statement");
+
+    // --- Invalid handles ---
+    // SAFETY: the null handle is not a token the registry knows.
+    assert_eq!(
+        unsafe { SQLSetStmtAttr(std::ptr::null_mut(), SQL_ATTR_MAX_ROWS, 1 as SQLPOINTER, 0) },
+        SQL_INVALID_HANDLE
+    );
+
+    // A disconnected connection invalidates its live statement handles.
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_MAX_ROWS, 1),
+        SQL_INVALID_HANDLE
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS).0, SQL_INVALID_HANDLE);
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_INVALID_HANDLE);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}

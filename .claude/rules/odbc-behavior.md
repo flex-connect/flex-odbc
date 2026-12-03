@@ -107,7 +107,8 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   the ARD holds column-wise `SQLBindCol` bindings, and the APD holds the
   `SQLBindParameter` bindings (C type, SQL type, kind, value/indicator
   pointers, buffer length, `ColumnSize`, and `DecimalDigits`). Descriptor field
-  access and statement attributes are not implemented.
+  access is not implemented; statement and connection attributes are host-local
+  (see below).
 - `SQLFetch` advances the cursor over the `Page` buffered by the last
   successful execute, keeping the statement's `Result` metadata. No open cursor
   (nothing executed, or a statement with no result set) → `SQL_ERROR`/`HY010`; a
@@ -219,6 +220,43 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   records the C and SQL types, kind, value/indicator pointers, buffer length,
   `ColumnSize`, and `DecimalDigits`; a failed bind leaves the earlier binding
   unchanged. Input execution values are not converted or sent yet.
+- `SQLSetStmtAttr` and `SQLGetStmtAttr` are host-local and send nothing to the
+  sidecar (`sdk/src/odbc/attributes.rs`). `SQL_ATTR_MAX_ROWS` is stored and
+  honored: 0 is unlimited and a positive value caps the rows a result set
+  returns, trimmed across `Page` boundaries and reported as `SQL_NO_DATA` once
+  reached. `SQL_ATTR_NOSCAN` and `SQL_ATTR_RETRIEVE_DATA` accept their defined
+  values and read back; the remaining implemented attributes hold the driver's
+  fixed values and reject any other value with `HYC00` (query timeout other
+  than 0, row array size above 1, row bind type other than
+  `SQL_BIND_BY_COLUMN`, bookmarks on, async on, a scrollable cursor type or
+  scrollable/sensitive settings, automatic IPD population). The parameter-array,
+  bookmark-pointer, and explicit-descriptor attributes are `HYC00`.
+  `SQL_ATTR_ROW_NUMBER` is read-only (`HY092` on set) and reports the current
+  row or 0 before a row is positioned. Setting `SQL_ATTR_CONCURRENCY`,
+  `SQL_ATTR_CURSOR_TYPE`, `SQL_ATTR_SIMULATE_CURSOR`, or `SQL_ATTR_USE_BOOKMARKS`
+  while a cursor is open is `24000`, and on a prepared statement is `HY011`,
+  both before the value check. An unknown attribute is `HY092` and an
+  illegal value is `HY024` on both set and get. Integer output uses `SQLULEN`
+  for `MAX_ROWS`/`ROW_ARRAY_SIZE`/`ROW_NUMBER` and `SQLUINTEGER` otherwise; a
+  null output pointer writes nothing and succeeds. A stale or disconnected
+  statement is `SQL_INVALID_HANDLE`.
+- `SQLSetConnectAttr` and `SQLGetConnectAttr` are host-local and send nothing to
+  the sidecar; they work before connect and after disconnect except where the
+  value is live. `SQL_ATTR_ACCESS_MODE`, `SQL_ATTR_LOGIN_TIMEOUT`,
+  `SQL_ATTR_PACKET_SIZE`, `SQL_ATTR_CONNECTION_TIMEOUT`, and
+  `SQL_ATTR_QUIET_MODE` are recorded and read back; `SQL_ATTR_CURRENT_CATALOG`
+  is a text attribute whose null pointer is `HY009` and whose negative
+  `BufferLength` is `HY090`, with truncation `SQL_SUCCESS_WITH_INFO`/`01004` and
+  the untruncated byte count in `StringLengthPtr`. `SQL_ATTR_AUTOCOMMIT` accepts
+  only `SQL_AUTOCOMMIT_ON`, `SQL_ATTR_TXN_ISOLATION` only
+  `SQL_TXN_READ_COMMITTED`, `SQL_ATTR_ASYNC_ENABLE` only the off value, and
+  `SQL_ATTR_DISCONNECT_BEHAVIOR` only `SQL_DRIVER_NOPROMPT`; any other defined
+  value is `HYC00`. `SQL_ATTR_AUTO_IPD` is read-only and reports 0;
+  `SQL_ATTR_CONNECTION_DEAD` is read-only and reports `SQL_CD_FALSE` while the
+  connection is open and `SQL_CD_TRUE` after disconnect. The Driver Manager's
+  own attributes (trace, translation, enlistment, cursor library) are `HYC00`.
+  An unknown attribute is `HY092`, an illegal value `HY024`, and a null handle
+  `SQL_INVALID_HANDLE`.
 - `SQLNumParams` is host-local and sends nothing to the sidecar. It is
   `SQL_ERROR`/`HY010` before a successful prepare; afterwards it reports 0 as a
   placeholder, because the real count is the number of parameter markers in the
@@ -263,7 +301,7 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   sidecar down; a malformed reply is `HY000`. The wide entrypoint is Phase 5.
 - `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
   domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
-  ids; the supported column is the DLL's 32 exported entrypoints plus the
+  ids; the supported column is the DLL's 36 exported entrypoints plus the
   Driver Manager's always-supported `SQLDataSources` and `SQLDrivers`. An individual `FunctionId` returns `SQL_SUCCESS` with
   `SQL_TRUE`/`SQL_FALSE` (a defined but unimplemented function is `SQL_FALSE`);
   an undefined id is `SQL_ERROR`/`HY095`. `SQL_API_ODBC3_ALL_FUNCTIONS` (999)

@@ -8,13 +8,15 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 32 entrypoints: environment/connection lifecycle, connect,
+- The DLL exports 36 entrypoints: environment/connection lifecycle, connect,
   `SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFreeStmt`, `SQLCloseCursor`,
   `SQLFetch`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
   `SQLColAttribute`, `SQLRowCount`, `SQLBindCol`, `SQLBindParameter`,
   `SQLNumParams`, `SQLDescribeParam`, `SQLGetInfo`,
-  `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, and
-  diagnostics (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
+  `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`,
+  `SQLSetStmtAttr`, `SQLGetStmtAttr`, `SQLSetConnectAttr`,
+  `SQLGetConnectAttr`, and diagnostics (`sdk/abi-tests/tests/exports.rs`,
+  `scripts/test.ps1`).
 - `SQLPrepare` (ANSI) sends `prepare` with the query and installs the IRD from
   `OperationResponse.result`; it opens no cursor and caches no row count. An
   open cursor is `24000` before the request, text validation matches
@@ -407,8 +409,9 @@ Add a hybrid, required DM tier:
 
 Prerequisites: the Phase 4 catalog/info functions (`SQLGetInfo`,
 `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and `SQLColumns`) have
-landed, but the wide entrypoints and the attribute surface (Phase 5) remain;
-until then the tier is diagnostic, not a gate.
+landed, and the ANSI statement/connection attributes have landed, but the wide
+entrypoints and row-wise/array binding (Phase 5) remain; until then the tier is
+diagnostic, not a gate.
 
 **Deferred (2026-12-02): the DM 3.x classification path.** The Windows DM probes
 `SQLGetInfo(SQL_DRIVER_ODBC_VER)` on the allocated-but-unconnected DBC; the host
@@ -701,7 +704,7 @@ not change the ledger.
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 3 | done (bind, a 0 placeholder count, and sidecar-backed describe; parameter execution and marker parsing in the samples deferred) | `feature/sql-bind-parameter-2` | `docs/deferred.md` (no capture, placeholder count, samples answer HYC00, HY009 deviation, output parameters, sending bound values) |
 | 4 | done | `feature/sql-columns` (all five catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and `SQLColumns`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
-| 5 | planned | — | — |
+| 5 | in progress | `feat/statement-connect-attributes` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; wide entrypoints remain) | `docs/deferred.md` (row-wise/array binding, descriptor field API, wide entrypoints) |
 
 The Phase 3 entry keeps its three functions in one branch and PR. That is a
 delivery-boundary exception to D18: `SQLBindParameter`, `SQLNumParams`, and

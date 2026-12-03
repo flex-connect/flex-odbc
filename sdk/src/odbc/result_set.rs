@@ -41,6 +41,11 @@ pub struct Cursor {
     pub next_row: usize,
     /// No more rows can be returned from this result set.
     pub exhausted: bool,
+    /// The `SQL_ATTR_MAX_ROWS` limit; `None` means unlimited.
+    pub limit: Option<usize>,
+    /// Rows returned for this result set, for `SQL_ATTR_ROW_NUMBER` and the
+    /// limit.
+    pub delivered: usize,
     /// The partial `SQLGetData` read for the current row, if any.
     pub read_state: Option<ReadState>,
 }
@@ -62,8 +67,20 @@ impl Cursor {
             page,
             next_row: 0,
             exhausted: false,
+            limit: None,
+            delivered: 0,
             read_state: None,
         }
+    }
+
+    /// Apply a `SQL_ATTR_MAX_ROWS` limit; 0 means unlimited.
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = (limit > 0).then_some(limit);
+    }
+
+    /// The 1-based number of the current row, or 0 before the first row.
+    pub fn row_number(&self) -> usize {
+        self.delivered
     }
 
     /// The row the cursor is positioned on, if `SQLFetch` has returned one and
@@ -85,8 +102,13 @@ impl Cursor {
         if self.exhausted {
             return CursorStep::NoData;
         }
+        if self.limit.is_some_and(|limit| self.delivered >= limit) {
+            self.exhausted = true;
+            return CursorStep::NoData;
+        }
         if self.next_row < self.page.rows.len() {
             self.next_row += 1;
+            self.delivered += 1;
             self.reset_read_position();
             return CursorStep::Row;
         }
@@ -99,7 +121,14 @@ impl Cursor {
 
     /// Replace the buffered page with one returned by the sidecar and consume
     /// its first row. An empty reply means no rows are left.
-    pub fn replace_page(&mut self, page: Page) -> CursorStep {
+    pub fn replace_page(&mut self, mut page: Page) -> CursorStep {
+        if let Some(limit) = self.limit {
+            let remaining = limit.saturating_sub(self.delivered);
+            if page.rows.len() > remaining {
+                page.rows.truncate(remaining);
+                page.has_more = false;
+            }
+        }
         self.page = page;
         self.next_row = 0;
         self.exhausted = false;
@@ -129,6 +158,13 @@ impl ResultSet {
             result,
             cursor: Cursor::new(page),
         }
+    }
+
+    /// A result set that returns at most `limit` rows; 0 means unlimited.
+    pub fn with_limit(result: ResultMeta, page: Page, limit: usize) -> Self {
+        let mut cursor = Cursor::new(page);
+        cursor.set_limit(limit);
+        Self { result, cursor }
     }
 
     /// Read one unbound column of the current row. The caller has validated the
@@ -620,6 +656,47 @@ mod tests {
         assert_eq!(result_set.cursor.advance(), CursorStep::Row);
         assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
         assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+    }
+
+    #[test]
+    fn max_rows_stops_the_cursor_within_a_page() {
+        let mut result_set = ResultSet::with_limit(result(), page(3, false), 2);
+
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.row_number(), 1);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.row_number(), 2);
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+        // The cursor never asks for a page the limit cannot use.
+        assert_eq!(result_set.cursor.row_number(), 2);
+    }
+
+    #[test]
+    fn max_rows_trims_a_returned_page_and_stops_at_the_limit() {
+        let mut result_set = ResultSet::with_limit(result(), page(1, true), 2);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::More);
+
+        // The next page carries more rows than the limit allows; the extra rows
+        // are dropped and the cursor reports the end instead of asking again.
+        assert_eq!(
+            result_set.cursor.replace_page(page(3, true)),
+            CursorStep::Row
+        );
+        assert_eq!(result_set.cursor.row_number(), 2);
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+        assert!(result_set.cursor.page.rows.len() == 1);
+        assert!(!result_set.cursor.page.has_more);
+    }
+
+    #[test]
+    fn zero_max_rows_is_unlimited() {
+        let mut result_set = ResultSet::with_limit(result(), page(2, false), 0);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+        assert_eq!(result_set.cursor.row_number(), 2);
     }
 
     #[test]

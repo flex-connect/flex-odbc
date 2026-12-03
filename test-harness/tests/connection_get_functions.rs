@@ -84,6 +84,10 @@ fn connection_get_functions() {
         SQL_API_SQLGETDIAGFIELD,
         SQL_API_SQLGETDIAGREC,
         SQL_API_SQLSETENVATTR,
+        SQL_API_SQLGETCONNECTATTR,
+        SQL_API_SQLSETCONNECTATTR,
+        SQL_API_SQLGETSTMTATTR,
+        SQL_API_SQLSETSTMTATTR,
         // The Driver Manager implements these, so the driver reports them.
         SQL_API_SQLDATASOURCES,
         SQL_API_SQLDRIVERS,
@@ -97,8 +101,7 @@ fn connection_get_functions() {
         SQL_API_SQLMORERESULTS,
         SQL_API_SQLALLOCHANDLESTD,
         SQL_API_SQLPRIVATEDRIVERS,
-        SQL_API_SQLSETCONNECTATTR,
-        SQL_API_SQLSETSTMTATTR,
+        SQL_API_SQLGETENVATTR,
     ] {
         expect_individual(dbc, unsupported, SQL_FALSE);
     }
@@ -118,6 +121,8 @@ fn connection_get_functions() {
         SQL_API_SQLDRIVERS,
         SQL_API_SQLALLOCHANDLE,
         SQL_API_SQLSETENVATTR,
+        SQL_API_SQLGETCONNECTATTR,
+        SQL_API_SQLSETSTMTATTR,
     ] {
         assert!(
             sql_func_exists(&bitmap, supported),
@@ -127,17 +132,17 @@ fn connection_get_functions() {
     for unsupported in [
         SQL_API_SQLCANCELHANDLE,
         SQL_API_SQLMORERESULTS,
-        SQL_API_SQLSETCONNECTATTR,
+        SQL_API_SQLGETENVATTR,
     ] {
         assert!(
             !sql_func_exists(&bitmap, unsupported),
             "SQL_FUNC_EXISTS unexpectedly set for {unsupported}"
         );
     }
-    // The whole bitmap pins the host surface: 32 exported entrypoints plus the
+    // The whole bitmap pins the host surface: 36 exported entrypoints plus the
     // two Driver Manager functions SQLDataSources and SQLDrivers.
     let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
-    assert_eq!(set_bits, 34, "the supported-function surface drifted");
+    assert_eq!(set_bits, 38, "the supported-function surface drifted");
     // SQL_API_SQLCANCELHANDLE (1550) is word 96, bit 14, which must be clear.
     assert_eq!(bitmap[96] & (1 << 14), 0);
 
