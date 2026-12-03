@@ -77,8 +77,7 @@ commands from `FLEX_ODBC_CONFORMANCE_SIDECARS`. It currently covers the
 implemented lifecycle (environment/connection allocation, connect/disconnect,
 diagnostics, reconnect, truncation, non-ASCII, and free/reap); `--replay` also
 drives the captured `SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFetch`,
-`SQLBindCol`, `SQLBindParameter`, `SQLGetData`, `SQLNumParams`, `SQLDescribeParam`,
-`SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`,
+`SQLBindCol`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`,
 `SQLRowCount`, `SQLFreeStmt`, `SQLCloseCursor`, and descriptor alloc/free
 scenarios, and `--queries` compares the samples'
 execute/fetch/get-data results with `query-baselines.json`. It does not yet
