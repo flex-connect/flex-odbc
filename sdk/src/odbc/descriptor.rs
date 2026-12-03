@@ -506,22 +506,28 @@ impl Descriptor {
     }
 
     /// Release one column's binding. Unbinding a column that was not bound is
-    /// a no-op; the record (and the descriptor's record count) stays.
+    /// a no-op. `SQL_DESC_COUNT` is the highest bound column, so unbinding the
+    /// highest bound column drops the count to the highest remaining binding.
     pub fn unbind_column(&self, column_number: SQLUSMALLINT) {
         let Some(index) = usize::from(column_number).checked_sub(1) else {
             return;
         };
-        if let Some(record) = lock(&self.records).get_mut(index) {
+        let mut records = lock(&self.records);
+        if let Some(record) = records.get_mut(index) {
             record.binding = None;
+        }
+        while records
+            .last()
+            .is_some_and(|record| record.binding.is_none())
+        {
+            records.pop();
         }
     }
 
     /// Release every column binding (`SQLFreeStmt(SQL_UNBIND)`). The records
-    /// stay; only the application buffers are cleared.
+    /// are cleared, so the ARD's `SQL_DESC_COUNT` returns to 0.
     pub fn clear_bindings(&self) {
-        for record in lock(&self.records).iter_mut() {
-            record.binding = None;
-        }
+        lock(&self.records).clear();
     }
 
     /// The bound columns in ascending column order, with a binding attached.
@@ -1018,16 +1024,24 @@ mod tests {
         assert_eq!(ard.bound_columns(), vec![(1, replacement), (3, first)]);
 
         // Unbinding a column that is not bound succeeds as a no-op; unbinding
-        // a bound column clears only its binding and keeps the record.
+        // a column below the highest bound column keeps the count.
         ard.unbind_column(2);
         ard.unbind_column(1);
         assert_eq!(ard.bound_columns(), vec![(3, first)]);
         assert_eq!(ard.record_count(), 3);
         assert_eq!(ard.record(1).expect("column 1").binding, None);
 
+        // Unbinding the highest bound column drops SQL_DESC_COUNT to the
+        // highest remaining binding.
+        ard.unbind_column(3);
+        assert_eq!(ard.record_count(), 0);
+
+        // SQL_UNBIND releases every column and resets the count to 0.
+        ard.bind_column(2, first);
+        assert_eq!(ard.record_count(), 2);
         ard.clear_bindings();
         assert!(ard.bound_columns().is_empty());
-        assert_eq!(ard.record_count(), 3);
+        assert_eq!(ard.record_count(), 0);
     }
 
     #[test]

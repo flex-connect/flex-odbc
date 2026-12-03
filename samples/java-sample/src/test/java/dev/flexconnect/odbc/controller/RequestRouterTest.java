@@ -2,6 +2,7 @@ package dev.flexconnect.odbc.controller;
 
 import dev.flexconnect.odbc.backend.CsvBackend;
 import dev.flexconnect.odbc.proto.AllocEnvRequest;
+import dev.flexconnect.odbc.proto.DescribeParamRequest;
 import dev.flexconnect.odbc.proto.ExecDirectRequest;
 import dev.flexconnect.odbc.proto.ExecuteRequest;
 import dev.flexconnect.odbc.proto.FetchRequest;
@@ -251,5 +252,27 @@ class RequestRouterTest {
         assertTrue(result.response().getOperation().getSuccess());
         assertEquals(2, result.response().getOperation().getResult().getColumnsCount());
         assertFalse(result.response().getOperation().hasPage());
+    }
+
+    @Test
+    void dispatchesDescribeParam() {
+        CsvBackend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+        assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(14)
+            .setDescribeParam(DescribeParamRequest.newBuilder()
+                .setConnectionId(connectionId)
+                .setStatementId(1)
+                .setParameterNumber(1))
+            .build();
+
+        RoutingResult result = RequestRouter.route(request, backend);
+
+        assertFalse(result.close());
+        assertEquals(Response.BodyCase.DESCRIBE_PARAM, result.response().getBodyCase());
+        assertFalse(result.response().getDescribeParam().getSuccess());
+        assertEquals("HYC00", result.response().getDescribeParam().getSqlState());
     }
 }

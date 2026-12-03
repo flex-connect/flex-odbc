@@ -274,5 +274,31 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             Assert.Equal(2, result.Response.Operation.Result.Columns.Count);
             Assert.Null(result.Response.Operation.Page);
         }
+
+        [Fact]
+        public void DispatchesDescribeParam()
+        {
+            CsvBackend backend = FixtureData.Backend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+            var request = new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 14,
+                DescribeParam = new DescribeParamRequest
+                {
+                    ConnectionId = connectionId,
+                    StatementId = 1,
+                    ParameterNumber = 1,
+                },
+            };
+
+            RoutingResult result = RequestRouter.Route(request, backend);
+
+            Assert.False(result.Close);
+            Assert.Equal(Response.BodyOneofCase.DescribeParam, result.Response.BodyCase);
+            Assert.False(result.Response.DescribeParam.Success);
+            Assert.Equal("HYC00", result.Response.DescribeParam.SqlState);
+        }
     }
 }

@@ -429,9 +429,9 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
 /// `InputOutputType` is `SQL_ERROR`/`HY105`; an unknown `ValueType` is
 /// `SQL_ERROR`/`HY003`; an invalid `ParameterType` is `SQL_ERROR`/`HY004`; a
 /// null `StrLen_or_IndPtr`, or a null value with an ordinary indicator, is
-/// `SQL_ERROR`/`HY009`; a negative `BufferLength` is `SQL_ERROR`/`HY090`; an
-/// out-of-range `ColumnSize` or negative `DecimalDigits` is
-/// `SQL_ERROR`/`HY104`. Output and streamed parameter types are not
+/// `SQL_ERROR`/`HY009`; a negative `BufferLength` is `SQL_ERROR`/`HY090`; a
+/// `ColumnSize` that does not fit the descriptor's `SQLLEN`, or a negative
+/// `DecimalDigits`, is `SQL_ERROR`/`HY104`. Output and streamed parameter types are not
 /// implemented and report `SQL_ERROR`/`HYC00` (the driver cannot return an
 /// output value). The binding is stored on the APD; a failed bind leaves the
 /// earlier binding unchanged.

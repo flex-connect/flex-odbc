@@ -105,9 +105,9 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   `SQL_ERROR`/`HY010`. The four implicit statement descriptors (ARD/APD/IRD/
   IPD) are not registry handles; the IRD is materialized from result columns,
   the ARD holds column-wise `SQLBindCol` bindings, and the APD holds the
-  `SQLBindParameter` bindings with the IPD's SQL metadata derived from each
-  binding. Descriptor field access and statement attributes are not
-  implemented.
+  `SQLBindParameter` bindings (C type, SQL type, kind, value/indicator
+  pointers, buffer length, `ColumnSize`, and `DecimalDigits`). Descriptor field
+  access and statement attributes are not implemented.
 - `SQLFetch` advances the cursor over the `Page` buffered by the last
   successful execute, keeping the statement's `Result` metadata. No open cursor
   (nothing executed, or a statement with no result set) → `SQL_ERROR`/`HY010`; a
@@ -191,9 +191,11 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   the column check is deferred. Known-but-deferred C targets
   (`SQL_C_DEFAULT`/`BINARY`/`NUMERIC`/`GUID`/interval) bind successfully but
   their fetch conversion is `HYC00`. A failed bind leaves the earlier binding
-  unchanged and does not grow `SQL_DESC_COUNT`. Bindings survive `SQLPrepare`,
-  `SQLExecDirect`, `SQLCloseCursor`, and `SQLFreeStmt(SQL_CLOSE)`;
-  `SQLFreeStmt(SQL_UNBIND)` clears them, and statement free drops them. A
+  unchanged and does not grow `SQL_DESC_COUNT`. `SQL_DESC_COUNT` is the highest
+  bound column; unbinding that column lowers the count to the highest remaining
+  binding. Bindings survive `SQLPrepare`, `SQLExecDirect`, `SQLCloseCursor`, and
+  `SQLFreeStmt(SQL_CLOSE)`; `SQLFreeStmt(SQL_UNBIND)` clears them and resets
+  `SQL_DESC_COUNT` to 0, and statement free drops them. A
   bound fetch writes fixed targets at the C type's size (ignoring
   `BufferLength`) and character targets at `BufferLength` bytes with the
   converted length in the indicator; a NULL cell leaves the data buffer
@@ -207,8 +209,9 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   (`HYC00`), and any other value is `HY105`. An unknown `ValueType` is `HY003`
   (known-but-deferred C targets such as `SQL_C_DEFAULT`/`BINARY`/`NUMERIC` bind
   successfully) and an invalid `ParameterType` is `HY004`; a null
-  `StrLen_or_IndPtr` is `HY009`; a negative `BufferLength` is `HY090`; an
-  out-of-range `ColumnSize` or negative `DecimalDigits` is `HY104`. A null
+  `StrLen_or_IndPtr` is `HY009`; a negative `BufferLength` is `HY090`; a
+  `ColumnSize` that does not fit the descriptor's `SQLLEN`, or a negative
+  `DecimalDigits`, is `HY104`. A null
   `ParameterValuePtr` is not an unbind: it is a NULL parameter when the
   indicator is `SQL_NULL_DATA` or a data-at-execution marker, and any other
   indicator is `HY009`. A successful bind replaces an earlier binding for that
