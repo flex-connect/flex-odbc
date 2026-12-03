@@ -269,6 +269,17 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "get_type_info_after_prepare",
     "get_type_info_then_metadata",
     "get_type_info_then_fetch",
+    "sql_tables_all",
+    "sql_tables_exact",
+    "sql_tables_wildcard",
+    "sql_tables_no_match",
+    "sql_tables_table_type",
+    "sql_tables_null_vs_empty",
+    "sql_tables_open_cursor",
+    "sql_tables_after_prepare",
+    "sql_tables_then_metadata",
+    "sql_tables_then_fetch",
+    "sql_tables_null_handle",
 ];
 
 #[derive(Debug, Deserialize)]

@@ -1065,6 +1065,205 @@ internal sealed class ScenarioContext
     }
 
     /// <summary>
+    /// Call SQLTables with the four filters. Each filter is a null pointer
+    /// (no constraint), a NUL-terminated buffer with <c>SQL_NTS</c>, or an
+    /// explicit character length; the step args record the kind and text so a
+    /// replay can rebuild the exact call. On success the helper reads the
+    /// returned catalog result set with
+    /// SQLNumResultCols/SQLDescribeCol/SQLFetch/SQLGetData -- outside the
+    /// recorded steps -- and stores a compact, deterministic summary. Those
+    /// values are backend-specific and reference-only; no scenario matches
+    /// <c>result</c>. A scenario that wants to exercise the cursor itself
+    /// passes <paramref name="readResult"/> false so the helper leaves it
+    /// untouched.
+    /// </summary>
+    internal short GetTables(
+        IntPtr statement,
+        TableFilter catalog,
+        TableFilter schema,
+        TableFilter table,
+        TableFilter tableType,
+        string[]? match = null,
+        bool readResult = true,
+        string? handleName = null)
+    {
+        IntPtr catalogBuffer = IntPtr.Zero;
+        IntPtr schemaBuffer = IntPtr.Zero;
+        IntPtr tableBuffer = IntPtr.Zero;
+        IntPtr typeBuffer = IntPtr.Zero;
+        bool succeeded = false;
+        try
+        {
+            catalogBuffer = MarshalFilter(catalog);
+            schemaBuffer = MarshalFilter(schema);
+            tableBuffer = MarshalFilter(table);
+            typeBuffer = MarshalFilter(tableType);
+            Dictionary<string, object?> args = Args(
+                ("handle", handleName ?? NameOf(statement)));
+            AddFilter(args, "catalog", catalog);
+            AddFilter(args, "schema", schema);
+            AddFilter(args, "table", table);
+            AddFilter(args, "tableType", tableType);
+            return Run(
+                "sql_tables",
+                "SQLTables",
+                args,
+                "assert",
+                match ?? ["return"],
+                () =>
+                {
+                    short code = Odbc.SQLTables(
+                        statement,
+                        catalogBuffer,
+                        catalog.Length,
+                        schemaBuffer,
+                        schema.Length,
+                        tableBuffer,
+                        table.Length,
+                        typeBuffer,
+                        tableType.Length);
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                Odbc.SQL_HANDLE_STMT,
+                statement,
+                step =>
+                {
+                    if (readResult && succeeded)
+                    {
+                        step.Result = TablesResult(statement);
+                    }
+                });
+        }
+        finally
+        {
+            FreeFilter(catalogBuffer);
+            FreeFilter(schemaBuffer);
+            FreeFilter(tableBuffer);
+            FreeFilter(typeBuffer);
+        }
+    }
+
+    private static IntPtr MarshalFilter(TableFilter filter)
+    {
+        if (filter.Text is null)
+        {
+            return IntPtr.Zero;
+        }
+        byte[] bytes = Ansi(filter.Text);
+        IntPtr buffer = Marshal.AllocHGlobal(bytes.Length);
+        Marshal.Copy(bytes, 0, buffer, bytes.Length);
+        return buffer;
+    }
+
+    private static void FreeFilter(IntPtr buffer)
+    {
+        if (buffer != IntPtr.Zero)
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    /// <summary>
+    /// Record one filter: <c>null</c> for a null pointer, <c>nts</c> for a
+    /// NUL-terminated buffer, or <c>explicit</c> with its character count.
+    /// The text is recorded for the non-null kinds; an empty string is a valid
+    /// zero-length pattern, distinct from a null pointer.
+    /// </summary>
+    private static void AddFilter(
+        Dictionary<string, object?> args,
+        string key,
+        TableFilter filter)
+    {
+        if (filter.Text is null)
+        {
+            args[key] = "null";
+            return;
+        }
+        args[key] = filter.Length == Odbc.SQL_NTS ? "nts" : "explicit";
+        args[key + "Text"] = filter.Text;
+        if (filter.Length != Odbc.SQL_NTS)
+        {
+            args[key + "Length"] = (int)filter.Length;
+        }
+    }
+
+    // The two tables the CSV samples expose. The SQLTables capture keeps only
+    // these rows, so the fixture stays compact and deterministic; the total
+    // row count is still recorded and every value is reference-only.
+    private static readonly string[] FixtureTables = ["customers", "orders"];
+
+    /// <summary>
+    /// Read the SQLTables result set. The five reference columns are recorded
+    /// in full (name, concise type, size, decimal digits, nullability) so a
+    /// driver that adds or reorders columns is visible. Every row is counted;
+    /// only rows for the sample catalog's tables are kept, with the reference
+    /// columns TABLE_CAT, TABLE_SCHEM, TABLE_NAME, TABLE_TYPE, and REMARKS. A
+    /// failing read records the return symbol instead.
+    /// </summary>
+    private static Dictionary<string, object?> TablesResult(IntPtr statement)
+    {
+        short countRc = Odbc.SQLNumResultCols(statement, out short columnCount);
+        if (!Succeeded(countRc))
+        {
+            return new Dictionary<string, object?>
+            {
+                ["columnCountReturn"] = ReturnSymbol(countRc),
+            };
+        }
+
+        List<Dictionary<string, object?>> columns = new();
+        for (ushort column = 1; column <= (ushort)columnCount; column++)
+        {
+            columns.Add(CatalogColumn(statement, column));
+        }
+
+        int rowCount = 0;
+        List<Dictionary<string, object?>> rows = new();
+        while (true)
+        {
+            short fetchRc = Odbc.SQLFetch(statement);
+            if (fetchRc == Odbc.SQL_NO_DATA)
+            {
+                break;
+            }
+            if (!Succeeded(fetchRc))
+            {
+                break;
+            }
+            rowCount++;
+            string?[] cells = new string?[columnCount];
+            for (ushort column = 1; column <= (ushort)columnCount; column++)
+            {
+                cells[column - 1] = ReadCatalogCell(statement, column);
+            }
+            // TABLE_NAME is column 3. Rows for other tables (system catalog
+            // views and so on) contribute to rowCount only.
+            if (columnCount >= 5
+                && cells[2] is string tableName
+                && FixtureTables.Contains(tableName))
+            {
+                rows.Add(new Dictionary<string, object?>
+                {
+                    ["tableCat"] = cells[0],
+                    ["tableSchem"] = cells[1],
+                    ["tableName"] = cells[2],
+                    ["tableType"] = cells[3],
+                    ["remarks"] = cells[4],
+                });
+            }
+        }
+
+        return new Dictionary<string, object?>
+        {
+            ["columnCount"] = (int)columnCount,
+            ["columns"] = columns,
+            ["rowCount"] = rowCount,
+            ["rows"] = rows,
+        };
+    }
+
+    /// <summary>
     /// Read the SQLGetTypeInfo result set. The column definitions are recorded
     /// in full (name, concise type, size, decimal digits, nullability); rows
     /// are read as ANSI text, and only rows whose DATA_TYPE is one of the seven
@@ -1086,7 +1285,7 @@ internal sealed class ScenarioContext
         List<Dictionary<string, object?>> columns = new();
         for (ushort column = 1; column <= (ushort)columnCount; column++)
         {
-            columns.Add(TypeInfoColumn(statement, column));
+            columns.Add(CatalogColumn(statement, column));
         }
 
         int rowCount = 0;
@@ -1107,7 +1306,7 @@ internal sealed class ScenarioContext
             object?[] cells = new object?[columnCount];
             for (ushort column = 1; column <= (ushort)columnCount; column++)
             {
-                cells[column - 1] = ReadTypeInfoCell(statement, column);
+                cells[column - 1] = ReadCatalogCell(statement, column);
             }
             // Column 2 is DATA_TYPE. A malformed or NULL cell (which the
             // reference forbids) simply does not contribute a data type.
@@ -1137,7 +1336,7 @@ internal sealed class ScenarioContext
         };
     }
 
-    private static Dictionary<string, object?> TypeInfoColumn(IntPtr statement, ushort column)
+    private static Dictionary<string, object?> CatalogColumn(IntPtr statement, ushort column)
     {
         byte[] name = new byte[256];
         short rc = Odbc.SQLDescribeCol(
@@ -1177,7 +1376,7 @@ internal sealed class ScenarioContext
     /// reference-defined, so a failure is not expected and would show up in
     /// the step's own diagnostics).
     /// </summary>
-    private static object? ReadTypeInfoCell(IntPtr statement, ushort column)
+    private static string? ReadCatalogCell(IntPtr statement, ushort column)
     {
         const int BufferLength = 512;
         IntPtr buffer = Marshal.AllocHGlobal(BufferLength);
@@ -1308,13 +1507,16 @@ internal sealed class ScenarioContext
             });
     }
 
-    internal short CloseCursor(IntPtr statement, string[]? match = null)
+    internal short CloseCursor(
+        IntPtr statement,
+        string[]? match = null,
+        string role = "assert")
     {
         return Run(
             "close_cursor",
             "SQLCloseCursor",
             Args(("handle", NameOf(statement))),
-            "assert",
+            role,
             match ?? ["return", "sql_state"],
             () => Odbc.SQLCloseCursor(statement),
             Odbc.SQL_HANDLE_STMT,
@@ -2143,6 +2345,20 @@ internal sealed record DescribeColumn(
     ulong ColumnSize,
     short DecimalDigits,
     short Nullable);
+
+/// <summary>
+/// One SQLTables filter argument. A null <see cref="Text"/> is a null pointer
+/// (no constraint); otherwise the buffer carries the ANSI text and
+/// <see cref="Length"/> is <c>SQL_NTS</c> or an explicit character count. An
+/// empty string is a valid zero-length pattern and is distinct from a null
+/// pointer.
+/// </summary>
+internal readonly record struct TableFilter(string? Text, short Length)
+{
+    internal static TableFilter Null => new(null, 0);
+    internal static TableFilter Nts(string text) => new(text, Odbc.SQL_NTS);
+    internal static TableFilter Explicit(string text, short length) => new(text, length);
+}
 
 /// <summary>
 /// One SQLBindCol binding: the C target, the allocated data buffer, and the
