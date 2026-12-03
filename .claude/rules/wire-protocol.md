@@ -22,10 +22,9 @@ paths:
   `alloc_connect`, `connect`, `disconnect`, `free_connect`, `get_info = 23`,
   `get_tables = 24`, `get_columns = 25`, `describe_param = 26`, and the statement
   entries `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
-  `free_stmt = 22`. The host sends the lifecycle entries as well as `connect`,
-  `disconnect`, `exec_direct`, `fetch`, `free_stmt`, `get_info`,
-  `get_tables`, `get_columns`, and `describe_param` today; the other statement
-  entries are reserved and answered `HY010` until their entrypoints land.
+  `free_stmt = 22`. The host sends every envelope entry today: the lifecycle
+  entries, `prepare`, `execute`, `exec_direct`, `fetch`, `free_stmt`, `connect`,
+  `disconnect`, `get_info`, `get_tables`, `get_columns`, and `describe_param`.
   `GetTablesRequest` and `GetColumnsRequest` carry their filter strings as
   proto3 `optional` fields, so presence distinguishes the application's null
   pointer from a valid zero-length filter, plus `max_rows` for the first page;

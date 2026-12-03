@@ -59,7 +59,7 @@ fn bind_text(
 }
 
 #[test]
-fn bind_parameter_is_host_local_and_stores_the_apd_binding() {
+fn bind_parameter_is_host_local_across_bind_rebind_and_null() {
     let config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
@@ -315,6 +315,23 @@ fn bind_parameter_argument_rules_match_the_reference() {
         "HY105",
         "invalid kind with null value",
     );
+
+    // A null value pointer with a data-at-execution indicator binds a
+    // data-at-execution parameter; execution is deferred, but the bind is valid.
+    let mut data_at_exec: SQLLEN = SQL_DATA_AT_EXEC;
+    let return_code = bind_parameter(
+        stmt,
+        1,
+        SQL_PARAM_INPUT,
+        SQL_C_CHAR,
+        SQL_TYPE_VARCHAR,
+        0,
+        0,
+        std::ptr::null_mut(),
+        0,
+        &mut data_at_exec,
+    );
+    assert_eq!(return_code, SQL_SUCCESS, "data-at-execution parameter");
 }
 
 #[test]
@@ -421,4 +438,66 @@ fn describe_param_reports_the_sidecar_parameter_metadata() {
     );
     assert_eq!(describe_param(stmt, 1).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "07009", "no parameter markers");
+}
+
+#[test]
+fn describe_param_rejects_malformed_sidecar_metadata() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    // Set before the environment spawns its sidecar.
+    config.set_mode("describe-param-malformed");
+    let stmt = statement();
+
+    let mut sql = b"select * from customers where name = ?\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(sql.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // A successful reply whose SQL type is not a valid ODBC type is malformed.
+    assert_eq!(describe_param(stmt, 1).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY000", "malformed metadata");
+}
+
+#[test]
+fn describe_param_reports_a_transport_failure() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    // The mock exits after the prepare reply, so describe_param fails on the
+    // pipe and the host shuts the environment down.
+    config.set_mode("die-after-prepare");
+    let env = alloc_env();
+    let pid = config.read_pid();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (return_code, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(return_code, SQL_SUCCESS, "alloc statement");
+
+    let mut sql = b"select * from customers where name = ?\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(sql.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(describe_param(stmt, 1).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "08S01",
+        "describe_param after sidecar exit",
+    );
+    assert!(
+        process_exited(pid),
+        "a transport failure during describe_param must leave the sidecar exited"
+    );
+
+    config.clear_mode();
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT after 08S01");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC after 08S01");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV after 08S01");
 }

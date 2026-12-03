@@ -1800,7 +1800,8 @@ pub fn execute(stmt: SQLHSTMT) -> SQLRETURN {
     unsafe { SQLExecute(stmt) }
 }
 
-/// `SQLBindParameter`. A null `value` unbinds an input parameter.
+/// `SQLBindParameter`. A null `value` is a NULL or data-at-execution parameter
+/// when the indicator says so; it is not an unbind.
 #[allow(clippy::too_many_arguments)]
 pub fn bind_parameter(
     stmt: SQLHSTMT,

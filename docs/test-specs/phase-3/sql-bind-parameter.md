@@ -124,16 +124,18 @@ stray frame would be observable.
 
 | Scenario | Portability | What it proves |
 |---|---|---|
-| `bind_parameter_is_host_local_and_stores_the_apd_binding` | host-local | Bind and rebind succeed; a null `ParameterValuePtr` with `SQL_NULL_DATA` binds a NULL parameter (it does not unbind); no sidecar frame is sent. |
-| `bind_parameter_argument_rules_match_the_reference` | host-local | `07009` (number < 1), `HY003`, `HY004`, `HY090`, `HY105`, `HY009` (null value with a null or ordinary indicator; null indicator with a value), `HY104`, and `HYC00` for output/streamed parameters. |
+| `bind_parameter_is_host_local_across_bind_rebind_and_null` | host-local | Bind and rebind succeed; a null `ParameterValuePtr` with `SQL_NULL_DATA` binds a NULL parameter (it does not unbind); no sidecar frame is sent. |
+| `bind_parameter_argument_rules_match_the_reference` | host-local | `07009` (number < 1), `HY003`, `HY004`, `HY090`, `HY105`, `HY009` (null value with a null or ordinary indicator; null indicator with a value), `HY104`, `HYC00` for output/streamed parameters, and `SQL_SUCCESS` for a null value with a data-at-execution indicator. |
 | `num_params_is_a_zero_placeholder_after_prepare` | mock sidecar | `HY010` before prepare; 0 after prepare; bindings and `SQL_RESET_PARAMS` do not change the reported count. |
 | `describe_param_reports_the_sidecar_parameter_metadata` | mock sidecar | `HY010` before prepare; the mock's per-marker records (VARCHAR, ColumnSize `10 * n`, digits 0, `SQL_NULLABLE`) for parameters 1 and 2; `07009` for 0 and for a number past the markers; a binding does not change the answer; a statement with no markers reports no parameters. |
+| `describe_param_rejects_malformed_sidecar_metadata` | mock sidecar | A successful reply whose SQL type is not a valid ODBC type is `HY000`. |
+| `describe_param_reports_a_transport_failure` | mock sidecar | A sidecar that exits after prepare makes `SQLDescribeParam` `08S01` and leaves the process exited. |
 
 ## Expected outcomes
 
 | Call | Return | SQLSTATE | State |
 |---|---|---|---|
-| `SQLBindParameter(stmt, 0, ...)` | `SQL_ERROR` | `07009` | after a successful prepare |
+| `SQLBindParameter(stmt, 0, ...)` | `SQL_ERROR` | `07009` | any (checked before prepare) |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, 9999, ...)` | `SQL_ERROR` | `HY003` | any |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, 9999, ...)` | `SQL_ERROR` | `HY004` | any |
 | `SQLBindParameter(stmt, 1, ..., BufferLength = -1)` | `SQL_ERROR` | `HY090` | any |
@@ -143,12 +145,15 @@ stray frame would be observable.
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = SQL_NULL_DATA)` | `SQL_SUCCESS` | — | a NULL parameter is bound |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = 9)` | `SQL_ERROR` | `HY009` | any |
 | `SQLBindParameter(stmt, 1, ..., DecimalDigits = -1)` | `SQL_ERROR` | `HY104` | any |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = SQL_DATA_AT_EXEC)` | `SQL_SUCCESS` | — | a data-at-execution parameter is bound |
 | `SQLNumParams(stmt)` | `SQL_ERROR` | `HY010` | before a successful prepare |
 | `SQLNumParams(stmt)` | `SQL_SUCCESS`, count = 0 | — | prepared (placeholder) |
 | `SQLDescribeParam(stmt, 1)` | `SQL_ERROR` | `HY010` | before a successful prepare |
 | `SQLDescribeParam(stmt, 0)` | `SQL_ERROR` | `07009` | prepared |
 | `SQLDescribeParam(stmt, n)` past the markers | `SQL_ERROR` | `07009` | prepared (sidecar reply) |
 | `SQLDescribeParam(stmt, 1)` on `select ... where name = ? and id = ?` | `SQL_SUCCESS`, VARCHAR/10/0/`SQL_NULLABLE` | — | prepared (mock record) |
+| `SQLDescribeParam(stmt, 1)` with malformed metadata | `SQL_ERROR` | `HY000` | prepared (mock reply) |
+| `SQLDescribeParam(stmt, 1)` after the sidecar exits | `SQL_ERROR` | `08S01` | prepared |
 
 ## Replay plan
 
@@ -174,6 +179,10 @@ stray frame would be observable.
   parameter markers the statement contains. The real count requires sidecar-side
   marker parsing; until the wire answers it, the host reports 0 regardless of
   bindings. Deferred with the execution work.
+- **`SQLNumParams` requires `SQLPrepare`.** The reference's argument rules say
+  it can be called only after `SQLPrepare`; its `HY010` row also names
+  `SQLExecDirect`. The host follows the argument rule, so a directly executed
+  statement is `HY010` (and the count is the 0 placeholder either way).
 - **`SQLDescribeParam` needs a sidecar that parses markers.**
   The reference reads `SQL_DESC_CONCISE_TYPE`/`SQL_DESC_NULLABLE` from the IPD,
   which the driver normally populates from the data source. The host forwards

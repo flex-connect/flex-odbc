@@ -5,15 +5,17 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|close|garbage|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|get-info-fail|get-info-malformed`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|close|garbage|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|get-info-fail|get-info-malformed|describe-param-malformed`
 //!   (default `ok`); `exec-fail` rejects every `exec_direct`, `execute-fail`
 //!   rejects every `execute`, `prepare-fail` rejects every `prepare`,
 //!   `tables-fail` rejects every `get_tables`, `columns-fail` rejects every
 //!   `get_columns`, `fetch-batches` splits a result
 //!   set across an `exec_direct` batch and a `fetch` batch so the host's
 //!   `FetchRequest` path is exercised, `get-info-fail` rejects every `get_info`
-//!   request, and `get-info-malformed` returns a successful reply with no
-//!   value; `die-after-prepare` exits after the successful prepare reply so the
+//!   request, `get-info-malformed` returns a successful reply with no
+//!   value, and `describe-param-malformed` returns a successful
+//!   `describe_param` reply whose SQL type the host cannot accept;
+//!   `die-after-prepare` exits after the successful prepare reply so the
 //!   following `execute` fails on the pipe
 //! - `MOCK_SIDECAR_SQLSTATE`, `MOCK_SIDECAR_MESSAGE` (failure record for
 //!   connect, exec_direct, execute, and prepare; an `exec_direct` query containing
@@ -1387,6 +1389,25 @@ fn describe_param_success(request_id: u64, parameter_number: u32) -> Response {
     )
 }
 
+/// A successful `describe_param` reply the host must reject as malformed: the
+/// SQL type identifier is not a valid ODBC SQL type.
+fn describe_param_malformed(request_id: u64) -> Response {
+    response(
+        request_id,
+        response::Body::DescribeParam(DescribeParamResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            parameter: Some(ParameterMetadata {
+                data_type: 9999,
+                column_size: 1,
+                decimal_digits: 0,
+                nullable: SQL_NULLABLE,
+            }),
+        }),
+    )
+}
+
 /// A failed `describe_param` reply.
 fn describe_param_failure(request_id: u64, sql_state: &str, error_message: &str) -> Response {
     response(
@@ -1967,7 +1988,9 @@ fn main() {
                 }
             },
             request::Body::DescribeParam(describe) => {
-                if session.connections.get(&describe.connection_id) != Some(&true) {
+                if mode == "describe-param-malformed" {
+                    describe_param_malformed(request_id)
+                } else if session.connections.get(&describe.connection_id) != Some(&true) {
                     describe_param_failure(request_id, "08003", "connection not open")
                 } else if let Some(query) = session
                     .prepared
