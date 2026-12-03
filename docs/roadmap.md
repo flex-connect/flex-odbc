@@ -76,9 +76,10 @@ same commit that completes a phase.
   `HY104`, and `HYC00` for output/streamed parameters) and stores the binding
   for the execution path, which does not yet send bound values. A null value
   pointer binds a NULL or data-at-execution parameter (it does not unbind);
-  `SQL_RESET_PARAMS` clears the bindings. `SQLNumParams` reports 0 after a
-  successful prepare (`HY010` before it) as a placeholder until sidecar-side
-  marker parsing lands. `SQLDescribeParam` is sidecar-backed: it sends a
+  `SQL_RESET_PARAMS` clears the bindings. `SQLNumParams` counts the `?` markers
+  in the prepared text after a successful prepare (`HY010` before it; markers
+  inside literals, delimited identifiers, and comments are skipped, and
+  bindings do not change the count). `SQLDescribeParam` is sidecar-backed: it sends a
   `describe_param` request and reports the sidecar's per-parameter SQL type,
   size, digits, and nullability; the mock parses markers and the samples answer
   `HYC00` until they do; `07009` covers numbers below 1 and numbers past the
@@ -699,7 +700,7 @@ not change the ledger.
 | 0 | done | `feature/sql-execute` (`SQLPrepare` and `SQLExecute` landed; the statement spine is complete) | `docs/deferred.md` |
 | 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
-| 3 | done (bind, a 0 placeholder count, and sidecar-backed describe; parameter execution and marker parsing in the samples deferred) | `feature/sql-bind-parameter-2` | `docs/deferred.md` (no capture, placeholder count, samples answer HYC00, HY009 deviation, output parameters, sending bound values) |
+| 3 | done (bind, a host-side marker count, and sidecar-backed describe; parameter execution and marker parsing in the samples deferred) | `feature/sql-bind-parameter-2` | `docs/deferred.md` (no capture, sending bound values, samples answer HYC00, HY009 deviation, output parameters) |
 | 4 | done | `feature/sql-columns` (all five catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and `SQLColumns`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 5 | planned | — | — |
 

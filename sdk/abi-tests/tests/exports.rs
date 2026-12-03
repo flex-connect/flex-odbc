@@ -1188,10 +1188,10 @@ fn bind_parameter_through_the_dll() {
         let mut text = b"select * from customers where name = ? and id = ?\0".to_vec();
         assert_eq!(prepare(stmt, text.as_mut_ptr(), -3), SQL_SUCCESS);
 
-        // The marker count needs sidecar-side parsing that has not landed, so
-        // SQLNumParams reports 0 whether or not anything is bound.
+        // SQLNumParams counts the `?` markers in the prepared text; bindings do
+        // not change the count.
         assert_eq!(num_params(stmt, &mut count), SQL_SUCCESS);
-        assert_eq!(count, 0);
+        assert_eq!(count, 2);
 
         // A text input parameter binds.
         let mut value = b"customers\0".to_vec();
@@ -1212,7 +1212,7 @@ fn bind_parameter_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!(num_params(stmt, &mut count), SQL_SUCCESS);
-        assert_eq!(count, 0);
+        assert_eq!(count, 2);
 
         // SQLDescribeParam forwards the question to the mock sidecar, which
         // reports a VARCHAR whose ColumnSize is 10 * ParameterNumber.

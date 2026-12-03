@@ -335,7 +335,7 @@ fn bind_parameter_argument_rules_match_the_reference() {
 }
 
 #[test]
-fn num_params_is_a_zero_placeholder_after_prepare() {
+fn num_params_reports_the_marker_count_after_prepare() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
@@ -362,9 +362,8 @@ fn num_params_is_a_zero_placeholder_after_prepare() {
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
 
-    // The marker count needs sidecar-side parsing; until a sidecar reports it,
-    // SQLNumParams stays a 0 placeholder whether or not anything is bound.
-    assert_eq!(num_params(stmt), (SQL_SUCCESS, 0));
+    // The count is the prepared text's marker count; bindings do not change it.
+    assert_eq!(num_params(stmt), (SQL_SUCCESS, 2));
     for number in 1..=2 {
         assert_eq!(
             bind_text(stmt, number, &mut filter, &mut length),
@@ -373,12 +372,28 @@ fn num_params_is_a_zero_placeholder_after_prepare() {
     }
     assert_eq!(
         num_params(stmt),
-        (SQL_SUCCESS, 0),
-        "bindings do not change the placeholder count"
+        (SQL_SUCCESS, 2),
+        "bindings do not change the marker count"
     );
 
-    // Clearing the bindings keeps the placeholder count at 0.
+    // Clearing the bindings keeps the marker count.
     assert_eq!(free_stmt(stmt, SQL_RESET_PARAMS), SQL_SUCCESS);
+    assert_eq!(num_params(stmt), (SQL_SUCCESS, 2));
+
+    // A null output pointer is guarded.
+    // SAFETY: the statement handle is live; the null output pointer is the case
+    // under test, and it writes nothing.
+    assert_eq!(
+        unsafe { SQLNumParams(stmt, std::ptr::null_mut()) },
+        SQL_SUCCESS
+    );
+
+    // A marker inside a string literal is not a parameter marker.
+    let mut literal = b"select * from customers where name = '?'\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(literal.as_mut_slice()), NTS),
+        SQL_SUCCESS
+    );
     assert_eq!(num_params(stmt), (SQL_SUCCESS, 0));
 }
 

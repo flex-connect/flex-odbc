@@ -10,6 +10,7 @@ use flex_odbc_proto::{
 use crate::odbc::convert::types::{is_known_c_type, is_known_sql_type};
 use crate::odbc::descriptor::{ColumnBinding, ParameterBinding, ParameterMetadata};
 use crate::odbc::handles;
+use crate::odbc::parameters;
 use crate::odbc::result_set::{CursorStep, ResultSet};
 use crate::odbc::*;
 
@@ -590,11 +591,11 @@ pub unsafe extern "system" fn SQLBindParameter(
 
 /// Report the number of parameter markers in the statement's prepared SQL.
 ///
-/// This is a host-local placeholder that reports 0: the real answer requires
-/// the sidecar to parse the statement's parameter markers, and no sidecar
-/// reports a marker count yet. A statement that has not completed a successful
-/// prepare is `SQL_ERROR`/`HY010`. A stale handle or disconnected connection is
-/// `SQL_INVALID_HANDLE`.
+/// The host counts the `?` markers in the text it prepared, skipping literals,
+/// quoted and bracketed identifiers, and comments; bindings do not change the
+/// count. A statement that has not completed a successful prepare is
+/// `SQL_ERROR`/`HY010`. A stale handle or disconnected connection is
+/// `SQL_INVALID_HANDLE`, and a null `ParameterCountPtr` is guarded.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLNumParams(
     statement_handle: SQLHSTMT,
@@ -626,9 +627,10 @@ pub unsafe extern "system" fn SQLNumParams(
 
         if !parameter_count_ptr.is_null() {
             // SAFETY: the caller supplies a writable SQLSMALLINT output buffer.
-            // Placeholder: parameter parsing is sidecar work that has not
-            // landed, so no marker count is available.
-            unsafe { *parameter_count_ptr = 0 };
+            unsafe {
+                *parameter_count_ptr =
+                    parameters::prepared_parameter_count(stmt.prepared_query().as_deref());
+            }
         }
         SQL_SUCCESS
     })

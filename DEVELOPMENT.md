@@ -139,9 +139,9 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 155 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 163 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 54 | CSV backend, data parsing, and envelope handling |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 17 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 18 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
 | SDK conformance | `test-harness/tests/connection_get_functions.rs` | 1 | Host supported-function table, both array shapes, and direct-FFI state errors |
@@ -169,10 +169,11 @@ The test tiers are:
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 51 | Envelope routing and `CsvBackend` |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (52),
-`odbc/descriptor.rs` (14), `odbc/diag.rs` (3), `odbc/functions.rs` (8),
-`odbc/info.rs` (3), `odbc/type_info.rs` (6), `odbc/ffi/` (16: common 2,
-diagnostics 2, env 2, strings 10), `odbc/handles/` (19: registry 12,
-statement 7), `odbc/result_set.rs` (11), `platform.rs` (7).
+`odbc/descriptor.rs` (16), `odbc/diag.rs` (3), `odbc/functions.rs` (8),
+`odbc/info.rs` (3), `odbc/parameters.rs` (6), `odbc/type_info.rs` (6),
+`odbc/ffi/` (16: common 2, diagnostics 2, env 2, strings 10),
+`odbc/handles/` (19: registry 12, statement 7), `odbc/result_set.rs` (11),
+`platform.rs` (7).
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`
 write a temporary `driver.properties`, set `FLEX_ODBC_CONFIG`, provide the ODBC
@@ -286,8 +287,9 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   `SQLBindParameter` binding, rebinding, and NULL-parameter binding with no
   sidecar frame, the reference argument rules (`07009`, `HY003`, `HY004`,
   `HY090`, `HY105`, `HY009`, `HY104`, and `HYC00` for output/streamed
-  parameters), `SQLNumParams` reporting 0 as a placeholder after a successful
-  prepare (`HY010` before it), and `SQLDescribeParam` reporting the mock
+  parameters), `SQLNumParams` counting the prepared text's markers after a
+  successful prepare (`HY010` before it; bindings do not change the count), and
+  `SQLDescribeParam` reporting the mock
   sidecar's per-marker type/size/digits/nullability, with `07009` for parameter
   0 and for a number past the markers, `HY000` for malformed metadata, and
   `08S01` when the sidecar exits. Parameter execution (sending bound values to
