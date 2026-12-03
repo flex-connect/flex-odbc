@@ -103,6 +103,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLGetFunctions",
     "SQLGetTypeInfo",
     "SQLTables",
+    "SQLColumns",
 ];
 
 /// Every `SQLGetData` target type symbol the capture catalog may contain. A

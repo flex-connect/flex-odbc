@@ -1144,6 +1144,86 @@ internal sealed class ScenarioContext
         }
     }
 
+    /// <summary>
+    /// Call SQLColumns with the four filters. Each filter is a null pointer
+    /// (no constraint), a NUL-terminated buffer with <c>SQL_NTS</c>, or an
+    /// explicit character length; the step args record the kind and text so a
+    /// replay can rebuild the exact call. On success the helper reads the
+    /// returned catalog result set with
+    /// SQLNumResultCols/SQLDescribeCol/SQLFetch/SQLGetData -- outside the
+    /// recorded steps -- and stores a compact, deterministic summary. Those
+    /// values are backend-specific and reference-only; no scenario matches
+    /// <c>result</c>. A scenario that wants to exercise the cursor itself
+    /// passes <paramref name="readResult"/> false so the helper leaves it
+    /// untouched.
+    /// </summary>
+    internal short GetColumns(
+        IntPtr statement,
+        TableFilter catalog,
+        TableFilter schema,
+        TableFilter table,
+        TableFilter column,
+        string[]? match = null,
+        bool readResult = true,
+        string? handleName = null)
+    {
+        IntPtr catalogBuffer = IntPtr.Zero;
+        IntPtr schemaBuffer = IntPtr.Zero;
+        IntPtr tableBuffer = IntPtr.Zero;
+        IntPtr columnBuffer = IntPtr.Zero;
+        bool succeeded = false;
+        try
+        {
+            catalogBuffer = MarshalFilter(catalog);
+            schemaBuffer = MarshalFilter(schema);
+            tableBuffer = MarshalFilter(table);
+            columnBuffer = MarshalFilter(column);
+            Dictionary<string, object?> args = Args(
+                ("handle", handleName ?? NameOf(statement)));
+            AddFilter(args, "catalog", catalog);
+            AddFilter(args, "schema", schema);
+            AddFilter(args, "table", table);
+            AddFilter(args, "column", column);
+            return Run(
+                "sql_columns",
+                "SQLColumns",
+                args,
+                "assert",
+                match ?? ["return"],
+                () =>
+                {
+                    short code = Odbc.SQLColumns(
+                        statement,
+                        catalogBuffer,
+                        catalog.Length,
+                        schemaBuffer,
+                        schema.Length,
+                        tableBuffer,
+                        table.Length,
+                        columnBuffer,
+                        column.Length);
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                Odbc.SQL_HANDLE_STMT,
+                statement,
+                step =>
+                {
+                    if (readResult && succeeded)
+                    {
+                        step.Result = ColumnsResult(statement);
+                    }
+                });
+        }
+        finally
+        {
+            FreeFilter(catalogBuffer);
+            FreeFilter(schemaBuffer);
+            FreeFilter(tableBuffer);
+            FreeFilter(columnBuffer);
+        }
+    }
+
     private static IntPtr MarshalFilter(TableFilter filter)
     {
         if (filter.Text is null)
@@ -1333,6 +1413,99 @@ internal sealed class ScenarioContext
             ["rowCount"] = rowCount,
             ["dataTypes"] = dataTypes.ToList(),
             ["rows"] = rows,
+        };
+    }
+
+    /// <summary>
+    /// Read the SQLColumns result set. The eighteen reference columns are
+    /// recorded in full (name, concise type, size, decimal digits,
+    /// nullability) so a driver that reorders or drops a column is visible.
+    /// Every row is counted; only rows for the sample catalog's tables are
+    /// kept, as the eighteen reference fields as ANSI text. A failing read
+    /// records the return symbol instead.
+    /// </summary>
+    private static Dictionary<string, object?> ColumnsResult(IntPtr statement)
+    {
+        short countRc = Odbc.SQLNumResultCols(statement, out short columnCount);
+        if (!Succeeded(countRc))
+        {
+            return new Dictionary<string, object?>
+            {
+                ["columnCountReturn"] = ReturnSymbol(countRc),
+            };
+        }
+
+        List<Dictionary<string, object?>> columns = new();
+        for (ushort column = 1; column <= (ushort)columnCount; column++)
+        {
+            columns.Add(CatalogColumn(statement, column));
+        }
+
+        int rowCount = 0;
+        List<Dictionary<string, object?>> rows = new();
+        while (true)
+        {
+            short fetchRc = Odbc.SQLFetch(statement);
+            if (fetchRc == Odbc.SQL_NO_DATA)
+            {
+                break;
+            }
+            if (!Succeeded(fetchRc))
+            {
+                break;
+            }
+            rowCount++;
+            string?[] cells = new string?[columnCount];
+            for (ushort column = 1; column <= (ushort)columnCount; column++)
+            {
+                cells[column - 1] = ReadCatalogCell(statement, column);
+            }
+            // TABLE_NAME is column 3. Rows for other tables (system catalog
+            // views and so on) contribute to rowCount only.
+            if (columnCount >= 4
+                && cells[2] is string tableName
+                && FixtureTables.Contains(tableName))
+            {
+                rows.Add(ColumnsRow(cells));
+            }
+        }
+
+        return new Dictionary<string, object?>
+        {
+            ["columnCount"] = (int)columnCount,
+            ["columns"] = columns,
+            ["rowCount"] = rowCount,
+            ["rows"] = rows,
+        };
+    }
+
+    /// <summary>
+    /// Project one SQLColumns row onto its eighteen reference fields. Values are
+    /// read as ANSI text and are reference-only; the fixture never matches them.
+    /// </summary>
+    private static Dictionary<string, object?> ColumnsRow(string?[] cells)
+    {
+        string? Cell(int index) => index < cells.Length ? cells[index] : null;
+        return new Dictionary<string, object?>
+        {
+            ["tableCat"] = Cell(0),
+            ["tableSchem"] = Cell(1),
+            ["tableName"] = Cell(2),
+            ["columnName"] = Cell(3),
+            ["dataType"] = Cell(4),
+            ["typeName"] = Cell(5),
+            ["columnSize"] = Cell(6),
+            ["bufferLength"] = Cell(7),
+            ["decimalDigits"] = Cell(8),
+            ["numPrecRadix"] = Cell(9),
+            ["nullable"] = Cell(10),
+            ["remarks"] = Cell(11),
+            ["columnDef"] = Cell(12),
+            ["sqlDataType"] = Cell(13),
+            ["sqlDatetimeSub"] = Cell(14),
+            ["charOctetLength"] = Cell(15),
+            ["ordinalPosition"] = Cell(16),
+            ["isNullable"] = Cell(17),
         };
     }
 
@@ -2347,11 +2520,11 @@ internal sealed record DescribeColumn(
     short Nullable);
 
 /// <summary>
-/// One SQLTables filter argument. A null <see cref="Text"/> is a null pointer
-/// (no constraint); otherwise the buffer carries the ANSI text and
-/// <see cref="Length"/> is <c>SQL_NTS</c> or an explicit character count. An
-/// empty string is a valid zero-length pattern and is distinct from a null
-/// pointer.
+/// One catalog-function filter argument (SQLTables and SQLColumns). A null
+/// <see cref="Text"/> is a null pointer (no constraint); otherwise the buffer
+/// carries the ANSI text and <see cref="Length"/> is <c>SQL_NTS</c> or an
+/// explicit character count. An empty string is a valid zero-length pattern
+/// and is distinct from a null pointer.
 /// </summary>
 internal readonly record struct TableFilter(string? Text, short Length)
 {
