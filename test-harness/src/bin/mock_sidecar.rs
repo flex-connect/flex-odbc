@@ -5,13 +5,17 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|close|garbage|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|get-info-fail|get-info-malformed|describe-param-malformed`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|close|garbage|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed`
 //!   (default `ok`); `exec-fail` rejects every `exec_direct`, `execute-fail`
 //!   rejects every `execute`, `prepare-fail` rejects every `prepare`,
 //!   `tables-fail` rejects every `get_tables`, `columns-fail` rejects every
 //!   `get_columns`, `fetch-batches` splits a result
 //!   set across an `exec_direct` batch and a `fetch` batch so the host's
-//!   `FetchRequest` path is exercised, `get-info-fail` rejects every `get_info`
+//!   `FetchRequest` path is exercised, `exec-malformed-cell` answers a modeled
+//!   query with a text cell where an integer is expected so the host's
+//!   type-mismatch `HY000` path runs, `columns-batches` returns more
+//!   `SQLColumns` rows than one page holds so the host's catalog `fetch`
+//!   continuation is exercised, `get-info-fail` rejects every `get_info`
 //!   request, `get-info-malformed` returns a successful reply with no
 //!   value, and `describe-param-malformed` returns a successful
 //!   `describe_param` reply whose SQL type the host cannot accept;
@@ -1048,6 +1052,26 @@ fn filtered_columns(
     rows
 }
 
+/// More `SQLColumns` rows than one default page holds, so a client can
+/// exercise the catalog `fetch` continuation. The extra rows repeat the first
+/// row's metadata with distinct column names.
+fn batched_columns(rows: Vec<Row>) -> Vec<Row> {
+    let total = DEFAULT_PAGE_ROWS as usize + 2;
+    let Some(template) = rows.first().cloned() else {
+        return rows;
+    };
+    let mut rows = rows;
+    while rows.len() < total {
+        let index = rows.len();
+        let mut row = template.clone();
+        if let Some(cell) = row.cells.get_mut(3) {
+            *cell = text_cell(&format!("column_{index}"));
+        }
+        rows.push(row);
+    }
+    rows
+}
+
 /// The result metadata the mock returns for a query.
 fn demo_result(query: &str) -> ResultMeta {
     if let Some(case) = golden_case(query) {
@@ -1770,6 +1794,11 @@ fn main() {
                             &columns.table,
                             &columns.column,
                         );
+                        let rows = if mode == "columns-batches" {
+                            batched_columns(rows)
+                        } else {
+                            rows
+                        };
                         let mut cursor = CatalogCursor { rows, next: 0 };
                         let page = cursor.take_page(columns.max_rows);
                         session.catalog_cursors.insert(key, cursor);
@@ -1848,6 +1877,22 @@ fn main() {
                         exec.connection_id,
                         demo_result(&exec.query),
                         first,
+                    )
+                }
+                Some(true) if mode == "exec-malformed-cell" => {
+                    session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
+                    let mut page = demo_page(&exec.query);
+                    // Replace the first cell with a value from the wrong type
+                    // family; the fetch succeeds and the host rejects the read.
+                    if let Some(cell) = page.rows.first_mut().and_then(|row| row.cells.first_mut())
+                    {
+                        *cell = text_cell("not-an-integer");
+                    }
+                    result_operation(
+                        request_id,
+                        exec.connection_id,
+                        demo_result(&exec.query),
+                        page,
                     )
                 }
                 Some(true) => {

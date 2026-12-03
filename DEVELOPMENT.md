@@ -151,7 +151,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/statement_exec_direct.rs` | 1 | Host input validation, sidecar errors, and disconnect invalidation |
 | SDK conformance | `test-harness/tests/statement_execute.rs` | 1 | Prepared and cursor gates, re-execution, row count, and failure mapping |
 | SDK conformance | `test-harness/tests/statement_fetch.rs` | 1 | `fetch-batches` (`FetchRequest`) and disconnect invalidation |
-| SDK conformance | `test-harness/tests/statement_get_data.rs` | 1 | Host-defined indicator/text translation and validation |
+| SDK conformance | `test-harness/tests/statement_get_data.rs` | 2 | Host-defined indicator/text translation and validation, plus a malformed-cell `HY000` |
 | SDK conformance | `test-harness/tests/statement_bind_col.rs` | 1 | Column-wise binding, bound fetch buffers, unbind/rebind, and lifetime |
 | SDK conformance | `test-harness/tests/statement_num_result_cols.rs` | 1 | Host-local count, execution state, and invalidation |
 | SDK conformance | `test-harness/tests/statement_describe_col.rs` | 1 | Host-local descriptor values, truncation, state, and invalidation |
@@ -159,7 +159,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/statement_row_count.rs` | 1 | Host-local cached row count, execution state, and invalidation |
 | SDK conformance | `test-harness/tests/statement_get_type_info.rs` | 1 | Host-local basic-type catalog, columns/attributes, and state errors |
 | SDK conformance | `test-harness/tests/statement_tables.rs` | 1 | Sidecar-backed catalog columns/rows, filter semantics, cursor state, and failure modes |
-| SDK conformance | `test-harness/tests/statement_columns.rs` | 1 | Sidecar-backed column catalog, filters/metadata, cursor state, and failure modes |
+| SDK conformance | `test-harness/tests/statement_columns.rs` | 2 | Sidecar-backed column catalog, filters/metadata, cursor state, failure modes, and multi-page continuation |
 | SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
 | SDK conformance | `test-harness/tests/function_baseline_replay.rs` | 2 | Captured function baselines replayed against the mock |
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
@@ -271,8 +271,10 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   part reads, indicators, a zero-length buffer, target-type and length errors,
   a null target, and `SQL_INVALID_HANDLE` after `SQLDisconnect`. Captured
   `get_data_*` scenarios cover invalid columns, before-fetch, NULL values, and
-  consumed columns. `SQLGetData` still reads the buffered cell for a column
-  that is also bound; the captured bound-column `07009` is Driver-Manager-only.
+  consumed columns. A second test drives the mock's `exec-malformed-cell` mode:
+  the fetch succeeds and reading the type-mismatched cell is `HY000`.
+  `SQLGetData` still reads the buffered cell for a column that is also bound;
+  the captured bound-column `07009` is Driver-Manager-only.
 - `statement_bind_col` covers column-wise `SQLBindCol`: character/wide and
   fixed-target buffer writes with their indicators, two columns, NULL with and
   without an indicator (`22002`), truncation (`"Al"`, converted length 5,
