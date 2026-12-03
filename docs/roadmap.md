@@ -544,15 +544,18 @@ scrollable fetch, and wide entrypoints.
   A shared file changes once per PR (D2) inside the plan that needs it; the
   architect reviews that change.
 - Per function or phase, in order:
-  1. **Tester** reads the ODBC reference, adds scenarios to the domain file,
-     captures SQL Server responses, updates `REQUIRED_SCENARIOS`, and writes
-     the test spec. Handoff: scenario names, captured JSON path/diff, spec
-     path, commands and results.
-  2. **Coder** implements against the captured expectations and adds the replay
-     test and `DriverApi` surface. Handoff: files changed, commands and results,
-     `deferred` items as `{title, body, rationale}`.
-  3. **Reviewer** verifies code, tests, spec/capture agreement, wire neutrality,
-     and the D3 gate. Read/test-only.
+  1. **Tester** fetches the ODBC reference once, writes a verbatim Reference
+     digest into the spec, adds scenarios, captures SQL Server responses,
+     updates `REQUIRED_SCENARIOS`, and writes the rest of the spec. Handoff
+     is the skill report (40 lines or fewer).
+  2. **Coder** implements against the digest and the captured expectations and
+     adds the replay test and `DriverApi` surface. Fetch the reference only
+     when the digest and the captures leave a question open, and say so.
+     Handoff: files changed, commands and pass/fail, `deferred` items
+     (40 lines or fewer).
+  3. **Reviewer** fetches the reference independently, verifies code, tests,
+     spec/capture agreement, and wire neutrality, and runs the D3 gate once.
+     Read/test-only. Findings are severity, `file:line`, and a one-line fix.
 - **Sequencing and consultation.** The tester and coder are sequential for the
   same function: the fixture is the coder's contract and precedes
   implementation (D2). Parallel work is limited to independent functions on
@@ -578,29 +581,35 @@ the handoff reports.
 
 ```text
 Target: <function> (Phase <n>).
+Read the section for the target phase in docs/roadmap.md. Do not read that file whole.
 Read .claude/agents/odbc-tester.md and follow
 .claude/skills/odbc-test-author/SKILL.md exactly.
-Reference: <ODBC reference URL(s) for the function>.
+Reference: <ODBC reference URL(s) for the function>. Fetch the page once and
+write the spec's verbatim Reference digest (Returns, SQLSTATE, argument rules).
 Plan constraints: <the decisions that govern this function, e.g. D1/D8/D10>.
 Add scenarios to tools/sqlserver-baseline/Scenarios/<Domain>Scenarios.cs
 (append; Catalog order is fixed), capture with the baseline tool, update
 REQUIRED_SCENARIOS, classify every scenario per the skill's replay policy,
-and write docs/test-specs/<phase>/<function>.md.
+and write docs/test-specs/<phase>/<function>.md. One line per scenario.
 Do not implement driver behavior. Do not commit. Stay available after the
 handoff for questions routed through the architect.
-Report the skill's handoff: files changed; commands and results; scenario
-names and JSON diff; spec path; per-scenario classification (golden list,
-PENDING_REPLAY entry, or auto-pending call); deferred/conflict items.
+Report the skill's handoff in 40 lines or fewer: files changed; commands and
+pass/fail; scenario names; spec path; per-scenario classification (golden
+list, PENDING_REPLAY entry, or auto-pending call); deferred/conflict items.
+No plan recap, logs, or diffs.
 ```
 
 **Coder** (after the tester's report):
 
 ```text
 Target: <function> (Phase <n>).
-Read .claude/agents/odbc-coder.md, the spec at
-docs/test-specs/<phase>/<function>.md, the captured scenarios in
-test-data/expected/function-baselines.json, and the ODBC reference
-page(s): <ODBC reference URL(s) for the function>.
+Read the section for the target phase in docs/roadmap.md. Do not read that file whole.
+Read .claude/agents/odbc-coder.md and the spec at
+docs/test-specs/<phase>/<function>.md, including its Reference digest.
+Extract only this function's scenarios from
+test-data/expected/function-baselines.json (do not read the file whole).
+Fetch the ODBC reference page only if the digest and the captures leave a
+question open, and say so: <ODBC reference URL(s) for the function>.
 Plan constraints: <same decisions, plus any spine files allowed in this
 commit per D2>.
 Implement per the spec: ffi/ under guard_with_handle, proto messages and
@@ -612,27 +621,29 @@ If a captured step or the spec is ambiguous or looks wrong, stop and report
 the question instead of guessing; the architect will consult the tester and
 relay the answer. Do not edit the spec or baseline, and never change an
 expectation to make the implementation pass.
-Run the D3 gate with PowerShell (--test-threads=1 for cargo test). Do not
-commit. Report files changed; commands and results; deferred items as
-{title, body, rationale}.
+While iterating, run only the affected tests quietly. Run the D3 gate once
+right before handoff (fmt, clippy, .\scripts\test.ps1) with PowerShell. Do
+not commit. Report in 40 lines or fewer: files changed; commands and
+pass/fail; deferred items as {title, body, rationale}. No logs or diffs.
 ```
 
 **Reviewer** (after the coder's report):
 
 ```text
 Review the diff for <function> (Phase <n>): <commit range>.
-Read .claude/agents/odbc-reviewer.md and the ODBC reference page(s):
-<ODBC reference URL(s) for the function>.
+Read the section for the target phase in docs/roadmap.md. Do not read that file whole.
+Read .claude/agents/odbc-reviewer.md and fetch the ODBC reference page(s)
+yourself: <ODBC reference URL(s) for the function>.
 Verify: the fixture commit precedes the implementation commit; no baseline
 was hand-edited; replay assertions come from captured Step data and
 step_matches; PENDING_REPLAY is consistent (every entry still fails); wire
 neutrality if proto files moved; and the ODBC reference for disputed
 behavior.
-Run the D3 gate with PowerShell and the replay CLI
+Run the D3 gate once with PowerShell (not once per finding) and the replay CLI
 (--library --replay --sidecar "<mock>"); expected: <passed> passed,
 <pending> pending, 0 failed.
-Report findings by severity with file:line and a minimal fix. Do not edit,
-commit, push, or merge.
+Report in 40 lines or fewer. Findings only: severity, file:line, one-line
+fix. One line if every check passes. Do not edit, commit, push, or merge.
 ```
 
 The architect triages the reviewer's findings, applies or defers fixes

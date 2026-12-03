@@ -46,12 +46,13 @@ passed, 4 pending, 0 failed.
 ## Read first
 
 - `CLAUDE.md` — roles, spec precedence (ODBC 3.5), invariants, guardrails
-- `docs/roadmap.md` — D1–D19, phases, orchestration protocol, ledger (Phases
-  0–2 and 4 done; Phase 3 planned, Phase 5 remains)
+- `docs/roadmap.md` — read the section for the target phase (and Decisions or
+  the ledger row when the task needs them). Do not read the file whole.
 - `docs/adr/0001-sidecar-per-environment.md`,
   `0002-ipc-concurrency-cancellation.md`,
   `0003-odbc-object-model.md`
-- `docs/deferred.md` — DM findings, deferred C targets, binding limits
+- `docs/deferred.md` — search for the target function and `PENDING_REPLAY`;
+  do not read the file whole
 - `.claude/skills/odbc-test-author/SKILL.md` and the `odbc-tester`,
   `odbc-coder`, `odbc-reviewer` agents
 - `tools/client-simulator/README.md` and
@@ -60,8 +61,8 @@ passed, 4 pending, 0 failed.
 
 ## Environment state to verify (do not assume it is correct)
 
-- **Shell:** use **PowerShell** for cargo/git on Windows. Git Bash resolves
-  `link` to coreutils and breaks Rust linking.
+- **Shell:** PowerShell for cargo and git on Windows. The `link` rule is in
+  `CLAUDE.md`.
 - **SQL Server:** Docker container `sql_server_dev` (SQL Server 2022) at
   `localhost,1433`, database `flex_odbc_test` (`customers`, `orders`). The SA
   password is in the container's `MSSQL_SA_PASSWORD` (or
@@ -170,7 +171,9 @@ DM compatibility findings (details in `docs/deferred.md`, traces in
 ## First actions in the new session
 
 1. `git status -sb` and `git log --oneline -8`.
-2. Run `.\scripts\test.ps1` and report drift.
+2. Run `.\scripts\test.ps1` only when the worktree or `HEAD` differs from the
+   last green run (CI on that commit, or a gate you already recorded). A clean
+   tree at a known-green commit skips the gate; say that it still applies.
 3. Run the client simulator:
 
    ```powershell

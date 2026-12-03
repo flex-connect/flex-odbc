@@ -14,6 +14,10 @@ behavior.
 The Microsoft ODBC Programmer's Reference is normative for semantics:
 https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference?view=sql-server-ver17
 
+Fetch the target function's page once. Copy its Returns table, SQLSTATE table,
+and applicable argument rules verbatim into the spec's Reference digest. Do
+not fetch the page again in this session.
+
 The checked-in SQL Server captures are the concrete test oracle:
 `test-data/expected/function-baselines.json` and
 `test-data/expected/query-baselines.json`. The `test-data/expected/*.csv`
@@ -92,11 +96,17 @@ knows which `PENDING_REPLAY` entries to move out when implementing.
 
 ## Before starting
 
-1. Read the reference page for the target function.
-2. Read `docs/deferred.md` for known capture/host deviations.
-3. Read the matching domain file under `tools/sqlserver-baseline/Scenarios/`.
-4. Read the existing scenario entries in
-   `test-data/expected/function-baselines.json`.
+1. Fetch the Microsoft reference page for the target function once, and copy
+   the Returns table, SQLSTATE table, and applicable argument rules verbatim
+   into the spec's Reference digest.
+2. Search `docs/deferred.md` for this function and for `PENDING_REPLAY`. Read
+   only the matching sections (`Grep` or `Select-String -Context`, then `Read`
+   with `offset` and `limit`).
+3. Search the matching file under `tools/sqlserver-baseline/Scenarios/`. Read
+   only the scenarios you will change.
+4. Extract only this function's scenarios from
+   `test-data/expected/function-baselines.json` (by scenario name). Do not
+   print or read the file whole.
 
 ## Steps
 
@@ -144,6 +154,7 @@ knows which `PENDING_REPLAY` entries to move out when implementing.
    nor pending (see "Classifying scenarios for replay").
 
 8. Write `docs/test-specs/<phase>/<function>.md` using the template below.
+   One line per scenario. Keep the expected-outcomes table and the replay plan.
 
 ### Query cases
 
@@ -168,6 +179,18 @@ harness and conformance tests as in step 7.
 ## Reference
 - <ODBC reference URL for the function>
 
+## Reference digest
+Verbatim from the page above. Do not paraphrase.
+
+### Returns
+<Returns table>
+
+### SQLSTATE
+<SQLSTATE table>
+
+### Argument rules
+- <applicable argument rules only>
+
 ## Scenarios
 - <scenario name> - <what it proves>
 
@@ -187,5 +210,7 @@ harness and conformance tests as in step 7.
 
 ## Handoff report
 
-Return: files changed; commands and results; scenario names and JSON diff; spec
-path; pending replay dependencies; deferred/conflict items.
+40 lines or fewer. No plan recap. No pasted logs or diffs — failing test names
+and the first error line only. Include: files changed; commands and pass/fail;
+scenario names; spec path; pending replay dependencies; deferred or conflict
+items.

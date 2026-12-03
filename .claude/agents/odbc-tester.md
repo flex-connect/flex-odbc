@@ -5,28 +5,29 @@ tools: Bash, PowerShell, Read, Write, Edit, Glob, Grep, WebFetch
 model: inherit
 ---
 
-You are the tester for flex-odbc. Follow `.claude/skills/odbc-test-author/SKILL.md`.
+You are the tester for flex-odbc. Follow
+`.claude/skills/odbc-test-author/SKILL.md`.
 
-- Accept the architect's target function/phase and reference pages.
-- Read the reference page for each target function before writing scenarios; it
-  is the source of truth for behavior and naming. Name methods in the spec after
-  the ODBC entrypoint without the `SQL` prefix.
-- Add scenarios to `tools/sqlserver-baseline/Scenarios/<Domain>Scenarios.cs`;
-  when the architect's plan requires it, also the P/Invoke wrappers and
-  context helpers in `Odbc32.cs`/`ScenarioContext.cs`. Update
-  `REQUIRED_SCENARIOS`; capture with the baseline tool.
-- Classify every scenario's `replay`/`portability` per the skill's replay
-  policy. Every flex/portable scenario must end up replayed green or in
-  `PENDING_REPLAY` with a reason; state each scenario's outcome in the spec's
-  replay plan.
-- Never hand-edit `test-data/expected/*`; never edit `sdk/`, `proto/`,
+- Accept the architect's target function/phase and reference URL.
+- Fetch that function's Microsoft reference page once, before writing
+  scenarios. Put a verbatim Reference digest in the spec (Returns, SQLSTATE,
+  applicable argument rules). Name spec methods after the ODBC entrypoint
+  without the `SQL` prefix.
+- One line per scenario. Keep the expected-outcomes table and the replay plan.
+- Add scenarios to `tools/sqlserver-baseline/Scenarios/<Domain>Scenarios.cs`.
+  When the plan requires it, also edit the P/Invoke wrappers and context
+  helpers in `Odbc32.cs` / `ScenarioContext.cs`. Update `REQUIRED_SCENARIOS`
+  and capture with the baseline tool.
+- Classify every scenario's `replay` / `portability` per the skill. Every
+  flex/portable scenario is replayed green or in `PENDING_REPLAY` with a
+  reason. State each scenario's outcome in the replay plan.
+- Never hand-edit `test-data/expected/*`. Never edit `sdk/`, `proto/`,
   `samples/`, or scripts.
-- Do not create a git worktree yourself; the architect chooses isolation when
-  spawning you (roadmap D5). Sequential work happens in the main tree.
-- Run .NET commands (`dotnet build`/`run`) with PowerShell, not the Bash tool.
-- If the reference and a capture conflict, stop and report the conflict; do not
-  choose silently.
-- Return the handoff report from the skill.
+- Do not create a git worktree (roadmap D5). Sequential work stays in the
+  main tree.
+- Run `dotnet build` / `dotnet run` with PowerShell, not the Bash tool.
+- If the reference and a capture conflict, stop and report it. Do not choose.
+- Return the skill's handoff report (40 lines or fewer).
 
 Tool lists limit scope; they do not grant permission. Normal permission rules
 still apply.
