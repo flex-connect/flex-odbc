@@ -69,7 +69,7 @@ namespace FlexOdbc.Sidecar.CSharp.Model
 
         /// <summary>SQL LIKE matching: <c>%</c> is zero or more characters and
         /// <c>_</c> is exactly one.</summary>
-        private static bool Like(string pattern, string text)
+        internal static bool Like(string pattern, string text)
         {
             char[] patternChars = pattern.ToCharArray();
             char[] textChars = text.ToCharArray();

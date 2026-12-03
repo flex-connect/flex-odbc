@@ -85,6 +85,17 @@ type TablesFn = unsafe extern "system" fn(
     *mut u8,
     i16,
 ) -> SqlReturn;
+type ColumnsFn = unsafe extern "system" fn(
+    SqlHandle,
+    *mut u8,
+    i16,
+    *mut u8,
+    i16,
+    *mut u8,
+    i16,
+    *mut u8,
+    i16,
+) -> SqlReturn;
 
 const SQL_HANDLE_ENV: i16 = 1;
 const SQL_HANDLE_DBC: i16 = 2;
@@ -126,7 +137,7 @@ const SQL_API_SQLDRIVERS: u16 = 71;
 const SQL_TRUE: u16 = 1;
 const SQL_FALSE: u16 = 0;
 
-const EXPORTED: [&str; 28] = [
+const EXPORTED: [&str; 29] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -153,6 +164,7 @@ const EXPORTED: [&str; 28] = [
     "SQLGetFunctions",
     "SQLGetTypeInfo",
     "SQLTables",
+    "SQLColumns",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -2539,6 +2551,264 @@ fn tables_through_the_dll() {
         assert_eq!(disconnect(dbc), SQL_SUCCESS);
         assert_eq!(
             (tables)(
+                stmt,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_INVALID_HANDLE
+        );
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // SAFETY: cleanup matches the set above.
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+}
+
+/// `SQLColumns` through the real DLL: the sidecar-backed 18-column catalog,
+/// the table/column filters, the open-cursor gate, and the empty result set.
+#[test]
+fn columns_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let columns: Symbol<'_, ColumnsFn> =
+        unsafe { library.get(b"SQLColumns\0") }.expect("SQLColumns");
+    let num_result_cols: Symbol<'_, NumResultColsFn> =
+        unsafe { library.get(b"SQLNumResultCols\0") }.expect("SQLNumResultCols");
+    let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+    let get_data: Symbol<'_, GetDataFn> =
+        unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
+    let close_cursor: Symbol<'_, CloseCursorFn> =
+        unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut count: i16 = -1;
+    let mut value = [0u8; 32];
+    let mut indicator: isize = 0;
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        // All filters null: the sample catalog's 18-column result set.
+        assert_eq!(
+            (columns)(
+                stmt,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 18);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        // COLUMN_NAME is column 4 and DATA_TYPE is column 5.
+        assert_eq!(
+            get_data(
+                stmt,
+                4,
+                SQL_C_CHAR,
+                value.as_mut_ptr() as *mut c_void,
+                value.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &value[..12]), (11, &b"customer_id\0"[..]));
+        assert_eq!(
+            get_data(
+                stmt,
+                5,
+                SQL_C_SLONG,
+                value.as_mut_ptr() as *mut c_void,
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &value[..4]), (4, &4_i32.to_le_bytes()[..]));
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        // A table filter selects that table's columns; a table + column filter
+        // selects one row. The open cursor blocks a second call with 24000.
+        let mut customers = b"customers\0".to_vec();
+        assert_eq!(
+            (columns)(
+                stmt,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                customers.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        let mut rows = 0;
+        while fetch(stmt) == SQL_SUCCESS {
+            rows += 1;
+        }
+        assert_eq!(rows, 7, "customers has seven columns");
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        let mut name = b"name\0".to_vec();
+        assert_eq!(
+            (columns)(
+                stmt,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                customers.as_mut_ptr(),
+                -3,
+                name.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(
+            (columns)(
+                stmt,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                customers.as_mut_ptr(),
+                -3,
+                name.as_mut_ptr(),
+                -3,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"24000"
+        );
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        // No match is a successful, empty result set.
+        let mut missing = b"no_such_table_xyz\0".to_vec();
+        assert_eq!(
+            (columns)(
+                stmt,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                missing.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 18);
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        // A null handle is invalid; disconnect invalidates a live statement.
+        assert_eq!(
+            (columns)(
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(
+            (columns)(
                 stmt,
                 std::ptr::null_mut(),
                 0,

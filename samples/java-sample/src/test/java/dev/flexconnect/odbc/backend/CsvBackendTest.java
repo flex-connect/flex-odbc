@@ -3,12 +3,15 @@ package dev.flexconnect.odbc.backend;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.Page;
+import dev.flexconnect.odbc.proto.Row;
 import dev.flexconnect.odbc.support.TestData;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -23,6 +26,21 @@ class CsvBackendTest {
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         return new Connected(backend, connectionId);
+    }
+
+    private static List<Row> collectColumns(
+            CsvBackend backend,
+            long connectionId,
+            long statementId,
+            OperationResponse first) {
+        List<Row> rows = new ArrayList<>(first.getPage().getRowsList());
+        boolean hasMore = first.getPage().getHasMore();
+        while (hasMore) {
+            OperationResponse next = backend.fetch(connectionId, statementId, 0);
+            rows.addAll(next.getPage().getRowsList());
+            hasMore = next.getPage().getHasMore();
+        }
+        return rows;
     }
 
     @Test
@@ -467,6 +485,131 @@ class CsvBackendTest {
 
         assertEquals("HY010",
             fixture.backend().execute(fixture.connectionId(), 1, 0).getSqlState());
+    }
+
+    @Test
+    void getColumnsReturnsTheSampleCatalog() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().getColumns(
+            fixture.connectionId(), 1, null, null, null, null, 0);
+
+        assertTrue(response.getSuccess());
+        assertEquals(18, response.getResult().getColumnsCount());
+        assertEquals("TABLE_CAT", response.getResult().getColumns(0).getName());
+        assertEquals("COLUMN_NAME", response.getResult().getColumns(3).getName());
+        assertEquals("IS_NULLABLE", response.getResult().getColumns(17).getName());
+        List<Row> rows = collectColumns(
+            fixture.backend(), fixture.connectionId(), 1, response);
+        assertEquals(14, rows.size());
+        assertTrue(rows.get(0).getCells(0).getNull());
+        assertTrue(rows.get(0).getCells(1).getNull());
+        assertEquals("customers", rows.get(0).getCells(2).getValue().getText());
+        assertEquals("customer_id", rows.get(0).getCells(3).getValue().getText());
+        assertEquals(4, rows.get(0).getCells(4).getValue().getInteger());
+        assertEquals("int", rows.get(0).getCells(5).getValue().getText());
+        assertEquals("NO", rows.get(0).getCells(17).getValue().getText());
+    }
+
+    @Test
+    void getColumnsAppliesTheTableAndColumnFilters() {
+        Connected fixture = connected();
+
+        OperationResponse table = fixture.backend().getColumns(
+            fixture.connectionId(), 1, null, null, "customers", null, 0);
+        assertEquals(7, collectColumns(
+            fixture.backend(), fixture.connectionId(), 1, table).size());
+
+        OperationResponse wildcard = fixture.backend().getColumns(
+            fixture.connectionId(), 2, null, null, "c%", null, 0);
+        assertEquals(7, collectColumns(
+            fixture.backend(), fixture.connectionId(), 2, wildcard).size());
+
+        OperationResponse column = fixture.backend().getColumns(
+            fixture.connectionId(), 3, null, null, "customers", "name", 0);
+        List<Row> columnRows = collectColumns(
+            fixture.backend(), fixture.connectionId(), 3, column);
+        assertEquals(1, columnRows.size());
+        assertEquals("name", columnRows.get(0).getCells(3).getValue().getText());
+
+        OperationResponse infix = fixture.backend().getColumns(
+            fixture.connectionId(), 4, null, null, "customers", "%e%", 0);
+        assertEquals(5, collectColumns(
+            fixture.backend(), fixture.connectionId(), 4, infix).size());
+
+        OperationResponse noMatch = fixture.backend().getColumns(
+            fixture.connectionId(), 5, null, null, "no_such_table_xyz", null, 0);
+        assertTrue(noMatch.getSuccess());
+        assertTrue(noMatch.getPage().getRowsList().isEmpty());
+    }
+
+    @Test
+    void getColumnsTreatsAnEmptyFilterAsTheEmptyString() {
+        Connected fixture = connected();
+
+        assertTrue(fixture.backend().getColumns(
+            fixture.connectionId(), 1, null, null, "", null, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getColumns(
+            fixture.connectionId(), 2, null, null, "customers", "", 0)
+            .getPage().getRowsList().isEmpty());
+
+        // The sample has NULL catalog/schema, so any non-null filter is no
+        // match.
+        assertTrue(fixture.backend().getColumns(
+            fixture.connectionId(), 3, "", null, null, null, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getColumns(
+            fixture.connectionId(), 4, null, "%", null, null, 0)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
+    void getColumnsPagesWithFetch() {
+        Connected fixture = connected();
+
+        OperationResponse first = fixture.backend().getColumns(
+            fixture.connectionId(), 1, null, null, null, null, 1);
+        assertEquals(1, first.getPage().getRowsCount());
+        assertTrue(first.getPage().getHasMore());
+
+        OperationResponse second = fixture.backend().fetch(fixture.connectionId(), 1, 1);
+        assertEquals(1, second.getPage().getRowsCount());
+        assertTrue(second.getPage().getHasMore());
+        assertTrue(fixture.backend().fetch(fixture.connectionId(), 1, 0)
+            .getPage().getHasMore());
+    }
+
+    @Test
+    void getColumnsRequiresConnectedConnection() {
+        CsvBackend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+
+        assertEquals("08003", backend.getColumns(
+            connectionId, 1, null, null, null, null, 0).getSqlState());
+        assertEquals("08003", backend.getColumns(
+            99, 1, null, null, null, null, 0).getSqlState());
+    }
+
+    @Test
+    void getColumnsClearsThePreparedAndTableState() {
+        Connected fixture = connected();
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(),
+            1,
+            "select customer_id from customers order by customer_id").getSuccess());
+        assertTrue(fixture.backend().getTables(
+            fixture.connectionId(), 1, null, null, null, null, 1).getSuccess());
+
+        OperationResponse response = fixture.backend().getColumns(
+            fixture.connectionId(), 1, null, null, null, null, 0);
+        assertTrue(response.getSuccess());
+
+        assertEquals("HY010",
+            fixture.backend().execute(fixture.connectionId(), 1, 0).getSqlState());
+        // The table cursor was replaced by the column cursor.
+        assertEquals(14, collectColumns(
+            fixture.backend(), fixture.connectionId(), 1, response).size());
     }
 
     @Test

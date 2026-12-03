@@ -8,12 +8,12 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 28 entrypoints: environment/connection lifecycle, connect,
+- The DLL exports 29 entrypoints: environment/connection lifecycle, connect,
   `SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFreeStmt`, `SQLCloseCursor`,
   `SQLFetch`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
   `SQLColAttribute`, `SQLRowCount`, `SQLBindCol`, `SQLGetInfo`,
-  `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and diagnostics
-  (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
+  `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, and
+  diagnostics (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
 - `SQLPrepare` (ANSI) sends `prepare` with the query and installs the IRD from
   `OperationResponse.result`; it opens no cursor and caches no row count. An
   open cursor is `24000` before the request, text validation matches
@@ -90,6 +90,17 @@ same commit that completes a phase.
   disconnected handle is `SQL_INVALID_HANDLE`, and a transport failure is
   `08S01`. The mock and the CSV samples expose `customers`/`orders` as
   `TABLE`, and the ten flex/portable scenarios replay green.
+- `SQLColumns` (ANSI) is sidecar-backed. The host forwards the four filters
+  verbatim in `GetColumnsRequest` (proto3 `optional` strings) with
+  `max_rows = PAGE_SIZE`; the backend owns the column catalog and the literal
+  catalog plus `%`/`_` pattern semantics for schema/table/column. A successful
+  reply installs the eighteen reference columns (`TABLE_CAT` through
+  `IS_NULLABLE`) and first `Page` with the execute row-count rule, clears the
+  prepared state, and later pages use the existing `fetch`. An open cursor is
+  `24000`, a negative filter length other than `SQL_NTS` is `HY090`, a stale or
+  disconnected handle is `SQL_INVALID_HANDLE`, and a transport failure is
+  `08S01`. The mock and the CSV samples expose the `customers`/`orders`
+  columns, and the eleven flex/portable scenarios replay green.
 - Statement handles are host-local tokens (`sdk/src/odbc/handles/`:
   `alloc_stmt`, `free`, free-with-live-children checks), and `SQLExecDirect` is
   exported. `SQLAllocHandle(SQL_HANDLE_STMT)` enforces the connected gate with
@@ -126,11 +137,11 @@ same commit that completes a phase.
   run against the mock in `test-harness/tests`.
 - The protocol v1 envelope carries `hello`, `alloc_env`, `free_env`,
   `set_env_attr`, `alloc_connect`, `connect`, `disconnect`, `free_connect`,
-  `get_info = 23`, `get_tables = 24`, and the Phase 0 statement entries
-  `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
-  `free_stmt = 22`; the host sends `connect`, `disconnect`, `prepare`,
-  `execute`, `exec_direct`, `fetch`, `free_stmt`, `get_info`, and `get_tables`
-  today.
+  `get_info = 23`, `get_tables = 24`, `get_columns = 25`, and the Phase 0
+  statement entries `prepare = 18`, `execute = 19`, `exec_direct = 20`,
+  `fetch = 21`, and `free_stmt = 22`; the host sends `connect`, `disconnect`,
+  `prepare`, `execute`, `exec_direct`, `fetch`, `free_stmt`, `get_info`,
+  `get_tables`, and `get_columns` today.
 - The result shape is split: `OperationResponse.result` carries `Result`/`Column`
   metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
   batch with `has_more`. The host drives bulk reads: it asks for at most
@@ -379,10 +390,10 @@ Add a hybrid, required DM tier:
   via `odbcinst.ini`, the 32-bit `SQLWCHAR` difference, and DM-specific
   behavior must be covered there as well.
 
-Prerequisites: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, and
-`SQLTables` have landed (Phase 4), but the wide entrypoints (Phase 5) and the
-remaining attribute/catalog surface (`SQLColumns` and the rest) remain; until
-then the tier is diagnostic, not a gate.
+Prerequisites: the Phase 4 catalog/info functions (`SQLGetInfo`,
+`SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and `SQLColumns`) have
+landed, but the wide entrypoints and the attribute surface (Phase 5) remain;
+until then the tier is diagnostic, not a gate.
 
 **Deferred (2026-12-02): the DM 3.x classification path.** The Windows DM probes
 `SQLGetInfo(SQL_DRIVER_ODBC_VER)` on the allocated-but-unconnected DBC; the host
@@ -663,5 +674,5 @@ not change the ledger.
 | 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 3 | planned | — | — |
-| 4 | in progress | `feature/sql-tables` (`SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, and `SQLTables` landed; `SQLColumns` and the attributes remain) | `docs/deferred.md` |
+| 4 | done | `feature/sql-columns` (all five catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and `SQLColumns`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 5 | planned | — | — |

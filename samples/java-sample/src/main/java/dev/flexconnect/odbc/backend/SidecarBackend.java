@@ -38,5 +38,14 @@ public interface SidecarBackend {
             String tableType,
             int maxRows);
 
+    OperationResponse getColumns(
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            String column,
+            int maxRows);
+
     GetInfoResponse getInfo(long connectionId, int infoType);
 }

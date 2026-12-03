@@ -85,6 +85,35 @@ behavior to resolve an item silently.
   not pinned. The DM wide-byte artifact remains on the capture path; revisit
   only if the DM tier needs the captured value pinned.
 
+## SQLColumns (Phase 4)
+
+### 2026-12-03 — Sample backends keep a prior catalog cursor across prepare/non-query execute — open
+- Found by: reviewer, while reviewing `SQLColumns` (Phase 4)
+- Observed: the mock clears its shared catalog cursor on execute/prepare, but the Rust,
+  C#, and Java samples only clear the prepared query and insert a cursor for
+  result-set executions. The host rejects a catalog call over an open cursor with
+  `24000` and the close paths are host-local (D19), so the host never reaches this;
+  a direct sidecar client could fetch stale catalog rows after a prepare or a
+  non-query execute on the same statement.
+- Expected: a new execute/prepare on a statement replaces its prior result; parity
+  with the mock's shared catalog cursor.
+- Needed: remove the statement's catalog cursor in `prepare` and in the
+  non-query/empty branches of `exec_direct`/`execute` in all three samples, with a
+  unit test each.
+
+### 2026-12-03 — Catalog reply hardening and fetch-continuation coverage — open
+- Found by: reviewer, while reviewing `SQLColumns` (Phase 4)
+- Observed: `SQLTables` and `SQLColumns` install a successful operation reply with
+  `unwrap_or_default` for `Result`/`Page`, so a malformed success (no `Result`)
+  becomes a zero-column cursor instead of `HY000`. The mock also returns fewer
+  than `PAGE_SIZE` catalog rows, so the host's catalog `fetch` continuation is not
+  exercised.
+- Expected: the definition of done's malformed-reply mapping (`HY000`) and the
+  shared `fetch` path.
+- Needed: treat a successful catalog reply with no `Result` as `HY000` in both
+  catalog functions, and add a mock mode with more than `PAGE_SIZE` column rows to
+  exercise the continuation.
+
 ## SQLPrepare (Phase 0)
 
 ### 2026-12-02 — Parameter markers are not captured or supported — open

@@ -5,8 +5,8 @@ use flex_odbc_proto::{GetInfoResponse, OperationResponse};
 
 use crate::data::CsvDataSource;
 use crate::model::{
-    QueryCatalog, QueryEvaluator, QueryKind, QueryNormalizer, RowCursor, SampleData, TableCatalog,
-    TableFilters,
+    ColumnCatalog, ColumnFilters, QueryCatalog, QueryEvaluator, QueryKind, QueryNormalizer,
+    RowCursor, SampleData, TableCatalog, TableFilters,
 };
 use crate::view::{ResponseFactory, ResultProjection};
 
@@ -230,6 +230,29 @@ impl Backend for CsvBackend {
         )
     }
 
+    fn get_columns(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        filters: &ColumnFilters,
+        max_rows: u32,
+    ) -> OperationResponse {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return ResponseFactory::failure("08003", "connection not open");
+        }
+        // A catalog call replaces the statement's query state.
+        self.prepared.remove(&(connection_id, statement_id));
+        let (schema, rows) = ColumnCatalog::select(filters);
+        let mut cursor = RowCursor::new(rows);
+        let page = cursor.take_page(max_rows);
+        self.cursors.insert((connection_id, statement_id), cursor);
+        ResponseFactory::success_with_result(
+            connection_id,
+            ResultProjection::result(&schema),
+            ResultProjection::page(&page),
+        )
+    }
+
     fn free_stmt(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse {
         self.cursors.remove(&(connection_id, statement_id));
         self.prepared.remove(&(connection_id, statement_id));
@@ -252,8 +275,25 @@ impl Backend for CsvBackend {
 mod tests {
     use flex_odbc_proto::{Cell, DecimalValue, get_info_response, value};
 
-    use super::{Backend, SQL_ATTR_ODBC_VERSION, TableFilters};
+    use super::{Backend, ColumnFilters, SQL_ATTR_ODBC_VERSION, TableFilters};
     use crate::test_support::{backend, connected};
+
+    fn drain_columns(
+        mut page: flex_odbc_proto::Page,
+        backend: &mut impl Backend,
+        connection_id: u64,
+        statement_id: u64,
+    ) -> Vec<flex_odbc_proto::Row> {
+        let mut rows = page.rows;
+        while page.has_more {
+            page = backend
+                .fetch(connection_id, statement_id, 0)
+                .page
+                .expect("page");
+            rows.extend(page.rows);
+        }
+        rows
+    }
 
     fn kind(cell: &Cell) -> value::Kind {
         cell.value
@@ -808,6 +848,188 @@ mod tests {
                 .success
         );
         assert_eq!(backend.execute(id, 1, 0).sql_state, "HY010");
+    }
+
+    #[test]
+    fn get_columns_returns_the_sample_catalog() {
+        let (mut backend, id) = connected();
+        let response = backend.get_columns(id, 1, &ColumnFilters::default(), 0);
+
+        assert!(response.success);
+        let result = response.result.expect("result");
+        assert_eq!(result.columns.len(), 18);
+        assert_eq!(result.columns[0].name, "TABLE_CAT");
+        assert_eq!(result.columns[3].name, "COLUMN_NAME");
+        assert_eq!(result.columns[17].name, "IS_NULLABLE");
+
+        let rows = drain_columns(response.page.expect("page"), &mut backend, id, 1);
+        assert_eq!(rows.len(), 14);
+        assert!(rows[0].cells[0].null);
+        assert!(rows[0].cells[1].null);
+        assert_eq!(
+            kind(&rows[0].cells[2]),
+            value::Kind::Text("customers".to_owned())
+        );
+        assert_eq!(
+            kind(&rows[0].cells[3]),
+            value::Kind::Text("customer_id".to_owned())
+        );
+        assert_eq!(kind(&rows[0].cells[4]), value::Kind::Integer(4));
+        assert_eq!(kind(&rows[0].cells[5]), value::Kind::Text("int".to_owned()));
+        assert_eq!(kind(&rows[0].cells[17]), value::Kind::Text("NO".to_owned()));
+    }
+
+    #[test]
+    fn get_columns_applies_the_table_and_column_filters() {
+        let (mut backend, id) = connected();
+
+        let table = ColumnFilters {
+            table: Some("customers".to_owned()),
+            ..Default::default()
+        };
+        let response = backend.get_columns(id, 1, &table, 0);
+        assert_eq!(
+            drain_columns(response.page.expect("page"), &mut backend, id, 1).len(),
+            7
+        );
+
+        let wildcard = ColumnFilters {
+            table: Some("c%".to_owned()),
+            ..Default::default()
+        };
+        let response = backend.get_columns(id, 2, &wildcard, 0);
+        assert_eq!(
+            drain_columns(response.page.expect("page"), &mut backend, id, 2).len(),
+            7
+        );
+
+        let column = ColumnFilters {
+            table: Some("customers".to_owned()),
+            column: Some("name".to_owned()),
+            ..Default::default()
+        };
+        let response = backend.get_columns(id, 3, &column, 0);
+        let rows = drain_columns(response.page.expect("page"), &mut backend, id, 3);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            kind(&rows[0].cells[3]),
+            value::Kind::Text("name".to_owned())
+        );
+
+        let infix = ColumnFilters {
+            table: Some("customers".to_owned()),
+            column: Some("%e%".to_owned()),
+            ..Default::default()
+        };
+        let response = backend.get_columns(id, 4, &infix, 0);
+        assert_eq!(
+            drain_columns(response.page.expect("page"), &mut backend, id, 4).len(),
+            5
+        );
+
+        let no_match = ColumnFilters {
+            table: Some("no_such_table_xyz".to_owned()),
+            ..Default::default()
+        };
+        let response = backend.get_columns(id, 5, &no_match, 0);
+        assert!(response.success);
+        assert!(response.page.expect("page").rows.is_empty());
+    }
+
+    #[test]
+    fn get_columns_treats_an_empty_filter_as_the_empty_string() {
+        let (mut backend, id) = connected();
+        for filters in [
+            ColumnFilters {
+                table: Some(String::new()),
+                ..Default::default()
+            },
+            ColumnFilters {
+                table: Some("customers".to_owned()),
+                column: Some(String::new()),
+                ..Default::default()
+            },
+            // The sample has NULL catalog/schema, so any non-null filter is no
+            // match.
+            ColumnFilters {
+                catalog: Some(String::new()),
+                ..Default::default()
+            },
+            ColumnFilters {
+                schema: Some("%".to_owned()),
+                ..Default::default()
+            },
+        ] {
+            assert!(
+                backend
+                    .get_columns(id, 1, &filters, 0)
+                    .page
+                    .expect("page")
+                    .rows
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn get_columns_pages_with_fetch() {
+        let (mut backend, id) = connected();
+        let first = backend
+            .get_columns(id, 1, &ColumnFilters::default(), 1)
+            .page
+            .expect("page");
+        assert_eq!(first.rows.len(), 1);
+        assert!(first.has_more);
+
+        let second = backend.fetch(id, 1, 1).page.expect("page");
+        assert_eq!(second.rows.len(), 1);
+        assert!(second.has_more);
+        assert!(backend.fetch(id, 1, 0).page.expect("page").has_more);
+    }
+
+    #[test]
+    fn get_columns_requires_a_connected_connection() {
+        let mut backend = backend();
+        let id = backend.alloc_connect().connection_id;
+        assert_eq!(
+            backend
+                .get_columns(id, 1, &ColumnFilters::default(), 0)
+                .sql_state,
+            "08003"
+        );
+        assert_eq!(
+            backend
+                .get_columns(99, 1, &ColumnFilters::default(), 0)
+                .sql_state,
+            "08003"
+        );
+    }
+
+    #[test]
+    fn get_columns_clears_the_prepared_and_table_state() {
+        let (mut backend, id) = connected();
+        assert!(
+            backend
+                .prepare(
+                    id,
+                    1,
+                    "select customer_id from customers order by customer_id",
+                )
+                .success
+        );
+        assert!(
+            backend
+                .get_tables(id, 1, &TableFilters::default(), 1)
+                .success
+        );
+        let response = backend.get_columns(id, 1, &ColumnFilters::default(), 0);
+        assert!(response.success);
+        assert_eq!(backend.execute(id, 1, 0).sql_state, "HY010");
+        // The table cursor was replaced by the column cursor.
+        assert_eq!(
+            drain_columns(response.page.expect("page"), &mut backend, id, 1).len(),
+            14
+        );
     }
 
     #[test]

@@ -37,6 +37,7 @@ message Request {
         FreeStmtRequest free_stmt = 22;
         GetInfoRequest get_info = 23;
         GetTablesRequest get_tables = 24;
+        GetColumnsRequest get_columns = 25;
     }
 }
 

@@ -1,6 +1,7 @@
 package dev.flexconnect.odbc.controller;
 
 import dev.flexconnect.odbc.backend.SidecarBackend;
+import dev.flexconnect.odbc.proto.GetColumnsRequest;
 import dev.flexconnect.odbc.proto.GetTablesRequest;
 import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.proto.Response;
@@ -92,6 +93,21 @@ public final class RequestRouter {
                         tables.hasTable() ? tables.getTable() : null,
                         tables.hasTableType() ? tables.getTableType() : null,
                         tables.getMaxRows()));
+                break;
+            }
+            case GET_COLUMNS: {
+                GetColumnsRequest columns = request.getGetColumns();
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    StatementHandler.getColumns(
+                        backend,
+                        columns.getConnectionId(),
+                        columns.getStatementId(),
+                        columns.hasCatalog() ? columns.getCatalog() : null,
+                        columns.hasSchema() ? columns.getSchema() : null,
+                        columns.hasTable() ? columns.getTable() : null,
+                        columns.hasColumn() ? columns.getColumn() : null,
+                        columns.getMaxRows()));
                 break;
             }
             case FREE_STMT:

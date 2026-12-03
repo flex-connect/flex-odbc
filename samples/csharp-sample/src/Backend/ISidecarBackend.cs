@@ -25,6 +25,14 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             string? table,
             string? tableType,
             uint maxRows);
+        OperationResponse GetColumns(
+            ulong connectionId,
+            ulong statementId,
+            string? catalog,
+            string? schema,
+            string? table,
+            string? column,
+            uint maxRows);
         GetInfoResponse GetInfo(ulong connectionId, uint infoType);
     }
 }

@@ -5,10 +5,11 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|close|garbage|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|get-info-fail|get-info-malformed`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|close|garbage|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|get-info-fail|get-info-malformed`
 //!   (default `ok`); `exec-fail` rejects every `exec_direct`, `execute-fail`
 //!   rejects every `execute`, `prepare-fail` rejects every `prepare`,
-//!   `tables-fail` rejects every `get_tables`, `fetch-batches` splits a result
+//!   `tables-fail` rejects every `get_tables`, `columns-fail` rejects every
+//!   `get_columns`, `fetch-batches` splits a result
 //!   set across an `exec_direct` batch and a `fetch` batch so the host's
 //!   `FetchRequest` path is exercised, `get-info-fail` rejects every `get_info`
 //!   request, and `get-info-malformed` returns a successful reply with no
@@ -44,6 +45,7 @@ const SQL_ATTR_ODBC_VERSION: i32 = 200;
 const DEMO_ROW_COUNT: usize = 6;
 
 const SQL_INTEGER: i32 = 4;
+const SQL_SMALLINT: i32 = 5;
 const SQL_WVARCHAR: i32 = -9;
 const SQL_TYPE_TIMESTAMP: i32 = 93;
 const SQL_DECIMAL: i32 = 3;
@@ -60,6 +62,135 @@ const TABLE_TYPE: &str = "TABLE";
 
 /// The default page size when a request leaves `max_rows` at zero.
 const DEFAULT_PAGE_ROWS: u32 = 100;
+
+/// One column of the mock's sample catalog, with the metadata its SQL type
+/// implies. The mock has no catalog or schema, so `TABLE_CAT`/`TABLE_SCHEM`
+/// are NULL.
+struct SampleColumn {
+    table: &'static str,
+    name: &'static str,
+    type_code: i32,
+    column_size: u64,
+    decimal_digits: i32,
+    nullable: bool,
+}
+
+/// The `customers` and `orders` columns in table order, mirroring the CSV
+/// samples' model metadata.
+const SAMPLE_COLUMNS: &[SampleColumn] = &[
+    SampleColumn {
+        table: "customers",
+        name: "customer_id",
+        type_code: SQL_INTEGER,
+        column_size: 10,
+        decimal_digits: 0,
+        nullable: false,
+    },
+    SampleColumn {
+        table: "customers",
+        name: "name",
+        type_code: SQL_WVARCHAR,
+        column_size: 64,
+        decimal_digits: 0,
+        nullable: false,
+    },
+    SampleColumn {
+        table: "customers",
+        name: "country",
+        type_code: SQL_VARCHAR,
+        column_size: 2,
+        decimal_digits: 0,
+        nullable: false,
+    },
+    SampleColumn {
+        table: "customers",
+        name: "created_at",
+        type_code: SQL_TYPE_TIMESTAMP,
+        column_size: 23,
+        decimal_digits: 3,
+        nullable: false,
+    },
+    SampleColumn {
+        table: "customers",
+        name: "credit_limit",
+        type_code: SQL_DECIMAL,
+        column_size: 10,
+        decimal_digits: 2,
+        nullable: false,
+    },
+    SampleColumn {
+        table: "customers",
+        name: "active",
+        type_code: SQL_BIT,
+        column_size: 1,
+        decimal_digits: 0,
+        nullable: false,
+    },
+    SampleColumn {
+        table: "customers",
+        name: "rating",
+        type_code: SQL_DOUBLE,
+        column_size: 53,
+        decimal_digits: 0,
+        nullable: false,
+    },
+    SampleColumn {
+        table: "orders",
+        name: "order_id",
+        type_code: SQL_INTEGER,
+        column_size: 10,
+        decimal_digits: 0,
+        nullable: false,
+    },
+    SampleColumn {
+        table: "orders",
+        name: "customer_id",
+        type_code: SQL_INTEGER,
+        column_size: 10,
+        decimal_digits: 0,
+        nullable: false,
+    },
+    SampleColumn {
+        table: "orders",
+        name: "revenue",
+        type_code: SQL_DECIMAL,
+        column_size: 10,
+        decimal_digits: 2,
+        nullable: false,
+    },
+    SampleColumn {
+        table: "orders",
+        name: "order_ts",
+        type_code: SQL_TYPE_TIMESTAMP,
+        column_size: 23,
+        decimal_digits: 3,
+        nullable: false,
+    },
+    SampleColumn {
+        table: "orders",
+        name: "discount_rate",
+        type_code: SQL_DOUBLE,
+        column_size: 53,
+        decimal_digits: 0,
+        nullable: false,
+    },
+    SampleColumn {
+        table: "orders",
+        name: "quantity",
+        type_code: SQL_INTEGER,
+        column_size: 10,
+        decimal_digits: 0,
+        nullable: false,
+    },
+    SampleColumn {
+        table: "orders",
+        name: "paid",
+        type_code: SQL_BIT,
+        column_size: 1,
+        decimal_digits: 0,
+        nullable: false,
+    },
+];
 
 struct GoldenColumn {
     name: &'static str,
@@ -526,18 +657,18 @@ struct Session {
     /// Rows a `fetch-batches` execution still owes on its next `fetch`.
     pending_fetch: HashMap<(u64, u64), Page>,
     /// The remaining catalog rows an initial `get_tables` page did not return.
-    table_cursors: HashMap<(u64, u64), TableCursor>,
+    catalog_cursors: HashMap<(u64, u64), CatalogCursor>,
     /// The SQL text a successful `prepare` stored, keyed by statement.
     prepared: HashMap<(u64, u64), String>,
 }
 
 /// One statement's filtered catalog rows and the index of the next page.
-struct TableCursor {
+struct CatalogCursor {
     rows: Vec<Row>,
     next: usize,
 }
 
-impl TableCursor {
+impl CatalogCursor {
     fn take_page(&mut self, max_rows: u32) -> Page {
         let size = if max_rows == 0 {
             DEFAULT_PAGE_ROWS as usize
@@ -560,15 +691,15 @@ impl Session {
             next_connection_id: 1,
             connections: HashMap::new(),
             pending_fetch: HashMap::new(),
-            table_cursors: HashMap::new(),
+            catalog_cursors: HashMap::new(),
             prepared: HashMap::new(),
         }
     }
 
     /// Drop one statement's catalog cursor when a new statement operation
     /// replaces it (execute, prepare, or execute-prepared).
-    fn clear_table_cursor(&mut self, connection_id: u64, statement_id: u64) {
-        self.table_cursors.remove(&(connection_id, statement_id));
+    fn clear_catalog_cursor(&mut self, connection_id: u64, statement_id: u64) {
+        self.catalog_cursors.remove(&(connection_id, statement_id));
     }
 
     /// Drop every prepared statement on one connection.
@@ -578,8 +709,8 @@ impl Session {
     }
 
     /// Drop every catalog cursor on one connection.
-    fn clear_table_cursors_connection(&mut self, connection_id: u64) {
-        self.table_cursors
+    fn clear_catalog_cursors_connection(&mut self, connection_id: u64) {
+        self.catalog_cursors
             .retain(|(cursor_connection, _), _| *cursor_connection != connection_id);
     }
 }
@@ -702,6 +833,190 @@ fn filtered_tables(
         .filter(|_| table_type_matches(table_type, TABLE_TYPE))
         .map(|name| table_row(name))
         .collect()
+}
+
+/// The eighteen reference columns of a `SQLColumns` result set.
+fn columns_result() -> ResultMeta {
+    let column = |name: &str, type_code: i32, column_size: u64, nullable: bool| Column {
+        name: name.to_owned(),
+        type_code,
+        column_size,
+        decimal_digits: 0,
+        nullable,
+    };
+    ResultMeta {
+        columns: vec![
+            column("TABLE_CAT", SQL_VARCHAR, 128, true),
+            column("TABLE_SCHEM", SQL_VARCHAR, 128, true),
+            column("TABLE_NAME", SQL_VARCHAR, 128, false),
+            column("COLUMN_NAME", SQL_VARCHAR, 128, false),
+            column("DATA_TYPE", SQL_SMALLINT, 5, false),
+            column("TYPE_NAME", SQL_VARCHAR, 128, false),
+            column("COLUMN_SIZE", SQL_INTEGER, 10, true),
+            column("BUFFER_LENGTH", SQL_INTEGER, 10, true),
+            column("DECIMAL_DIGITS", SQL_SMALLINT, 5, true),
+            column("NUM_PREC_RADIX", SQL_SMALLINT, 5, true),
+            column("NULLABLE", SQL_SMALLINT, 5, false),
+            column("REMARKS", SQL_VARCHAR, 254, true),
+            column("COLUMN_DEF", SQL_VARCHAR, 4000, true),
+            column("SQL_DATA_TYPE", SQL_SMALLINT, 5, false),
+            column("SQL_DATETIME_SUB", SQL_SMALLINT, 5, true),
+            column("CHAR_OCTET_LENGTH", SQL_INTEGER, 10, true),
+            column("ORDINAL_POSITION", SQL_INTEGER, 10, false),
+            column("IS_NULLABLE", SQL_VARCHAR, 254, true),
+        ],
+    }
+}
+
+fn integer_cell(value: i64) -> Cell {
+    Cell {
+        null: false,
+        value: Some(Value {
+            kind: Some(value::Kind::Integer(value)),
+        }),
+    }
+}
+
+/// The data-source type name for a concise ODBC type code.
+fn type_name(type_code: i32) -> &'static str {
+    match type_code {
+        SQL_INTEGER => "int",
+        SQL_SMALLINT => "smallint",
+        SQL_WVARCHAR => "wvarchar",
+        SQL_VARCHAR => "varchar",
+        SQL_TYPE_TIMESTAMP => "timestamp",
+        SQL_DECIMAL => "decimal",
+        SQL_BIT => "bit",
+        SQL_DOUBLE => "double",
+        SQL_FLOAT => "float",
+        _ => "unknown",
+    }
+}
+
+fn is_character(type_code: i32) -> bool {
+    matches!(type_code, SQL_VARCHAR | SQL_WVARCHAR)
+}
+
+/// `NUM_PREC_RADIX`: exact numeric types are decimal (10), approximate types
+/// are binary (2), and character/datetime types report NULL.
+fn num_prec_radix(type_code: i32) -> Option<i64> {
+    match type_code {
+        SQL_INTEGER | SQL_SMALLINT | SQL_DECIMAL | SQL_BIT => Some(10),
+        SQL_DOUBLE | SQL_FLOAT => Some(2),
+        _ => None,
+    }
+}
+
+/// `BUFFER_LENGTH`: the bytes transferred for `SQL_C_DEFAULT`.
+fn buffer_length(type_code: i32, column_size: u64) -> u64 {
+    match type_code {
+        SQL_INTEGER => 4,
+        SQL_SMALLINT => 2,
+        SQL_BIT => 1,
+        SQL_DOUBLE => 8,
+        SQL_FLOAT => 4,
+        SQL_TYPE_TIMESTAMP => 16,
+        SQL_DECIMAL => column_size + 2,
+        SQL_WVARCHAR => column_size * 2,
+        _ => column_size,
+    }
+}
+
+/// `SQL_DATA_TYPE`: datetime and interval types report the nonconcise family
+/// code, everything else reports its concise type.
+fn sql_data_type(type_code: i32) -> i32 {
+    match type_code {
+        SQL_TYPE_TIMESTAMP => 9,
+        other => other,
+    }
+}
+
+/// `SQL_DATETIME_SUB`: the datetime subtype, `SQL_CODE_TIMESTAMP` (3) for a
+/// timestamp, otherwise NULL.
+fn sql_datetime_sub(type_code: i32) -> Option<i64> {
+    match type_code {
+        SQL_TYPE_TIMESTAMP => Some(3),
+        _ => None,
+    }
+}
+
+/// `CHAR_OCTET_LENGTH`: the maximum byte length for character types.
+fn char_octet_length(type_code: i32, column_size: u64) -> Option<u64> {
+    match type_code {
+        SQL_WVARCHAR => Some(column_size * 2),
+        SQL_VARCHAR => Some(column_size),
+        _ => None,
+    }
+}
+
+fn optional_integer(value: Option<i64>) -> Cell {
+    value.map_or_else(null_cell, integer_cell)
+}
+
+/// One `SQLColumns` row for a catalog column.
+fn column_row(column: &SampleColumn, ordinal: i64) -> Row {
+    let nullable = if column.nullable { 1 } else { 0 };
+    Row {
+        cells: vec![
+            null_cell(),
+            null_cell(),
+            text_cell(column.table),
+            text_cell(column.name),
+            integer_cell(i64::from(column.type_code)),
+            text_cell(type_name(column.type_code)),
+            integer_cell(i64::try_from(column.column_size).expect("column size fits in an i64")),
+            integer_cell(
+                i64::try_from(buffer_length(column.type_code, column.column_size))
+                    .expect("buffer length fits in an i64"),
+            ),
+            if is_character(column.type_code) {
+                null_cell()
+            } else {
+                integer_cell(i64::from(column.decimal_digits))
+            },
+            optional_integer(num_prec_radix(column.type_code)),
+            integer_cell(nullable),
+            null_cell(),
+            null_cell(),
+            integer_cell(i64::from(sql_data_type(column.type_code))),
+            optional_integer(sql_datetime_sub(column.type_code)),
+            optional_integer(
+                char_octet_length(column.type_code, column.column_size)
+                    .and_then(|value| i64::try_from(value).ok()),
+            ),
+            integer_cell(ordinal),
+            text_cell(if column.nullable { "YES" } else { "NO" }),
+        ],
+    }
+}
+
+/// Apply the four `SQLColumns` filters to the sample catalog. Rows are ordered
+/// by catalog, schema, table, and ordinal position; the first two are always
+/// NULL, so table order then column order is the reference order.
+fn filtered_columns(
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &Option<String>,
+    column: &Option<String>,
+) -> Vec<Row> {
+    if !catalog_or_schema_matches(catalog) || !catalog_or_schema_matches(schema) {
+        return Vec::new();
+    }
+    let mut rows = Vec::new();
+    let mut current_table = "";
+    let mut ordinal = 0_i64;
+    for sample in SAMPLE_COLUMNS {
+        if sample.table != current_table {
+            current_table = sample.table;
+            ordinal = 0;
+        }
+        ordinal += 1;
+        if !table_name_matches(table, sample.table) || !table_name_matches(column, sample.name) {
+            continue;
+        }
+        rows.push(column_row(sample, ordinal));
+    }
+    rows
 }
 
 /// The result metadata the mock returns for a query.
@@ -1235,7 +1550,7 @@ fn main() {
                     Some(connected) => {
                         *connected = false;
                         session.clear_prepared_connection(disconnect.connection_id);
-                        session.clear_table_cursors_connection(disconnect.connection_id);
+                        session.clear_catalog_cursors_connection(disconnect.connection_id);
                         operation(request_id, true, "", "", disconnect.connection_id, None)
                     }
                     None => operation(
@@ -1254,7 +1569,7 @@ fn main() {
                     .pending_fetch
                     .retain(|(connection_id, _), _| *connection_id != free.connection_id);
                 session.clear_prepared_connection(free.connection_id);
-                session.clear_table_cursors_connection(free.connection_id);
+                session.clear_catalog_cursors_connection(free.connection_id);
                 operation(request_id, true, "", "", free.connection_id, None)
             }
             request::Body::GetInfo(get_info) => {
@@ -1315,10 +1630,61 @@ fn main() {
                             &tables.table,
                             &tables.table_type,
                         );
-                        let mut cursor = TableCursor { rows, next: 0 };
+                        let mut cursor = CatalogCursor { rows, next: 0 };
                         let page = cursor.take_page(tables.max_rows);
-                        session.table_cursors.insert(key, cursor);
+                        session.catalog_cursors.insert(key, cursor);
                         result_operation(request_id, tables.connection_id, tables_result(), page)
+                    }
+                }
+            }
+            request::Body::GetColumns(columns) => {
+                match session.connections.get(&columns.connection_id) {
+                    None => operation(
+                        request_id,
+                        false,
+                        "HY000",
+                        "unknown connection id",
+                        columns.connection_id,
+                        None,
+                    ),
+                    Some(false) => operation(
+                        request_id,
+                        false,
+                        "08003",
+                        "connection not open",
+                        columns.connection_id,
+                        None,
+                    ),
+                    Some(true) if mode == "columns-fail" => {
+                        let state =
+                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+                        let message = env_var("MOCK_SIDECAR_MESSAGE")
+                            .unwrap_or_else(|| "mock get_columns failure".to_owned());
+                        operation(
+                            request_id,
+                            false,
+                            &state,
+                            &message,
+                            columns.connection_id,
+                            None,
+                        )
+                    }
+                    Some(true) => {
+                        // A catalog call replaces the statement's query and
+                        // table-catalog state.
+                        let key = (columns.connection_id, columns.statement_id);
+                        session.pending_fetch.remove(&key);
+                        session.prepared.remove(&key);
+                        let rows = filtered_columns(
+                            &columns.catalog,
+                            &columns.schema,
+                            &columns.table,
+                            &columns.column,
+                        );
+                        let mut cursor = CatalogCursor { rows, next: 0 };
+                        let page = cursor.take_page(columns.max_rows);
+                        session.catalog_cursors.insert(key, cursor);
+                        result_operation(request_id, columns.connection_id, columns_result(), page)
                     }
                 }
             }
@@ -1370,11 +1736,11 @@ fn main() {
                 // A successful non-query has no result set and no page, so
                 // the host reports a column count of 0.
                 Some(true) if normalize_sql(&exec.query) == "set nocount on" => {
-                    session.clear_table_cursor(exec.connection_id, exec.statement_id);
+                    session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
                     operation(request_id, true, "", "", exec.connection_id, None)
                 }
                 Some(true) if mode == "fetch-batches" && !exec.query.contains("where 1 = 0") => {
-                    session.clear_table_cursor(exec.connection_id, exec.statement_id);
+                    session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
                     let mut full = demo_page(&exec.query);
                     let first = if full.rows.is_empty() {
                         Page::default()
@@ -1396,7 +1762,7 @@ fn main() {
                     )
                 }
                 Some(true) => {
-                    session.clear_table_cursor(exec.connection_id, exec.statement_id);
+                    session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
                     result_operation(
                         request_id,
                         exec.connection_id,
@@ -1444,7 +1810,7 @@ fn main() {
                                 });
                         }
                         let result = known_result(&prepare.query);
-                        session.clear_table_cursor(prepare.connection_id, prepare.statement_id);
+                        session.clear_catalog_cursor(prepare.connection_id, prepare.statement_id);
                         session
                             .prepared
                             .insert((prepare.connection_id, prepare.statement_id), prepare.query);
@@ -1488,7 +1854,7 @@ fn main() {
                             // The prepared query is kept, so the statement can be
                             // executed again after its cursor is closed.
                             Some(query) => {
-                                session.clear_table_cursor(
+                                session.clear_catalog_cursor(
                                     execute.connection_id,
                                     execute.statement_id,
                                 );
@@ -1525,7 +1891,7 @@ fn main() {
                 ),
                 Some(true) => {
                     let key = (fetch.connection_id, fetch.statement_id);
-                    let page = match session.table_cursors.get_mut(&key) {
+                    let page = match session.catalog_cursors.get_mut(&key) {
                         Some(cursor) => cursor.take_page(fetch.max_rows),
                         None => session.pending_fetch.remove(&key).unwrap_or_default(),
                     };
@@ -1537,7 +1903,7 @@ fn main() {
                     .pending_fetch
                     .remove(&(free.connection_id, free.statement_id));
                 session
-                    .table_cursors
+                    .catalog_cursors
                     .remove(&(free.connection_id, free.statement_id));
                 session
                     .prepared
@@ -1777,7 +2143,7 @@ mod tests {
     #[test]
     fn table_cursor_pages_and_reports_has_more() {
         let rows = filtered_tables(&None, &None, &None, &None);
-        let mut cursor = TableCursor { rows, next: 0 };
+        let mut cursor = CatalogCursor { rows, next: 0 };
 
         let first = cursor.take_page(1);
         assert_eq!(first.rows.len(), 1);
@@ -1786,5 +2152,196 @@ mod tests {
         assert_eq!(second.rows.len(), 1);
         assert!(!second.has_more);
         assert!(cursor.take_page(1).rows.is_empty());
+    }
+
+    fn text_cell_value(cell: &Cell) -> Option<&str> {
+        match cell.value.as_ref().and_then(|value| value.kind.as_ref()) {
+            Some(value::Kind::Text(text)) => Some(text),
+            None if cell.null => None,
+            other => panic!("unexpected text cell: {other:?}"),
+        }
+    }
+
+    fn integer_cell_value(cell: &Cell) -> Option<i64> {
+        match cell.value.as_ref().and_then(|value| value.kind.as_ref()) {
+            Some(value::Kind::Integer(value)) => Some(*value),
+            None if cell.null => None,
+            other => panic!("unexpected integer cell: {other:?}"),
+        }
+    }
+
+    fn column_names(rows: &[Row]) -> Vec<String> {
+        rows.iter()
+            .map(|row| {
+                text_cell_value(&row.cells[3])
+                    .expect("COLUMN_NAME is not NULL")
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn columns_result_has_the_eighteen_reference_columns() {
+        let columns = columns_result().columns;
+        let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "TABLE_CAT",
+                "TABLE_SCHEM",
+                "TABLE_NAME",
+                "COLUMN_NAME",
+                "DATA_TYPE",
+                "TYPE_NAME",
+                "COLUMN_SIZE",
+                "BUFFER_LENGTH",
+                "DECIMAL_DIGITS",
+                "NUM_PREC_RADIX",
+                "NULLABLE",
+                "REMARKS",
+                "COLUMN_DEF",
+                "SQL_DATA_TYPE",
+                "SQL_DATETIME_SUB",
+                "CHAR_OCTET_LENGTH",
+                "ORDINAL_POSITION",
+                "IS_NULLABLE",
+            ]
+        );
+    }
+
+    #[test]
+    fn column_filters_select_the_sample_catalog() {
+        assert_eq!(
+            column_names(&filtered_columns(&None, &None, &None, &None)),
+            [
+                "customer_id",
+                "name",
+                "country",
+                "created_at",
+                "credit_limit",
+                "active",
+                "rating",
+                "order_id",
+                "customer_id",
+                "revenue",
+                "order_ts",
+                "discount_rate",
+                "quantity",
+                "paid",
+            ],
+            "ordered by table then ordinal position"
+        );
+        assert_eq!(
+            column_names(&filtered_columns(
+                &None,
+                &None,
+                &Some("customers".to_owned()),
+                &None
+            )),
+            [
+                "customer_id",
+                "name",
+                "country",
+                "created_at",
+                "credit_limit",
+                "active",
+                "rating",
+            ]
+        );
+        assert_eq!(
+            column_names(&filtered_columns(
+                &None,
+                &None,
+                &Some("c%".to_owned()),
+                &None
+            )),
+            [
+                "customer_id",
+                "name",
+                "country",
+                "created_at",
+                "credit_limit",
+                "active",
+                "rating",
+            ]
+        );
+        assert_eq!(
+            column_names(&filtered_columns(
+                &None,
+                &None,
+                &Some("customers".to_owned()),
+                &Some("name".to_owned())
+            )),
+            ["name"]
+        );
+        assert_eq!(
+            column_names(&filtered_columns(
+                &None,
+                &None,
+                &Some("customers".to_owned()),
+                &Some("%e%".to_owned())
+            )),
+            [
+                "customer_id",
+                "name",
+                "created_at",
+                "credit_limit",
+                "active"
+            ]
+        );
+        assert!(filtered_columns(&None, &None, &Some("zzz".to_owned()), &None).is_empty());
+        assert!(
+            filtered_columns(&None, &None, &Some(String::new()), &None).is_empty(),
+            "a zero-length table pattern matches only the empty name"
+        );
+        assert!(
+            filtered_columns(
+                &None,
+                &None,
+                &Some("customers".to_owned()),
+                &Some(String::new())
+            )
+            .is_empty(),
+            "a zero-length column pattern matches only the empty name"
+        );
+        assert!(
+            filtered_columns(&Some(String::new()), &None, &None, &None).is_empty(),
+            "the sample catalog has no catalog name"
+        );
+        assert!(
+            filtered_columns(&None, &Some("%".to_owned()), &None, &None).is_empty(),
+            "the sample catalog has no schema name"
+        );
+    }
+
+    #[test]
+    fn column_rows_carry_the_reference_metadata() {
+        let rows = filtered_columns(
+            &None,
+            &None,
+            &Some("customers".to_owned()),
+            &Some("created_at".to_owned()),
+        );
+        assert_eq!(rows.len(), 1);
+        let cells = &rows[0].cells;
+        assert!(
+            cells[0].null && cells[1].null,
+            "catalog and schema are NULL"
+        );
+        assert_eq!(text_cell_value(&cells[2]), Some("customers"));
+        assert_eq!(text_cell_value(&cells[3]), Some("created_at"));
+        assert_eq!(integer_cell_value(&cells[4]), Some(93));
+        assert_eq!(text_cell_value(&cells[5]), Some("timestamp"));
+        assert_eq!(integer_cell_value(&cells[6]), Some(23));
+        assert_eq!(integer_cell_value(&cells[7]), Some(16));
+        assert_eq!(integer_cell_value(&cells[8]), Some(3));
+        assert_eq!(integer_cell_value(&cells[9]), None);
+        assert_eq!(integer_cell_value(&cells[10]), Some(0));
+        assert!(cells[11].null && cells[12].null);
+        assert_eq!(integer_cell_value(&cells[13]), Some(9));
+        assert_eq!(integer_cell_value(&cells[14]), Some(3));
+        assert_eq!(integer_cell_value(&cells[15]), None);
+        assert_eq!(integer_cell_value(&cells[16]), Some(4));
+        assert_eq!(text_cell_value(&cells[17]), Some("NO"));
     }
 }
