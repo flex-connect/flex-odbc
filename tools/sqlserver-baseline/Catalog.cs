@@ -22,5 +22,6 @@ internal static class Catalog
         .. Scenarios.Execute,
         .. Scenarios.Functions,
         .. Scenarios.TypeInfo,
+        .. Scenarios.Tables,
     ];
 }

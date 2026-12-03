@@ -350,6 +350,26 @@ internal static class Odbc
         short dataType);
 
     /// <summary>
+    /// Return the tables (and views) matching the four filters as a standard
+    /// result set on <paramref name="statementHandle"/>. Each filter pointer is
+    /// marshalled by the caller so a null pointer (no constraint), a
+    /// NUL-terminated buffer with <c>SQL_NTS</c>, and an explicit length can be
+    /// passed. The caller reads the result set with the usual metadata/fetch
+    /// calls.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLTables(
+        IntPtr statementHandle,
+        IntPtr catalogName,
+        short nameLength1,
+        IntPtr schemaName,
+        short nameLength2,
+        IntPtr tableName,
+        short nameLength3,
+        IntPtr tableType,
+        short nameLength4);
+
+    /// <summary>
     /// The byte size of a C target type on Windows (SQLWCHAR is two bytes and
     /// the datetime structs are packed). Variable-length character targets
     /// report their element size; the caller sizes their buffers with
