@@ -68,6 +68,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLRowCount",
     "SQLGetInfo",
     "SQLGetFunctions",
+    "SQLGetTypeInfo",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -691,6 +692,44 @@ fn execute_step(
                 message: None,
                 result,
             })
+        }
+        "SQLGetTypeInfo" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let data_type = arg_i64(step, "dataType")?;
+            let data_type = SQLSMALLINT::try_from(data_type).map_err(|_| {
+                format!(
+                    "step '{}': dataType {data_type} is outside SQLSMALLINT",
+                    step.id
+                )
+            })?;
+            // The numeric value is authoritative; the captured symbol is
+            // validated when it is present.
+            if let Some(name) = step
+                .args
+                .get("dataTypeName")
+                .and_then(serde_json::Value::as_str)
+            {
+                let named = data_type_code(name)?;
+                if named != data_type {
+                    return Err(format!(
+                        "step '{}': dataTypeName '{name}' is {named}, but dataType is {data_type}",
+                        step.id
+                    ));
+                }
+            }
+            let all_types = step
+                .args
+                .get("sqlAllTypes")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            if all_types != (data_type == crate::type_info::SQL_ALL_TYPES) {
+                return Err(format!(
+                    "step '{}': sqlAllTypes {all_types} does not match dataType {data_type}",
+                    step.id
+                ));
+            }
+            let return_code = driver.get_type_info(handle, data_type);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLGetInfo" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
@@ -1373,6 +1412,65 @@ fn data_type_symbol(code: SQLSMALLINT) -> Result<&'static str, String> {
     }
 }
 
+/// Map a captured `SQLGetTypeInfo` data-type symbol onto its numeric value.
+/// The capture records `SQL_TYPE(n)` for a value it has no symbol for.
+fn data_type_code(name: &str) -> Result<SQLSMALLINT, String> {
+    let code = match name {
+        "SQL_ALL_TYPES" => 0,
+        "SQL_CHAR" => 1,
+        "SQL_NUMERIC" => 2,
+        "SQL_DECIMAL" => 3,
+        "SQL_INTEGER" => 4,
+        "SQL_SMALLINT" => 5,
+        "SQL_FLOAT" => 6,
+        "SQL_REAL" => 7,
+        "SQL_DOUBLE" => 8,
+        "SQL_DATETIME" | "SQL_DATE" => 9,
+        "SQL_TIME" => 10,
+        "SQL_TIMESTAMP" => 11,
+        "SQL_VARCHAR" => 12,
+        "SQL_LONGVARCHAR" => -1,
+        "SQL_BINARY" => -2,
+        "SQL_VARBINARY" => -3,
+        "SQL_LONGVARBINARY" => -4,
+        "SQL_BIGINT" => -5,
+        "SQL_TINYINT" => -6,
+        "SQL_BIT" => -7,
+        "SQL_WCHAR" => -8,
+        "SQL_WVARCHAR" => -9,
+        "SQL_WLONGVARCHAR" => -10,
+        "SQL_GUID" => -11,
+        "SQL_TYPE_DATE" => 91,
+        "SQL_TYPE_TIME" => 92,
+        "SQL_TYPE_TIMESTAMP" => 93,
+        "SQL_INTERVAL_YEAR" => 101,
+        "SQL_INTERVAL_MONTH" => 102,
+        "SQL_INTERVAL_DAY" => 103,
+        "SQL_INTERVAL_HOUR" => 104,
+        "SQL_INTERVAL_MINUTE" => 105,
+        "SQL_INTERVAL_SECOND" => 106,
+        "SQL_INTERVAL_YEAR_TO_MONTH" => 107,
+        "SQL_INTERVAL_DAY_TO_HOUR" => 108,
+        "SQL_INTERVAL_DAY_TO_MINUTE" => 109,
+        "SQL_INTERVAL_DAY_TO_SECOND" => 110,
+        "SQL_INTERVAL_HOUR_TO_MINUTE" => 111,
+        "SQL_INTERVAL_HOUR_TO_SECOND" => 112,
+        "SQL_INTERVAL_MINUTE_TO_SECOND" => 113,
+        "SQL_TYPE_UTCDATETIME" => 144,
+        "SQL_TYPE_UTCTIME" => 145,
+        other => {
+            let number = other
+                .strip_prefix("SQL_TYPE(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .ok_or_else(|| format!("unknown SQL data type '{other}'"))?;
+            return number
+                .parse::<SQLSMALLINT>()
+                .map_err(|_| format!("SQL data type '{other}' is outside SQLSMALLINT"));
+        }
+    };
+    Ok(code)
+}
+
 fn arg_str<'a>(step: &'a Step, key: &str) -> Result<&'a str, String> {
     step.args
         .get(key)
@@ -1739,6 +1837,21 @@ mod tests {
                 "get_info_max_concurrent_activities",
                 "get_info_name_truncated",
                 "get_info_null_info_value",
+                "get_type_info_after_disconnect",
+                "get_type_info_after_prepare",
+                "get_type_info_all_types",
+                "get_type_info_bit",
+                "get_type_info_decimal",
+                "get_type_info_double",
+                "get_type_info_integer",
+                "get_type_info_invalid_type",
+                "get_type_info_then_fetch",
+                "get_type_info_then_metadata",
+                "get_type_info_timestamp",
+                "get_type_info_unknown_type",
+                "get_type_info_varchar",
+                "get_type_info_with_open_cursor",
+                "get_type_info_wvarchar",
                 "num_result_cols_after_close_cursor",
                 "num_result_cols_after_disconnect",
                 "num_result_cols_after_execute",

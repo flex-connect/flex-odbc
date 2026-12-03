@@ -993,6 +993,83 @@ pub unsafe extern "system" fn SQLRowCount(
     })
 }
 
+/// Return information about the SQL data types the driver supports.
+///
+/// This is host-local: the driver builds its basic-type catalog result set and
+/// sends nothing to the sidecar. `SQL_ALL_TYPES` returns every basic type, one
+/// of the seven supported type codes returns that type's row, and a valid ODBC
+/// SQL type the driver does not support returns the same 19 columns with no
+/// rows. Any other value is `SQL_ERROR`/`HY004`. An open cursor is
+/// `SQL_ERROR`/`24000` before any state change, and a stale handle or
+/// disconnected connection is `SQL_INVALID_HANDLE`. A successful call replaces
+/// the statement's result and clears any prepared state, so a following
+/// `SQLExecute` is `SQL_ERROR`/`HY010`. The catalog is read through
+/// `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/`SQLDescribeCol`/`SQLColAttribute`
+/// like any other result set.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLGetTypeInfo(
+    statement_handle: SQLHSTMT,
+    data_type: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if handles::lock(&stmt.result).is_some() {
+            stmt.diags.set(
+                "24000",
+                0,
+                "Invalid cursor state: the statement has an open cursor",
+            );
+            return SQL_ERROR;
+        }
+
+        // An invalid DataType leaves the statement unchanged; a valid one
+        // replaces the query state below.
+        let catalog = match type_info::get_type_info(data_type) {
+            Ok(catalog) => catalog,
+            Err(type_info::TypeInfoError::InvalidType(_)) => {
+                stmt.diags
+                    .set("HY004", 0, format!("Invalid SQL data type: {data_type}"));
+                return SQL_ERROR;
+            }
+        };
+
+        // A catalog call replaces the prepared query and execution state. The
+        // IRD is materialized from the catalog columns so the metadata
+        // functions read them like any other result.
+        stmt.reset_execution();
+        stmt.clear_prepared();
+        stmt.ird.materialize(&catalog.result.columns);
+        // The row count is fixed when the result is installed: an empty initial
+        // page is a zero-row result set, and a non-empty one reports "not
+        // available".
+        let row_count = if catalog.page.rows.is_empty() && !catalog.page.has_more {
+            0
+        } else {
+            handles::UNKNOWN_ROW_COUNT
+        };
+        *handles::lock(&stmt.result) = Some(ResultSet::new(catalog.result, catalog.page));
+        stmt.mark_executed(row_count);
+        SQL_SUCCESS
+    })
+}
+
 /// Close the cursor opened on the statement and discard pending results.
 ///
 /// This is host-local and sends nothing to the sidecar. Closing when no cursor

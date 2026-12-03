@@ -26,19 +26,19 @@ ledger/docs updates, the first DM compatibility findings (#57), the
 `client-simulator` tool and Power BI Import fixture (#58), and the rename to
 `client-simulator` (#59).
 
-**Implemented surface:** 26 exports — lifecycle, connect/disconnect,
+**Implemented surface:** 27 exports — lifecycle, connect/disconnect,
 `SQLSetEnvAttr`, `SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFetch`,
 `SQLBindCol`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
 `SQLColAttribute`, `SQLRowCount`, `SQLGetInfo`, `SQLGetFunctions`,
-`SQLCloseCursor`, `SQLFreeStmt`, diagnostics. ANSI entrypoints only;
-`SQL_C_WCHAR` is a supported C target. Phase 0, Phase 1, and Phase 2 are
-**done** in the roadmap ledger; Phase 4 has `SQLGetInfo` and `SQLGetFunctions`
-landed. The function replay against the mock is 176 passed, 4 pending, 0
-failed.
+`SQLGetTypeInfo`, `SQLCloseCursor`, `SQLFreeStmt`, diagnostics. ANSI
+entrypoints only; `SQL_C_WCHAR` is a supported C target. Phase 0, Phase 1, and
+Phase 2 are **done** in the roadmap ledger; Phase 4 has `SQLGetInfo`,
+`SQLGetFunctions`, and `SQLGetTypeInfo` landed. The function replay against the
+mock is 191 passed, 4 pending, 0 failed.
 
 **Not implemented / explicitly deferred:**
 - `SQLSetConnectAttr`, `SQLSetStmtAttr`, `SQLMoreResults`, `SQLTables`,
-  `SQLColumns`, `SQLPrimaryKeys`, `SQLForeignKeys`, `SQLGetTypeInfo`.
+  `SQLColumns`, `SQLPrimaryKeys`, `SQLForeignKeys`.
 - All `SQL...W` entrypoints (Phase 5); direct replay normalizes W→ANSI.
 - Row-wise/array binding, bind offsets, descriptor field API, DML row counts,
   scrollable/positioned fetch, bookmarks, `SQLDriverConnect` prompting.
@@ -128,12 +128,16 @@ DM compatibility findings (details in `docs/deferred.md`, traces in
 
 ## Recommended next steps
 
-1. **Phase 4, `SQLGetInfo` and `SQLGetFunctions` landed** — the driver now
+1. **Phase 4, `SQLGetInfo`, `SQLGetFunctions`, and `SQLGetTypeInfo` landed** —
+   the driver now
    reports `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`, `SQL_DRIVER_ODBC_VER`,
    `SQL_DBMS_NAME`/`SQL_DBMS_VER` (forwarded to the sidecar), the single
-   activity limit, `SQL_GETDATA_EXTENSIONS`, and its supported-function
-   surface. Next, add `SQLSetConnectAttr`/`SQLSetStmtAttr`, a `SQLMoreResults`
-   returning `SQL_NO_DATA`, and the catalog functions. The DM's 2.x classification is
+   activity limit, `SQL_GETDATA_EXTENSIONS`, its supported-function surface, and
+   a host-local basic-type catalog (seven types, 19 reference columns, an empty
+   result set for a valid unsupported type, and `HY004` for an invalid one).
+   Next, add `SQLSetConnectAttr`/`SQLSetStmtAttr`, a `SQLMoreResults`
+   returning `SQL_NO_DATA`, and the remaining catalog functions
+   (`SQLTables`/`SQLColumns`). The DM's 2.x classification is
    **not** yet fixed: the pre-connect probe and the 3.x-path `SQLExecDirect`
    crash are **deferred** in `docs/deferred.md` (user decision), so the DM tier
    stays diagnostic and flex-odbc remains classified 2.x until the wider

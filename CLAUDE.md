@@ -370,7 +370,7 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   sidecar down; a malformed reply is `HY000`. The wide entrypoint is Phase 5.
 - `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
   domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
-  ids; the supported column is the DLL's 26 exported entrypoints plus the
+  ids; the supported column is the DLL's 27 exported entrypoints plus the
   Driver Manager's always-supported `SQLDataSources` and `SQLDrivers`. An individual `FunctionId` returns `SQL_SUCCESS` with
   `SQL_TRUE`/`SQL_FALSE` (a defined but unimplemented function is `SQL_FALSE`);
   an undefined id is `SQL_ERROR`/`HY095`. `SQL_API_ODBC3_ALL_FUNCTIONS` (999)
@@ -380,6 +380,21 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   An allocated but unconnected or disconnected connection is
   `SQL_ERROR`/`HY010`; a stale or null handle is `SQL_INVALID_HANDLE`. A null
   `SupportedPtr` is guarded, writes nothing, and returns `SQL_SUCCESS`.
+- `SQLGetTypeInfo` is host-local and sends nothing to the sidecar. It builds the
+  host's basic-type catalog in `sdk/src/odbc/type_info.rs`: the reference's 19
+  columns (`TYPE_NAME` through `INTERVAL_PRECISION`) and seven basic types in
+  `DATA_TYPE` order (`SQL_WVARCHAR` -9, `SQL_BIT` -7, `SQL_DECIMAL` 3,
+  `SQL_INTEGER` 4, `SQL_DOUBLE` 8, `SQL_VARCHAR` 12, `SQL_TYPE_TIMESTAMP` 93).
+  `SQL_ALL_TYPES` (0) returns every type, one of the seven codes returns its
+  row, and a valid ODBC SQL type outside the seven returns the same 19 columns
+  with zero rows (`SQL_SUCCESS`); any other value is `SQL_ERROR`/`HY004`. An
+  open cursor is `SQL_ERROR`/`24000` before any state change; a stale handle or
+  disconnected connection is `SQL_INVALID_HANDLE`. A successful call replaces
+  the result and clears any prepared state, so a following `SQLExecute` is
+  `HY010`, and installs the catalog IRD and page with the execute row-count rule
+  (`-1` for a non-empty page, `0` for an empty one) for `SQLFetch`,
+  `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, and
+  `SQLRowCount`. The wide entrypoint is Phase 5.
 - `SQLGetData` reads the buffered `Page` without IPC. A never-executed/no-result
   statement, including a prepared but not executed statement, is `HY010`; an
   executed statement without a fetched row (nothing
