@@ -39575,6 +39575,4028 @@
           ]
         }
       ]
+    },
+    {
+      "name": "sql_columns_all",
+      "phase": 4,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_columns",
+          "call": "SQLColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "catalog": "null",
+            "schema": "null",
+            "table": "null",
+            "column": "null"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 19,
+            "columns": [
+              {
+                "column": 1,
+                "name": "TABLE_CAT",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "TABLE_SCHEM",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 3,
+                "name": "TABLE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 6,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 7,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 9,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 10,
+                "name": "NUM_PREC_RADIX",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 11,
+                "name": "NULLABLE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 12,
+                "name": "REMARKS",
+                "dataType": "SQL_VARCHAR",
+                "dataTypeCode": 12,
+                "columnSize": 254,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 13,
+                "name": "COLUMN_DEF",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 4000,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 14,
+                "name": "SQL_DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 15,
+                "name": "SQL_DATETIME_SUB",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 16,
+                "name": "CHAR_OCTET_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 17,
+                "name": "ORDINAL_POSITION",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 18,
+                "name": "IS_NULLABLE",
+                "dataType": "SQL_VARCHAR",
+                "dataTypeCode": 12,
+                "columnSize": 254,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 19,
+                "name": "SS_DATA_TYPE",
+                "dataType": "SQL_TINYINT",
+                "dataTypeCode": -6,
+                "columnSize": 3,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 9567,
+            "rows": [
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "customer_id",
+                "dataType": "4",
+                "typeName": "int",
+                "columnSize": "10",
+                "bufferLength": "4",
+                "decimalDigits": "0",
+                "numPrecRadix": "10",
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "4",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "1",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "name",
+                "dataType": "-9",
+                "typeName": "nvarchar",
+                "columnSize": "64",
+                "bufferLength": "128",
+                "decimalDigits": null,
+                "numPrecRadix": null,
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "-9",
+                "sqlDatetimeSub": null,
+                "charOctetLength": "128",
+                "ordinalPosition": "2",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "country",
+                "dataType": "12",
+                "typeName": "varchar",
+                "columnSize": "2",
+                "bufferLength": "2",
+                "decimalDigits": null,
+                "numPrecRadix": null,
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "12",
+                "sqlDatetimeSub": null,
+                "charOctetLength": "2",
+                "ordinalPosition": "3",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "created_at",
+                "dataType": "93",
+                "typeName": "datetime",
+                "columnSize": "23",
+                "bufferLength": "16",
+                "decimalDigits": "3",
+                "numPrecRadix": null,
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "9",
+                "sqlDatetimeSub": "3",
+                "charOctetLength": null,
+                "ordinalPosition": "4",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "credit_limit",
+                "dataType": "3",
+                "typeName": "decimal",
+                "columnSize": "10",
+                "bufferLength": "12",
+                "decimalDigits": "2",
+                "numPrecRadix": "10",
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "3",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "5",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "active",
+                "dataType": "-7",
+                "typeName": "bit",
+                "columnSize": "1",
+                "bufferLength": "1",
+                "decimalDigits": null,
+                "numPrecRadix": null,
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "-7",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "6",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "rating",
+                "dataType": "6",
+                "typeName": "float",
+                "columnSize": "53",
+                "bufferLength": "8",
+                "decimalDigits": null,
+                "numPrecRadix": "2",
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "6",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "7",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "orders",
+                "columnName": "order_id",
+                "dataType": "4",
+                "typeName": "int",
+                "columnSize": "10",
+                "bufferLength": "4",
+                "decimalDigits": "0",
+                "numPrecRadix": "10",
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "4",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "1",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "orders",
+                "columnName": "customer_id",
+                "dataType": "4",
+                "typeName": "int",
+                "columnSize": "10",
+                "bufferLength": "4",
+                "decimalDigits": "0",
+                "numPrecRadix": "10",
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "4",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "2",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "orders",
+                "columnName": "revenue",
+                "dataType": "3",
+                "typeName": "decimal",
+                "columnSize": "10",
+                "bufferLength": "12",
+                "decimalDigits": "2",
+                "numPrecRadix": "10",
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "3",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "3",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "orders",
+                "columnName": "order_ts",
+                "dataType": "93",
+                "typeName": "datetime",
+                "columnSize": "23",
+                "bufferLength": "16",
+                "decimalDigits": "3",
+                "numPrecRadix": null,
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "9",
+                "sqlDatetimeSub": "3",
+                "charOctetLength": null,
+                "ordinalPosition": "4",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "orders",
+                "columnName": "discount_rate",
+                "dataType": "6",
+                "typeName": "float",
+                "columnSize": "53",
+                "bufferLength": "8",
+                "decimalDigits": null,
+                "numPrecRadix": "2",
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "6",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "5",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "orders",
+                "columnName": "quantity",
+                "dataType": "4",
+                "typeName": "int",
+                "columnSize": "10",
+                "bufferLength": "4",
+                "decimalDigits": "0",
+                "numPrecRadix": "10",
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "4",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "6",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "orders",
+                "columnName": "paid",
+                "dataType": "-7",
+                "typeName": "bit",
+                "columnSize": "1",
+                "bufferLength": "1",
+                "decimalDigits": null,
+                "numPrecRadix": null,
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "-7",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "7",
+                "isNullable": "NO"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_columns_table",
+      "phase": 4,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_columns",
+          "call": "SQLColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "column": "null"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 19,
+            "columns": [
+              {
+                "column": 1,
+                "name": "TABLE_CAT",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "TABLE_SCHEM",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 3,
+                "name": "TABLE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 6,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 7,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 9,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 10,
+                "name": "NUM_PREC_RADIX",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 11,
+                "name": "NULLABLE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 12,
+                "name": "REMARKS",
+                "dataType": "SQL_VARCHAR",
+                "dataTypeCode": 12,
+                "columnSize": 254,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 13,
+                "name": "COLUMN_DEF",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 4000,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 14,
+                "name": "SQL_DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 15,
+                "name": "SQL_DATETIME_SUB",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 16,
+                "name": "CHAR_OCTET_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 17,
+                "name": "ORDINAL_POSITION",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 18,
+                "name": "IS_NULLABLE",
+                "dataType": "SQL_VARCHAR",
+                "dataTypeCode": 12,
+                "columnSize": 254,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 19,
+                "name": "SS_DATA_TYPE",
+                "dataType": "SQL_TINYINT",
+                "dataTypeCode": -6,
+                "columnSize": 3,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 7,
+            "rows": [
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "customer_id",
+                "dataType": "4",
+                "typeName": "int",
+                "columnSize": "10",
+                "bufferLength": "4",
+                "decimalDigits": "0",
+                "numPrecRadix": "10",
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "4",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "1",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "name",
+                "dataType": "-9",
+                "typeName": "nvarchar",
+                "columnSize": "64",
+                "bufferLength": "128",
+                "decimalDigits": null,
+                "numPrecRadix": null,
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "-9",
+                "sqlDatetimeSub": null,
+                "charOctetLength": "128",
+                "ordinalPosition": "2",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "country",
+                "dataType": "12",
+                "typeName": "varchar",
+                "columnSize": "2",
+                "bufferLength": "2",
+                "decimalDigits": null,
+                "numPrecRadix": null,
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "12",
+                "sqlDatetimeSub": null,
+                "charOctetLength": "2",
+                "ordinalPosition": "3",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "created_at",
+                "dataType": "93",
+                "typeName": "datetime",
+                "columnSize": "23",
+                "bufferLength": "16",
+                "decimalDigits": "3",
+                "numPrecRadix": null,
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "9",
+                "sqlDatetimeSub": "3",
+                "charOctetLength": null,
+                "ordinalPosition": "4",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "credit_limit",
+                "dataType": "3",
+                "typeName": "decimal",
+                "columnSize": "10",
+                "bufferLength": "12",
+                "decimalDigits": "2",
+                "numPrecRadix": "10",
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "3",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "5",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "active",
+                "dataType": "-7",
+                "typeName": "bit",
+                "columnSize": "1",
+                "bufferLength": "1",
+                "decimalDigits": null,
+                "numPrecRadix": null,
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "-7",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "6",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "rating",
+                "dataType": "6",
+                "typeName": "float",
+                "columnSize": "53",
+                "bufferLength": "8",
+                "decimalDigits": null,
+                "numPrecRadix": "2",
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "6",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "7",
+                "isNullable": "NO"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_columns_table_wildcard",
+      "phase": 4,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_columns",
+          "call": "SQLColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "c%",
+            "column": "null"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 19,
+            "columns": [
+              {
+                "column": 1,
+                "name": "TABLE_CAT",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "TABLE_SCHEM",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 3,
+                "name": "TABLE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 6,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 7,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 9,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 10,
+                "name": "NUM_PREC_RADIX",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 11,
+                "name": "NULLABLE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 12,
+                "name": "REMARKS",
+                "dataType": "SQL_VARCHAR",
+                "dataTypeCode": 12,
+                "columnSize": 254,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 13,
+                "name": "COLUMN_DEF",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 4000,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 14,
+                "name": "SQL_DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 15,
+                "name": "SQL_DATETIME_SUB",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 16,
+                "name": "CHAR_OCTET_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 17,
+                "name": "ORDINAL_POSITION",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 18,
+                "name": "IS_NULLABLE",
+                "dataType": "SQL_VARCHAR",
+                "dataTypeCode": 12,
+                "columnSize": 254,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 19,
+                "name": "SS_DATA_TYPE",
+                "dataType": "SQL_TINYINT",
+                "dataTypeCode": -6,
+                "columnSize": 3,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 318,
+            "rows": [
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "customer_id",
+                "dataType": "4",
+                "typeName": "int",
+                "columnSize": "10",
+                "bufferLength": "4",
+                "decimalDigits": "0",
+                "numPrecRadix": "10",
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "4",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "1",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "name",
+                "dataType": "-9",
+                "typeName": "nvarchar",
+                "columnSize": "64",
+                "bufferLength": "128",
+                "decimalDigits": null,
+                "numPrecRadix": null,
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "-9",
+                "sqlDatetimeSub": null,
+                "charOctetLength": "128",
+                "ordinalPosition": "2",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "country",
+                "dataType": "12",
+                "typeName": "varchar",
+                "columnSize": "2",
+                "bufferLength": "2",
+                "decimalDigits": null,
+                "numPrecRadix": null,
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "12",
+                "sqlDatetimeSub": null,
+                "charOctetLength": "2",
+                "ordinalPosition": "3",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "created_at",
+                "dataType": "93",
+                "typeName": "datetime",
+                "columnSize": "23",
+                "bufferLength": "16",
+                "decimalDigits": "3",
+                "numPrecRadix": null,
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "9",
+                "sqlDatetimeSub": "3",
+                "charOctetLength": null,
+                "ordinalPosition": "4",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "credit_limit",
+                "dataType": "3",
+                "typeName": "decimal",
+                "columnSize": "10",
+                "bufferLength": "12",
+                "decimalDigits": "2",
+                "numPrecRadix": "10",
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "3",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "5",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "active",
+                "dataType": "-7",
+                "typeName": "bit",
+                "columnSize": "1",
+                "bufferLength": "1",
+                "decimalDigits": null,
+                "numPrecRadix": null,
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "-7",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "6",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "rating",
+                "dataType": "6",
+                "typeName": "float",
+                "columnSize": "53",
+                "bufferLength": "8",
+                "decimalDigits": null,
+                "numPrecRadix": "2",
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "6",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "7",
+                "isNullable": "NO"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_columns_column",
+      "phase": 4,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_columns",
+          "call": "SQLColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "column": "nts",
+            "columnText": "name"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 19,
+            "columns": [
+              {
+                "column": 1,
+                "name": "TABLE_CAT",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "TABLE_SCHEM",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 3,
+                "name": "TABLE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 6,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 7,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 9,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 10,
+                "name": "NUM_PREC_RADIX",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 11,
+                "name": "NULLABLE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 12,
+                "name": "REMARKS",
+                "dataType": "SQL_VARCHAR",
+                "dataTypeCode": 12,
+                "columnSize": 254,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 13,
+                "name": "COLUMN_DEF",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 4000,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 14,
+                "name": "SQL_DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 15,
+                "name": "SQL_DATETIME_SUB",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 16,
+                "name": "CHAR_OCTET_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 17,
+                "name": "ORDINAL_POSITION",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 18,
+                "name": "IS_NULLABLE",
+                "dataType": "SQL_VARCHAR",
+                "dataTypeCode": 12,
+                "columnSize": 254,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 19,
+                "name": "SS_DATA_TYPE",
+                "dataType": "SQL_TINYINT",
+                "dataTypeCode": -6,
+                "columnSize": 3,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 1,
+            "rows": [
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "name",
+                "dataType": "-9",
+                "typeName": "nvarchar",
+                "columnSize": "64",
+                "bufferLength": "128",
+                "decimalDigits": null,
+                "numPrecRadix": null,
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "-9",
+                "sqlDatetimeSub": null,
+                "charOctetLength": "128",
+                "ordinalPosition": "2",
+                "isNullable": "NO"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_columns_column_wildcard",
+      "phase": 4,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_columns",
+          "call": "SQLColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "column": "nts",
+            "columnText": "%e%"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 19,
+            "columns": [
+              {
+                "column": 1,
+                "name": "TABLE_CAT",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "TABLE_SCHEM",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 3,
+                "name": "TABLE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 6,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 7,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 9,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 10,
+                "name": "NUM_PREC_RADIX",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 11,
+                "name": "NULLABLE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 12,
+                "name": "REMARKS",
+                "dataType": "SQL_VARCHAR",
+                "dataTypeCode": 12,
+                "columnSize": 254,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 13,
+                "name": "COLUMN_DEF",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 4000,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 14,
+                "name": "SQL_DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 15,
+                "name": "SQL_DATETIME_SUB",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 16,
+                "name": "CHAR_OCTET_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 17,
+                "name": "ORDINAL_POSITION",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 18,
+                "name": "IS_NULLABLE",
+                "dataType": "SQL_VARCHAR",
+                "dataTypeCode": 12,
+                "columnSize": 254,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 19,
+                "name": "SS_DATA_TYPE",
+                "dataType": "SQL_TINYINT",
+                "dataTypeCode": -6,
+                "columnSize": 3,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 5,
+            "rows": [
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "customer_id",
+                "dataType": "4",
+                "typeName": "int",
+                "columnSize": "10",
+                "bufferLength": "4",
+                "decimalDigits": "0",
+                "numPrecRadix": "10",
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "4",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "1",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "name",
+                "dataType": "-9",
+                "typeName": "nvarchar",
+                "columnSize": "64",
+                "bufferLength": "128",
+                "decimalDigits": null,
+                "numPrecRadix": null,
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "-9",
+                "sqlDatetimeSub": null,
+                "charOctetLength": "128",
+                "ordinalPosition": "2",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "created_at",
+                "dataType": "93",
+                "typeName": "datetime",
+                "columnSize": "23",
+                "bufferLength": "16",
+                "decimalDigits": "3",
+                "numPrecRadix": null,
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "9",
+                "sqlDatetimeSub": "3",
+                "charOctetLength": null,
+                "ordinalPosition": "4",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "credit_limit",
+                "dataType": "3",
+                "typeName": "decimal",
+                "columnSize": "10",
+                "bufferLength": "12",
+                "decimalDigits": "2",
+                "numPrecRadix": "10",
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "3",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "5",
+                "isNullable": "NO"
+              },
+              {
+                "tableCat": "flex_odbc_test",
+                "tableSchem": "dbo",
+                "tableName": "customers",
+                "columnName": "active",
+                "dataType": "-7",
+                "typeName": "bit",
+                "columnSize": "1",
+                "bufferLength": "1",
+                "decimalDigits": null,
+                "numPrecRadix": null,
+                "nullable": "0",
+                "remarks": null,
+                "columnDef": null,
+                "sqlDataType": "-7",
+                "sqlDatetimeSub": null,
+                "charOctetLength": null,
+                "ordinalPosition": "6",
+                "isNullable": "NO"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_columns_no_match",
+      "phase": 4,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_columns",
+          "call": "SQLColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "no_such_table_xyz",
+            "column": "null"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 19,
+            "columns": [
+              {
+                "column": 1,
+                "name": "TABLE_CAT",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "TABLE_SCHEM",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 3,
+                "name": "TABLE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 6,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 7,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 9,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 10,
+                "name": "NUM_PREC_RADIX",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 11,
+                "name": "NULLABLE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 12,
+                "name": "REMARKS",
+                "dataType": "SQL_VARCHAR",
+                "dataTypeCode": 12,
+                "columnSize": 254,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 13,
+                "name": "COLUMN_DEF",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 4000,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 14,
+                "name": "SQL_DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 15,
+                "name": "SQL_DATETIME_SUB",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 16,
+                "name": "CHAR_OCTET_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 17,
+                "name": "ORDINAL_POSITION",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 18,
+                "name": "IS_NULLABLE",
+                "dataType": "SQL_VARCHAR",
+                "dataTypeCode": 12,
+                "columnSize": 254,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 19,
+                "name": "SS_DATA_TYPE",
+                "dataType": "SQL_TINYINT",
+                "dataTypeCode": -6,
+                "columnSize": 3,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 0,
+            "rows": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_columns_null_vs_empty",
+      "phase": 4,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_columns",
+          "call": "SQLColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "",
+            "column": "null"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 19,
+            "columns": [
+              {
+                "column": 1,
+                "name": "TABLE_CAT",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "TABLE_SCHEM",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 3,
+                "name": "TABLE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 6,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 7,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 9,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 10,
+                "name": "NUM_PREC_RADIX",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 11,
+                "name": "NULLABLE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 12,
+                "name": "REMARKS",
+                "dataType": "SQL_VARCHAR",
+                "dataTypeCode": 12,
+                "columnSize": 254,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 13,
+                "name": "COLUMN_DEF",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 4000,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 14,
+                "name": "SQL_DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 15,
+                "name": "SQL_DATETIME_SUB",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 16,
+                "name": "CHAR_OCTET_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 17,
+                "name": "ORDINAL_POSITION",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 18,
+                "name": "IS_NULLABLE",
+                "dataType": "SQL_VARCHAR",
+                "dataTypeCode": 12,
+                "columnSize": 254,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 19,
+                "name": "SS_DATA_TYPE",
+                "dataType": "SQL_TINYINT",
+                "dataTypeCode": -6,
+                "columnSize": 3,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 0,
+            "rows": []
+          }
+        },
+        {
+          "id": "close_cursor",
+          "call": "SQLCloseCursor",
+          "role": "setup",
+          "args": {
+            "handle": "stmt"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_columns_2",
+          "call": "SQLColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "catalog": "null",
+            "schema": "null",
+            "table": "null",
+            "column": "nts",
+            "columnText": ""
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 19,
+            "columns": [
+              {
+                "column": 1,
+                "name": "TABLE_CAT",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "TABLE_SCHEM",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 3,
+                "name": "TABLE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 6,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 7,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 9,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 10,
+                "name": "NUM_PREC_RADIX",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 11,
+                "name": "NULLABLE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 12,
+                "name": "REMARKS",
+                "dataType": "SQL_VARCHAR",
+                "dataTypeCode": 12,
+                "columnSize": 254,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 13,
+                "name": "COLUMN_DEF",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 4000,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 14,
+                "name": "SQL_DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 15,
+                "name": "SQL_DATETIME_SUB",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 16,
+                "name": "CHAR_OCTET_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 17,
+                "name": "ORDINAL_POSITION",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 18,
+                "name": "IS_NULLABLE",
+                "dataType": "SQL_VARCHAR",
+                "dataTypeCode": 12,
+                "columnSize": 254,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 19,
+                "name": "SS_DATA_TYPE",
+                "dataType": "SQL_TINYINT",
+                "dataTypeCode": -6,
+                "columnSize": 3,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 0,
+            "rows": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_columns_open_cursor",
+      "phase": 4,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select customer_id, name from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_columns",
+          "call": "SQLColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "catalog": "null",
+            "schema": "null",
+            "table": "null",
+            "column": "null",
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "24000",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC SQL Server Driver]Invalid cursor state",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "24000",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC SQL Server Driver]Invalid cursor state"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sql_columns_after_prepare",
+      "phase": 4,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "prepare",
+          "call": "SQLPrepare",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select customer_id, name from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_columns",
+          "call": "SQLColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "catalog": "null",
+            "schema": "null",
+            "table": "null",
+            "column": "null"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "close_cursor",
+          "call": "SQLCloseCursor",
+          "role": "assert",
+          "args": {
+            "handle": "stmt"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "execute",
+          "call": "SQLExecute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY010",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC Driver Manager] Function sequence error",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY010",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC Driver Manager] Function sequence error"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sql_columns_then_metadata",
+      "phase": 4,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_columns",
+          "call": "SQLColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "catalog": "null",
+            "schema": "null",
+            "table": "null",
+            "column": "null"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "num_result_cols",
+          "call": "SQLNumResultCols",
+          "role": "assert",
+          "args": {
+            "handle": "stmt"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 19
+          }
+        },
+        {
+          "id": "describe_col",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "TABLE_CAT",
+            "dataType": "SQL_WVARCHAR",
+            "dataTypeCode": -9,
+            "columnSize": 128,
+            "decimalDigits": 0,
+            "nullable": 1
+          }
+        },
+        {
+          "id": "describe_col_2",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 2
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "TABLE_SCHEM",
+            "dataType": "SQL_WVARCHAR",
+            "dataTypeCode": -9,
+            "columnSize": 128,
+            "decimalDigits": 0,
+            "nullable": 1
+          }
+        },
+        {
+          "id": "describe_col_3",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "TABLE_NAME",
+            "dataType": "SQL_WVARCHAR",
+            "dataTypeCode": -9,
+            "columnSize": 128,
+            "decimalDigits": 0,
+            "nullable": 0
+          }
+        },
+        {
+          "id": "describe_col_4",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 4
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "COLUMN_NAME",
+            "dataType": "SQL_WVARCHAR",
+            "dataTypeCode": -9,
+            "columnSize": 128,
+            "decimalDigits": 0,
+            "nullable": 0
+          }
+        },
+        {
+          "id": "describe_col_5",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 5
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "DATA_TYPE",
+            "dataType": "SQL_SMALLINT",
+            "dataTypeCode": 5,
+            "columnSize": 5,
+            "decimalDigits": 0,
+            "nullable": 0
+          }
+        },
+        {
+          "id": "describe_col_6",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 6
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "TYPE_NAME",
+            "dataType": "SQL_WVARCHAR",
+            "dataTypeCode": -9,
+            "columnSize": 128,
+            "decimalDigits": 0,
+            "nullable": 0
+          }
+        },
+        {
+          "id": "describe_col_7",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 7
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "COLUMN_SIZE",
+            "dataType": "SQL_INTEGER",
+            "dataTypeCode": 4,
+            "columnSize": 10,
+            "decimalDigits": 0,
+            "nullable": 1
+          }
+        },
+        {
+          "id": "describe_col_8",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 8
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "BUFFER_LENGTH",
+            "dataType": "SQL_INTEGER",
+            "dataTypeCode": 4,
+            "columnSize": 10,
+            "decimalDigits": 0,
+            "nullable": 1
+          }
+        },
+        {
+          "id": "describe_col_9",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 9
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "DECIMAL_DIGITS",
+            "dataType": "SQL_SMALLINT",
+            "dataTypeCode": 5,
+            "columnSize": 5,
+            "decimalDigits": 0,
+            "nullable": 1
+          }
+        },
+        {
+          "id": "describe_col_10",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 10
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "NUM_PREC_RADIX",
+            "dataType": "SQL_SMALLINT",
+            "dataTypeCode": 5,
+            "columnSize": 5,
+            "decimalDigits": 0,
+            "nullable": 1
+          }
+        },
+        {
+          "id": "describe_col_11",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 11
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "NULLABLE",
+            "dataType": "SQL_SMALLINT",
+            "dataTypeCode": 5,
+            "columnSize": 5,
+            "decimalDigits": 0,
+            "nullable": 0
+          }
+        },
+        {
+          "id": "describe_col_12",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 12
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "REMARKS",
+            "dataType": "SQL_VARCHAR",
+            "dataTypeCode": 12,
+            "columnSize": 254,
+            "decimalDigits": 0,
+            "nullable": 1
+          }
+        },
+        {
+          "id": "describe_col_13",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 13
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "COLUMN_DEF",
+            "dataType": "SQL_WVARCHAR",
+            "dataTypeCode": -9,
+            "columnSize": 4000,
+            "decimalDigits": 0,
+            "nullable": 1
+          }
+        },
+        {
+          "id": "describe_col_14",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 14
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "SQL_DATA_TYPE",
+            "dataType": "SQL_SMALLINT",
+            "dataTypeCode": 5,
+            "columnSize": 5,
+            "decimalDigits": 0,
+            "nullable": 0
+          }
+        },
+        {
+          "id": "describe_col_15",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 15
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "SQL_DATETIME_SUB",
+            "dataType": "SQL_SMALLINT",
+            "dataTypeCode": 5,
+            "columnSize": 5,
+            "decimalDigits": 0,
+            "nullable": 1
+          }
+        },
+        {
+          "id": "describe_col_16",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 16
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "CHAR_OCTET_LENGTH",
+            "dataType": "SQL_INTEGER",
+            "dataTypeCode": 4,
+            "columnSize": 10,
+            "decimalDigits": 0,
+            "nullable": 1
+          }
+        },
+        {
+          "id": "describe_col_17",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 17
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "ORDINAL_POSITION",
+            "dataType": "SQL_INTEGER",
+            "dataTypeCode": 4,
+            "columnSize": 10,
+            "decimalDigits": 0,
+            "nullable": 0
+          }
+        },
+        {
+          "id": "describe_col_18",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 18
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "IS_NULLABLE",
+            "dataType": "SQL_VARCHAR",
+            "dataTypeCode": 12,
+            "columnSize": 254,
+            "decimalDigits": 0,
+            "nullable": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_columns_then_fetch",
+      "phase": 4,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_columns",
+          "call": "SQLColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "catalog": "null",
+            "schema": "null",
+            "table": "null",
+            "column": "null"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "fetch",
+          "call": "SQLFetch",
+          "role": "assert",
+          "args": {
+            "handle": "stmt"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "get_data",
+          "call": "SQLGetData",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": "SQL_C_CHAR",
+            "bufferLength": 256
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "indicator": 14,
+            "text": "flex_odbc_test"
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_columns_null_handle",
+      "phase": 4,
+      "replay": "flex",
+      "portability": "dm",
+      "steps": [
+        {
+          "id": "sql_columns",
+          "call": "SQLColumns",
+          "role": "assert",
+          "args": {
+            "handle": "null",
+            "catalog": "null",
+            "schema": "null",
+            "table": "null",
+            "column": "null"
+          },
+          "return": "SQL_INVALID_HANDLE",
+          "returnCode": -2,
+          "origin": "dm",
+          "match": [
+            "return"
+          ]
+        }
+      ]
     }
   ]
 }

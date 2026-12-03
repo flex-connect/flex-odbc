@@ -280,6 +280,18 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "sql_tables_then_metadata",
     "sql_tables_then_fetch",
     "sql_tables_null_handle",
+    "sql_columns_all",
+    "sql_columns_table",
+    "sql_columns_table_wildcard",
+    "sql_columns_column",
+    "sql_columns_column_wildcard",
+    "sql_columns_no_match",
+    "sql_columns_null_vs_empty",
+    "sql_columns_open_cursor",
+    "sql_columns_after_prepare",
+    "sql_columns_then_metadata",
+    "sql_columns_then_fetch",
+    "sql_columns_null_handle",
 ];
 
 #[derive(Debug, Deserialize)]
