@@ -4,6 +4,8 @@
 .env
 *.user
 *.suo
+# Claude Code per-machine provider/model pinning; never commit.
+**/.claude/settings.local.json
 
 # ==========================================
 # 🦀 Rust / Cargo

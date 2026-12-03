@@ -459,6 +459,63 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+## Agent tooling (Claude Code)
+
+The repository ships `.claude/` so a Claude Code session follows the same
+process on every machine:
+
+- `.claude/settings.json` — shared `allow`/`deny` permissions (read-only git,
+  cargo, dotnet, mvn, `scripts/*.ps1`, the Microsoft ODBC reference host).
+- `.claude/agents/*.md` — the tester, coder, and reviewer roles from
+  `docs/roadmap.md`, each with its tool list and a `model` alias.
+- `.claude/rules/` and `.claude/skills/` — path-scoped rules and the test
+  authoring skill.
+
+`.claude/settings.local.json` is per-machine and gitignored. Keep provider and
+model pinning there, never in the checked-in files.
+
+An agent's `model` is an alias (`haiku`, `sonnet`, `opus`), a full model ID, or
+`inherit`. An alias is resolved through Claude Code's environment, so a
+contributor can run the agents on any Anthropic-API-compatible provider without
+editing the agent files. For example:
+
+```json
+{
+  "model": "opus",
+  "env": {
+    "ANTHROPIC_BASE_URL": "https://<gateway>/api",
+    "ANTHROPIC_API_KEY": "",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "<model for the tester>",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "<model for the coder>",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "<model for the architect and reviewer>",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "<default for other subagent types>"
+  }
+}
+```
+
+Precedence: a spawn-time model, then the agent's `model`, then
+`CLAUDE_CODE_SUBAGENT_MODEL`, then the main session. Setting
+`CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` overrides the per-agent field entirely.
+`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` is a percentage of the context window, so a
+smaller window compacts sooner.
+
+The example leaves `ANTHROPIC_API_KEY` empty. Set the real key in your shell
+profile or with `apiKeyHelper`; an `env` value is written literally (no `$VAR`
+expansion) and overrides the same variable from the shell, so never paste a key
+into this file.
+
+```powershell
+# PowerShell $PROFILE
+$env:ANTHROPIC_API_KEY = '<your key>'
+```
+
+`ANTHROPIC_AUTH_TOKEN` is the equivalent variable for a proxy that accepts a
+bearer token.
+
+None of this is required to build or test. The build, harness, and samples never
+read these settings, and a contributor who does not use Claude Code can ignore
+`.claude/` entirely.
+
 ## Protocol notes
 
 - Wire format: 4-byte little-endian length, then a `Request`/`Response`

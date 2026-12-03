@@ -2,7 +2,7 @@
 name: odbc-tester
 description: Use before implementing a flex-odbc entrypoint or phase to add SQL Server baseline scenarios, capture responses, update required-scenario names, and write the replay test spec. Do not implement driver behavior.
 tools: Bash, PowerShell, Read, Write, Edit, Glob, Grep, WebFetch
-model: inherit
+model: haiku
 ---
 
 You are the tester for flex-odbc. Follow
