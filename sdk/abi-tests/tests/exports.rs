@@ -73,6 +73,7 @@ type CloseCursorFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 type RowCountFn = unsafe extern "system" fn(SqlHandle, *mut isize) -> SqlReturn;
 type GetInfoFn = unsafe extern "system" fn(SqlHandle, u16, *mut c_void, i16, *mut i16) -> SqlReturn;
 type GetFunctionsFn = unsafe extern "system" fn(SqlHandle, u16, *mut u16) -> SqlReturn;
+type GetTypeInfoFn = unsafe extern "system" fn(SqlHandle, i16) -> SqlReturn;
 
 const SQL_HANDLE_ENV: i16 = 1;
 const SQL_HANDLE_DBC: i16 = 2;
@@ -114,7 +115,7 @@ const SQL_API_SQLDRIVERS: u16 = 71;
 const SQL_TRUE: u16 = 1;
 const SQL_FALSE: u16 = 0;
 
-const EXPORTED: [&str; 26] = [
+const EXPORTED: [&str; 27] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -139,6 +140,7 @@ const EXPORTED: [&str; 26] = [
     "SQLRowCount",
     "SQLGetInfo",
     "SQLGetFunctions",
+    "SQLGetTypeInfo",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -2136,6 +2138,187 @@ fn execute_through_the_dll() {
 
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // SAFETY: cleanup matches the set above.
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+}
+
+/// `SQLGetTypeInfo` through the real DLL: the host-local catalog, the open
+/// cursor gate, the valid-but-unsupported empty result, and the invalid type.
+#[test]
+fn get_type_info_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let get_type_info: Symbol<'_, GetTypeInfoFn> =
+        unsafe { library.get(b"SQLGetTypeInfo\0") }.expect("SQLGetTypeInfo");
+    let num_result_cols: Symbol<'_, NumResultColsFn> =
+        unsafe { library.get(b"SQLNumResultCols\0") }.expect("SQLNumResultCols");
+    let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+    let get_data: Symbol<'_, GetDataFn> =
+        unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
+    let close_cursor: Symbol<'_, CloseCursorFn> =
+        unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut count: i16 = -1;
+    let mut value = [0u8; 32];
+    let mut indicator: isize = 0;
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        // SQL_ALL_TYPES opens a 19-column catalog with the seven basic rows;
+        // a second call over the open cursor is 24000.
+        assert_eq!((get_type_info)(stmt, 0), SQL_SUCCESS);
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 19);
+        assert_eq!((get_type_info)(stmt, 0), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"24000"
+        );
+
+        // The first row is SQL_WVARCHAR (-9) and its name is "nvarchar".
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                value.as_mut_ptr() as *mut c_void,
+                value.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &value[..9]), (8, &b"nvarchar\0"[..]));
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        // An individual basic type returns only its own row.
+        assert_eq!((get_type_info)(stmt, 4), SQL_SUCCESS);
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 19);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                value.as_mut_ptr() as *mut c_void,
+                value.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &value[..8]), (7, &b"integer\0"[..]));
+        assert_eq!(
+            get_data(
+                stmt,
+                2,
+                SQL_C_SLONG,
+                value.as_mut_ptr() as *mut c_void,
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &value[..4]), (4, &4_i32.to_le_bytes()[..]));
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        // A valid but unsupported type is an empty 19-column result set.
+        assert_eq!((get_type_info)(stmt, 101), SQL_SUCCESS);
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 19);
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        // A value that is neither an ODBC type nor a driver type is HY004.
+        assert_eq!((get_type_info)(stmt, 9999), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY004"
+        );
+
+        // A stale handle is invalid; a null handle before any state is invalid.
+        assert_eq!((get_type_info)(std::ptr::null_mut(), 0), SQL_INVALID_HANDLE);
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!((get_type_info)(stmt, 0), SQL_INVALID_HANDLE);
+
+        // SQLDisconnect invalidates a live statement's token.
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!((get_type_info)(stmt, 0), SQL_INVALID_HANDLE);
+
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }

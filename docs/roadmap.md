@@ -8,12 +8,12 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 26 entrypoints: environment/connection lifecycle, connect,
+- The DLL exports 27 entrypoints: environment/connection lifecycle, connect,
   `SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFreeStmt`, `SQLCloseCursor`,
   `SQLFetch`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
   `SQLColAttribute`, `SQLRowCount`, `SQLBindCol`, `SQLGetInfo`,
-  `SQLGetFunctions`, and diagnostics (`sdk/abi-tests/tests/exports.rs`,
-  `scripts/test.ps1`).
+  `SQLGetFunctions`, `SQLGetTypeInfo`, and diagnostics
+  (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
 - `SQLPrepare` (ANSI) sends `prepare` with the query and installs the IRD from
   `OperationResponse.result`; it opens no cursor and caches no row count. An
   open cursor is `24000` before the request, text validation matches
@@ -70,6 +70,15 @@ same commit that completes a phase.
   truncation). Bindings survive execute and both close paths; `SQL_UNBIND`
   clears them. Row-wise/array binding and the descriptor field API are not
   implemented.
+- `SQLGetTypeInfo` is host-local and sends nothing to the sidecar. It installs
+  the host's seven basic types (`SQL_WVARCHAR`, `SQL_BIT`, `SQL_DECIMAL`,
+  `SQL_INTEGER`, `SQL_DOUBLE`, `SQL_VARCHAR`, `SQL_TYPE_TIMESTAMP`) as the
+  reference's 19-column result set in `DATA_TYPE` order; `SQL_ALL_TYPES` or one
+  type code selects the rows, a valid but unsupported type returns an empty
+  result set, and an invalid type is `HY004`. An open cursor is `24000`, a
+  successful call clears prepared state (`SQLExecute` then `HY010`), and the
+  catalog is read through the existing fetch and metadata functions. The 15
+  flex/portable scenarios replay green against the mock and the samples.
 - Statement handles are host-local tokens (`sdk/src/odbc/handles/`:
   `alloc_stmt`, `free`, free-with-live-children checks), and `SQLExecDirect` is
   exported. `SQLAllocHandle(SQL_HANDLE_STMT)` enforces the connected gate with
@@ -358,9 +367,10 @@ Add a hybrid, required DM tier:
   via `odbcinst.ini`, the 32-bit `SQLWCHAR` difference, and DM-specific
   behavior must be covered there as well.
 
-Prerequisites: `SQLGetInfo` and `SQLGetFunctions` have landed (Phase 4), but
-the wide entrypoints (Phase 5) and the attribute/catalog surface remain; until
-then the tier is diagnostic, not a gate.
+Prerequisites: `SQLGetInfo`, `SQLGetFunctions`, and `SQLGetTypeInfo` have
+landed (Phase 4), but the wide entrypoints (Phase 5) and the
+attribute/catalog surface remain; until then the tier is diagnostic, not a
+gate.
 
 **Deferred (2026-12-02): the DM 3.x classification path.** The Windows DM probes
 `SQLGetInfo(SQL_DRIVER_ODBC_VER)` on the allocated-but-unconnected DBC; the host
@@ -641,5 +651,5 @@ not change the ledger.
 | 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 3 | planned | — | — |
-| 4 | in progress | `main` (`SQLGetInfo` and `SQLGetFunctions` landed; catalog functions and attributes remain) | `docs/deferred.md` |
+| 4 | in progress | `main` (`SQLGetInfo`, `SQLGetFunctions`, and `SQLGetTypeInfo` landed; `SQLTables`, `SQLColumns`, and the attributes remain) | `docs/deferred.md` |
 | 5 | planned | — | — |

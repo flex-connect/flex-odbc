@@ -47,7 +47,8 @@ artifact rather than the Rust API, so it must run after the driver is built.
   `handles/env.rs`, `handles/connection.rs`, and `handles/statement.rs`.
   Statement-scoped entrypoints (`SQLPrepare`, `SQLExecDirect`, `SQLExecute`,
   `SQLFetch`, `SQLBindCol`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
-  `SQLColAttribute`, `SQLRowCount`, `SQLFreeStmt`, `SQLCloseCursor`) are
+  `SQLColAttribute`, `SQLRowCount`, `SQLFreeStmt`, `SQLCloseCursor`,
+  `SQLGetTypeInfo`) are
   exported from
   `ffi/statement.rs`; the
   binding storage and `SQLGetData` read state live on
@@ -56,7 +57,8 @@ artifact rather than the Rust API, so it must run after the driver is built.
   `SQLGetInfo` is exported from `ffi/connection.rs` and resolves its
   information types in `odbc/info.rs`; `SQLGetFunctions` shares
   `ffi/connection.rs` and reads the single supported-function table in
-  `odbc/functions.rs`.
+  `odbc/functions.rs`; `SQLGetTypeInfo` shares `ffi/statement.rs` and builds its
+  basic-type catalog in `odbc/type_info.rs`.
 - Exported functions keep the exact ODBC name (`SQLFetch`, `SQLGetData`).
   Internal wrappers and helpers drop the `SQL` prefix and are named for what
   they do (`connect`, `release_connection`, `alloc_env`).
@@ -132,9 +134,9 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 149 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 155 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 29 | CSV backend, data parsing, and envelope handling |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 14 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 15 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
 | SDK conformance | `test-harness/tests/connection_get_functions.rs` | 1 | Host supported-function table, both array shapes, and direct-FFI state errors |
@@ -150,6 +152,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/statement_describe_col.rs` | 1 | Host-local descriptor values, truncation, state, and invalidation |
 | SDK conformance | `test-harness/tests/statement_col_attribute.rs` | 1 | Host-local descriptor fields, count, truncation, state, and invalidation |
 | SDK conformance | `test-harness/tests/statement_row_count.rs` | 1 | Host-local cached row count, execution state, and invalidation |
+| SDK conformance | `test-harness/tests/statement_get_type_info.rs` | 1 | Host-local basic-type catalog, columns/attributes, and state errors |
 | SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
 | SDK conformance | `test-harness/tests/function_baseline_replay.rs` | 2 | Captured function baselines replayed against the mock |
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
@@ -160,7 +163,7 @@ The test tiers are:
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (52),
 `odbc/descriptor.rs` (14), `odbc/diag.rs` (3), `odbc/functions.rs` (8),
-`odbc/info.rs` (3), `odbc/ffi/` (16: common 2,
+`odbc/info.rs` (3), `odbc/type_info.rs` (6), `odbc/ffi/` (16: common 2,
 diagnostics 2, env 2, strings 10), `odbc/handles/` (19: registry 12,
 statement 7), `odbc/result_set.rs` (11), `platform.rs` (7).
 

@@ -17,6 +17,8 @@ pub const SQL_DOUBLE: SQLSMALLINT = 8;
 pub const SQL_VARCHAR: SQLSMALLINT = 12;
 /// The datetime concise type family (`SQL_DESC_TYPE` for date/time/timestamp).
 pub const SQL_DATETIME: SQLSMALLINT = 9;
+/// The `SQL_DATETIME_SUB` subcode for a timestamp.
+pub const SQL_CODE_TIMESTAMP: SQLSMALLINT = 3;
 pub const SQL_TYPE_DATE: SQLSMALLINT = 91;
 pub const SQL_TYPE_TIME: SQLSMALLINT = 92;
 pub const SQL_TYPE_TIMESTAMP: SQLSMALLINT = 93;

@@ -441,6 +441,10 @@ pub trait DriverApi {
     /// `SQLRowCount`: the return code and the cached row count.
     fn row_count(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLLEN);
 
+    /// `SQLGetTypeInfo`: the return code. The catalog result set is read with
+    /// the existing metadata and fetch methods.
+    fn get_type_info(&self, stmt: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETURN;
+
     /// `SQLGetInfo`: the return code, the output buffer (read as the
     /// InfoType's C width), and `StringLengthPtr`. `null_value` passes a null
     /// `InfoValuePtr`.
@@ -654,6 +658,10 @@ impl DriverApi for LibraryDriver {
         row_count(stmt)
     }
 
+    fn get_type_info(&self, stmt: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETURN {
+        get_type_info(stmt, data_type)
+    }
+
     fn get_info(
         &self,
         dbc: SQLHDBC,
@@ -787,6 +795,7 @@ type ColAttributeFn = unsafe extern "system" fn(
     *mut SQLLEN,
 ) -> SQLRETURN;
 type RowCountFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLLEN) -> SQLRETURN;
+type GetTypeInfoFn = unsafe extern "system" fn(SQLHSTMT, SQLSMALLINT) -> SQLRETURN;
 type GetInfoFn = unsafe extern "system" fn(
     SQLHDBC,
     SQLUSMALLINT,
@@ -845,6 +854,7 @@ pub struct DllDriver {
     describe_col: DescribeColFn,
     col_attribute: ColAttributeFn,
     row_count: RowCountFn,
+    get_type_info: GetTypeInfoFn,
     get_info: GetInfoFn,
     get_functions: GetFunctionsFn,
     get_data: GetDataFn,
@@ -891,6 +901,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLColAttribute: {error}"))?;
         let row_count = *unsafe { library.get::<RowCountFn>(b"SQLRowCount\0") }
             .map_err(|error| format!("missing SQLRowCount: {error}"))?;
+        let get_type_info = *unsafe { library.get::<GetTypeInfoFn>(b"SQLGetTypeInfo\0") }
+            .map_err(|error| format!("missing SQLGetTypeInfo: {error}"))?;
         let get_info = *unsafe { library.get::<GetInfoFn>(b"SQLGetInfo\0") }
             .map_err(|error| format!("missing SQLGetInfo: {error}"))?;
         let get_functions = *unsafe { library.get::<GetFunctionsFn>(b"SQLGetFunctions\0") }
@@ -924,6 +936,7 @@ impl DllDriver {
             describe_col,
             col_attribute,
             row_count,
+            get_type_info,
             get_info,
             get_functions,
             get_data,
@@ -1195,6 +1208,11 @@ impl DriverApi for DllDriver {
         // SAFETY: the statement handle is live and the output pointer is valid.
         let return_code = unsafe { (self.row_count)(stmt, &mut count) };
         (return_code, count)
+    }
+
+    fn get_type_info(&self, stmt: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETURN {
+        // SAFETY: the statement handle is live.
+        unsafe { (self.get_type_info)(stmt, data_type) }
     }
 
     fn get_info(
@@ -1733,6 +1751,13 @@ pub fn row_count(stmt: SQLHSTMT) -> (SQLRETURN, SQLLEN) {
     // SAFETY: the statement handle is live and the output pointer is valid.
     let return_code = unsafe { SQLRowCount(stmt, &mut count) };
     (return_code, count)
+}
+
+/// `SQLGetTypeInfo`: the catalog result set is read with the existing metadata
+/// and fetch methods.
+pub fn get_type_info(stmt: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETURN {
+    // SAFETY: the statement handle is live.
+    unsafe { SQLGetTypeInfo(stmt, data_type) }
 }
 
 /// The output buffer for a `SQLGetInfo` call: numeric InfoTypes use the C
