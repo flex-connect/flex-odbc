@@ -65,9 +65,12 @@ pub enum DescriptorKind {
 #[derive(Debug, Clone)]
 pub struct DescriptorRecord {
     pub column: Column,
-    /// The application-buffer binding for this column, when one exists. The
-    /// IRD never sets this; the ARD/APD set it through `bind_column`.
+    /// The ARD application-buffer binding for this column, when one exists.
+    /// The IRD never sets this; the ARD sets it through `bind_column`.
     pub binding: Option<ColumnBinding>,
+    /// The APD parameter binding for this parameter, when one exists. The IRD,
+    /// IPD, and ARD never set this; the APD sets it through `bind_parameter`.
+    pub parameter: Option<ParameterBinding>,
 }
 
 impl DescriptorRecord {
@@ -76,6 +79,7 @@ impl DescriptorRecord {
         Self {
             column,
             binding: None,
+            parameter: None,
         }
     }
 }
@@ -99,6 +103,33 @@ pub struct ColumnBinding {
     /// The `StrLen_or_IndPtr` address, or zero when the application supplied
     /// no indicator pointer.
     pub indicator: usize,
+}
+
+/// One application-buffer binding on the APD (`SQLBindParameter`). It keeps the
+/// input buffer and its length, the output buffer the driver may fill, the
+/// parameter's C and SQL types, and the descriptor fields the reference assigns
+/// from the call's arguments. The addresses are `usize` so the descriptor stays
+/// `Send + Sync`; they are converted back only where the buffers are read or
+/// written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParameterBinding {
+    /// `SQL_DESC_CONCISE_TYPE` of the APD record (`ValueType`).
+    pub value_type: SQLSMALLINT,
+    /// `SQL_DESC_CONCISE_TYPE` of the IPD record (`ParameterType`).
+    pub parameter_type: SQLSMALLINT,
+    /// `SQL_DESC_PARAMETER_TYPE`: `SQL_PARAM_INPUT`, `OUTPUT`, or
+    /// `INPUT_OUTPUT`.
+    pub parameter_kind: SQLSMALLINT,
+    /// The input/output buffer (`ParameterValuePtr`).
+    pub value: usize,
+    /// `BufferLength` (the C buffer's capacity).
+    pub buffer_length: SQLLEN,
+    /// The input length / output indicator pointer (`StrLen_or_IndPtr`).
+    pub indicator: usize,
+    /// `ColumnSize`: the SQL column size / precision.
+    pub column_size: SQLLEN,
+    /// `DecimalDigits`: the scale.
+    pub decimal_digits: SQLLEN,
 }
 
 /// The SQL type families the descriptor-field derivation distinguishes.
@@ -420,14 +451,58 @@ impl Descriptor {
     /// Bind one column to an application buffer, replacing an earlier binding
     /// for the same column. The record for the column is created (with empty
     /// metadata) when the descriptor does not have one yet, so the record
-    /// count grows to the highest bound column.
+    /// count grows to the highest bound column. Descriptor column 0 is the
+    /// bookmark, which `SQLBindCol` rejects, so it creates no record.
     pub fn bind_column(&self, column_number: SQLUSMALLINT, binding: ColumnBinding) {
-        let index = usize::from(column_number).saturating_sub(1);
+        let Some(index) = usize::from(column_number).checked_sub(1) else {
+            return;
+        };
         let mut records = lock(&self.records);
         while records.len() <= index {
             records.push(DescriptorRecord::metadata(Column::default()));
         }
         records[index].binding = Some(binding);
+    }
+
+    /// Bind one parameter on the APD, replacing an earlier binding for the same
+    /// parameter number. The record list grows to the highest bound parameter,
+    /// so `SQL_DESC_COUNT` equals the number of bound parameters.
+    pub fn bind_parameter(&self, parameter_number: SQLUSMALLINT, binding: ParameterBinding) {
+        let Some(index) = usize::from(parameter_number).checked_sub(1) else {
+            return;
+        };
+        let mut records = lock(&self.records);
+        while records.len() <= index {
+            records.push(DescriptorRecord::metadata(Column::default()));
+        }
+        records[index].parameter = Some(binding);
+    }
+
+    /// Release one parameter's binding. Unbinding a parameter that was not
+    /// bound is a no-op; the record stays, so the APD count is unchanged.
+    pub fn unbind_parameter(&self, parameter_number: SQLUSMALLINT) {
+        let Some(index) = usize::from(parameter_number).checked_sub(1) else {
+            return;
+        };
+        if let Some(record) = lock(&self.records).get_mut(index) {
+            record.parameter = None;
+        }
+    }
+
+    /// Release every parameter binding (`SQLFreeStmt(SQL_RESET_PARAMS)` and
+    /// `SQL_RESET_PARAMS`). The records are cleared, so the APD's
+    /// `SQL_DESC_COUNT` returns to 0.
+    pub fn clear_parameters(&self) {
+        lock(&self.records).clear();
+    }
+
+    /// The bound parameters in ascending number order.
+    pub fn bound_parameters(&self) -> Vec<(usize, ParameterBinding)> {
+        lock(&self.records)
+            .iter()
+            .enumerate()
+            .filter_map(|(index, record)| record.parameter.map(|binding| (index + 1, binding)))
+            .collect()
     }
 
     /// Release one column's binding. Unbinding a column that was not bound is
@@ -457,6 +532,29 @@ impl Descriptor {
             .filter_map(|(index, record)| record.binding.map(|binding| (index + 1, binding)))
             .collect()
     }
+
+    /// A parameter record's SQL metadata: `ParameterType` and its size/scale,
+    /// as the APD/IPD pair records them for `SQLDescribeParam`. `None` when the
+    /// parameter is not bound.
+    pub fn parameter_metadata(&self, parameter_number: SQLUSMALLINT) -> Option<ParameterMetadata> {
+        let record = self.record(parameter_number)?;
+        let binding = record.parameter?;
+        Some(ParameterMetadata {
+            data_type: binding.parameter_type,
+            column_size: binding.column_size,
+            decimal_digits: binding.decimal_digits,
+            nullable: SQL_NULLABLE,
+        })
+    }
+}
+
+/// The SQL metadata `SQLDescribeParam` reports for one bound parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParameterMetadata {
+    pub data_type: SQLSMALLINT,
+    pub column_size: SQLLEN,
+    pub decimal_digits: SQLLEN,
+    pub nullable: SQLSMALLINT,
 }
 
 /// Narrow a wire `int32` type code to the ODBC `SQLSMALLINT` identifier,
@@ -944,6 +1042,56 @@ mod tests {
         ard.clear_bindings();
         assert!(ard.bound_columns().is_empty());
         assert_eq!(ard.record_count(), 3);
+    }
+
+    #[test]
+    fn parameter_bindings_live_in_the_apd_records_and_reset_by_number() {
+        let apd = Descriptor::implicit(DescriptorKind::Apd, 5);
+        let first = super::ParameterBinding {
+            value_type: 1,
+            parameter_type: 12,
+            parameter_kind: 1,
+            value: 0x1000,
+            buffer_length: 64,
+            indicator: 0x2000,
+            column_size: 10,
+            decimal_digits: 0,
+        };
+        let replacement = super::ParameterBinding {
+            column_size: 20,
+            ..first
+        };
+
+        apd.bind_parameter(1, first);
+        apd.bind_parameter(3, first);
+        assert_eq!(apd.bound_parameters(), vec![(1, first), (3, first)]);
+        // The binding is an APD record, so the count follows the highest bound
+        // parameter. Parameter 2 has a record but no binding.
+        assert_eq!(apd.record_count(), 3);
+        assert_eq!(apd.parameter_metadata(2), None);
+        assert_eq!(
+            apd.parameter_metadata(1)
+                .map(|metadata| metadata.column_size),
+            Some(10)
+        );
+
+        // Rebinding replaces rather than duplicating, and a failed unbind of an
+        // unbound parameter keeps the count.
+        apd.bind_parameter(1, replacement);
+        assert_eq!(apd.bound_parameters(), vec![(1, replacement), (3, first)]);
+        apd.unbind_parameter(2);
+        assert_eq!(apd.record_count(), 3);
+
+        // Unbinding a bound parameter clears only its binding; the record (and
+        // so SQL_DESC_COUNT) stays.
+        apd.unbind_parameter(3);
+        assert_eq!(apd.bound_parameters(), vec![(1, replacement)]);
+        assert_eq!(apd.record_count(), 3);
+
+        // SQL_RESET_PARAMS clears every binding and returns the count to 0.
+        apd.clear_parameters();
+        assert!(apd.bound_parameters().is_empty());
+        assert_eq!(apd.record_count(), 0);
     }
 
     #[test]

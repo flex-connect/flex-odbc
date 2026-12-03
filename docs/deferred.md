@@ -321,6 +321,78 @@ behavior to resolve an item silently.
 - Needed: add at least one wide-entrypoint application case to the DM tier once
   Phase 5 lands; no driver change in this slice.
 
+## SQLBindParameter (Phase 3)
+
+### 2026-12-02 — Bound parameter values are not sent at execute — open
+- Found by: architect, while completing the Phase 3 host-local slice
+- Observed: `SQLBindParameter` stores the APD binding and `SQLExecute`/`SQLExecDirect`
+  do not read it; the wire protocol carries no parameter values and the samples
+  do not parse `?` markers. A statement whose SQL contains markers still executes
+  as text.
+- Expected: the [SQLBindParameter
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17)
+  requires the driver to send bound values (or data-at-execution) at execution
+  time.
+- Needed: add a `parameters` field to the execute requests (protocol change,
+  ADR required) and convert each APD value with the `SQLGetData` matrix, then
+  teach the mock and the three samples to substitute markers. This is the next
+  Phase 3 increment; the host-local bind/count/describe surface is complete.
+
+### 2026-12-02 — No SQL Server capture for the Phase 3 functions — open
+- Found by: tester, while writing `docs/test-specs/phase-3/sql-bind-parameter.md`
+- Observed: `tools/sqlserver-baseline` has no `SQLBindParameter`/`SQLNumParams`/
+  `SQLDescribeParam` P/Invoke wrappers, and the SQL Server container credentials
+  were not available to the agent.
+- Expected: the reference pages cited in the spec.
+- Needed: add the three wrappers and capture the host-local argument rules
+  against SQL Server when credentials are available; reconcile any expectation
+  that differs.
+
+### 2026-12-02 — SQLNumParams counts bound parameters, not statement markers — open
+- Found by: tester, while writing the Phase 3 spec
+- Observed: the answer is the APD `SQL_DESC_COUNT` (the highest number
+  `SQLBindParameter` bound). With markers in the text and no binds it reports 0.
+- Expected: the [SQLNumParams
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnumparams-function?view=sql-server-ver17)
+  defines the answer as the IPD `SQL_DESC_COUNT`, i.e. the markers in the
+  statement.
+- Needed: count markers when the backend or a host parser reports them; resolve
+  with the parameter-execution work above.
+
+### 2026-12-02 — SQLDescribeParam describes the binding, not the data source — open
+- Found by: tester, while writing the Phase 3 spec
+- Observed: it reports the `ParameterType`/`ColumnSize`/`DecimalDigits` passed to
+  `SQLBindParameter` and always `SQL_NULLABLE`; an unbound number is `07009`.
+- Expected: the [SQLDescribeParam
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldescribeparam-function?view=sql-server-ver17)
+  reads the IPD fields the driver normally populates from the data source.
+- Needed: report data-source-derived metadata once the backend describes
+  parameters (part of the execution work).
+
+### 2026-12-02 — SQLBindParameter requires StrLen_or_IndPtr for input parameters — open
+- Found by: tester, while writing the Phase 3 spec
+- Observed: a null indicator with a non-null value is `HY009`, because a NULL
+  value could not otherwise be expressed.
+- Expected: the [SQLBindParameter
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17)
+  `HY009` covers a null value pointer *and* a null indicator; a non-null value
+  with a null indicator is not an error there.
+- Needed: accept a null indicator for a non-null fixed-length or non-null value
+  when the execution path can express "not NULL"; keep the narrow rejection
+  until then.
+
+### 2026-12-02 — Output parameters and data-at-execution are not implemented — open
+- Found by: tester, while writing the Phase 3 spec
+- Observed: `SQL_PARAM_OUTPUT`, `SQL_PARAM_INPUT_OUTPUT`, and the ODBC 3.8
+  streamed kinds return `SQL_ERROR`/`HYC00`. A `SQL_PARAM_INPUT` with a null
+  value and a data-at-execution indicator is accepted at bind, but
+  `SQLParamData`/`SQLPutData` are not exported, so it cannot be executed.
+- Expected: the reference defines these kinds; a driver that supports them
+  fills the output buffer after execution or requests data with
+  `SQLPutData`.
+- Needed: implement output values and data-at-execution with the
+  parameter-execution work; the driver cannot return an output value today.
+
 ## SQLBindCol (Phase 2)
 
 ### 2026-12-02 — SQLBindCol before execute and the ARD field API are not captured — open

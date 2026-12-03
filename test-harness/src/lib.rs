@@ -1800,6 +1800,77 @@ pub fn execute(stmt: SQLHSTMT) -> SQLRETURN {
     unsafe { SQLExecute(stmt) }
 }
 
+/// `SQLBindParameter`. A null `value` unbinds an input parameter.
+#[allow(clippy::too_many_arguments)]
+pub fn bind_parameter(
+    stmt: SQLHSTMT,
+    parameter_number: SQLUSMALLINT,
+    input_output_type: SQLSMALLINT,
+    value_type: SQLSMALLINT,
+    parameter_type: SQLSMALLINT,
+    column_size: SQLULEN,
+    decimal_digits: SQLSMALLINT,
+    value: *mut std::ffi::c_void,
+    buffer_length: SQLLEN,
+    indicator: *mut SQLLEN,
+) -> SQLRETURN {
+    // SAFETY: the statement handle is live; the caller keeps the value and
+    // indicator buffers valid while the binding is in effect.
+    unsafe {
+        SQLBindParameter(
+            stmt,
+            parameter_number,
+            input_output_type,
+            value_type,
+            parameter_type,
+            column_size,
+            decimal_digits,
+            value,
+            buffer_length,
+            indicator,
+        )
+    }
+}
+
+/// `SQLNumParams`: the return code and the reported parameter count.
+pub fn num_params(stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT) {
+    let mut count: SQLSMALLINT = 0;
+    // SAFETY: the statement handle is live and the output pointer is valid.
+    let return_code = unsafe { SQLNumParams(stmt, &mut count) };
+    (return_code, count)
+}
+
+/// `SQLDescribeParam`: the return code, data type, column size, decimal digits,
+/// and nullability. Outputs are zero when the call fails.
+#[allow(clippy::type_complexity)]
+pub fn describe_param(
+    stmt: SQLHSTMT,
+    parameter_number: SQLUSMALLINT,
+) -> (SQLRETURN, SQLSMALLINT, SQLULEN, SQLSMALLINT, SQLSMALLINT) {
+    let mut data_type: SQLSMALLINT = 0;
+    let mut column_size: SQLULEN = 0;
+    let mut decimal_digits: SQLSMALLINT = 0;
+    let mut nullable: SQLSMALLINT = 0;
+    // SAFETY: the statement handle is live and every output pointer is valid.
+    let return_code = unsafe {
+        SQLDescribeParam(
+            stmt,
+            parameter_number,
+            &mut data_type,
+            &mut column_size,
+            &mut decimal_digits,
+            &mut nullable,
+        )
+    };
+    (
+        return_code,
+        data_type,
+        column_size,
+        decimal_digits,
+        nullable,
+    )
+}
+
 /// `SQLFetch`.
 pub fn fetch(stmt: SQLHSTMT) -> SQLRETURN {
     // SAFETY: the statement handle is live.

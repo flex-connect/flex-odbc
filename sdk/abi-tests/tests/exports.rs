@@ -68,6 +68,27 @@ type GetDataFn =
     unsafe extern "system" fn(SqlHandle, u16, i16, *mut c_void, isize, *mut isize) -> SqlReturn;
 type BindColFn =
     unsafe extern "system" fn(SqlHandle, u16, i16, *mut c_void, isize, *mut isize) -> SqlReturn;
+type BindParameterFn = unsafe extern "system" fn(
+    SqlHandle,
+    u16,
+    i16,
+    i16,
+    i16,
+    usize,
+    i16,
+    *mut c_void,
+    isize,
+    *mut isize,
+) -> SqlReturn;
+type NumParamsFn = unsafe extern "system" fn(SqlHandle, *mut i16) -> SqlReturn;
+type DescribeParamFn = unsafe extern "system" fn(
+    SqlHandle,
+    u16,
+    *mut i16,
+    *mut usize,
+    *mut i16,
+    *mut i16,
+) -> SqlReturn;
 type FreeStmtFn = unsafe extern "system" fn(SqlHandle, u16) -> SqlReturn;
 type CloseCursorFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 type RowCountFn = unsafe extern "system" fn(SqlHandle, *mut isize) -> SqlReturn;
@@ -137,7 +158,7 @@ const SQL_API_SQLDRIVERS: u16 = 71;
 const SQL_TRUE: u16 = 1;
 const SQL_FALSE: u16 = 0;
 
-const EXPORTED: [&str; 29] = [
+const EXPORTED: [&str; 32] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -155,7 +176,10 @@ const EXPORTED: [&str; 29] = [
     "SQLCloseCursor",
     "SQLFetch",
     "SQLBindCol",
+    "SQLBindParameter",
     "SQLGetData",
+    "SQLNumParams",
+    "SQLDescribeParam",
     "SQLNumResultCols",
     "SQLDescribeCol",
     "SQLColAttribute",
@@ -1052,6 +1076,167 @@ fn describe_col_through_the_dll() {
                 &mut name_length,
                 &mut data_type,
                 &mut column_size,
+                &mut decimal_digits,
+                &mut nullable,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"07009"
+        );
+
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // SAFETY: cleanup matches the set above.
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+}
+
+#[test]
+fn bind_parameter_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let prepare: Symbol<'_, PrepareFn> =
+        unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+    let bind_parameter: Symbol<'_, BindParameterFn> =
+        unsafe { library.get(b"SQLBindParameter\0") }.expect("SQLBindParameter");
+    let num_params: Symbol<'_, NumParamsFn> =
+        unsafe { library.get(b"SQLNumParams\0") }.expect("SQLNumParams");
+    let describe_param: Symbol<'_, DescribeParamFn> =
+        unsafe { library.get(b"SQLDescribeParam\0") }.expect("SQLDescribeParam");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        // Before a successful prepare both parameter functions are HY010.
+        let mut count: i16 = -1;
+        assert_eq!(num_params(stmt, &mut count), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY010"
+        );
+
+        let mut text = b"select * from customers\0".to_vec();
+        assert_eq!(prepare(stmt, text.as_mut_ptr(), -3), SQL_SUCCESS);
+
+        // A text input parameter binds; the APD count follows it.
+        let mut value = b"customers\0".to_vec();
+        let mut indicator: isize = 9;
+        assert_eq!(
+            bind_parameter(
+                stmt,
+                1,
+                1,
+                1,
+                12,
+                value.len(),
+                0,
+                value.as_mut_ptr().cast(),
+                value.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(num_params(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 1);
+
+        // SQLDescribeParam reports the bound SQL type and size.
+        let mut data_type: i16 = 0;
+        let mut parameter_size: usize = 0;
+        let mut decimal_digits: i16 = 0;
+        let mut nullable: i16 = -1;
+        assert_eq!(
+            describe_param(
+                stmt,
+                1,
+                &mut data_type,
+                &mut parameter_size,
+                &mut decimal_digits,
+                &mut nullable,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(data_type, 12);
+        assert_eq!(parameter_size, value.len());
+        assert_eq!(decimal_digits, 0);
+        assert_eq!(nullable, 1);
+
+        // Parameter 0 is an invalid descriptor index.
+        assert_eq!(
+            describe_param(
+                stmt,
+                0,
+                &mut data_type,
+                &mut parameter_size,
                 &mut decimal_digits,
                 &mut nullable,
             ),

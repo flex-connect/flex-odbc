@@ -7,8 +7,8 @@ use flex_odbc_proto::{
     response,
 };
 
-use crate::odbc::convert::types::is_known_c_type;
-use crate::odbc::descriptor::ColumnBinding;
+use crate::odbc::convert::types::{is_known_c_type, is_known_sql_type};
+use crate::odbc::descriptor::{ColumnBinding, ParameterBinding};
 use crate::odbc::handles;
 use crate::odbc::result_set::{CursorStep, ResultSet};
 use crate::odbc::*;
@@ -387,6 +387,301 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                 SQL_ERROR
             }
         }
+    })
+}
+
+/// Bind a parameter to an application data buffer, or unbind it.
+///
+/// This is host-local: the binding is APD state that a prepared execution reads
+/// when it sends the parameter values, and no request is sent to the sidecar.
+/// A null `ParameterValuePtr` binds a NULL or data-at-execution parameter when
+/// the indicator says so; it does not unbind (`SQL_RESET_PARAMS` clears the
+/// bindings). The reference's argument rules apply without a sidecar round
+/// trip: `ParameterNumber` below 1 is `SQL_ERROR`/`07009`; an invalid
+/// `InputOutputType` is `SQL_ERROR`/`HY105`; an unknown `ValueType` is
+/// `SQL_ERROR`/`HY003`; an invalid `ParameterType` is `SQL_ERROR`/`HY004`; a
+/// null `StrLen_or_IndPtr`, or a null value with an ordinary indicator, is
+/// `SQL_ERROR`/`HY009`; a negative `BufferLength` is `SQL_ERROR`/`HY090`; an
+/// out-of-range `ColumnSize` or negative `DecimalDigits` is
+/// `SQL_ERROR`/`HY104`. Output and streamed parameter types are not
+/// implemented and report `SQL_ERROR`/`HYC00` (the driver cannot return an
+/// output value). The binding is stored on the APD; a failed bind leaves the
+/// earlier binding unchanged.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "system" fn SQLBindParameter(
+    statement_handle: SQLHSTMT,
+    parameter_number: SQLUSMALLINT,
+    input_output_type: SQLSMALLINT,
+    value_type: SQLSMALLINT,
+    parameter_type: SQLSMALLINT,
+    column_size: SQLULEN,
+    decimal_digits: SQLSMALLINT,
+    parameter_value_ptr: SQLPOINTER,
+    buffer_length: SQLLEN,
+    str_len_or_ind_ptr: *mut SQLLEN,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        // Parameter numbers are 1-based; less than 1 is an invalid descriptor
+        // index. There is no upper bound: the record list grows to the number.
+        if parameter_number < 1 {
+            stmt.diags.set("07009", 0, "Invalid descriptor index");
+            return SQL_ERROR;
+        }
+
+        // A null value buffer unbinds an input parameter. Output parameters
+        // may legitimately pass null (the driver discards the value), but this
+        // driver does not implement output parameters, so only the input case
+        // is a valid unbind here. The remaining arguments are validated first;
+        // in particular a null indicator is an error (below), because it is
+        // what distinguishes an explicit unbind from a NULL input value.
+        match input_output_type {
+            SQL_PARAM_INPUT => {}
+            // The reference defines these; this driver cannot return an output
+            // value, so they are unsupported rather than invalid.
+            SQL_PARAM_OUTPUT
+            | SQL_PARAM_INPUT_OUTPUT
+            | SQL_PARAM_INPUT_OUTPUT_STREAM
+            | SQL_PARAM_OUTPUT_STREAM => {
+                stmt.diags.set(
+                    "HYC00",
+                    0,
+                    "Optional feature not implemented: output parameters",
+                );
+                return SQL_ERROR;
+            }
+            _ => {
+                stmt.diags.set("HY105", 0, "Invalid parameter type");
+                return SQL_ERROR;
+            }
+        }
+
+        if !is_known_c_type(value_type) {
+            stmt.diags.set(
+                "HY003",
+                0,
+                format!("Invalid application buffer type: C type {value_type}"),
+            );
+            return SQL_ERROR;
+        }
+        if !is_known_sql_type(parameter_type) {
+            stmt.diags.set(
+                "HY004",
+                0,
+                format!("Invalid SQL data type: SQL type {parameter_type}"),
+            );
+            return SQL_ERROR;
+        }
+        // Input parameters must carry a length indicator so a NULL value can be
+        // expressed. The reference's HY009 covers a null value pointer with a
+        // null indicator; this driver also rejects a null indicator with a
+        // non-null value as a documented narrow deviation.
+        if str_len_or_ind_ptr.is_null() {
+            stmt.diags.set(
+                "HY009",
+                0,
+                "Invalid argument value: StrLen_or_IndPtr is null",
+            );
+            return SQL_ERROR;
+        }
+        if buffer_length < 0 {
+            stmt.diags
+                .set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+
+        // ColumnSize is unsigned, so a negative capacity cannot arrive; a value
+        // this driver cannot represent in a descriptor is out of range. A
+        // negative DecimalDigits is outside the supported scale range.
+        let Some(column_size) = SQLLEN::try_from(column_size).ok() else {
+            stmt.diags.set(
+                "HY104",
+                0,
+                "Invalid precision or scale value: ColumnSize is out of range",
+            );
+            return SQL_ERROR;
+        };
+        if decimal_digits < 0 {
+            stmt.diags.set(
+                "HY104",
+                0,
+                "Invalid precision or scale value: DecimalDigits is negative",
+            );
+            return SQL_ERROR;
+        }
+
+        // The reference permits a null value pointer only when the indicator is
+        // SQL_NULL_DATA (a NULL parameter) or a data-at-execution marker; the
+        // value is not an unbind. Clearing every parameter is SQL_RESET_PARAMS.
+        if parameter_value_ptr.is_null() {
+            // SAFETY: the caller supplies a readable SQLLEN indicator; the
+            // pointer was checked non-null above.
+            let indicator = unsafe { *str_len_or_ind_ptr };
+            if indicator != SQL_NULL_DATA
+                && indicator != SQL_DATA_AT_EXEC
+                && indicator > SQL_LEN_DATA_AT_EXEC_OFFSET
+            {
+                stmt.diags.set(
+                    "HY009",
+                    0,
+                    "Invalid argument value: ParameterValuePtr is null but the indicator is neither SQL_NULL_DATA nor a data-at-execution marker",
+                );
+                return SQL_ERROR;
+            }
+        }
+
+        stmt.apd.bind_parameter(
+            parameter_number,
+            ParameterBinding {
+                value_type,
+                parameter_type,
+                parameter_kind: input_output_type,
+                value: parameter_value_ptr as usize,
+                buffer_length,
+                indicator: str_len_or_ind_ptr as usize,
+                column_size,
+                decimal_digits: SQLLEN::from(decimal_digits),
+            },
+        );
+        SQL_SUCCESS
+    })
+}
+
+/// Report the number of parameter markers in the statement's prepared SQL.
+///
+/// This is host-local: the count is the APD's `SQL_DESC_COUNT`, which is the
+/// highest bound parameter number, and no request is sent to the sidecar. A
+/// statement that has not completed a successful prepare is
+/// `SQL_ERROR`/`HY010`; a successful prepare with no bound parameters reports
+/// 0. A stale handle or disconnected connection is `SQL_INVALID_HANDLE`.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLNumParams(
+    statement_handle: SQLHSTMT,
+    parameter_count_ptr: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        if !stmt.is_prepared() {
+            stmt.diags.set(
+                "HY010",
+                0,
+                "Function sequence error: the statement has not been prepared",
+            );
+            return SQL_ERROR;
+        }
+
+        if !parameter_count_ptr.is_null() {
+            let count = SQLSMALLINT::try_from(stmt.apd.record_count()).unwrap_or(SQLSMALLINT::MAX);
+            // SAFETY: the caller supplies a writable SQLSMALLINT output buffer.
+            unsafe { *parameter_count_ptr = count };
+        }
+        SQL_SUCCESS
+    })
+}
+
+/// Report one parameter's SQL type, size, decimal digits, and nullability.
+///
+/// This is host-local: the values are the APD/IPD record a successful
+/// `SQLBindParameter` stored, and no request is sent to the sidecar. A
+/// statement that has not completed a successful prepare is
+/// `SQL_ERROR`/`HY010`; a parameter number below 1 or past the bound parameter
+/// count is `SQL_ERROR`/`07009`. A stale handle or disconnected connection is
+/// `SQL_INVALID_HANDLE`, and null output pointers are guarded.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLDescribeParam(
+    statement_handle: SQLHSTMT,
+    parameter_number: SQLUSMALLINT,
+    data_type_ptr: *mut SQLSMALLINT,
+    parameter_size_ptr: *mut SQLULEN,
+    decimal_digits_ptr: *mut SQLSMALLINT,
+    nullable_ptr: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        if !stmt.is_prepared() {
+            stmt.diags.set(
+                "HY010",
+                0,
+                "Function sequence error: the statement has not been prepared",
+            );
+            return SQL_ERROR;
+        }
+
+        if parameter_number < 1 || usize::from(parameter_number) > stmt.apd.record_count() {
+            stmt.diags.set("07009", 0, "Invalid descriptor index");
+            return SQL_ERROR;
+        }
+
+        let Some(metadata) = stmt.apd.parameter_metadata(parameter_number) else {
+            stmt.diags.set("07009", 0, "Invalid descriptor index");
+            return SQL_ERROR;
+        };
+
+        if !data_type_ptr.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe { *data_type_ptr = metadata.data_type };
+        }
+        if !parameter_size_ptr.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe {
+                *parameter_size_ptr =
+                    SQLULEN::try_from(metadata.column_size).unwrap_or(SQLULEN::MAX);
+            }
+        }
+        if !decimal_digits_ptr.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe {
+                *decimal_digits_ptr =
+                    SQLSMALLINT::try_from(metadata.decimal_digits).unwrap_or(SQLSMALLINT::MAX);
+            }
+        }
+        if !nullable_ptr.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe { *nullable_ptr = metadata.nullable };
+        }
+        SQL_SUCCESS
     })
 }
 
@@ -1407,9 +1702,12 @@ pub unsafe extern "system" fn SQLFreeStmt(
                 stmt.ard.clear_bindings();
                 SQL_SUCCESS
             }
-            // No parameter buffers are bound yet, so there is nothing to
-            // release.
-            SQL_RESET_PARAMS => SQL_SUCCESS,
+            // Release every parameter binding; with nothing bound this still
+            // succeeds. `SQL_DESC_COUNT` of the APD returns to 0.
+            SQL_RESET_PARAMS => {
+                stmt.apd.clear_parameters();
+                SQL_SUCCESS
+            }
             SQL_DROP => {
                 // Release the sidecar statement and invalidate the token.
                 notify_free_stmt(stmt_id);

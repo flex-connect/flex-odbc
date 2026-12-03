@@ -81,9 +81,10 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   `SQL_CLOSE` discards the buffered cursor so the next `SQLFetch` is `HY010`
   and succeeds even with no cursor; closing an executed prepared statement
   returns it to the prepared state with its query and IRD restored, while a
-  directly executed statement becomes idle. `SQL_UNBIND` and
-  `SQL_RESET_PARAMS` succeed
-  with nothing bound; an unknown option is `SQL_ERROR`/`HY092`. `SQL_DROP`
+  directly executed statement becomes idle. `SQL_UNBIND` succeeds with nothing
+  bound; `SQL_RESET_PARAMS` clears every APD parameter binding and resets the
+  APD's `SQL_DESC_COUNT` to 0; an unknown option is `SQL_ERROR`/`HY092`.
+  `SQL_DROP`
   sends the best-effort `free_stmt` notification and frees the local handle, so
   later calls are `SQL_INVALID_HANDLE`.
 - `SQLCloseCursor` closes the cursor opened on the statement and discards the
@@ -102,9 +103,11 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   desc)` frees it; the operations are host-local. Descriptors are connection
   children, so freeing the DBC while descriptors remain is
   `SQL_ERROR`/`HY010`. The four implicit statement descriptors (ARD/APD/IRD/
-  IPD) are not registry handles; the IRD is materialized from result columns
-  and the ARD holds column-wise `SQLBindCol` bindings. Descriptor field access
-  and statement attributes are not implemented.
+  IPD) are not registry handles; the IRD is materialized from result columns,
+  the ARD holds column-wise `SQLBindCol` bindings, and the APD holds the
+  `SQLBindParameter` bindings with the IPD's SQL metadata derived from each
+  binding. Descriptor field access and statement attributes are not
+  implemented.
 - `SQLFetch` advances the cursor over the `Page` buffered by the last
   successful execute, keeping the statement's `Result` metadata. No open cursor
   (nothing executed, or a statement with no result set) → `SQL_ERROR`/`HY010`; a
@@ -196,6 +199,36 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   converted length in the indicator; a NULL cell leaves the data buffer
   untouched and sets `SQL_NULL_DATA`. Row-wise/array binding and
   `SQL_ATTR_ROW_BIND_*` are deferred.
+- `SQLBindParameter` is host-local APD state and sends nothing to the sidecar;
+  the execution path does not yet send bound values. A `ParameterNumber` below
+  1 is `07009`. `SQL_PARAM_INPUT` is the only implemented kind:
+  `SQL_PARAM_OUTPUT`, `SQL_PARAM_INPUT_OUTPUT`, and the ODBC 3.8 streamed kinds
+  (the Windows SDK values are 1/2/4/8/16) are defined but unsupported
+  (`HYC00`), and any other value is `HY105`. An unknown `ValueType` is `HY003`
+  (known-but-deferred C targets such as `SQL_C_DEFAULT`/`BINARY`/`NUMERIC` bind
+  successfully) and an invalid `ParameterType` is `HY004`; a null
+  `StrLen_or_IndPtr` is `HY009`; a negative `BufferLength` is `HY090`; an
+  out-of-range `ColumnSize` or negative `DecimalDigits` is `HY104`. A null
+  `ParameterValuePtr` is not an unbind: it is a NULL parameter when the
+  indicator is `SQL_NULL_DATA` or a data-at-execution marker, and any other
+  indicator is `HY009`. A successful bind replaces an earlier binding for that
+  number, grows the APD `SQL_DESC_COUNT` to the highest bound number, and
+  records the C and SQL types, kind, value/indicator pointers, buffer length,
+  `ColumnSize`, and `DecimalDigits`; a failed bind leaves the earlier binding
+  unchanged. Input execution values are not converted or sent yet.
+- `SQLNumParams` is host-local and sends nothing to the sidecar. It is
+  `SQL_ERROR`/`HY010` before a successful prepare; afterwards it reports the
+  APD `SQL_DESC_COUNT` (the highest bound parameter number, 0 with nothing
+  bound) as an `SQLSMALLINT`. The count is the number of bound parameters, not
+  the parameter markers parsed from the prepared text (the host does not parse
+  markers). A null `ParameterCountPtr` is guarded. The wide entrypoint does not
+  exist (no wide form is needed for this function).
+- `SQLDescribeParam` is host-local and sends nothing to the sidecar. It is
+  `SQL_ERROR`/`HY010` before a successful prepare; a number below 1 or past the
+  APD record count, or a record with no binding, is `07009`. For a bound
+  parameter it reports the `ParameterType`, `ColumnSize`, and `DecimalDigits`
+  stored by `SQLBindParameter` and always `SQL_NULLABLE`; it does not query the
+  data source. Null output pointers are guarded.
 - `SQLGetInfo` is connection-scoped. `SQL_DRIVER_NAME` (`"flex_odbc.dll"`),
   `SQL_DRIVER_VER` (the crate version in `##.##.####` form),
   `SQL_DRIVER_ODBC_VER` (`"03.52"`), `SQL_MAX_CONCURRENT_ACTIVITIES` and its

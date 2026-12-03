@@ -32,6 +32,25 @@ pub const SQL_BIT: SQLSMALLINT = -7;
 pub const SQL_WCHAR: SQLSMALLINT = -8;
 pub const SQL_WVARCHAR: SQLSMALLINT = -9;
 pub const SQL_WLONGVARCHAR: SQLSMALLINT = -10;
+pub const SQL_GUID: SQLSMALLINT = -11;
+/// ODBC 2.x datetime identifiers; the 3.x forms are the `SQL_TYPE_*` values.
+pub const SQL_DATE: SQLSMALLINT = 9;
+pub const SQL_TIME: SQLSMALLINT = 10;
+pub const SQL_TIMESTAMP: SQLSMALLINT = 11;
+/// ODBC 3 interval SQL type identifiers.
+pub const SQL_INTERVAL_YEAR: SQLSMALLINT = 101;
+pub const SQL_INTERVAL_MONTH: SQLSMALLINT = 102;
+pub const SQL_INTERVAL_DAY: SQLSMALLINT = 103;
+pub const SQL_INTERVAL_HOUR: SQLSMALLINT = 104;
+pub const SQL_INTERVAL_MINUTE: SQLSMALLINT = 105;
+pub const SQL_INTERVAL_SECOND: SQLSMALLINT = 106;
+pub const SQL_INTERVAL_YEAR_TO_MONTH: SQLSMALLINT = 107;
+pub const SQL_INTERVAL_DAY_TO_HOUR: SQLSMALLINT = 108;
+pub const SQL_INTERVAL_DAY_TO_MINUTE: SQLSMALLINT = 109;
+pub const SQL_INTERVAL_DAY_TO_SECOND: SQLSMALLINT = 110;
+pub const SQL_INTERVAL_HOUR_TO_MINUTE: SQLSMALLINT = 111;
+pub const SQL_INTERVAL_HOUR_TO_SECOND: SQLSMALLINT = 112;
+pub const SQL_INTERVAL_MINUTE_TO_SECOND: SQLSMALLINT = 113;
 
 pub const SQL_C_CHAR: SQLSMALLINT = 1;
 pub const SQL_C_WCHAR: SQLSMALLINT = -8;
@@ -109,6 +128,54 @@ pub fn is_known_c_type(c_type: SQLSMALLINT) -> bool {
             | SQL_C_INTERVAL_HOUR_TO_MINUTE
             | SQL_C_INTERVAL_HOUR_TO_SECOND
             | SQL_C_INTERVAL_MINUTE_TO_SECOND
+    )
+}
+
+/// Whether `sql_type` is a valid ODBC SQL type identifier this driver
+/// recognizes, implemented or deferred. An identifier outside this set is
+/// `HY004` (invalid SQL data type) at `SQLBindParameter`.
+pub fn is_known_sql_type(sql_type: SQLSMALLINT) -> bool {
+    matches!(
+        sql_type,
+        SQL_CHAR
+            | SQL_VARCHAR
+            | SQL_LONGVARCHAR
+            | SQL_WCHAR
+            | SQL_WVARCHAR
+            | SQL_WLONGVARCHAR
+            | SQL_GUID
+            | SQL_NUMERIC
+            | SQL_DECIMAL
+            | SQL_INTEGER
+            | SQL_SMALLINT
+            | SQL_TINYINT
+            | SQL_BIGINT
+            | SQL_FLOAT
+            | SQL_REAL
+            | SQL_DOUBLE
+            | SQL_BIT
+            | SQL_DATE
+            | SQL_TIME
+            | SQL_TIMESTAMP
+            | SQL_TYPE_DATE
+            | SQL_TYPE_TIME
+            | SQL_TYPE_TIMESTAMP
+            | SQL_BINARY
+            | SQL_VARBINARY
+            | SQL_LONGVARBINARY
+            | SQL_INTERVAL_YEAR
+            | SQL_INTERVAL_MONTH
+            | SQL_INTERVAL_DAY
+            | SQL_INTERVAL_HOUR
+            | SQL_INTERVAL_MINUTE
+            | SQL_INTERVAL_SECOND
+            | SQL_INTERVAL_YEAR_TO_MONTH
+            | SQL_INTERVAL_DAY_TO_HOUR
+            | SQL_INTERVAL_DAY_TO_MINUTE
+            | SQL_INTERVAL_DAY_TO_SECOND
+            | SQL_INTERVAL_HOUR_TO_MINUTE
+            | SQL_INTERVAL_HOUR_TO_SECOND
+            | SQL_INTERVAL_MINUTE_TO_SECOND
     )
 }
 
