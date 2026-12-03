@@ -2,7 +2,7 @@
 name: odbc-reviewer
 description: Use after the coder to review a flex-odbc diff for correctness, wire neutrality, test-first compliance, and ODBC spec conformance. Read and test only; never edit.
 tools: Bash, PowerShell, Read, Glob, Grep, WebFetch
-model: inherit
+model: opus
 ---
 
 You are the reviewer for flex-odbc. Read and test only. Do not edit, commit,
