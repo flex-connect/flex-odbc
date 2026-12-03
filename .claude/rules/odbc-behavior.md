@@ -1,0 +1,314 @@
+---
+paths:
+  - "sdk/src/odbc/**"
+  - "sdk/src/odbc/**/*"
+  - "test-harness/**"
+  - "test-harness/**/*"
+  - "docs/test-specs/**"
+  - "docs/test-specs/**/*"
+  - "tools/sqlserver-baseline/**"
+  - "tools/sqlserver-baseline/**/*"
+---
+
+## ODBC behavior
+
+**ANSI and wide (Unicode) are both requirements, in two independent places.**
+Entrypoint width: every character-bearing export needs an ANSI (`SQL...`) and a
+wide (`SQL...W`) form; wide arguments and `BufferLength`/`TextLength` count
+`SQLWCHAR` units, ANSI counts bytes in the active code page, and functions that
+take only handles or numerics (`SQLAllocHandle`, `SQLFreeHandle`, `SQLFetch`,
+`SQLRowCount`, `SQLNumResultCols`, `SQLSetEnvAttr`) have no wide form. C target
+type: `SQLGetData` and `SQLBindCol` (and later `SQLBindParameter`) must accept
+`SQL_C_WCHAR` as well as `SQL_C_CHAR`, independent of entrypoint width. Do not
+rely on the Driver Manager for either: its ANSI/Unicode thunking converts
+through `CP_ACP` (lossy), differs by DM version, does not exist for direct-FFI
+callers (the ABI tests and the harness call the DLL directly), and never
+converts `SQL_C_CHAR`/`SQL_C_WCHAR` result buffers. `SQLWCHAR` is 16-bit on
+Windows and 32-bit on unixODBC. The ANSI `SQLGetData` and `SQLBindCol` accept
+`SQL_C_WCHAR` as a C target; the wide entrypoints (`SQL...W`) are not
+implemented yet (Phase 5 in `docs/roadmap.md`).
+
+- **Synchronization is a host choice, not a Driver Manager rule.** The DM
+  enforces per-handle function-sequence rules (`HY010`) but explicitly permits
+  out-of-band `SQLCancel`/`SQLCancelHandle`; different connection handles may run
+  concurrently subject to the driver's thread-safety level. The per-environment
+  serialization in this host is deliberate (one data request, ADR 0002). Do not
+  add locks "because ODBC requires them", do not put the cancel path behind the
+  data-channel mutex, and do not claim the DM serializes cross-handle calls.
+- Connection: `SQLAllocEnv` spawns the sidecar and can fail if the
+  configuration or handshake fails (details on stderr, since there is no handle
+  yet); empty connection string → `08001`; reconnect while open → `08002`;
+  disconnect when closed → `08003`; empty `SQLConnect` DSN → `IM002`.
+  `SQLAllocHandle(SQL_HANDLE_STMT)` and `SQLAllocHandle(SQL_HANDLE_DESC)`
+  require an open connection (`SQL_ERROR`/`08003` otherwise).
+- `SQLDisconnect` invalidates a connection's live statement and explicit
+  descriptor handles (D1); a statement or descriptor call on one afterwards
+  returns `SQL_INVALID_HANDLE`.
+- `SQLExecDirect` validates the text pointer and length before the round trip:
+  a null `StatementText` is `HY009`, and a `TextLength` that is zero or negative
+  other than `SQL_NTS` is `HY090` (the length is `SQLINTEGER`, so lengths above
+  `i16::MAX` are valid). The request carries the query and `max_rows =
+  PAGE_SIZE`; a successful reply stores its `Result` and first `Page` on the
+  statement, and a transport failure is `08S01` with the sidecar shut down.
+- `SQLPrepare` validates the text pointer and length like `SQLExecDirect`
+  (null `StatementText` → `HY009`; zero or negative `TextLength` other than
+  `SQL_NTS` → `HY090`; a positive explicit length selects that prefix) and
+  sends `PrepareRequest { connection_id, statement_id, query }`. An open cursor
+  on the statement is `SQL_ERROR`/`24000` before any request, whether or not it
+  was fetched; close it first. A successful reply installs the IRD from
+  `OperationResponse.result` (empty for a non-query) and records the prepared
+  query and its columns, opening no cursor and caching no row count; it
+  replaces the previous query and execution state but keeps the ARD bindings.
+  A sidecar failure is mapped through the operation reply, an unexpected
+  response is `HY000`, and a transport failure is `08S01` with the sidecar shut
+  down. Server-side validation is deferred to `SQLExecute`, so SQL the backend
+  will reject still prepares successfully.
+- `SQLExecute` executes the query a successful `SQLPrepare` stored. A stale
+  handle or disconnected connection is `SQL_INVALID_HANDLE`; a statement that
+  was not prepared (an `SQLExecDirect` handle or a failed prepare) is
+  `SQL_ERROR`/`HY010`, and an open cursor is `SQL_ERROR`/`24000`, both checked
+  before any request. The `ExecuteRequest { connection_id, statement_id,
+  max_rows: PAGE_SIZE }` re-runs the prepared query; a successful reply installs
+  the `Result` and first `Page` like `SQLExecDirect` while keeping the prepared
+  state, so the statement is re-executable after its cursor is closed. The
+  execute-time row count is `-1` for a non-empty page, `0` for an empty initial
+  page, and `0` for a prepared non-query with no page (the direct
+  `SQLExecDirect` non-query stays `-1`). A sidecar failure is mapped through
+  the operation reply, an unexpected response is `HY000`, and a transport
+  failure is `08S01` with the sidecar shut down.
+- `SQLFreeStmt` validates the handle and connection state like `SQLExecDirect`
+  (a stale handle or a disconnected connection is `SQL_INVALID_HANDLE`).
+  `SQL_CLOSE` discards the buffered cursor so the next `SQLFetch` is `HY010`
+  and succeeds even with no cursor; closing an executed prepared statement
+  returns it to the prepared state with its query and IRD restored, while a
+  directly executed statement becomes idle. `SQL_UNBIND` and
+  `SQL_RESET_PARAMS` succeed
+  with nothing bound; an unknown option is `SQL_ERROR`/`HY092`. `SQL_DROP`
+  sends the best-effort `free_stmt` notification and frees the local handle, so
+  later calls are `SQL_INVALID_HANDLE`.
+- `SQLCloseCursor` closes the cursor opened on the statement and discards the
+  buffered `Page`. It is host-local and sends nothing to the sidecar (D19).
+  With no cursor open it is `SQL_ERROR`/`24000` (unlike `SQLFreeStmt(SQL_CLOSE)`,
+  which succeeds), including in the prepared state; a stale handle or a
+  disconnected connection is `SQL_INVALID_HANDLE`. Closing an executed prepared
+  statement's cursor restores the prepared query and IRD, so a later
+  `SQLExecute` re-runs it; a directly executed statement returns to idle and
+  can still execute and open a new cursor.
+- `SQLFreeHandle(SQL_HANDLE_STMT)` sends the same best-effort `free_stmt` with
+  the connection and statement ids before the local free; the reply and any IPC
+  error are ignored.
+- Descriptors: `SQLAllocHandle(SQL_HANDLE_DESC, dbc, &desc)` allocates an
+  explicit connection-scoped descriptor and `SQLFreeHandle(SQL_HANDLE_DESC,
+  desc)` frees it; the operations are host-local. Descriptors are connection
+  children, so freeing the DBC while descriptors remain is
+  `SQL_ERROR`/`HY010`. The four implicit statement descriptors (ARD/APD/IRD/
+  IPD) are not registry handles; the IRD is materialized from result columns
+  and the ARD holds column-wise `SQLBindCol` bindings. Descriptor field access
+  and statement attributes are not implemented.
+- `SQLFetch` advances the cursor over the `Page` buffered by the last
+  successful execute, keeping the statement's `Result` metadata. No open cursor
+  (nothing executed, or a statement with no result set) → `SQL_ERROR`/`HY010`; a
+  buffered row → `SQL_SUCCESS`; the end of the result set → `SQL_NO_DATA`, and
+  further fetches stay `SQL_NO_DATA`. `FetchRequest { connection_id,
+  statement_id, max_rows: PAGE_SIZE }` is sent only when the buffered page
+  reports `has_more`; a transport failure is `08S01` with the
+  sidecar shut down. Do not hold an object lock across the round trip. When a
+  row is positioned, `SQLFetch` writes every ARD binding in column order with
+  the `SQLGetData` conversion matrix (NULL data with no indicator is
+  `22002`; character truncation is `SQL_SUCCESS_WITH_INFO`/`01004` with the
+  converted length). `SQLFetch` landed early in Phase 2 (roadmap D19), before
+  `SQLExecute`.
+- `SQLNumResultCols` is host-local and reads the statement's IRD record count; it
+  sends nothing to the sidecar. A successful prepare or execute reports the IRD
+  count (0 for a prepared or successfully executed non-query); a statement that
+  is neither prepared nor executed, and a directly executed statement whose
+  cursor was closed with `SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)`, is
+  `SQL_ERROR`/`HY010`; closing an executed prepared statement's cursor
+  restores the prepared IRD, so the prepared count is available again. A stale
+  handle or disconnected connection is `SQL_INVALID_HANDLE`. Closing with no
+  open cursor has no effect on the count: `SQLFreeStmt(SQL_CLOSE)` succeeds and
+  preserves a prepared count, while `SQLCloseCursor` reports `24000`. A null
+  `ColumnCountPtr` is not dereferenced (the captured behavior is
+  undefined/reference-only).
+- `SQLDescribeCol` is host-local and reads the statement's IRD record; it sends
+  nothing to the sidecar. It maps `name`/`type_code`/`column_size`/
+  `decimal_digits`/`nullable` to `ColumnName`/`NameLengthPtr`, `DataTypePtr`,
+  `ColumnSizePtr`, `DecimalDigitsPtr`, and `NullablePtr` (`SQL_NO_NULLS` 0 /
+  `SQL_NULLABLE` 1). A statement that is neither prepared nor executed, or
+  whose directly executed cursor was closed, is `HY010`; closing an executed
+  prepared statement's cursor restores the prepared IRD, so the described
+  columns are available again. A prepared or executed non-query is
+  `07005` (checked before the column index); column 0
+  (bookmarks off) and a number past the result columns are `07009`; a negative
+  `BufferLength` is `HY090`; a stale handle or disconnected connection is
+  `SQL_INVALID_HANDLE`. The ANSI name is encoded in the active code page, at
+  most `BufferLength` bytes including the NUL, and `NameLengthPtr` is the
+  untruncated byte length; truncation is `SQL_SUCCESS_WITH_INFO`/`01004`. A null
+  `ColumnName` writes no name but still sets `NameLengthPtr`. Null output
+  pointers are guarded, never dereferenced. The wide entrypoint is Phase 5.
+- `SQLColAttribute` is host-local and reads the statement's IRD field; it sends
+  nothing to the sidecar. `SQL_DESC_COUNT` reports the IRD record count and
+  ignores `ColumnNumber`; a prepared or executed non-query reports 0 for the
+  count and `07005` for every other field. A statement that is neither prepared
+  nor executed, or whose directly executed cursor was closed, is `HY010`;
+  closing an executed prepared statement's cursor restores the prepared IRD,
+  so its fields are available again. Column 0 (bookmarks off) and a number past
+  the result columns are
+  `07009`; an unknown field identifier is `HY091`; a negative `BufferLength` is
+  `HY090`; a stale handle or disconnected connection is `SQL_INVALID_HANDLE`.
+  Character fields use `CharacterAttributePtr`/`BufferLength`/`StringLengthPtr`
+  and numeric fields use `NumericAttributePtr`; the unused arguments are
+  ignored. ANSI text is encoded in the active code page at most
+  `BufferLength` bytes including the NUL, `StringLengthPtr` is the untruncated
+  ANSI byte count, truncation is `SQL_SUCCESS_WITH_INFO`/`01004`, and a null
+  `CharacterAttributePtr` writes no text but still sets the length. Derived
+  fields (`TYPE_NAME`, `DISPLAY_SIZE`, `OCTET_LENGTH`, the `SQL_COLUMN_*`
+  aliases, and the informational fields) follow the captured table in
+  `docs/test-specs/phase-1/sql-col-attribute.md`; BIT is treated as exact
+  numeric. Null output pointers are guarded. The wide entrypoint is Phase 5.
+- `SQLRowCount` is host-local and reads the count cached by the last successful
+  execute; it sends nothing to the sidecar. The count is fixed when the result is
+  installed: `0` when the initial result page is empty (a zero-row SELECT),
+  `-1` for a non-empty SELECT, `-1` for a successful direct non-query, and `0`
+  for a prepared non-query executed by `SQLExecute`. A prepared but not
+  executed statement, a never-executed or failed execute, and a statement whose
+  executed cursor was closed with `SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)`,
+  is `SQL_ERROR`/`HY010`; a stale
+  handle or disconnected connection is `SQL_INVALID_HANDLE`. Later fetches do
+  not change the cached count. A null `RowCountPtr` is guarded, never
+  dereferenced. Searched-DML counts wait for the `OperationResponse` status
+  shape.
+- `SQLBindCol` is host-local ARD state and sends nothing to the sidecar; the
+  next `SQLFetch` writes the binding (column-wise, single-row only). A null
+  `TargetValuePtr` unbinds and succeeds even when the column was not bound;
+  column 0 (bookmarks off) and a column past an executed or prepared result
+  are `07009`;
+  an unknown C target is `HY003`; a negative `BufferLength` is `HY090`; a stale
+  handle or disconnected connection is `SQL_INVALID_HANDLE`. Before an execute
+  the column check is deferred. Known-but-deferred C targets
+  (`SQL_C_DEFAULT`/`BINARY`/`NUMERIC`/`GUID`/interval) bind successfully but
+  their fetch conversion is `HYC00`. A failed bind leaves the earlier binding
+  unchanged and does not grow `SQL_DESC_COUNT`. Bindings survive `SQLPrepare`,
+  `SQLExecDirect`, `SQLCloseCursor`, and `SQLFreeStmt(SQL_CLOSE)`;
+  `SQLFreeStmt(SQL_UNBIND)` clears them, and statement free drops them. A
+  bound fetch writes fixed targets at the C type's size (ignoring
+  `BufferLength`) and character targets at `BufferLength` bytes with the
+  converted length in the indicator; a NULL cell leaves the data buffer
+  untouched and sets `SQL_NULL_DATA`. Row-wise/array binding and
+  `SQL_ATTR_ROW_BIND_*` are deferred.
+- `SQLGetInfo` is connection-scoped. `SQL_DRIVER_NAME` (`"flex_odbc.dll"`),
+  `SQL_DRIVER_VER` (the crate version in `##.##.####` form),
+  `SQL_DRIVER_ODBC_VER` (`"03.52"`), `SQL_MAX_CONCURRENT_ACTIVITIES` and its
+  ODBC 2.0 alias `SQL_ACTIVE_STATEMENTS` (both InfoType 1, `SQLUSMALLINT` 1),
+  and `SQL_GETDATA_EXTENSIONS` (`SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER`,
+  `SQLUINTEGER` 3) are host-local; `SQL_DBMS_NAME` and `SQL_DBMS_VER` are
+  forwarded to the sidecar through the `get_info` request. Every other InfoType
+  is `SQL_ERROR`/`HYC00`. An open connection is required (`08003` before
+  connect or after disconnect; a stale token is `SQL_INVALID_HANDLE`).
+  Character output always reports the untruncated ANSI byte count in
+  `StringLengthPtr` (even for a null `InfoValuePtr`), copies at most
+  `BufferLength - 1` bytes plus a terminator, and is
+  `SQL_SUCCESS_WITH_INFO`/`01004` on truncation; `BufferLength` 0 writes no
+  text and is `SQL_SUCCESS`. Numeric output ignores `BufferLength` and writes
+  the C width the InfoType names. A negative `BufferLength` is `HY090` for
+  character output with a non-null `InfoValuePtr`; numeric output and a null
+  `InfoValuePtr` ignore it. A transport failure is `08S01` and shuts the
+  sidecar down; a malformed reply is `HY000`. The wide entrypoint is Phase 5.
+- `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
+  domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
+  ids; the supported column is the DLL's 29 exported entrypoints plus the
+  Driver Manager's always-supported `SQLDataSources` and `SQLDrivers`. An individual `FunctionId` returns `SQL_SUCCESS` with
+  `SQL_TRUE`/`SQL_FALSE` (a defined but unimplemented function is `SQL_FALSE`);
+  an undefined id is `SQL_ERROR`/`HY095`. `SQL_API_ODBC3_ALL_FUNCTIONS` (999)
+  fills the 250-word, 4,000-bit bitmap (`SQL_FUNC_EXISTS` reads word `id >> 4`,
+  bit `id & 0xF`), and `SQL_API_ALL_FUNCTIONS` (0) fills the 100-element ODBC
+  2.x array indexed directly by id (ids at or above 100 are not representable).
+  An allocated but unconnected or disconnected connection is
+  `SQL_ERROR`/`HY010`; a stale or null handle is `SQL_INVALID_HANDLE`. A null
+  `SupportedPtr` is guarded, writes nothing, and returns `SQL_SUCCESS`.
+- `SQLGetTypeInfo` is host-local and sends nothing to the sidecar. It builds the
+  host's basic-type catalog in `sdk/src/odbc/type_info.rs`: the reference's 19
+  columns (`TYPE_NAME` through `INTERVAL_PRECISION`) and seven basic types in
+  `DATA_TYPE` order (`SQL_WVARCHAR` -9, `SQL_BIT` -7, `SQL_DECIMAL` 3,
+  `SQL_INTEGER` 4, `SQL_DOUBLE` 8, `SQL_VARCHAR` 12, `SQL_TYPE_TIMESTAMP` 93).
+  `SQL_ALL_TYPES` (0) returns every type, one of the seven codes returns its
+  row, and a valid ODBC SQL type outside the seven returns the same 19 columns
+  with zero rows (`SQL_SUCCESS`); any other value is `SQL_ERROR`/`HY004`. An
+  open cursor is `SQL_ERROR`/`24000` before any state change; a stale handle or
+  disconnected connection is `SQL_INVALID_HANDLE`. A successful call replaces
+  the result and clears any prepared state, so a following `SQLExecute` is
+  `HY010`, and installs the catalog IRD and page with the execute row-count rule
+  (`-1` for a non-empty page, `0` for an empty one) for `SQLFetch`,
+  `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, and
+  `SQLRowCount`. The wide entrypoint is Phase 5.
+- `SQLTables` is sidecar-backed: the host forwards the four filters verbatim in
+  a `get_tables` request and the backend owns the catalog and the
+  pattern/value-list semantics (a null filter is unconstrained, a zero-length
+  filter matches only the empty string, `%`/`_` are wildcards, and `TableType`
+  is a comma-separated list with an empty list applying no restriction). A null
+  filter pointer is the unconstrained filter; a non-negative length (or
+  `SQL_NTS`) reads that text in the active code page, and any other negative
+  length is `SQL_ERROR`/`HY090`. An open cursor is `SQL_ERROR`/`24000` before
+  any state change, and a stale handle or disconnected connection is
+  `SQL_INVALID_HANDLE`. A successful call installs the reply's five-column
+  `Result` and first `Page` with the execute row-count rule, clears any prepared
+  state (a following `SQLExecute` is `HY010`), and later pages are fetched
+  through the existing `fetch` request keyed by
+  `(connection_id, statement_id)`. A sidecar rejection is mapped from the
+  operation reply, an unexpected response is `HY000`, and a transport failure
+  is `08S01` with the sidecar shut down. The ANSI entrypoint only; the wide
+  form is Phase 5, and `SQLPrimaryKeys`/`SQLForeignKeys` remain.
+- `SQLColumns` is sidecar-backed like `SQLTables`: the host forwards the four
+  filters (a literal `CatalogName` and pattern `SchemaName`/`TableName`/
+  `ColumnName`) verbatim in a `get_columns` request and the backend owns the
+  catalog and pattern semantics. A null filter pointer is unconstrained; a
+  non-negative length (or `SQL_NTS`) reads that text in the active code page,
+  and any other negative length is `SQL_ERROR`/`HY090`. An open cursor is
+  `SQL_ERROR`/`24000` before any state change, and a stale handle or
+  disconnected connection is `SQL_INVALID_HANDLE`. A successful call installs
+  the reply's eighteen reference columns (`TABLE_CAT` through `IS_NULLABLE`)
+  and first `Page` with the execute row-count rule, clears any prepared state
+  (a following `SQLExecute` is `HY010`), and later pages use the existing
+  `fetch` keyed by `(connection_id, statement_id)`. A sidecar rejection is
+  mapped from the operation reply, an unexpected response is `HY000`, and a
+  transport failure is `08S01` with the sidecar shut down. The ANSI entrypoint
+  only; the wide form is Phase 5.
+- `SQLGetData` reads the buffered `Page` without IPC. A never-executed/no-result
+  statement, including a prepared but not executed statement, is `HY010`; an
+  executed statement without a fetched row (nothing
+  fetched, or the cursor ran past the end) is `24000`; a column outside
+  `1..=result.columns.len()` is `07009`. The ANSI entrypoint supports the C
+  targets in `docs/test-specs/phase-2/sql-get-data-c-data-types.md`:
+  `SQL_C_CHAR`, `SQL_C_WCHAR`, the integer family (`STINYINT` through
+  `UBIGINT`), `SQL_C_FLOAT`, `SQL_C_DOUBLE`, `SQL_C_BIT`, and
+  `SQL_C_TYPE_DATE`/`TIME`/`TIMESTAMP`. Fixed targets ignore `BufferLength`,
+  write exactly the C type's size, and report that size as the indicator.
+  Character targets use `BufferLength` bytes, NUL-terminate, and report the
+  converted byte length available before this call's truncation (the remaining
+  length on a continuation). `SQL_C_WCHAR` is UTF-16LE and both its
+  `BufferLength` and indicator are bytes. A NULL cell sets `SQL_NULL_DATA` and
+  returns `SQL_SUCCESS` (it does not consume the column yet). Character text is
+  canonical ODBC: bit `0`/`1`, decimals at their exact scale, doubles in
+  shortest round-trip form, and timestamps `YYYY-MM-DD HH:MM:SS[.f...]` using
+  the column's fractional digits. Error precedence: an unknown C identifier is
+  `HY003`; a known but deferred target (`SQL_C_DEFAULT`, `SQL_C_NUMERIC`,
+  `SQL_C_BINARY`, `SQL_C_GUID`, the interval C types) is `HYC00`; an
+  implemented target with no conversion for the source family is `07006`;
+  whole-part loss is `22003`; fractional truncation is `01S07`; right
+  truncation is `01004`. A negative buffer length is `HY090` and a null target
+  is `HY009`. Read state is keyed by `(column, target type)`: fixed targets are
+  consumed after one successful read, character part reads continue, and
+  fetch/execute/page replacement reset the read. `SQLGetData` still reads a
+  cell for a column that is also bound (the captured bound-column `07009` is
+  Driver-Manager-only). The wide entrypoints are still pending.
+- `SQLSetEnvAttr`: only `SQL_ATTR_ODBC_VERSION` (ODBC 2/3), set before
+  connections are allocated; unknown attribute → `HY092`, bad value → `HY024`,
+  too late → `HY010`.
+- Diagnostics are per handle: record numbers start at 1 (`SQLGetDiagRec` with
+  `rec < 1` is `SQL_ERROR`), SQLSTATE is 5 bytes, truncation returns
+  `SQL_SUCCESS_WITH_INFO` (with `01004` where a diagnostic is expected), and
+  negative buffer lengths are `SQL_ERROR`.
+- To add an entrypoint: implement it in `ffi/` under `guard_with_handle`,
+  validate the handle, add proto messages and dispatch if it crosses the
+  process boundary, then update `sdk/abi-tests`'s `EXPORTED`, `scripts/test.ps1`,
+  and the docs.
