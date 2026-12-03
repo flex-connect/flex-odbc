@@ -137,6 +137,29 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 ResultProjection.ToResult(spec.Schema));
         }
 
+        public DescribeParamResponse DescribeParam(
+            ulong connectionId,
+            ulong statementId,
+            uint parameterNumber)
+        {
+            if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
+            {
+                return ResponseFactory.DescribeParamFailure("08003", "connection not open");
+            }
+            if (!prepared.TryGetValue((connectionId, statementId), out string? query))
+            {
+                return ResponseFactory.DescribeParamFailure("HY010", "statement is not prepared");
+            }
+            int markers = ParameterMarkerCount(query);
+            if (parameterNumber == 0 || parameterNumber > markers)
+            {
+                return ResponseFactory.DescribeParamFailure("07009", "invalid parameter number");
+            }
+            // The fixture database has no parameter metadata, so report the same
+            // deterministic shape as the mock: VARCHAR(10 * n), nullable.
+            return ResponseFactory.DescribeParamMetadata(12, 10UL * parameterNumber, 0, 1);
+        }
+
         public OperationResponse ExecDirect(
             ulong connectionId,
             ulong statementId,
@@ -280,6 +303,25 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 18 => ResponseFactory.InfoText("0.1.0"),
                 _ => ResponseFactory.InfoFailure("HYC00", "unsupported information type"),
             };
+        }
+
+        /// <summary>Count <c>?</c> parameter markers outside single-quoted text.</summary>
+        private static int ParameterMarkerCount(string query)
+        {
+            int markers = 0;
+            bool inString = false;
+            foreach (char character in query)
+            {
+                if (character == '\'')
+                {
+                    inString = !inString;
+                }
+                else if (character == '?' && !inString)
+                {
+                    markers++;
+                }
+            }
+            return markers;
         }
 
         private void DropCursors(ulong connectionId)

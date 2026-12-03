@@ -259,6 +259,10 @@ class RequestRouterTest {
         CsvBackend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
+        assertTrue(backend.prepare(
+            connectionId,
+            1,
+            "select customer_id from customers where customer_id = ?").getSuccess());
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(14)
@@ -272,7 +276,9 @@ class RequestRouterTest {
 
         assertFalse(result.close());
         assertEquals(Response.BodyCase.DESCRIBE_PARAM, result.response().getBodyCase());
-        assertFalse(result.response().getDescribeParam().getSuccess());
-        assertEquals("HYC00", result.response().getDescribeParam().getSqlState());
+        assertTrue(result.response().getDescribeParam().getSuccess());
+        assertEquals(12, result.response().getDescribeParam().getParameter().getDataType());
+        assertEquals(10L, result.response().getDescribeParam().getParameter().getColumnSize());
+        assertEquals(1, result.response().getDescribeParam().getParameter().getNullable());
     }
 }

@@ -257,6 +257,59 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void DescribeParamReportsEachMarker()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+            Assert.True(backend.Prepare(
+                connectionId,
+                1,
+                "select customer_id from customers where customer_id = ? and name = ?").Success);
+
+            DescribeParamResponse first = backend.DescribeParam(connectionId, 1, 1);
+            Assert.True(first.Success);
+            Assert.Equal(12, first.Parameter.DataType);
+            Assert.Equal(10UL, first.Parameter.ColumnSize);
+            Assert.Equal(0, first.Parameter.DecimalDigits);
+            Assert.Equal(1, first.Parameter.Nullable);
+
+            DescribeParamResponse second = backend.DescribeParam(connectionId, 1, 2);
+            Assert.True(second.Success);
+            Assert.Equal(20UL, second.Parameter.ColumnSize);
+        }
+
+        [Fact]
+        public void DescribeParamRejectsAMissingStatementOrParameter()
+        {
+            CsvBackend backend = FixtureData.Backend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+            Assert.Equal("08003", backend.DescribeParam(connectionId, 1, 1).SqlState);
+            Assert.Equal("08003", backend.DescribeParam(99, 1, 1).SqlState);
+
+            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+            Assert.Equal("HY010", backend.DescribeParam(connectionId, 1, 1).SqlState);
+
+            Assert.True(backend.Prepare(
+                connectionId,
+                1,
+                "select customer_id from customers where customer_id = ?").Success);
+            Assert.Equal("07009", backend.DescribeParam(connectionId, 1, 0).SqlState);
+            Assert.Equal("07009", backend.DescribeParam(connectionId, 1, 2).SqlState);
+        }
+
+        [Fact]
+        public void DescribeParamIgnoresAMarkerInsideAStringLiteral()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+            Assert.True(backend.Prepare(
+                connectionId,
+                1,
+                "select '?' from customers where customer_id = ?").Success);
+
+            Assert.True(backend.DescribeParam(connectionId, 1, 1).Success);
+            Assert.Equal("07009", backend.DescribeParam(connectionId, 1, 2).SqlState);
+        }
+
+        [Fact]
         public void ExecuteRunsThePreparedQuery()
         {
             (CsvBackend backend, ulong connectionId) = Connected();

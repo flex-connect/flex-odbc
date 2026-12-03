@@ -1,5 +1,6 @@
 package dev.flexconnect.odbc.backend;
 
+import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.Page;
@@ -254,6 +255,59 @@ class CsvBackendTest {
 
         assertEquals("08003", backend.prepare(connectionId, 1, "select 1").getSqlState());
         assertEquals("08003", backend.prepare(99, 1, "select 1").getSqlState());
+    }
+
+    @Test
+    void describeParamReportsEachMarker() {
+        Connected fixture = connected();
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(),
+            1,
+            "select customer_id from customers where customer_id = ? and name = ?").getSuccess());
+
+        DescribeParamResponse first =
+            fixture.backend().describeParam(fixture.connectionId(), 1, 1);
+        assertTrue(first.getSuccess());
+        assertEquals(12, first.getParameter().getDataType());
+        assertEquals(10L, first.getParameter().getColumnSize());
+        assertEquals(0, first.getParameter().getDecimalDigits());
+        assertEquals(1, first.getParameter().getNullable());
+
+        DescribeParamResponse second =
+            fixture.backend().describeParam(fixture.connectionId(), 1, 2);
+        assertTrue(second.getSuccess());
+        assertEquals(20L, second.getParameter().getColumnSize());
+    }
+
+    @Test
+    void describeParamRejectsAMissingStatementOrParameter() {
+        CsvBackend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+        assertEquals("08003", backend.describeParam(connectionId, 1, 1).getSqlState());
+        assertEquals("08003", backend.describeParam(99, 1, 1).getSqlState());
+
+        assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
+        assertEquals("HY010", backend.describeParam(connectionId, 1, 1).getSqlState());
+
+        assertTrue(backend.prepare(
+            connectionId,
+            1,
+            "select customer_id from customers where customer_id = ?").getSuccess());
+        assertEquals("07009", backend.describeParam(connectionId, 1, 0).getSqlState());
+        assertEquals("07009", backend.describeParam(connectionId, 1, 2).getSqlState());
+    }
+
+    @Test
+    void describeParamIgnoresAMarkerInsideAStringLiteral() {
+        Connected fixture = connected();
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(),
+            1,
+            "select '?' from customers where customer_id = ?").getSuccess());
+
+        assertTrue(fixture.backend().describeParam(fixture.connectionId(), 1, 1).getSuccess());
+        assertEquals(
+            "07009", fixture.backend().describeParam(fixture.connectionId(), 1, 2).getSqlState());
     }
 
     @Test

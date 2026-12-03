@@ -112,9 +112,10 @@ SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVAL
 the number of parameter markers in the prepared text, and the host does not
 parse markers. `SQLDescribeParam` is sidecar-backed: the host forwards a
 `describe_param` request and the sidecar parses the markers. The mock sidecar
-implements that parsing so the SDK and ABI tiers exercise the channel; the three
-CSV samples answer `HYC00` until they parse markers. Sending bound values to the
-sidecar at `SQLExecute`/`SQLExecDirect` is deferred (see "Conflicts / pending").
+implements that parsing so the SDK and ABI tiers exercise the channel, and the
+three CSV samples parse markers the same way for the cross-implementation tier.
+Sending bound values to the sidecar at `SQLExecute`/`SQLExecDirect` is deferred
+(see "Conflicts / pending").
 
 ## Scenarios
 

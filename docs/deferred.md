@@ -359,21 +359,28 @@ behavior to resolve an item silently.
   defines the answer as the IPD `SQL_DESC_COUNT`, i.e. the markers in the
   statement. Bindings do not define it.
 - Needed: report the sidecar's marker count once the wire answers it; the
-  `describe_param` request already proves the sidecar can parse markers, so the
-  count can ride on the same parsing or a dedicated reply.
+  `describe_param` request already proves the sidecar can parse markers, and
+  the mock and all three samples now do, so the count can ride on the same
+  parsing or a dedicated reply.
 
-### 2026-12-03 — The samples answer SQLDescribeParam with HYC00 — open
+### 2026-12-03 — The samples answer SQLDescribeParam with HYC00 — resolved
 - Found by: architect, on the user's direction (sidecar-backed, mock only)
 - Observed: `SQLDescribeParam` forwards `describe_param` to the sidecar. The
   mock parses the prepared text's `?` markers and returns a deterministic
-  record per parameter; the three CSV samples do not parse markers and answer
-  `HYC00` "parameter metadata is not implemented".
+  record per parameter; the three CSV samples did not parse markers and
+  answered `HYC00` "parameter metadata is not implemented".
 - Expected: the [SQLDescribeParam
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldescribeparam-function?view=sql-server-ver17)
   reads the IPD fields populated from the data source; a backend that cannot
   describe a parameter may return `HYC00`.
-- Needed: make the samples parse markers (and substitute values) with the
-  parameter-execution work; the host channel and the mock are complete.
+- Resolution: the Rust, C#, and Java `CsvBackend`s scan the stored prepared text
+  for markers outside single-quoted strings and report `VARCHAR(10 * n)`,
+  decimal digits 0, and nullable, matching the mock; an unprepared statement is
+  `HY010`, a disconnected connection `08003`, and a number below 1 or past the
+  markers `07009`. Each sample has unit tests and the router dispatch is
+  covered. The C# `OdbcBackend` still answers `HYC00` because
+  `System.Data.Odbc` exposes no parameter metadata before execution. Value
+  substitution at execute remains part of the parameter-execution work.
 
 ### 2026-12-03 — SQLDescribeParam after SQLExecDirect is HY010 — open
 - Found by: architect, while wiring the sidecar-backed describe

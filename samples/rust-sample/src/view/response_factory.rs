@@ -1,6 +1,6 @@
 use flex_odbc_proto::{
-    DescribeParamResponse, GetInfoResponse, HelloResponse, OperationResponse, Page, Response,
-    Result as ResultMeta, get_info_response, response,
+    DescribeParamResponse, GetInfoResponse, HelloResponse, OperationResponse, Page,
+    ParameterMetadata, Response, Result as ResultMeta, get_info_response, response,
 };
 
 use crate::PROTOCOL_VERSION;
@@ -85,14 +85,35 @@ impl ResponseFactory {
         Self::response(request_id, response::Body::GetInfo(info))
     }
 
-    /// The samples are CSV-backed and do not parse parameter markers, so
-    /// `SQLDescribeParam` always fails with `HYC00`.
+    /// A failed `describe_param` reply: no prepared statement (`HY010`), an
+    /// out-of-range parameter (`07009`), or a backend that cannot describe
+    /// parameters (`HYC00`).
     pub fn describe_param_failure(sql_state: &str, message: &str) -> DescribeParamResponse {
         DescribeParamResponse {
             success: false,
             sql_state: sql_state.to_owned(),
             error_message: message.to_owned(),
             parameter: None,
+        }
+    }
+
+    /// A successful `describe_param` reply for one marker.
+    pub fn describe_param_metadata(
+        data_type: i32,
+        column_size: u64,
+        decimal_digits: i32,
+        nullable: i32,
+    ) -> DescribeParamResponse {
+        DescribeParamResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            parameter: Some(ParameterMetadata {
+                data_type,
+                column_size,
+                decimal_digits,
+                nullable,
+            }),
         }
     }
 

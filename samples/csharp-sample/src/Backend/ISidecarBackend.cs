@@ -14,6 +14,10 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
         OperationResponse FreeConnect(ulong connectionId);
         OperationResponse FreeStmt(ulong connectionId, ulong statementId);
         OperationResponse Prepare(ulong connectionId, ulong statementId, string query);
+        DescribeParamResponse DescribeParam(
+            ulong connectionId,
+            ulong statementId,
+            uint parameterNumber);
         OperationResponse ExecDirect(ulong connectionId, ulong statementId, string query, uint maxRows);
         OperationResponse Execute(ulong connectionId, ulong statementId, uint maxRows);
         OperationResponse Fetch(ulong connectionId, ulong statementId, uint maxRows);

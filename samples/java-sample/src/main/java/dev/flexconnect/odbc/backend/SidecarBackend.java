@@ -1,5 +1,6 @@
 package dev.flexconnect.odbc.backend;
 
+import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
 
@@ -22,6 +23,9 @@ public interface SidecarBackend {
     OperationResponse freeStmt(long connectionId, long statementId);
 
     OperationResponse prepare(long connectionId, long statementId, String query);
+
+    DescribeParamResponse describeParam(
+            long connectionId, long statementId, int parameterNumber);
 
     OperationResponse execDirect(long connectionId, long statementId, String query, int maxRows);
 

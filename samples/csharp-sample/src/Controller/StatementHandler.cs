@@ -15,6 +15,15 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
             return backend.Prepare(connectionId, statementId, query);
         }
 
+        public static DescribeParamResponse DescribeParam(
+            ISidecarBackend backend,
+            ulong connectionId,
+            ulong statementId,
+            uint parameterNumber)
+        {
+            return backend.DescribeParam(connectionId, statementId, parameterNumber);
+        }
+
         public static OperationResponse ExecDirect(
             ISidecarBackend backend,
             ulong connectionId,

@@ -1,6 +1,7 @@
 package dev.flexconnect.odbc.controller;
 
 import dev.flexconnect.odbc.backend.SidecarBackend;
+import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
 
 /** Statement-level operations. */
@@ -14,6 +15,14 @@ public final class StatementHandler {
             long statementId,
             String query) {
         return backend.prepare(connectionId, statementId, query);
+    }
+
+    public static DescribeParamResponse describeParam(
+            SidecarBackend backend,
+            long connectionId,
+            long statementId,
+            int parameterNumber) {
+        return backend.describeParam(connectionId, statementId, parameterNumber);
     }
 
     public static OperationResponse execDirect(

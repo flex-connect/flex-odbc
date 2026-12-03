@@ -1,6 +1,7 @@
 package dev.flexconnect.odbc.view;
 
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
+import dev.flexconnect.odbc.proto.ParameterMetadata;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.HelloResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
@@ -97,14 +98,28 @@ public final class ResponseFactory {
     }
 
     /**
-     * The samples are CSV-backed and do not parse parameter markers, so
-     * SQLDescribeParam always fails with HYC00.
+     * A failed {@code describe_param} reply: no prepared statement (HY010), an
+     * out-of-range parameter (07009), or a backend that cannot describe
+     * parameters (HYC00).
      */
     public static DescribeParamResponse describeParamFailure(String sqlState, String message) {
         return DescribeParamResponse.newBuilder()
             .setSuccess(false)
             .setSqlState(sqlState)
             .setErrorMessage(message)
+            .build();
+    }
+
+    /** A successful {@code describe_param} reply for one marker. */
+    public static DescribeParamResponse describeParamMetadata(
+            int dataType, long columnSize, int decimalDigits, int nullable) {
+        return DescribeParamResponse.newBuilder()
+            .setSuccess(true)
+            .setParameter(ParameterMetadata.newBuilder()
+                .setDataType(dataType)
+                .setColumnSize(columnSize)
+                .setDecimalDigits(decimalDigits)
+                .setNullable(nullable))
             .build();
     }
 

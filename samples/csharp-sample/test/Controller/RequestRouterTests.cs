@@ -281,6 +281,10 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             CsvBackend backend = FixtureData.Backend();
             ulong connectionId = backend.AllocConnect().ConnectionId;
             Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+            Assert.True(backend.Prepare(
+                connectionId,
+                1,
+                "select customer_id from customers where customer_id = ?").Success);
             var request = new Request
             {
                 ProtocolVersion = 1,
@@ -297,8 +301,10 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
 
             Assert.False(result.Close);
             Assert.Equal(Response.BodyOneofCase.DescribeParam, result.Response.BodyCase);
-            Assert.False(result.Response.DescribeParam.Success);
-            Assert.Equal("HYC00", result.Response.DescribeParam.SqlState);
+            Assert.True(result.Response.DescribeParam.Success);
+            Assert.Equal(12, result.Response.DescribeParam.Parameter.DataType);
+            Assert.Equal(10UL, result.Response.DescribeParam.Parameter.ColumnSize);
+            Assert.Equal(1, result.Response.DescribeParam.Parameter.Nullable);
         }
     }
 }
