@@ -699,3 +699,8 @@ not change the ledger.
 | 3 | done (host-local bind/count/describe; parameter execution deferred) | `feature/sql-bind-parameter-2` | `docs/deferred.md` (no capture, marker counting, describe-from-binding, HY009 deviation, output parameters, sending bound values) |
 | 4 | done | `feature/sql-columns` (all five catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and `SQLColumns`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 5 | planned | — | — |
+
+The Phase 3 entry keeps its three functions in one branch and PR. That is a
+delivery-boundary exception to D18: `SQLBindParameter`, `SQLNumParams`, and
+`SQLDescribeParam` are one host-local APD/IPD surface, share the spec, and
+cannot be implemented or reviewed independently.
