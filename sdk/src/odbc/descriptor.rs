@@ -6,14 +6,19 @@
 //! per-descriptor diagnostics; the field, binding, and attribute APIs arrive
 //! later.
 //!
-//! The records own the wire `Column` payload rather than duplicating its
-//! fields. The IRD is materialized from the result metadata when a result set
-//! is installed; ARD, APD, and IPD start empty. The descriptor fields the wire
+//! One record is one column of the descriptor. A record always carries the
+//! column metadata the descriptor derives its fields from, and an
+//! application-buffer descriptor (ARD/APD) additionally stores the
+//! application's binding fields (`DATA_PTR`, `INDICATOR_PTR`, `OCTET_LENGTH_PTR`,
+//! bound C type, buffer length) in the same record. `SQLBindCol` writes an ARD
+//! record; `SQLBindParameter` will write an APD record the same way.
+//!
+//! The IRD is materialized from the result metadata when a result set is
+//! installed; ARD, APD, and IPD start empty. The descriptor fields the wire
 //! does not carry (`TYPE_NAME`, `DISPLAY_SIZE`, `OCTET_LENGTH`, and the
 //! unsigned/updatable information) are derived from the column's SQL type,
 //! size, and scale when a metadata function reads a record.
 
-use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use flex_odbc_proto::Column;
@@ -53,15 +58,35 @@ pub enum DescriptorKind {
 }
 
 /// One descriptor record. The wire `Column` payload is the metadata source;
-/// the derived descriptor fields are computed from it on demand.
+/// the derived descriptor fields are computed from it on demand. A record for
+/// an application-buffer descriptor also carries the binding the application
+/// supplied, so the descriptor is the single store for both column metadata
+/// and application buffers.
 #[derive(Debug, Clone)]
 pub struct DescriptorRecord {
     pub column: Column,
+    /// The application-buffer binding for this column, when one exists. The
+    /// IRD never sets this; the ARD/APD set it through `bind_column`.
+    pub binding: Option<ColumnBinding>,
+}
+
+impl DescriptorRecord {
+    /// A record with no application binding (the IRD's shape).
+    pub fn metadata(column: Column) -> Self {
+        Self {
+            column,
+            binding: None,
+        }
+    }
 }
 
 /// One application-buffer binding on the ARD. The application's addresses are
 /// stored as `usize` so the descriptor stays `Send + Sync`; they are converted
 /// back to pointers only where the bound buffers are written.
+///
+/// These are the record fields `SQLGetDescField`/`SQLSetDescField` will expose:
+/// `SQL_DESC_DATA_PTR`, `SQL_DESC_INDICATOR_PTR`, `SQL_DESC_OCTET_LENGTH_PTR`,
+/// and the bound `SQL_DESC_CONCISE_TYPE`/`SQL_DESC_OCTET_LENGTH`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ColumnBinding {
     /// The C target type the application requested for `SQLFetch`.
@@ -111,6 +136,14 @@ impl ColumnFamily {
 }
 
 impl DescriptorRecord {
+    /// Attach an application binding to this record. `SQLBindCol` and
+    /// `SQLBindParameter` write the binding into the descriptor record so the
+    /// ARD/APD record is the single store for a bound column.
+    pub fn with_binding(mut self, binding: ColumnBinding) -> Self {
+        self.binding = Some(binding);
+        self
+    }
+
     /// The numeric `SQL_DESC_*` field value, or `None` when `field` is not a
     /// numeric descriptor field. `SQL_DESC_COUNT` is a header field on the
     /// descriptor, not a record field.
@@ -318,10 +351,9 @@ impl DescriptorRecord {
 pub struct Descriptor {
     kind: Option<DescriptorKind>,
     parent: usize,
+    /// One record per descriptor column. A record owns the column metadata and,
+    /// for an application descriptor, the application's binding.
     records: Mutex<Vec<DescriptorRecord>>,
-    /// Application-buffer bindings, keyed by 1-based column number. The ARD
-    /// uses this for `SQLBindCol`; the other implicit descriptors stay empty.
-    bindings: Mutex<BTreeMap<usize, ColumnBinding>>,
     pub diags: DiagSink,
 }
 
@@ -332,7 +364,6 @@ impl Descriptor {
             kind: Some(kind),
             parent: statement,
             records: Mutex::new(Vec::new()),
-            bindings: Mutex::new(BTreeMap::new()),
             diags: DiagSink::new(),
         }
     }
@@ -344,7 +375,6 @@ impl Descriptor {
             kind: None,
             parent: connection,
             records: Mutex::new(Vec::new()),
-            bindings: Mutex::new(BTreeMap::new()),
             diags: DiagSink::new(),
         }
     }
@@ -384,36 +414,47 @@ impl Descriptor {
     pub fn materialize(&self, columns: &[Column]) {
         let mut records = lock(&self.records);
         records.clear();
-        records.extend(
-            columns
-                .iter()
-                .cloned()
-                .map(|column| DescriptorRecord { column }),
-        );
+        records.extend(columns.iter().cloned().map(DescriptorRecord::metadata));
     }
 
     /// Bind one column to an application buffer, replacing an earlier binding
-    /// for the same column.
+    /// for the same column. The record for the column is created (with empty
+    /// metadata) when the descriptor does not have one yet, so the record
+    /// count grows to the highest bound column.
     pub fn bind_column(&self, column_number: SQLUSMALLINT, binding: ColumnBinding) {
-        lock(&self.bindings).insert(usize::from(column_number), binding);
+        let index = usize::from(column_number).saturating_sub(1);
+        let mut records = lock(&self.records);
+        while records.len() <= index {
+            records.push(DescriptorRecord::metadata(Column::default()));
+        }
+        records[index].binding = Some(binding);
     }
 
     /// Release one column's binding. Unbinding a column that was not bound is
-    /// a no-op.
+    /// a no-op; the record (and the descriptor's record count) stays.
     pub fn unbind_column(&self, column_number: SQLUSMALLINT) {
-        lock(&self.bindings).remove(&usize::from(column_number));
+        let Some(index) = usize::from(column_number).checked_sub(1) else {
+            return;
+        };
+        if let Some(record) = lock(&self.records).get_mut(index) {
+            record.binding = None;
+        }
     }
 
-    /// Release every column binding (`SQLFreeStmt(SQL_UNBIND)`).
+    /// Release every column binding (`SQLFreeStmt(SQL_UNBIND)`). The records
+    /// stay; only the application buffers are cleared.
     pub fn clear_bindings(&self) {
-        lock(&self.bindings).clear();
+        for record in lock(&self.records).iter_mut() {
+            record.binding = None;
+        }
     }
 
-    /// The bound columns in ascending column order.
+    /// The bound columns in ascending column order, with a binding attached.
     pub fn bound_columns(&self) -> Vec<(usize, ColumnBinding)> {
-        lock(&self.bindings)
+        lock(&self.records)
             .iter()
-            .map(|(column, binding)| (*column, *binding))
+            .enumerate()
+            .filter_map(|(index, record)| record.binding.map(|binding| (index + 1, binding)))
             .collect()
     }
 }
@@ -505,7 +546,7 @@ mod tests {
     use crate::odbc::*;
 
     fn record_for(column: Column) -> super::DescriptorRecord {
-        super::DescriptorRecord { column }
+        super::DescriptorRecord::metadata(column)
     }
 
     fn integer() -> Column {
@@ -866,7 +907,7 @@ mod tests {
     }
 
     #[test]
-    fn bindings_replace_by_column_and_clear_together() {
+    fn bindings_live_in_the_descriptor_records_and_replace_by_column() {
         let ard = Descriptor::implicit(DescriptorKind::Ard, 4);
         let first = super::ColumnBinding {
             target_type: 1,
@@ -882,18 +923,42 @@ mod tests {
         ard.bind_column(1, first);
         ard.bind_column(3, first);
         assert_eq!(ard.bound_columns(), vec![(1, first), (3, first)]);
+        // The binding is an ARD record, so the descriptor count follows the
+        // highest bound column.
+        assert_eq!(ard.record_count(), 3);
+        assert_eq!(ard.record(1).expect("column 1").binding, Some(first));
 
         // Rebinding replaces rather than duplicating, and the order stays by
         // column number.
         ard.bind_column(1, replacement);
         assert_eq!(ard.bound_columns(), vec![(1, replacement), (3, first)]);
 
-        // Unbinding a column that is not bound succeeds as a no-op.
+        // Unbinding a column that is not bound succeeds as a no-op; unbinding
+        // a bound column clears only its binding and keeps the record.
         ard.unbind_column(2);
         ard.unbind_column(1);
         assert_eq!(ard.bound_columns(), vec![(3, first)]);
+        assert_eq!(ard.record_count(), 3);
+        assert_eq!(ard.record(1).expect("column 1").binding, None);
 
         ard.clear_bindings();
         assert!(ard.bound_columns().is_empty());
+        assert_eq!(ard.record_count(), 3);
+    }
+
+    #[test]
+    fn materializing_metadata_records_clears_application_bindings() {
+        let descriptor = Descriptor::implicit(DescriptorKind::Ard, 1);
+        let binding = super::ColumnBinding {
+            target_type: 1,
+            target_value: 0x1000,
+            buffer_length: 64,
+            indicator: 0,
+        };
+        descriptor.bind_column(2, binding);
+
+        descriptor.materialize(&[integer()]);
+        assert_eq!(descriptor.record_count(), 1);
+        assert_eq!(descriptor.record(1).expect("column 1").binding, None);
     }
 }
