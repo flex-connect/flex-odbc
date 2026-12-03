@@ -390,7 +390,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
     })
 }
 
-/// Bind a parameter to an application data buffer, or unbind it.
+/// Bind a parameter to an application data buffer.
 ///
 /// This is host-local: the binding is APD state that a prepared execution reads
 /// when it sends the parameter values, and no request is sent to the sidecar.
@@ -445,12 +445,9 @@ pub unsafe extern "system" fn SQLBindParameter(
             return SQL_ERROR;
         }
 
-        // A null value buffer unbinds an input parameter. Output parameters
-        // may legitimately pass null (the driver discards the value), but this
-        // driver does not implement output parameters, so only the input case
-        // is a valid unbind here. The remaining arguments are validated first;
-        // in particular a null indicator is an error (below), because it is
-        // what distinguishes an explicit unbind from a NULL input value.
+        // Validate the kind first: output and streamed kinds are defined but
+        // unsupported, and any other value is invalid. A null value buffer is
+        // then a NULL or data-at-execution parameter, not an unbind.
         match input_output_type {
             SQL_PARAM_INPUT => {}
             // The reference defines these; this driver cannot return an output
