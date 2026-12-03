@@ -208,7 +208,8 @@ Captured detail the coder needs:
   `SQL_DOUBLE` for `rating`; the coder should align the mock with the capture
   or document the difference because the replay uses the mock, not SQL Server.
 - `get_data_null_repeated` confirms the second read is `SQL_NO_DATA`, matching
-  the reference; the current host returns `SQL_NULL_DATA` again (see
+  the reference. The fixture-commit host returned `SQL_NULL_DATA` again; the
+  follow-up fix consumes a NULL read and the scenario now replays green (see
   `docs/deferred.md`).
 
 ## Replay plan
@@ -266,7 +267,7 @@ Per-scenario outcome:
 | `get_data_wvarchar_wchar_truncation` | flex / portable | auto-pending on `SQL_C_WCHAR` | **green**; enters the golden set |
 | `get_data_timestamp_targets` | flex / portable | auto-pending on `SQL_C_TYPE_TIMESTAMP`/`SQL_C_TYPE_DATE`/`SQL_C_SLONG` | **green**; enters the golden set |
 | `get_data_null_targets` | flex / portable | auto-pending on `SQL_C_SLONG`/`SQL_C_WCHAR` | **green**; enters the golden set |
-| `get_data_null_repeated` | flex / portable | explicit `PENDING_REPLAY` | stays pending: the host does not yet consume a NULL column (`docs/deferred.md`); a separate D18 fix removes it |
+| `get_data_null_repeated` | flex / portable | explicit `PENDING_REPLAY` | pending at the fixture commit; the follow-up fix consumes a NULL column and the scenario replays green (`docs/deferred.md`) |
 | `describe_col_timestamp` | flex / portable | auto-pending on the `SQLDescribeCol` call | stays pending until the Phase 1 metadata entrypoint replays |
 | `describe_col_bit` | flex / portable | auto-pending on the `SQLDescribeCol` call | stays pending until the Phase 1 metadata entrypoint replays |
 | `describe_col_double` | flex / portable | auto-pending on the `SQLDescribeCol` call | stays pending until the Phase 1 metadata entrypoint replays |

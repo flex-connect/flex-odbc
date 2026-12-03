@@ -919,7 +919,7 @@ behavior to resolve an item silently.
 - Needed: none; the host implements the reference semantics and the fixture
   stays unchanged.
 
-### 2026-12-01 — Repeated SQLGetData on a NULL column returns SQL_NULL_DATA again — open
+### 2026-12-01 — Repeated SQLGetData on a NULL column returns SQL_NULL_DATA again — resolved
 - Found by: reviewer, while reviewing `SQLGetData` (Phase 2)
 - Observed: `SQLGetData` in `sdk/src/odbc/ffi/statement.rs` returns
   `SQL_SUCCESS`/`SQL_NULL_DATA` on every call for a NULL cell; the reference says
@@ -929,10 +929,11 @@ behavior to resolve an item silently.
   `SQL_NO_DATA` on the second, agreeing with the reference.
 - Expected: [SQLGetData reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
   "Retrieving Data with SQLGetData", steps 1-2.
-- Needed: consume the column on the NULL path so the second read is
-  `SQL_NO_DATA`. Per D18 this is a separate fix, not part of the C-type
-  conversion PR; `get_data_null_repeated` stays in `PENDING_REPLAY` until it
-  lands.
+- Resolution: the NULL path now installs a consumed read state keyed by
+  `(column, target type)`, so the second read is `SQL_NO_DATA` while a read
+  with a different target type starts over. Per D18 this was a separate fix,
+  not part of the C-type conversion PR; `get_data_null_repeated` left
+  `PENDING_REPLAY` and replays green.
 
 ### 2026-12-01 — SQLGetData partial reads use CP_ACP byte offsets — open
 - Found by: reviewer, while reviewing `SQLGetData` (Phase 2)

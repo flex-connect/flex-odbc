@@ -334,7 +334,8 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   converted byte length available before this call's truncation (the remaining
   length on a continuation). `SQL_C_WCHAR` is UTF-16LE and both its
   `BufferLength` and indicator are bytes. A NULL cell sets `SQL_NULL_DATA` and
-  returns `SQL_SUCCESS` (it does not consume the column yet). Character text is
+  returns `SQL_SUCCESS`; the read consumes the column, so a repeated read of
+  the same column and target is `SQL_NO_DATA`. Character text is
   canonical ODBC: bit `0`/`1`, decimals at their exact scale, doubles in
   shortest round-trip form, and timestamps `YYYY-MM-DD HH:MM:SS[.f...]` using
   the column's fractional digits. Error precedence: an unknown C identifier is
