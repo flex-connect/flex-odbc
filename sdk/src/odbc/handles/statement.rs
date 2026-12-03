@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
-use flex_odbc_proto::{Column, GetTablesRequest, Page, Result as ResultMeta};
+use flex_odbc_proto::{Column, GetColumnsRequest, GetTablesRequest, Page, Result as ResultMeta};
 
 use super::lock;
 use crate::odbc::descriptor::{Descriptor, DescriptorKind};
@@ -45,6 +45,39 @@ impl TableFilters {
             schema: self.schema.clone(),
             table: self.table.clone(),
             table_type: self.table_type.clone(),
+            max_rows,
+        }
+    }
+}
+
+/// The four `SQLColumns` filter arguments as forwarded to the sidecar.
+///
+/// `None` is the application's null pointer (unconstrained); `Some` carries the
+/// application's text, including a valid zero-length string. The host does not
+/// interpret the patterns; the backend owns the literal and wildcard semantics.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ColumnFilters {
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub table: Option<String>,
+    pub column: Option<String>,
+}
+
+impl ColumnFilters {
+    /// Build the wire request for one catalog call.
+    pub fn request(
+        &self,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+    ) -> GetColumnsRequest {
+        GetColumnsRequest {
+            connection_id,
+            statement_id,
+            catalog: self.catalog.clone(),
+            schema: self.schema.clone(),
+            table: self.table.clone(),
+            column: self.column.clone(),
             max_rows,
         }
     }

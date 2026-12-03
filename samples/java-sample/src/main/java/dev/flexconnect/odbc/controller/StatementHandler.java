@@ -48,6 +48,19 @@ public final class StatementHandler {
             connectionId, statementId, catalog, schema, table, tableType, maxRows);
     }
 
+    public static OperationResponse getColumns(
+            SidecarBackend backend,
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            String column,
+            int maxRows) {
+        return backend.getColumns(
+            connectionId, statementId, catalog, schema, table, column, maxRows);
+    }
+
     public static OperationResponse freeStmt(
             SidecarBackend backend, long connectionId, long statementId) {
         return backend.freeStmt(connectionId, statementId);

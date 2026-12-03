@@ -75,7 +75,7 @@ fn table_matches(pattern: Option<&str>, name: &str) -> bool {
 }
 
 /// SQL LIKE matching: `%` is zero or more characters and `_` is exactly one.
-fn like(pattern: &str, text: &str) -> bool {
+pub(crate) fn like(pattern: &str, text: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let text: Vec<char> = text.chars().collect();
     let mut matches = vec![vec![false; text.len() + 1]; pattern.len() + 1];

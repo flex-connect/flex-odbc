@@ -71,6 +71,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLGetFunctions",
     "SQLGetTypeInfo",
     "SQLTables",
+    "SQLColumns",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -742,6 +743,15 @@ fn execute_step(
             let table = filter_arg(step, "table")?;
             let table_type = filter_arg(step, "tableType")?;
             let return_code = driver.tables(handle, catalog, schema, table, table_type);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
+        "SQLColumns" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let catalog = filter_arg(step, "catalog")?;
+            let schema = filter_arg(step, "schema")?;
+            let table = filter_arg(step, "table")?;
+            let column = filter_arg(step, "column")?;
+            let return_code = driver.columns(handle, catalog, schema, table, column);
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLGetInfo" => {
@@ -1934,6 +1944,17 @@ mod tests {
                 "set_env_attr_after_alloc_connect",
                 "set_env_attr_invalid_value",
                 "set_env_attr_valid_odbc3",
+                "sql_columns_after_prepare",
+                "sql_columns_all",
+                "sql_columns_column",
+                "sql_columns_column_wildcard",
+                "sql_columns_no_match",
+                "sql_columns_null_vs_empty",
+                "sql_columns_open_cursor",
+                "sql_columns_table",
+                "sql_columns_table_wildcard",
+                "sql_columns_then_fetch",
+                "sql_columns_then_metadata",
                 "sql_tables_after_prepare",
                 "sql_tables_all",
                 "sql_tables_exact",

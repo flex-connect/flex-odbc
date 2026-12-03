@@ -1,6 +1,7 @@
 //! Protobuf-free domain model: fixture entities, result metadata, row values,
 //! cursor/page policy, and the normalized query dispatch.
 
+mod column_catalog;
 mod column_spec;
 mod customer;
 mod decimal;
@@ -18,6 +19,7 @@ mod table_catalog;
 mod timestamp;
 mod value;
 
+pub use column_catalog::{ColumnCatalog, ColumnFilters};
 pub use column_spec::ColumnSpec;
 pub use customer::Customer;
 pub use decimal::Decimal;

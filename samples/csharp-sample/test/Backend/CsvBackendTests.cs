@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using FlexConnect.Odbc.Proto;
 using FlexOdbc.Sidecar.CSharp.Backend;
@@ -14,6 +15,23 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             ulong connectionId = backend.AllocConnect().ConnectionId;
             Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
             return (backend, connectionId);
+        }
+
+        private static List<Row> CollectColumns(
+            CsvBackend backend,
+            ulong connectionId,
+            ulong statementId,
+            OperationResponse first)
+        {
+            var rows = new List<Row>(first.Page.Rows);
+            bool hasMore = first.Page.HasMore;
+            while (hasMore)
+            {
+                OperationResponse next = backend.Fetch(connectionId, statementId, 0);
+                rows.AddRange(next.Page.Rows);
+                hasMore = next.Page.HasMore;
+            }
+            return rows;
         }
 
         [Fact]
@@ -465,6 +483,125 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
                 connectionId, 1, null, null, null, null, 0).Success);
 
             Assert.Equal("HY010", backend.Execute(connectionId, 1, 0).SqlState);
+        }
+
+        [Fact]
+        public void GetColumnsReturnsTheSampleCatalog()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse response = backend.GetColumns(
+                connectionId, 1, null, null, null, null, 0);
+
+            Assert.True(response.Success);
+            Assert.Equal(18, response.Result.Columns.Count);
+            Assert.Equal("TABLE_CAT", response.Result.Columns[0].Name);
+            Assert.Equal("COLUMN_NAME", response.Result.Columns[3].Name);
+            Assert.Equal("IS_NULLABLE", response.Result.Columns[17].Name);
+            List<Row> rows = CollectColumns(backend, connectionId, 1, response);
+            Assert.Equal(14, rows.Count);
+            Assert.True(rows[0].Cells[0].Null);
+            Assert.True(rows[0].Cells[1].Null);
+            Assert.Equal("customers", rows[0].Cells[2].Value.Text);
+            Assert.Equal("customer_id", rows[0].Cells[3].Value.Text);
+            Assert.Equal(4L, rows[0].Cells[4].Value.Integer);
+            Assert.Equal("int", rows[0].Cells[5].Value.Text);
+            Assert.Equal("NO", rows[0].Cells[17].Value.Text);
+        }
+
+        [Fact]
+        public void GetColumnsAppliesTheTableAndColumnFilters()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse table = backend.GetColumns(
+                connectionId, 1, null, null, "customers", null, 0);
+            Assert.Equal(7, CollectColumns(backend, connectionId, 1, table).Count);
+
+            OperationResponse wildcard = backend.GetColumns(
+                connectionId, 2, null, null, "c%", null, 0);
+            Assert.Equal(7, CollectColumns(backend, connectionId, 2, wildcard).Count);
+
+            OperationResponse column = backend.GetColumns(
+                connectionId, 3, null, null, "customers", "name", 0);
+            List<Row> columnRows = CollectColumns(backend, connectionId, 3, column);
+            Assert.Single(columnRows);
+            Assert.Equal("name", columnRows[0].Cells[3].Value.Text);
+
+            OperationResponse infix = backend.GetColumns(
+                connectionId, 4, null, null, "customers", "%e%", 0);
+            Assert.Equal(5, CollectColumns(backend, connectionId, 4, infix).Count);
+
+            OperationResponse noMatch = backend.GetColumns(
+                connectionId, 5, null, null, "no_such_table_xyz", null, 0);
+            Assert.True(noMatch.Success);
+            Assert.Empty(noMatch.Page.Rows);
+        }
+
+        [Fact]
+        public void GetColumnsTreatsAnEmptyFilterAsTheEmptyString()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            Assert.Empty(backend.GetColumns(
+                connectionId, 1, null, null, string.Empty, null, 0).Page.Rows);
+            Assert.Empty(backend.GetColumns(
+                connectionId, 2, null, null, "customers", string.Empty, 0).Page.Rows);
+
+            // The sample has NULL catalog/schema, so any non-null filter is no
+            // match.
+            Assert.Empty(backend.GetColumns(
+                connectionId, 3, string.Empty, null, null, null, 0).Page.Rows);
+            Assert.Empty(backend.GetColumns(
+                connectionId, 4, null, "%", null, null, 0).Page.Rows);
+        }
+
+        [Fact]
+        public void GetColumnsPagesWithFetch()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse first = backend.GetColumns(
+                connectionId, 1, null, null, null, null, 1);
+            Assert.Single(first.Page.Rows);
+            Assert.True(first.Page.HasMore);
+
+            OperationResponse second = backend.Fetch(connectionId, 1, 1);
+            Assert.Single(second.Page.Rows);
+            Assert.True(second.Page.HasMore);
+            Assert.True(backend.Fetch(connectionId, 1, 0).Page.HasMore);
+        }
+
+        [Fact]
+        public void GetColumnsRequiresAConnectedConnection()
+        {
+            CsvBackend backend = FixtureData.Backend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+
+            Assert.Equal("08003", backend.GetColumns(
+                connectionId, 1, null, null, null, null, 0).SqlState);
+            Assert.Equal("08003", backend.GetColumns(
+                99, 1, null, null, null, null, 0).SqlState);
+        }
+
+        [Fact]
+        public void GetColumnsClearsThePreparedAndTableState()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+            Assert.True(backend.Prepare(
+                connectionId,
+                1,
+                "select customer_id from customers order by customer_id").Success);
+            Assert.True(backend.GetTables(
+                connectionId, 1, null, null, null, null, 1).Success);
+
+            OperationResponse response = backend.GetColumns(
+                connectionId, 1, null, null, null, null, 0);
+            Assert.True(response.Success);
+
+            Assert.Equal("HY010", backend.Execute(connectionId, 1, 0).SqlState);
+            // The table cursor was replaced by the column cursor.
+            Assert.Equal(14, CollectColumns(backend, connectionId, 1, response).Count);
         }
 
         [Fact]

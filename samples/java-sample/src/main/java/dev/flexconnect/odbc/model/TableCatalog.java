@@ -56,7 +56,7 @@ public final class TableCatalog {
 
     /** SQL LIKE matching: {@code %} is zero or more characters and {@code _}
      * is exactly one. */
-    private static boolean like(String pattern, String text) {
+    static boolean like(String pattern, String text) {
         char[] patternChars = pattern.toCharArray();
         char[] textChars = text.toCharArray();
         boolean[][] matches = new boolean[patternChars.length + 1][textChars.length + 1];

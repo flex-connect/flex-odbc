@@ -519,6 +519,18 @@ pub trait DriverApi {
         table_type: FilterArg,
     ) -> SQLRETURN;
 
+    /// `SQLColumns`: the return code. Each filter carries its null/NTS/explicit
+    /// shape, and the catalog result set is read with the existing metadata and
+    /// fetch methods.
+    fn columns(
+        &self,
+        stmt: SQLHSTMT,
+        catalog: FilterArg,
+        schema: FilterArg,
+        table: FilterArg,
+        column: FilterArg,
+    ) -> SQLRETURN;
+
     /// `SQLGetInfo`: the return code, the output buffer (read as the
     /// InfoType's C width), and `StringLengthPtr`. `null_value` passes a null
     /// `InfoValuePtr`.
@@ -747,6 +759,17 @@ impl DriverApi for LibraryDriver {
         tables(stmt, catalog, schema, table, table_type)
     }
 
+    fn columns(
+        &self,
+        stmt: SQLHSTMT,
+        catalog: FilterArg,
+        schema: FilterArg,
+        table: FilterArg,
+        column: FilterArg,
+    ) -> SQLRETURN {
+        columns(stmt, catalog, schema, table, column)
+    }
+
     fn get_info(
         &self,
         dbc: SQLHDBC,
@@ -892,6 +915,17 @@ type TablesFn = unsafe extern "system" fn(
     *mut SQLCHAR,
     SQLSMALLINT,
 ) -> SQLRETURN;
+type ColumnsFn = unsafe extern "system" fn(
+    SQLHSTMT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+) -> SQLRETURN;
 type GetInfoFn = unsafe extern "system" fn(
     SQLHDBC,
     SQLUSMALLINT,
@@ -952,6 +986,7 @@ pub struct DllDriver {
     row_count: RowCountFn,
     get_type_info: GetTypeInfoFn,
     tables: TablesFn,
+    columns: ColumnsFn,
     get_info: GetInfoFn,
     get_functions: GetFunctionsFn,
     get_data: GetDataFn,
@@ -1002,6 +1037,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLGetTypeInfo: {error}"))?;
         let tables = *unsafe { library.get::<TablesFn>(b"SQLTables\0") }
             .map_err(|error| format!("missing SQLTables: {error}"))?;
+        let columns = *unsafe { library.get::<ColumnsFn>(b"SQLColumns\0") }
+            .map_err(|error| format!("missing SQLColumns: {error}"))?;
         let get_info = *unsafe { library.get::<GetInfoFn>(b"SQLGetInfo\0") }
             .map_err(|error| format!("missing SQLGetInfo: {error}"))?;
         let get_functions = *unsafe { library.get::<GetFunctionsFn>(b"SQLGetFunctions\0") }
@@ -1037,6 +1074,7 @@ impl DllDriver {
             row_count,
             get_type_info,
             tables,
+            columns,
             get_info,
             get_functions,
             get_data,
@@ -1340,6 +1378,35 @@ impl DriverApi for DllDriver {
                 table_len,
                 table_type_ptr,
                 table_type_len,
+            )
+        }
+    }
+
+    fn columns(
+        &self,
+        stmt: SQLHSTMT,
+        mut catalog: FilterArg,
+        mut schema: FilterArg,
+        mut table: FilterArg,
+        mut column: FilterArg,
+    ) -> SQLRETURN {
+        let (catalog_ptr, catalog_len) = catalog.pointer_length();
+        let (schema_ptr, schema_len) = schema.pointer_length();
+        let (table_ptr, table_len) = table.pointer_length();
+        let (column_ptr, column_len) = column.pointer_length();
+        // SAFETY: the statement handle is live and each non-null filter buffer
+        // is readable for its length (or NUL-terminated for SQL_NTS).
+        unsafe {
+            (self.columns)(
+                stmt,
+                catalog_ptr,
+                catalog_len,
+                schema_ptr,
+                schema_len,
+                table_ptr,
+                table_len,
+                column_ptr,
+                column_len,
             )
         }
     }
@@ -1915,6 +1982,36 @@ pub fn tables(
             table_len,
             table_type_ptr,
             table_type_len,
+        )
+    }
+}
+
+/// `SQLColumns`: the catalog result set is read with the existing metadata and
+/// fetch methods. Each filter carries its null/NTS/explicit shape.
+pub fn columns(
+    stmt: SQLHSTMT,
+    mut catalog: FilterArg,
+    mut schema: FilterArg,
+    mut table: FilterArg,
+    mut column: FilterArg,
+) -> SQLRETURN {
+    let (catalog_ptr, catalog_len) = catalog.pointer_length();
+    let (schema_ptr, schema_len) = schema.pointer_length();
+    let (table_ptr, table_len) = table.pointer_length();
+    let (column_ptr, column_len) = column.pointer_length();
+    // SAFETY: the statement handle is live and each non-null filter buffer is
+    // readable for its length (or NUL-terminated for SQL_NTS).
+    unsafe {
+        SQLColumns(
+            stmt,
+            catalog_ptr,
+            catalog_len,
+            schema_ptr,
+            schema_len,
+            table_ptr,
+            table_len,
+            column_ptr,
+            column_len,
         )
     }
 }
