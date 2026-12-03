@@ -10,38 +10,47 @@ clean.
 
 ## Where things stand
 
-The user's six-task vertical plan is **complete and merged**:
+Roadmap phases 0–4 are **complete and merged**:
 
-| # | Task | PR |
-|---|---|---|
-| 1 | Object-model foundation (`ResultSet`/`Cursor`, implicit descriptors, `SQL_HANDLE_DESC`) | #46 |
-| 2 | `SQLNumResultCols` | #47 |
-| 3 | `SQLDescribeCol` | #48 |
-| 4 | `SQLColAttribute` | #49 |
-| 5 | `SQLRowCount` | #50 |
-| 6 | `SQLBindCol` (column-wise) | #51 |
+- Phases 0–2: lifecycle, connect/disconnect, prepare/execute, fetch,
+  `SQLBindCol`, `SQLGetData`, and the host-local metadata surface
+  (`SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, `SQLRowCount`).
+- Phase 3: `SQLBindParameter`, `SQLNumParams`, and sidecar-backed
+  `SQLDescribeParam`. Bindings are host-local APD state; bound values are not
+  sent at execute, `SQLNumParams` reports 0 until a sidecar answers the real
+  marker count, and the CSV samples answer `HYC00` to `SQLDescribeParam` until
+  they parse markers. These caveats are in `docs/deferred.md`.
+- Phase 4: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and
+  `SQLColumns`. `SQLTables`/`SQLColumns` forward the filters to the sidecar and
+  install the catalog result; later pages use the shared `fetch` path.
 
-Also merged: the ODBC 3.x interval C identifiers fix (#52), the Phase 2
-ledger/docs updates, the first DM compatibility findings (#57), the
-`client-simulator` tool and Power BI Import fixture (#58), and the rename to
-`client-simulator` (#59).
-
-**Implemented surface:** 29 exports — lifecycle, connect/disconnect,
+**Implemented surface:** 32 exports — lifecycle, connect/disconnect,
 `SQLSetEnvAttr`, `SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFetch`,
-`SQLBindCol`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
-`SQLColAttribute`, `SQLRowCount`, `SQLGetInfo`, `SQLGetFunctions`,
-`SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, `SQLCloseCursor`, `SQLFreeStmt`,
-diagnostics. ANSI entrypoints only; `SQL_C_WCHAR` is a supported C target.
-Phases 0, 1, 2, and 4 are **done** in the roadmap ledger; Phase 5 (attributes
-and wide entrypoints) remains. The function replay against the mock is 212
-passed, 4 pending, 0 failed.
+`SQLBindCol`, `SQLBindParameter`, `SQLGetData`, `SQLNumParams`,
+`SQLDescribeParam`, `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`,
+`SQLRowCount`, `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`,
+`SQLColumns`, `SQLCloseCursor`, `SQLFreeStmt`, and diagnostics. ANSI entrypoints
+only; `SQL_C_WCHAR` is a supported C target. The function replay against the
+mock is **212 passed, 4 pending, 0 failed**. The four explicit pending entries
+are known capture/host deviations (`set_env_attr_invalid_attribute`,
+`connect_empty_connection_string`, `diag_rec_iteration`, and
+`get_data_null_repeated`); the first three need a behavior decision, and the
+last is a queued `SQLGetData` fix that takes the replay to 213/3.
 
 **Not implemented / explicitly deferred:**
-- `SQLSetConnectAttr`, `SQLSetStmtAttr`, `SQLMoreResults`, `SQLPrimaryKeys`,
-  `SQLForeignKeys`.
-- All `SQL...W` entrypoints (Phase 5); direct replay normalizes W→ANSI.
-- Row-wise/array binding, bind offsets, descriptor field API, DML row counts,
-  scrollable/positioned fetch, bookmarks, `SQLDriverConnect` prompting.
+- Phase 5: `SQLSetConnectAttr`/`SQLSetStmtAttr`, and all `SQL...W` entrypoints.
+  The DM still classifies flex-odbc as ODBC 2.x.
+- Parameter execution: sending bound values to the sidecar, output
+  parameters/data-at-execution, the real `SQLNumParams` count, and marker
+  parsing/substitution in the three samples.
+- `SQLMoreResults`, `SQLPrimaryKeys`, `SQLForeignKeys`, and the other catalog
+  functions with no capture.
+- Row-wise/array binding, bind offsets, the descriptor field API, DML row
+  counts, scrollable/positioned fetch, bookmarks, and `SQLDriverConnect`
+  prompting.
+- Catalog malformed-reply `HY000` hardening, CP_ACP DBCS truncation,
+  surrogate-pair-aware `SQL_C_WCHAR` truncation, and the `SQLGetData`
+  argument-validation deviations.
 
 ## Read first
 
@@ -129,37 +138,27 @@ DM compatibility findings (details in `docs/deferred.md`, traces in
 
 ## Recommended next steps
 
-1. **Phase 4 is done** — all five catalog/info functions landed. The driver
-   reports `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`, `SQL_DRIVER_ODBC_VER`,
-   `SQL_DBMS_NAME`/`SQL_DBMS_VER` (forwarded to the sidecar), the single
-   activity limit, `SQL_GETDATA_EXTENSIONS`, and its supported-function
-   surface; `SQLGetTypeInfo` builds a host-local basic-type catalog (seven
-   types, 19 reference columns, an empty result set for a valid unsupported
-   type, and `HY004` for an invalid one); `SQLTables` forwards the four
-   filters to the sidecar and installs the five-column catalog result; and
-   `SQLColumns` forwards the four column filters and installs the eighteen
-   reference columns (the mock and CSV samples expose `customers`/`orders`).
-   Next are the Phase 5 attributes (`SQLSetConnectAttr`/`SQLSetStmtAttr`), a
-   `SQLMoreResults` returning `SQL_NO_DATA`, and the wide entrypoints. The DM's
-   2.x classification is **not** yet fixed: the pre-connect probe and the
-   3.x-path `SQLExecDirect` crash are **deferred** in `docs/deferred.md` (user
-   decision), so the DM tier stays diagnostic and flex-odbc remains classified
-   2.x until the wider Phase 4/5 surface lands.
-2. **Capture Power BI DirectQuery** with the ODBC connector and replay it with
-   `client-simulator`; this reveals whether prepare/execute/parameters are
-   needed.
-3. **DM tier** (`scripts/test-dm.ps1`, provisioned CI) after the remaining
+1. **Parameter execution end-to-end** is the natural Phase 3 completion:
+   send the APD bindings on `execute`/`exec_direct`, substitute markers in the
+   mock and the three samples, and return the real `SQLNumParams` count. It
+   changes the wire protocol, so it needs an ADR and the user's go.
+2. **Phase 5 attributes and wide entrypoints** remain the required Windows
+   path. `SQLSetConnectAttr`/`SQLSetStmtAttr` and `SQLSetConnectAttrW`/
+   `SQLSetStmtAttrW` are what the Power BI trace still reports pending; the DM
+   classification needs the wider surface. User go required.
+3. **Capture Power BI DirectQuery** with the ODBC connector and replay it with
+   `client-simulator`; this reveals whether parameter execution is needed.
+4. **DM tier** (`scripts/test-dm.ps1`, provisioned CI) after the remaining
    Phase 4/5 surface; re-run the Power BI fixtures with
    `--dm --dsn flex-odbc-trace`.
-4. **Wide `SQL...W` entrypoints** (Phase 5) only after the DM/Power BI path is
-   green and the user approves.
 
 ## Guardrails / process
 
-- One ODBC function per branch/PR. The tester's fixture commit precedes the
-  implementation commit; the coder does not edit expectations; the reviewer
-  reads/tests only. The architect commits and opens PRs; do not push or merge
-  without the user's explicit go. Keep merged PRs; deleting the branch is fine.
+- One ODBC function per branch/PR (the Phase 3 parameter surface is the
+  recorded exception). The tester's fixture commit precedes the implementation
+  commit; the coder does not edit expectations; the reviewer reads/tests only.
+  The architect commits and opens PRs; do not push or merge without the user's
+  explicit go. Keep merged PRs; deleting the branch is fine.
 - Never hand-edit `test-data/expected/*.json`/`*.csv`; capture with
   `tools/sqlserver-baseline`. Power BI fixtures live under `test-data/power-bi/`
   and must not be mixed with the golden baselines.
@@ -186,6 +185,6 @@ DM compatibility findings (details in `docs/deferred.md`, traces in
 4. `cargo test -p client-simulator -- --test-threads=1`.
 5. Check whether `%TEMP%\SQL.LOG` and the flex-odbc DSN are present; the DM
    mode skips cleanly when the DSN is absent.
-6. Ask the user for the go on the Phase 5 attributes (`SQLSetConnectAttr`/
-   `SQLSetStmtAttr`) or wide entrypoints, and whether they want to capture
-   DirectQuery alongside them.
+6. Ask the user for the go on parameter execution, the Phase 5 attributes
+   (`SQLSetConnectAttr`/`SQLSetStmtAttr`), or wide entrypoints, and whether
+   they want to capture DirectQuery alongside them.

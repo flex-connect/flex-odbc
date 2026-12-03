@@ -971,8 +971,10 @@ behavior to resolve an item silently.
   in `test-harness/src/function_baselines.rs`, and replay lives in
   `test-harness/src/function_baseline_replay.rs`. The lifecycle,
   `SQLExecDirect`, `SQLFreeStmt`, `SQLFetch`, `SQLGetData`, `SQLCloseCursor`,
-  and free-handle scenarios replay green; the prepare/execute and metadata
-  scenarios are pending their entrypoints.
+  prepare/execute, metadata, and free-handle scenarios replay green. The only
+  pending scenarios are the explicit `PENDING_REPLAY` deviations below
+  (`set_env_attr_invalid_attribute`, `connect_empty_connection_string`,
+  `diag_rec_iteration`, and the queued `get_data_null_repeated` fix).
 - **Reconcile captured deviations with the current connection surface.** The
   SQL Server driver differs from the host in two captured places:
   - `SQLDriverConnect` with an empty string: SQL Server returns `IM002`;
