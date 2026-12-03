@@ -1,6 +1,6 @@
 use flex_odbc_proto::{
-    GetInfoResponse, HelloResponse, OperationResponse, Page, Response, Result as ResultMeta,
-    get_info_response, response,
+    DescribeParamResponse, GetInfoResponse, HelloResponse, OperationResponse, Page, Response,
+    Result as ResultMeta, get_info_response, response,
 };
 
 use crate::PROTOCOL_VERSION;
@@ -83,6 +83,21 @@ impl ResponseFactory {
 
     pub fn info_response(request_id: u64, info: GetInfoResponse) -> Response {
         Self::response(request_id, response::Body::GetInfo(info))
+    }
+
+    /// The samples are CSV-backed and do not parse parameter markers, so
+    /// `SQLDescribeParam` always fails with `HYC00`.
+    pub fn describe_param_failure(sql_state: &str, message: &str) -> DescribeParamResponse {
+        DescribeParamResponse {
+            success: false,
+            sql_state: sql_state.to_owned(),
+            error_message: message.to_owned(),
+            parameter: None,
+        }
+    }
+
+    pub fn describe_param_response(request_id: u64, parameter: DescribeParamResponse) -> Response {
+        Self::response(request_id, response::Body::DescribeParam(parameter))
     }
 
     pub fn hello(implementation: &str) -> HelloResponse {

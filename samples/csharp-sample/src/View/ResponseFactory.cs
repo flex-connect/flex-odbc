@@ -109,5 +109,29 @@ namespace FlexOdbc.Sidecar.CSharp.View
                 GetInfo = info,
             };
         }
+
+        /// <summary>
+        /// The samples are CSV-backed and do not parse parameter markers, so
+        /// SQLDescribeParam always fails with HYC00.
+        /// </summary>
+        public static DescribeParamResponse DescribeParamFailure(string sqlState, string message)
+        {
+            return new DescribeParamResponse
+            {
+                Success = false,
+                SqlState = sqlState,
+                ErrorMessage = message,
+            };
+        }
+
+        public static Response DescribeParam(ulong requestId, DescribeParamResponse parameter)
+        {
+            return new Response
+            {
+                ProtocolVersion = ProtocolVersion,
+                RequestId = requestId,
+                DescribeParam = parameter,
+            };
+        }
     }
 }

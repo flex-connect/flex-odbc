@@ -532,23 +532,9 @@ impl Descriptor {
             .filter_map(|(index, record)| record.binding.map(|binding| (index + 1, binding)))
             .collect()
     }
-
-    /// A parameter record's SQL metadata: `ParameterType` and its size/scale,
-    /// as the APD/IPD pair records them for `SQLDescribeParam`. `None` when the
-    /// parameter is not bound.
-    pub fn parameter_metadata(&self, parameter_number: SQLUSMALLINT) -> Option<ParameterMetadata> {
-        let record = self.record(parameter_number)?;
-        let binding = record.parameter?;
-        Some(ParameterMetadata {
-            data_type: binding.parameter_type,
-            column_size: binding.column_size,
-            decimal_digits: binding.decimal_digits,
-            nullable: SQL_NULLABLE,
-        })
-    }
 }
 
-/// The SQL metadata `SQLDescribeParam` reports for one bound parameter.
+/// The SQL metadata `SQLDescribeParam` reports for one parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParameterMetadata {
     pub data_type: SQLSMALLINT,
@@ -1068,12 +1054,6 @@ mod tests {
         // The binding is an APD record, so the count follows the highest bound
         // parameter. Parameter 2 has a record but no binding.
         assert_eq!(apd.record_count(), 3);
-        assert_eq!(apd.parameter_metadata(2), None);
-        assert_eq!(
-            apd.parameter_metadata(1)
-                .map(|metadata| metadata.column_size),
-            Some(10)
-        );
 
         // Rebinding replaces rather than duplicating, and a failed unbind of an
         // unbound parameter keeps the count.

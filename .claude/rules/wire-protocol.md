@@ -20,18 +20,24 @@ paths:
   `oneof` body). 64 MiB maximum, checked before allocation.
 - The envelope carries `hello`, `alloc_env`, `free_env`, `set_env_attr`,
   `alloc_connect`, `connect`, `disconnect`, `free_connect`, `get_info = 23`,
-  `get_tables = 24`, `get_columns = 25`, and the statement
+  `get_tables = 24`, `get_columns = 25`, `describe_param = 26`, and the statement
   entries `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
   `free_stmt = 22`. The host sends the lifecycle entries as well as `connect`,
   `disconnect`, `exec_direct`, `fetch`, `free_stmt`, `get_info`,
-  `get_tables`, and `get_columns` today; the other statement entries are
-  reserved and answered `HY010` until their entrypoints land.
+  `get_tables`, `get_columns`, and `describe_param` today; the other statement
+  entries are reserved and answered `HY010` until their entrypoints land.
   `GetTablesRequest` and `GetColumnsRequest` carry their filter strings as
   proto3 `optional` fields, so presence distinguishes the application's null
   pointer from a valid zero-length filter, plus `max_rows` for the first page;
   the reply is the existing `OperationResponse` `Result`/`Page` and later pages
-  use `fetch`. The response
-  carries `hello = 10`, `operation = 11`, and `get_info = 12`.
+  use `fetch`. `DescribeParamRequest` names the statement and a 1-based
+  parameter number; the reply is `describe_param = 13` carrying
+  `success`/`sql_state`/`error_message` and, on success, one
+  `ParameterMetadata { data_type, column_size, decimal_digits, nullable }`. The
+  sidecar that parses markers reports the record; a sidecar that does not
+  answers `HYC00`. The response
+  carries `hello = 10`, `operation = 11`, `get_info = 12`, and
+  `describe_param = 13`.
   `OperationResponse.result` carries `Result`/`Column`
   metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
   batch with `has_more`. A `Cell` is `{ null = 1; reserved 2, 3; value = 4 }`:

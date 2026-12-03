@@ -133,6 +133,14 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                             request.Execute.ConnectionId,
                             request.Execute.StatementId,
                             request.Execute.MaxRows));
+                case Request.BodyOneofCase.DescribeParam:
+                    return new RoutingResult(
+                        ResponseFactory.DescribeParam(
+                            request.RequestId,
+                            ResponseFactory.DescribeParamFailure(
+                                "HYC00",
+                                "parameter metadata is not implemented")),
+                        Close: false);
                 default:
                     return new RoutingResult(
                         ResponseFactory.Operation(

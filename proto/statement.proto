@@ -14,6 +14,32 @@ message PrepareRequest {
     string query = 3;
 }
 
+// SQLDescribeParam: one parameter's SQL metadata for a prepared statement.
+// The sidecar parses the statement's parameter markers; a sidecar that does
+// not parse them answers with HYC00.
+message DescribeParamRequest {
+    uint64 connection_id = 1;
+    uint64 statement_id = 2;
+    uint32 parameter_number = 3;
+}
+
+message DescribeParamResponse {
+    bool success = 1;
+    string sql_state = 2;
+    string error_message = 3;
+    ParameterMetadata parameter = 4;
+}
+
+// One parameter's SQL metadata, as a sidecar that parses parameter markers
+// reports it for SQLDescribeParam. A sidecar that does not parse parameters
+// omits the records.
+message ParameterMetadata {
+    int32 data_type = 1;      // ODBC SQL data type
+    uint64 column_size = 2;
+    int32 decimal_digits = 3;
+    int32 nullable = 4;       // SQL_NO_NULLS, SQL_NULLABLE, or SQL_NULLABLE_UNKNOWN
+}
+
 message ExecuteRequest {
     uint64 connection_id = 1;
     uint64 statement_id = 2;

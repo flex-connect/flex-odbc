@@ -282,14 +282,15 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   successfully, stale and disconnected handles, and `SQLGetData` still reading
   a bound column. The captured `bind_col_*` scenarios cover the same outcomes
   through the replay tier.
-- `statement_bind_parameter` covers the host-local parameter surface:
+- `statement_bind_parameter` covers the parameter surface:
   `SQLBindParameter` binding, rebinding, and NULL-parameter binding with no
   sidecar frame, the reference argument rules (`07009`, `HY003`, `HY004`,
   `HY090`, `HY105`, `HY009`, `HY104`, and `HYC00` for output/streamed
-  parameters), `SQLNumParams` reporting the APD record count after a successful
-  prepare (`HY010` before it), and `SQLDescribeParam` reporting a bound
-  parameter's type/size/digits/nullability with `07009` for an unbound number.
-  Parameter execution (sending bound values to the sidecar) is deferred; see
+  parameters), `SQLNumParams` reporting 0 as a placeholder after a successful
+  prepare (`HY010` before it), and `SQLDescribeParam` reporting the mock
+  sidecar's per-marker type/size/digits/nullability, with `07009` for parameter
+  0 and for a number past the markers. Parameter execution (sending bound values
+  to the sidecar) and marker parsing in the samples are deferred; see
   `docs/deferred.md`.
 - `statement_num_result_cols` covers the host-local `SQLNumResultCols` contract:
   the IRD count after a successful select, 0 after a successful non-query,
