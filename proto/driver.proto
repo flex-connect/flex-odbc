@@ -36,6 +36,7 @@ message Request {
         FetchRequest fetch = 21;
         FreeStmtRequest free_stmt = 22;
         GetInfoRequest get_info = 23;
+        GetTablesRequest get_tables = 24;
     }
 }
 

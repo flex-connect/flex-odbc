@@ -69,6 +69,18 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                                 request.GetInfo.ConnectionId,
                                 request.GetInfo.InfoType)),
                         Close: false);
+                case Request.BodyOneofCase.GetTables:
+                    return Operation(
+                        request.RequestId,
+                        StatementHandler.GetTables(
+                            backend,
+                            request.GetTables.ConnectionId,
+                            request.GetTables.StatementId,
+                            request.GetTables.HasCatalog ? request.GetTables.Catalog : null,
+                            request.GetTables.HasSchema ? request.GetTables.Schema : null,
+                            request.GetTables.HasTable ? request.GetTables.Table : null,
+                            request.GetTables.HasTableType ? request.GetTables.TableType : null,
+                            request.GetTables.MaxRows));
                 case Request.BodyOneofCase.FreeStmt:
                     return Operation(
                         request.RequestId,

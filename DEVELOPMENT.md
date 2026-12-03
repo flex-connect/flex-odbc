@@ -48,7 +48,7 @@ artifact rather than the Rust API, so it must run after the driver is built.
   Statement-scoped entrypoints (`SQLPrepare`, `SQLExecDirect`, `SQLExecute`,
   `SQLFetch`, `SQLBindCol`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
   `SQLColAttribute`, `SQLRowCount`, `SQLFreeStmt`, `SQLCloseCursor`,
-  `SQLGetTypeInfo`) are
+  `SQLGetTypeInfo`, `SQLTables`) are
   exported from
   `ffi/statement.rs`; the
   binding storage and `SQLGetData` read state live on
@@ -58,7 +58,10 @@ artifact rather than the Rust API, so it must run after the driver is built.
   information types in `odbc/info.rs`; `SQLGetFunctions` shares
   `ffi/connection.rs` and reads the single supported-function table in
   `odbc/functions.rs`; `SQLGetTypeInfo` shares `ffi/statement.rs` and builds its
-  basic-type catalog in `odbc/type_info.rs`.
+  basic-type catalog in `odbc/type_info.rs`; `SQLTables` shares
+  `ffi/statement.rs`, keeps its filter state on the statement
+  (`handles/statement.rs`), and leaves the catalog and wildcard semantics to
+  the sidecar backends (`samples/*/model/table_catalog*`).
 - Exported functions keep the exact ODBC name (`SQLFetch`, `SQLGetData`).
   Internal wrappers and helpers drop the `SQL` prefix and are named for what
   they do (`connect`, `release_connection`, `alloc_env`).
@@ -135,8 +138,8 @@ The test tiers are:
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 155 | One module, including private items |
-| Unit | `samples/rust-sample/src/**` | 29 | CSV backend, data parsing, and envelope handling |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 15 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Unit | `samples/rust-sample/src/**` | 43 | CSV backend, data parsing, and envelope handling |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 16 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
 | SDK conformance | `test-harness/tests/connection_get_functions.rs` | 1 | Host supported-function table, both array shapes, and direct-FFI state errors |
@@ -153,13 +156,14 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/statement_col_attribute.rs` | 1 | Host-local descriptor fields, count, truncation, state, and invalidation |
 | SDK conformance | `test-harness/tests/statement_row_count.rs` | 1 | Host-local cached row count, execution state, and invalidation |
 | SDK conformance | `test-harness/tests/statement_get_type_info.rs` | 1 | Host-local basic-type catalog, columns/attributes, and state errors |
+| SDK conformance | `test-harness/tests/statement_tables.rs` | 1 | Sidecar-backed catalog columns/rows, filter semantics, cursor state, and failure modes |
 | SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
 | SDK conformance | `test-harness/tests/function_baseline_replay.rs` | 2 | Captured function baselines replayed against the mock |
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
 | Client simulator | `tools/client-simulator/src/**` | 26 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
-| C# sample | `samples/csharp-sample/test` | 41 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 37 | Envelope routing and `CsvBackend` |
+| C# sample | `samples/csharp-sample/test` | 48 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 44 | Envelope routing and `CsvBackend` |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (52),
 `odbc/descriptor.rs` (14), `odbc/diag.rs` (3), `odbc/functions.rs` (8),

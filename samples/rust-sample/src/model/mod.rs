@@ -14,6 +14,7 @@ mod query_selection;
 mod result_schema;
 mod row_cursor;
 mod sample_data;
+mod table_catalog;
 mod timestamp;
 mod value;
 
@@ -30,5 +31,6 @@ pub use query_selection::QuerySelection;
 pub use result_schema::ResultSchema;
 pub use row_cursor::RowCursor;
 pub use sample_data::SampleData;
+pub use table_catalog::{TableCatalog, TableFilters};
 pub use timestamp::Timestamp;
 pub use value::{DataCell, DataPage, DataRow};

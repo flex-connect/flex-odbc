@@ -37,3 +37,16 @@ message FreeStmtRequest {
     uint64 connection_id = 1;
     uint64 statement_id = 2;
 }
+
+// SQLTables filters. Field presence is the ODBC null-pointer distinction: an
+// unset field is a null pointer (unconstrained) while a set field is the
+// application's text, including a valid zero-length filter.
+message GetTablesRequest {
+    uint64 connection_id = 1;
+    uint64 statement_id = 2;
+    optional string catalog = 3;
+    optional string schema = 4;
+    optional string table = 5;
+    optional string table_type = 6;
+    uint32 max_rows = 7; // page size; 0 asks the sidecar for its default
+}

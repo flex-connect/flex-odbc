@@ -354,6 +354,122 @@ class CsvBackendTest {
     }
 
     @Test
+    void getTablesReturnsTheSampleCatalog() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().getTables(
+            fixture.connectionId(), 1, null, null, null, null, 0);
+
+        assertTrue(response.getSuccess());
+        assertEquals(5, response.getResult().getColumnsCount());
+        assertEquals("TABLE_CAT", response.getResult().getColumns(0).getName());
+        assertEquals("TABLE_SCHEM", response.getResult().getColumns(1).getName());
+        assertEquals("TABLE_NAME", response.getResult().getColumns(2).getName());
+        assertEquals("TABLE_TYPE", response.getResult().getColumns(3).getName());
+        assertEquals("REMARKS", response.getResult().getColumns(4).getName());
+        assertEquals(2, response.getPage().getRowsCount());
+        assertFalse(response.getPage().getHasMore());
+        assertTrue(response.getPage().getRows(0).getCells(0).getNull());
+        assertTrue(response.getPage().getRows(0).getCells(1).getNull());
+        assertEquals("customers",
+            response.getPage().getRows(0).getCells(2).getValue().getText());
+        assertEquals("TABLE",
+            response.getPage().getRows(0).getCells(3).getValue().getText());
+        assertTrue(response.getPage().getRows(0).getCells(4).getNull());
+        assertEquals("orders",
+            response.getPage().getRows(1).getCells(2).getValue().getText());
+    }
+
+    @Test
+    void getTablesAppliesThePatternAndValueListFilters() {
+        Connected fixture = connected();
+
+        OperationResponse exact = fixture.backend().getTables(
+            fixture.connectionId(), 1, null, null, "customers", null, 0);
+        assertEquals(1, exact.getPage().getRowsCount());
+        assertEquals("customers",
+            exact.getPage().getRows(0).getCells(2).getValue().getText());
+
+        OperationResponse wildcard = fixture.backend().getTables(
+            fixture.connectionId(), 2, null, null, "c%", null, 0);
+        assertEquals(1, wildcard.getPage().getRowsCount());
+
+        OperationResponse noMatch = fixture.backend().getTables(
+            fixture.connectionId(), 3, null, null, "no_such_table_xyz", null, 0);
+        assertTrue(noMatch.getSuccess());
+        assertTrue(noMatch.getPage().getRowsList().isEmpty());
+
+        // An empty TableType applies no restriction in the sample backend.
+        OperationResponse emptyType = fixture.backend().getTables(
+            fixture.connectionId(), 4, null, null, null, "", 0);
+        assertEquals(2, emptyType.getPage().getRowsCount());
+
+        OperationResponse view = fixture.backend().getTables(
+            fixture.connectionId(), 5, null, null, null, "'VIEW'", 0);
+        assertTrue(view.getPage().getRowsList().isEmpty());
+    }
+
+    @Test
+    void getTablesTreatsAnEmptyFilterAsTheEmptyString() {
+        Connected fixture = connected();
+
+        OperationResponse emptyTable = fixture.backend().getTables(
+            fixture.connectionId(), 1, null, null, "", null, 0);
+        assertTrue(emptyTable.getPage().getRowsList().isEmpty());
+
+        // The sample has NULL catalog/schema, so any non-null filter is no
+        // match.
+        assertTrue(fixture.backend().getTables(
+            fixture.connectionId(), 2, "", null, null, null, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getTables(
+            fixture.connectionId(), 3, null, "%", null, null, 0)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
+    void getTablesPagesWithFetch() {
+        Connected fixture = connected();
+
+        OperationResponse first = fixture.backend().getTables(
+            fixture.connectionId(), 1, null, null, null, null, 1);
+        assertEquals(1, first.getPage().getRowsCount());
+        assertTrue(first.getPage().getHasMore());
+
+        OperationResponse second = fixture.backend().fetch(fixture.connectionId(), 1, 1);
+        assertEquals(1, second.getPage().getRowsCount());
+        assertFalse(second.getPage().getHasMore());
+        assertTrue(fixture.backend().fetch(fixture.connectionId(), 1, 1)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
+    void getTablesRequiresConnectedConnection() {
+        CsvBackend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+
+        assertEquals("08003", backend.getTables(
+            connectionId, 1, null, null, null, null, 0).getSqlState());
+        assertEquals("08003", backend.getTables(
+            99, 1, null, null, null, null, 0).getSqlState());
+    }
+
+    @Test
+    void getTablesClearsThePreparedStatement() {
+        Connected fixture = connected();
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(),
+            1,
+            "select customer_id from customers order by customer_id").getSuccess());
+
+        assertTrue(fixture.backend().getTables(
+            fixture.connectionId(), 1, null, null, null, null, 0).getSuccess());
+
+        assertEquals("HY010",
+            fixture.backend().execute(fixture.connectionId(), 1, 0).getSqlState());
+    }
+
+    @Test
     void answersConnectionInformation() {
         Connected fixture = connected();
 

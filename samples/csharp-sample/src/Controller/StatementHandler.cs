@@ -43,6 +43,26 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
             return backend.Fetch(connectionId, statementId, maxRows);
         }
 
+        public static OperationResponse GetTables(
+            ISidecarBackend backend,
+            ulong connectionId,
+            ulong statementId,
+            string? catalog,
+            string? schema,
+            string? table,
+            string? tableType,
+            uint maxRows)
+        {
+            return backend.GetTables(
+                connectionId,
+                statementId,
+                catalog,
+                schema,
+                table,
+                tableType,
+                maxRows);
+        }
+
         public static OperationResponse FreeStmt(
             ISidecarBackend backend,
             ulong connectionId,

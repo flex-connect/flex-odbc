@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
-use flex_odbc_proto::Column;
+use flex_odbc_proto::{Column, GetTablesRequest, Page, Result as ResultMeta};
 
 use super::lock;
 use crate::odbc::descriptor::{Descriptor, DescriptorKind};
@@ -15,6 +15,40 @@ use crate::odbc::{SQLLEN, SQLSMALLINT};
 /// available, as the reference defines it for DML and as the capture reports
 /// for a non-empty SELECT and a successful non-query.
 pub const UNKNOWN_ROW_COUNT: SQLLEN = -1;
+
+/// The four `SQLTables` filter arguments as forwarded to the sidecar.
+///
+/// `None` is the application's null pointer (unconstrained); `Some` carries the
+/// application's text, including a valid zero-length string. The host does not
+/// interpret the patterns; the backend owns the wildcard and value-list
+/// semantics.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TableFilters {
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub table: Option<String>,
+    pub table_type: Option<String>,
+}
+
+impl TableFilters {
+    /// Build the wire request for one catalog call.
+    pub fn request(
+        &self,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+    ) -> GetTablesRequest {
+        GetTablesRequest {
+            connection_id,
+            statement_id,
+            catalog: self.catalog.clone(),
+            schema: self.schema.clone(),
+            table: self.table.clone(),
+            table_type: self.table_type.clone(),
+            max_rows,
+        }
+    }
+}
 
 pub struct Statement {
     pub connection: usize,
@@ -119,6 +153,35 @@ impl Statement {
         } else {
             self.ird.clear_records();
         }
+    }
+
+    /// Discard the statement's query and result state before a catalog call.
+    ///
+    /// A catalog call replaces the statement's query state: the prepared query,
+    /// the prior result, the cached row count, and the IRD are all cleared.
+    pub fn begin_catalog_call(&self) {
+        self.reset_execution();
+        self.clear_prepared();
+        *lock(&self.result) = None;
+        self.ird.clear_records();
+    }
+
+    /// Install a successful catalog reply, returning the row count to cache.
+    ///
+    /// The IRD is materialized from the reply's columns so the metadata
+    /// functions read the catalog result like any other result set. The count
+    /// follows the execute install rule: `0` for an empty initial page and
+    /// "not available" otherwise.
+    pub fn install_catalog_result(&self, result: ResultMeta, page: Page) -> SQLLEN {
+        let row_count = if page.rows.is_empty() && !page.has_more {
+            0
+        } else {
+            UNKNOWN_ROW_COUNT
+        };
+        self.ird.materialize(&result.columns);
+        *lock(&self.result) = Some(ResultSet::new(result, page));
+        self.mark_executed(row_count);
+        row_count
     }
 
     /// Whether a successful prepare installed a query that has not been

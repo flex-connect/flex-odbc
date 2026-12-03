@@ -166,6 +166,68 @@ pub struct Expectations {
     pub pidfile: bool,
 }
 
+/// How a `SQLTables` filter argument is shaped: a null pointer, a
+/// NUL-terminated buffer (`SQL_NTS`), or an explicit byte length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterKind {
+    Null,
+    Nts,
+    Explicit,
+}
+
+/// One `SQLTables` filter argument.
+///
+/// The text is owned so the caller can build all four filters before the call.
+/// A NULL filter is the application's null pointer (unconstrained); an empty
+/// `text` with [`FilterKind::Explicit`] is a valid zero-length filter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilterArg {
+    pub kind: FilterKind,
+    pub text: Vec<u8>,
+    pub length: SQLSMALLINT,
+}
+
+impl FilterArg {
+    pub fn null() -> Self {
+        Self {
+            kind: FilterKind::Null,
+            text: Vec::new(),
+            length: 0,
+        }
+    }
+
+    pub fn nts(text: &[u8]) -> Self {
+        let mut text = text.to_vec();
+        text.push(0);
+        Self {
+            kind: FilterKind::Nts,
+            text,
+            length: SQL_NTS_LEN,
+        }
+    }
+
+    pub fn explicit(text: &[u8], length: SQLSMALLINT) -> Self {
+        debug_assert!(
+            length < 0 || usize::try_from(length).unwrap_or(usize::MAX) <= text.len(),
+            "explicit filter length {length} exceeds the {} byte text",
+            text.len()
+        );
+        Self {
+            kind: FilterKind::Explicit,
+            text: text.to_vec(),
+            length,
+        }
+    }
+
+    fn pointer_length(&mut self) -> (*mut SQLCHAR, SQLSMALLINT) {
+        match self.kind {
+            FilterKind::Null => (std::ptr::null_mut(), 0),
+            FilterKind::Nts => (self.text.as_mut_ptr(), SQL_NTS_LEN),
+            FilterKind::Explicit => (self.text.as_mut_ptr(), self.length),
+        }
+    }
+}
+
 /// The buffers a bound fetch wrote for one column.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundValue {
@@ -445,6 +507,18 @@ pub trait DriverApi {
     /// the existing metadata and fetch methods.
     fn get_type_info(&self, stmt: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETURN;
 
+    /// `SQLTables`: the return code. Each filter carries its null/NTS/explicit
+    /// shape, and the catalog result set is read with the existing metadata and
+    /// fetch methods.
+    fn tables(
+        &self,
+        stmt: SQLHSTMT,
+        catalog: FilterArg,
+        schema: FilterArg,
+        table: FilterArg,
+        table_type: FilterArg,
+    ) -> SQLRETURN;
+
     /// `SQLGetInfo`: the return code, the output buffer (read as the
     /// InfoType's C width), and `StringLengthPtr`. `null_value` passes a null
     /// `InfoValuePtr`.
@@ -662,6 +736,17 @@ impl DriverApi for LibraryDriver {
         get_type_info(stmt, data_type)
     }
 
+    fn tables(
+        &self,
+        stmt: SQLHSTMT,
+        catalog: FilterArg,
+        schema: FilterArg,
+        table: FilterArg,
+        table_type: FilterArg,
+    ) -> SQLRETURN {
+        tables(stmt, catalog, schema, table, table_type)
+    }
+
     fn get_info(
         &self,
         dbc: SQLHDBC,
@@ -796,6 +881,17 @@ type ColAttributeFn = unsafe extern "system" fn(
 ) -> SQLRETURN;
 type RowCountFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLLEN) -> SQLRETURN;
 type GetTypeInfoFn = unsafe extern "system" fn(SQLHSTMT, SQLSMALLINT) -> SQLRETURN;
+type TablesFn = unsafe extern "system" fn(
+    SQLHSTMT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+) -> SQLRETURN;
 type GetInfoFn = unsafe extern "system" fn(
     SQLHDBC,
     SQLUSMALLINT,
@@ -855,6 +951,7 @@ pub struct DllDriver {
     col_attribute: ColAttributeFn,
     row_count: RowCountFn,
     get_type_info: GetTypeInfoFn,
+    tables: TablesFn,
     get_info: GetInfoFn,
     get_functions: GetFunctionsFn,
     get_data: GetDataFn,
@@ -903,6 +1000,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLRowCount: {error}"))?;
         let get_type_info = *unsafe { library.get::<GetTypeInfoFn>(b"SQLGetTypeInfo\0") }
             .map_err(|error| format!("missing SQLGetTypeInfo: {error}"))?;
+        let tables = *unsafe { library.get::<TablesFn>(b"SQLTables\0") }
+            .map_err(|error| format!("missing SQLTables: {error}"))?;
         let get_info = *unsafe { library.get::<GetInfoFn>(b"SQLGetInfo\0") }
             .map_err(|error| format!("missing SQLGetInfo: {error}"))?;
         let get_functions = *unsafe { library.get::<GetFunctionsFn>(b"SQLGetFunctions\0") }
@@ -937,6 +1036,7 @@ impl DllDriver {
             col_attribute,
             row_count,
             get_type_info,
+            tables,
             get_info,
             get_functions,
             get_data,
@@ -1213,6 +1313,35 @@ impl DriverApi for DllDriver {
     fn get_type_info(&self, stmt: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETURN {
         // SAFETY: the statement handle is live.
         unsafe { (self.get_type_info)(stmt, data_type) }
+    }
+
+    fn tables(
+        &self,
+        stmt: SQLHSTMT,
+        mut catalog: FilterArg,
+        mut schema: FilterArg,
+        mut table: FilterArg,
+        mut table_type: FilterArg,
+    ) -> SQLRETURN {
+        let (catalog_ptr, catalog_len) = catalog.pointer_length();
+        let (schema_ptr, schema_len) = schema.pointer_length();
+        let (table_ptr, table_len) = table.pointer_length();
+        let (table_type_ptr, table_type_len) = table_type.pointer_length();
+        // SAFETY: the statement handle is live and each non-null filter buffer
+        // is readable for its length (or NUL-terminated for SQL_NTS).
+        unsafe {
+            (self.tables)(
+                stmt,
+                catalog_ptr,
+                catalog_len,
+                schema_ptr,
+                schema_len,
+                table_ptr,
+                table_len,
+                table_type_ptr,
+                table_type_len,
+            )
+        }
     }
 
     fn get_info(
@@ -1758,6 +1887,36 @@ pub fn row_count(stmt: SQLHSTMT) -> (SQLRETURN, SQLLEN) {
 pub fn get_type_info(stmt: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETURN {
     // SAFETY: the statement handle is live.
     unsafe { SQLGetTypeInfo(stmt, data_type) }
+}
+
+/// `SQLTables`: the catalog result set is read with the existing metadata and
+/// fetch methods. Each filter carries its null/NTS/explicit shape.
+pub fn tables(
+    stmt: SQLHSTMT,
+    mut catalog: FilterArg,
+    mut schema: FilterArg,
+    mut table: FilterArg,
+    mut table_type: FilterArg,
+) -> SQLRETURN {
+    let (catalog_ptr, catalog_len) = catalog.pointer_length();
+    let (schema_ptr, schema_len) = schema.pointer_length();
+    let (table_ptr, table_len) = table.pointer_length();
+    let (table_type_ptr, table_type_len) = table_type.pointer_length();
+    // SAFETY: the statement handle is live and each non-null filter buffer is
+    // readable for its length (or NUL-terminated for SQL_NTS).
+    unsafe {
+        SQLTables(
+            stmt,
+            catalog_ptr,
+            catalog_len,
+            schema_ptr,
+            schema_len,
+            table_ptr,
+            table_len,
+            table_type_ptr,
+            table_type_len,
+        )
+    }
 }
 
 /// The output buffer for a `SQLGetInfo` call: numeric InfoTypes use the C

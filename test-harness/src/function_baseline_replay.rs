@@ -27,17 +27,18 @@ use crate::functions::{
     SQL_FALSE, SQL_TRUE, sql_func_exists,
 };
 use crate::{
-    BoundValue, DriverApi, SQL_CLOSE, SQL_COLUMN_LENGTH, SQL_COLUMN_PRECISION, SQL_COLUMN_SCALE,
-    SQL_DESC_AUTO_UNIQUE_VALUE, SQL_DESC_BASE_COLUMN_NAME, SQL_DESC_BASE_TABLE_NAME,
-    SQL_DESC_CASE_SENSITIVE, SQL_DESC_CATALOG_NAME, SQL_DESC_CONCISE_TYPE, SQL_DESC_COUNT,
-    SQL_DESC_DISPLAY_SIZE, SQL_DESC_FIXED_PREC_SCALE, SQL_DESC_LABEL, SQL_DESC_LENGTH,
-    SQL_DESC_LITERAL_PREFIX, SQL_DESC_LITERAL_SUFFIX, SQL_DESC_LOCAL_TYPE_NAME, SQL_DESC_NAME,
-    SQL_DESC_NULLABLE, SQL_DESC_NUM_PREC_RADIX, SQL_DESC_OCTET_LENGTH, SQL_DESC_PRECISION,
-    SQL_DESC_SCALE, SQL_DESC_SCHEMA_NAME, SQL_DESC_SEARCHABLE, SQL_DESC_TABLE_NAME, SQL_DESC_TYPE,
-    SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED, SQL_DESC_UNSIGNED, SQL_DESC_UPDATABLE, SQL_DROP,
-    SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NULL_DATA,
-    SQL_RESET_PARAMS, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_UNBIND, SQLHANDLE, SQLHDBC, SQLHDESC,
-    SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLRETURN, SQLSMALLINT, SQLUSMALLINT,
+    BoundValue, DriverApi, FilterArg, SQL_CLOSE, SQL_COLUMN_LENGTH, SQL_COLUMN_PRECISION,
+    SQL_COLUMN_SCALE, SQL_DESC_AUTO_UNIQUE_VALUE, SQL_DESC_BASE_COLUMN_NAME,
+    SQL_DESC_BASE_TABLE_NAME, SQL_DESC_CASE_SENSITIVE, SQL_DESC_CATALOG_NAME,
+    SQL_DESC_CONCISE_TYPE, SQL_DESC_COUNT, SQL_DESC_DISPLAY_SIZE, SQL_DESC_FIXED_PREC_SCALE,
+    SQL_DESC_LABEL, SQL_DESC_LENGTH, SQL_DESC_LITERAL_PREFIX, SQL_DESC_LITERAL_SUFFIX,
+    SQL_DESC_LOCAL_TYPE_NAME, SQL_DESC_NAME, SQL_DESC_NULLABLE, SQL_DESC_NUM_PREC_RADIX,
+    SQL_DESC_OCTET_LENGTH, SQL_DESC_PRECISION, SQL_DESC_SCALE, SQL_DESC_SCHEMA_NAME,
+    SQL_DESC_SEARCHABLE, SQL_DESC_TABLE_NAME, SQL_DESC_TYPE, SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED,
+    SQL_DESC_UNSIGNED, SQL_DESC_UPDATABLE, SQL_DROP, SQL_HANDLE_DBC, SQL_HANDLE_DESC,
+    SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NULL_DATA, SQL_RESET_PARAMS, SQL_SUCCESS,
+    SQL_SUCCESS_WITH_INFO, SQL_UNBIND, SQLHANDLE, SQLHDBC, SQLHDESC, SQLHENV, SQLHSTMT, SQLINTEGER,
+    SQLLEN, SQLRETURN, SQLSMALLINT, SQLUSMALLINT,
 };
 
 /// The connection string the replay uses for "default"/"given" connect steps.
@@ -69,6 +70,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLGetInfo",
     "SQLGetFunctions",
     "SQLGetTypeInfo",
+    "SQLTables",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -732,6 +734,15 @@ fn execute_step(
             let return_code = driver.get_type_info(handle, data_type);
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
+        "SQLTables" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let catalog = filter_arg(step, "catalog")?;
+            let schema = filter_arg(step, "schema")?;
+            let table = filter_arg(step, "table")?;
+            let table_type = filter_arg(step, "tableType")?;
+            let return_code = driver.tables(handle, catalog, schema, table, table_type);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
         "SQLGetInfo" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
             let info_type = arg_i64(step, "infoType")?;
@@ -968,6 +979,42 @@ fn alloc_handle(
             ))
         }
         other => Err(format!("unsupported handle type '{other}'")),
+    }
+}
+
+/// Decode one captured `SQLTables` filter argument.
+///
+/// `kind` is `"null"`, `"nts"`, or `"explicit"`; the matching `<name>Text`
+/// carries the ANSI text (including an empty string) and `<name>Length` the
+/// explicit length.
+fn filter_arg(step: &Step, name: &str) -> Result<FilterArg, String> {
+    let kind = arg_str(step, name)?;
+    if kind == "null" {
+        return Ok(FilterArg::null());
+    }
+    let text_key = format!("{name}Text");
+    let text = step
+        .args
+        .get(&text_key)
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| format!("step '{}': missing string arg '{text_key}'", step.id))?;
+    match kind {
+        "nts" => Ok(FilterArg::nts(text.as_bytes())),
+        "explicit" => {
+            let length_key = format!("{name}Length");
+            let length = arg_i64(step, &length_key)?;
+            let length = SQLSMALLINT::try_from(length).map_err(|_| {
+                format!(
+                    "step '{}': {length_key} {length} is outside SQLSMALLINT",
+                    step.id
+                )
+            })?;
+            Ok(FilterArg::explicit(text.as_bytes(), length))
+        }
+        other => Err(format!(
+            "step '{}': unknown {name} filter kind '{other}'",
+            step.id
+        )),
     }
 }
 
@@ -1886,6 +1933,16 @@ mod tests {
                 "set_env_attr_after_alloc_connect",
                 "set_env_attr_invalid_value",
                 "set_env_attr_valid_odbc3",
+                "sql_tables_after_prepare",
+                "sql_tables_all",
+                "sql_tables_exact",
+                "sql_tables_no_match",
+                "sql_tables_null_vs_empty",
+                "sql_tables_open_cursor",
+                "sql_tables_table_type",
+                "sql_tables_then_fetch",
+                "sql_tables_then_metadata",
+                "sql_tables_wildcard",
                 "sqlconnect_empty_dsn",
             ],
             "the replayable set changed; update this list deliberately and \

@@ -354,6 +354,120 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void GetTablesReturnsTheSampleCatalog()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse response = backend.GetTables(
+                connectionId, 1, null, null, null, null, 0);
+
+            Assert.True(response.Success);
+            Assert.Equal(5, response.Result.Columns.Count);
+            Assert.Equal("TABLE_CAT", response.Result.Columns[0].Name);
+            Assert.Equal("TABLE_SCHEM", response.Result.Columns[1].Name);
+            Assert.Equal("TABLE_NAME", response.Result.Columns[2].Name);
+            Assert.Equal("TABLE_TYPE", response.Result.Columns[3].Name);
+            Assert.Equal("REMARKS", response.Result.Columns[4].Name);
+            Assert.Equal(2, response.Page.Rows.Count);
+            Assert.False(response.Page.HasMore);
+            Assert.True(response.Page.Rows[0].Cells[0].Null);
+            Assert.True(response.Page.Rows[0].Cells[1].Null);
+            Assert.Equal("customers", response.Page.Rows[0].Cells[2].Value.Text);
+            Assert.Equal("TABLE", response.Page.Rows[0].Cells[3].Value.Text);
+            Assert.True(response.Page.Rows[0].Cells[4].Null);
+            Assert.Equal("orders", response.Page.Rows[1].Cells[2].Value.Text);
+        }
+
+        [Fact]
+        public void GetTablesAppliesThePatternAndValueListFilters()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse exact = backend.GetTables(
+                connectionId, 1, null, null, "customers", null, 0);
+            Assert.Single(exact.Page.Rows);
+            Assert.Equal("customers", exact.Page.Rows[0].Cells[2].Value.Text);
+
+            OperationResponse wildcard = backend.GetTables(
+                connectionId, 2, null, null, "c%", null, 0);
+            Assert.Single(wildcard.Page.Rows);
+
+            OperationResponse noMatch = backend.GetTables(
+                connectionId, 3, null, null, "no_such_table_xyz", null, 0);
+            Assert.True(noMatch.Success);
+            Assert.Empty(noMatch.Page.Rows);
+
+            // An empty TableType applies no restriction in the sample backend.
+            OperationResponse emptyType = backend.GetTables(
+                connectionId, 4, null, null, null, string.Empty, 0);
+            Assert.Equal(2, emptyType.Page.Rows.Count);
+
+            OperationResponse view = backend.GetTables(
+                connectionId, 5, null, null, null, "'VIEW'", 0);
+            Assert.Empty(view.Page.Rows);
+        }
+
+        [Fact]
+        public void GetTablesTreatsAnEmptyFilterAsTheEmptyString()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse emptyTable = backend.GetTables(
+                connectionId, 1, null, null, string.Empty, null, 0);
+            Assert.Empty(emptyTable.Page.Rows);
+
+            // The sample has NULL catalog/schema, so any non-null filter is no
+            // match.
+            Assert.Empty(backend.GetTables(
+                connectionId, 2, string.Empty, null, null, null, 0).Page.Rows);
+            Assert.Empty(backend.GetTables(
+                connectionId, 3, null, "%", null, null, 0).Page.Rows);
+        }
+
+        [Fact]
+        public void GetTablesPagesWithFetch()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse first = backend.GetTables(
+                connectionId, 1, null, null, null, null, 1);
+            Assert.Single(first.Page.Rows);
+            Assert.True(first.Page.HasMore);
+
+            OperationResponse second = backend.Fetch(connectionId, 1, 1);
+            Assert.Single(second.Page.Rows);
+            Assert.False(second.Page.HasMore);
+            Assert.Empty(backend.Fetch(connectionId, 1, 1).Page.Rows);
+        }
+
+        [Fact]
+        public void GetTablesRequiresAConnectedConnection()
+        {
+            CsvBackend backend = FixtureData.Backend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+
+            Assert.Equal("08003", backend.GetTables(
+                connectionId, 1, null, null, null, null, 0).SqlState);
+            Assert.Equal("08003", backend.GetTables(
+                99, 1, null, null, null, null, 0).SqlState);
+        }
+
+        [Fact]
+        public void GetTablesClearsThePreparedStatement()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+            Assert.True(backend.Prepare(
+                connectionId,
+                1,
+                "select customer_id from customers order by customer_id").Success);
+
+            Assert.True(backend.GetTables(
+                connectionId, 1, null, null, null, null, 0).Success);
+
+            Assert.Equal("HY010", backend.Execute(connectionId, 1, 0).SqlState);
+        }
+
+        [Fact]
         public void AnswersConnectionInformation()
         {
             (CsvBackend backend, ulong connectionId) = Connected();
