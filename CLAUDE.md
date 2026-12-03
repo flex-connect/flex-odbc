@@ -112,12 +112,16 @@ process.
   `oneof` body). 64 MiB maximum, checked before allocation.
 - The envelope carries `hello`, `alloc_env`, `free_env`, `set_env_attr`,
   `alloc_connect`, `connect`, `disconnect`, `free_connect`, `get_info = 23`,
-  and the statement
+  `get_tables = 24`, and the statement
   entries `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
   `free_stmt = 22`. The host sends the lifecycle entries as well as `connect`,
-  `disconnect`, `exec_direct`, `fetch`, `free_stmt`, and `get_info` today; the
-  other statement entries are reserved and answered `HY010` until their
-  entrypoints land. The response
+  `disconnect`, `exec_direct`, `fetch`, `free_stmt`, `get_info`, and
+  `get_tables` today; the other statement entries are reserved and answered
+  `HY010` until their entrypoints land. `GetTablesRequest` carries the four
+  filter strings as proto3 `optional` fields, so presence distinguishes the
+  application's null pointer from a valid zero-length filter, plus `max_rows`
+  for the first page; the reply is the existing `OperationResponse`
+  `Result`/`Page` and later pages use `fetch`. The response
   carries `hello = 10`, `operation = 11`, and `get_info = 12`.
   `OperationResponse.result` carries `Result`/`Column`
   metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
@@ -370,7 +374,7 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   sidecar down; a malformed reply is `HY000`. The wide entrypoint is Phase 5.
 - `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
   domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
-  ids; the supported column is the DLL's 27 exported entrypoints plus the
+  ids; the supported column is the DLL's 28 exported entrypoints plus the
   Driver Manager's always-supported `SQLDataSources` and `SQLDrivers`. An individual `FunctionId` returns `SQL_SUCCESS` with
   `SQL_TRUE`/`SQL_FALSE` (a defined but unimplemented function is `SQL_FALSE`);
   an undefined id is `SQL_ERROR`/`HY095`. `SQL_API_ODBC3_ALL_FUNCTIONS` (999)
@@ -395,6 +399,23 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   (`-1` for a non-empty page, `0` for an empty one) for `SQLFetch`,
   `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, and
   `SQLRowCount`. The wide entrypoint is Phase 5.
+- `SQLTables` is sidecar-backed: the host forwards the four filters verbatim in
+  a `get_tables` request and the backend owns the catalog and the
+  pattern/value-list semantics (a null filter is unconstrained, a zero-length
+  filter matches only the empty string, `%`/`_` are wildcards, and `TableType`
+  is a comma-separated list with an empty list applying no restriction). A null
+  filter pointer is the unconstrained filter; a non-negative length (or
+  `SQL_NTS`) reads that text in the active code page, and any other negative
+  length is `SQL_ERROR`/`HY090`. An open cursor is `SQL_ERROR`/`24000` before
+  any state change, and a stale handle or disconnected connection is
+  `SQL_INVALID_HANDLE`. A successful call installs the reply's five-column
+  `Result` and first `Page` with the execute row-count rule, clears any prepared
+  state (a following `SQLExecute` is `HY010`), and later pages are fetched
+  through the existing `fetch` request keyed by
+  `(connection_id, statement_id)`. A sidecar rejection is mapped from the
+  operation reply, an unexpected response is `HY000`, and a transport failure
+  is `08S01` with the sidecar shut down. The ANSI entrypoint only; the wide
+  form is Phase 5, and `SQLColumns`/`SQLPrimaryKeys`/`SQLForeignKeys` remain.
 - `SQLGetData` reads the buffered `Page` without IPC. A never-executed/no-result
   statement, including a prepared but not executed statement, is `HY010`; an
   executed statement without a fetched row (nothing

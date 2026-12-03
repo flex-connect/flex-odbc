@@ -35,6 +35,19 @@ public final class StatementHandler {
         return backend.fetch(connectionId, statementId, maxRows);
     }
 
+    public static OperationResponse getTables(
+            SidecarBackend backend,
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            String tableType,
+            int maxRows) {
+        return backend.getTables(
+            connectionId, statementId, catalog, schema, table, tableType, maxRows);
+    }
+
     public static OperationResponse freeStmt(
             SidecarBackend backend, long connectionId, long statementId) {
         return backend.freeStmt(connectionId, statementId);

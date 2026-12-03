@@ -8,11 +8,11 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 27 entrypoints: environment/connection lifecycle, connect,
+- The DLL exports 28 entrypoints: environment/connection lifecycle, connect,
   `SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFreeStmt`, `SQLCloseCursor`,
   `SQLFetch`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
   `SQLColAttribute`, `SQLRowCount`, `SQLBindCol`, `SQLGetInfo`,
-  `SQLGetFunctions`, `SQLGetTypeInfo`, and diagnostics
+  `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and diagnostics
   (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
 - `SQLPrepare` (ANSI) sends `prepare` with the query and installs the IRD from
   `OperationResponse.result`; it opens no cursor and caches no row count. An
@@ -79,6 +79,17 @@ same commit that completes a phase.
   successful call clears prepared state (`SQLExecute` then `HY010`), and the
   catalog is read through the existing fetch and metadata functions. The 15
   flex/portable scenarios replay green against the mock and the samples.
+- `SQLTables` (ANSI) is sidecar-backed. The host forwards the four filters
+  verbatim in `GetTablesRequest` (proto3 `optional` strings, so presence keeps
+  the null-pointer vs zero-length distinction) with `max_rows = PAGE_SIZE`;
+  the backend owns the catalog and the `%`/`_` pattern and comma-separated
+  table-type value-list semantics. A successful reply installs the five-column
+  `Result` and first `Page` with the execute row-count rule, clears the
+  prepared state, and later pages use the existing `fetch`. An open cursor is
+  `24000`, a negative filter length other than `SQL_NTS` is `HY090`, a stale or
+  disconnected handle is `SQL_INVALID_HANDLE`, and a transport failure is
+  `08S01`. The mock and the CSV samples expose `customers`/`orders` as
+  `TABLE`, and the ten flex/portable scenarios replay green.
 - Statement handles are host-local tokens (`sdk/src/odbc/handles/`:
   `alloc_stmt`, `free`, free-with-live-children checks), and `SQLExecDirect` is
   exported. `SQLAllocHandle(SQL_HANDLE_STMT)` enforces the connected gate with
@@ -115,10 +126,11 @@ same commit that completes a phase.
   run against the mock in `test-harness/tests`.
 - The protocol v1 envelope carries `hello`, `alloc_env`, `free_env`,
   `set_env_attr`, `alloc_connect`, `connect`, `disconnect`, `free_connect`,
-  `get_info = 23`, and the Phase 0 statement entries `prepare = 18`,
-  `execute = 19`, `exec_direct = 20`, `fetch = 21`, and `free_stmt = 22`; the
-  host sends `connect`, `disconnect`, `prepare`, `execute`, `exec_direct`,
-  `fetch`, `free_stmt`, and `get_info` today.
+  `get_info = 23`, `get_tables = 24`, and the Phase 0 statement entries
+  `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
+  `free_stmt = 22`; the host sends `connect`, `disconnect`, `prepare`,
+  `execute`, `exec_direct`, `fetch`, `free_stmt`, `get_info`, and `get_tables`
+  today.
 - The result shape is split: `OperationResponse.result` carries `Result`/`Column`
   metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
   batch with `has_more`. The host drives bulk reads: it asks for at most
@@ -367,10 +379,10 @@ Add a hybrid, required DM tier:
   via `odbcinst.ini`, the 32-bit `SQLWCHAR` difference, and DM-specific
   behavior must be covered there as well.
 
-Prerequisites: `SQLGetInfo`, `SQLGetFunctions`, and `SQLGetTypeInfo` have
-landed (Phase 4), but the wide entrypoints (Phase 5) and the
-attribute/catalog surface remain; until then the tier is diagnostic, not a
-gate.
+Prerequisites: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, and
+`SQLTables` have landed (Phase 4), but the wide entrypoints (Phase 5) and the
+remaining attribute/catalog surface (`SQLColumns` and the rest) remain; until
+then the tier is diagnostic, not a gate.
 
 **Deferred (2026-12-02): the DM 3.x classification path.** The Windows DM probes
 `SQLGetInfo(SQL_DRIVER_ODBC_VER)` on the allocated-but-unconnected DBC; the host
@@ -651,5 +663,5 @@ not change the ledger.
 | 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 3 | planned | — | — |
-| 4 | in progress | `main` (`SQLGetInfo`, `SQLGetFunctions`, and `SQLGetTypeInfo` landed; `SQLTables`, `SQLColumns`, and the attributes remain) | `docs/deferred.md` |
+| 4 | in progress | `feature/sql-tables` (`SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, and `SQLTables` landed; `SQLColumns` and the attributes remain) | `docs/deferred.md` |
 | 5 | planned | — | — |

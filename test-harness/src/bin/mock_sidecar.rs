@@ -5,14 +5,15 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|close|garbage|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|get-info-fail|get-info-malformed`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|close|garbage|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|get-info-fail|get-info-malformed`
 //!   (default `ok`); `exec-fail` rejects every `exec_direct`, `execute-fail`
 //!   rejects every `execute`, `prepare-fail` rejects every `prepare`,
-//!   `fetch-batches` splits a result set across an `exec_direct` batch and a
-//!   `fetch` batch so the host's `FetchRequest` path is exercised,
-//!   `get-info-fail` rejects every `get_info` request, and `get-info-malformed`
-//!   returns a successful reply with no value; `die-after-prepare` exits after
-//!   the successful prepare reply so the following `execute` fails on the pipe
+//!   `tables-fail` rejects every `get_tables`, `fetch-batches` splits a result
+//!   set across an `exec_direct` batch and a `fetch` batch so the host's
+//!   `FetchRequest` path is exercised, `get-info-fail` rejects every `get_info`
+//!   request, and `get-info-malformed` returns a successful reply with no
+//!   value; `die-after-prepare` exits after the successful prepare reply so the
+//!   following `execute` fails on the pipe
 //! - `MOCK_SIDECAR_SQLSTATE`, `MOCK_SIDECAR_MESSAGE` (failure record for
 //!   connect, exec_direct, execute, and prepare; an `exec_direct` query containing
 //!   `FAIL` also fails with the connection-failure defaults)
@@ -50,6 +51,15 @@ const SQL_FLOAT: i32 = 6;
 const SQL_VARCHAR: i32 = 12;
 const SQL_BIT: i32 = -7;
 const SQL_DOUBLE: i32 = 8;
+
+/// The sample catalog's tables, in the reference's `TABLE_TYPE`, `TABLE_CAT`,
+/// `TABLE_SCHEM`, `TABLE_NAME` order. The mock has no catalog or schema, so
+/// those columns and `REMARKS` are NULL.
+const SAMPLE_TABLES: [&str; 2] = ["customers", "orders"];
+const TABLE_TYPE: &str = "TABLE";
+
+/// The default page size when a request leaves `max_rows` at zero.
+const DEFAULT_PAGE_ROWS: u32 = 100;
 
 struct GoldenColumn {
     name: &'static str,
@@ -515,8 +525,33 @@ struct Session {
     connections: HashMap<u64, bool>,
     /// Rows a `fetch-batches` execution still owes on its next `fetch`.
     pending_fetch: HashMap<(u64, u64), Page>,
+    /// The remaining catalog rows an initial `get_tables` page did not return.
+    table_cursors: HashMap<(u64, u64), TableCursor>,
     /// The SQL text a successful `prepare` stored, keyed by statement.
     prepared: HashMap<(u64, u64), String>,
+}
+
+/// One statement's filtered catalog rows and the index of the next page.
+struct TableCursor {
+    rows: Vec<Row>,
+    next: usize,
+}
+
+impl TableCursor {
+    fn take_page(&mut self, max_rows: u32) -> Page {
+        let size = if max_rows == 0 {
+            DEFAULT_PAGE_ROWS as usize
+        } else {
+            max_rows as usize
+        };
+        let end = self.next.saturating_add(size).min(self.rows.len());
+        let rows = self.rows[self.next..end].to_vec();
+        self.next = end;
+        Page {
+            rows,
+            has_more: self.next < self.rows.len(),
+        }
+    }
 }
 
 impl Session {
@@ -525,8 +560,15 @@ impl Session {
             next_connection_id: 1,
             connections: HashMap::new(),
             pending_fetch: HashMap::new(),
+            table_cursors: HashMap::new(),
             prepared: HashMap::new(),
         }
+    }
+
+    /// Drop one statement's catalog cursor when a new statement operation
+    /// replaces it (execute, prepare, or execute-prepared).
+    fn clear_table_cursor(&mut self, connection_id: u64, statement_id: u64) {
+        self.table_cursors.remove(&(connection_id, statement_id));
     }
 
     /// Drop every prepared statement on one connection.
@@ -534,6 +576,132 @@ impl Session {
         self.prepared
             .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
     }
+
+    /// Drop every catalog cursor on one connection.
+    fn clear_table_cursors_connection(&mut self, connection_id: u64) {
+        self.table_cursors
+            .retain(|(cursor_connection, _), _| *cursor_connection != connection_id);
+    }
+}
+
+/// The five reference columns of a `SQLTables` result set.
+fn tables_result() -> ResultMeta {
+    let column = |name: &str, type_code: i32, column_size: u64| Column {
+        name: name.to_owned(),
+        type_code,
+        column_size,
+        decimal_digits: 0,
+        nullable: true,
+    };
+    ResultMeta {
+        columns: vec![
+            column("TABLE_CAT", SQL_WVARCHAR, 128),
+            column("TABLE_SCHEM", SQL_WVARCHAR, 128),
+            column("TABLE_NAME", SQL_WVARCHAR, 128),
+            column("TABLE_TYPE", SQL_VARCHAR, 32),
+            column("REMARKS", SQL_VARCHAR, 254),
+        ],
+    }
+}
+
+fn null_cell() -> Cell {
+    Cell {
+        null: true,
+        ..Default::default()
+    }
+}
+
+fn text_cell(text: &str) -> Cell {
+    Cell {
+        null: false,
+        value: Some(Value {
+            kind: Some(value::Kind::Text(text.to_owned())),
+        }),
+    }
+}
+
+/// One catalog row: NULL catalog, NULL schema, name, type, NULL remarks.
+fn table_row(name: &str) -> Row {
+    Row {
+        cells: vec![
+            null_cell(),
+            null_cell(),
+            text_cell(name),
+            text_cell(TABLE_TYPE),
+            null_cell(),
+        ],
+    }
+}
+
+/// SQL LIKE matching: `%` is zero or more characters and `_` is exactly one.
+fn like(pattern: &str, text: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let text: Vec<char> = text.chars().collect();
+    let mut matches = vec![vec![false; text.len() + 1]; pattern.len() + 1];
+    matches[0][0] = true;
+    for index in 1..=pattern.len() {
+        if pattern[index - 1] == '%' {
+            matches[index][0] = matches[index - 1][0];
+        }
+    }
+    for index in 1..=pattern.len() {
+        for position in 1..=text.len() {
+            matches[index][position] = match pattern[index - 1] {
+                '%' => matches[index - 1][position] || matches[index][position - 1],
+                '_' => matches[index - 1][position - 1],
+                literal => matches[index - 1][position - 1] && literal == text[position - 1],
+            };
+        }
+    }
+    matches[pattern.len()][text.len()]
+}
+
+/// Whether a table name matches the table filter. A null filter is
+/// unconstrained; a zero-length filter matches only the empty name.
+fn table_name_matches(filter: &Option<String>, name: &str) -> bool {
+    match filter {
+        None => true,
+        Some(pattern) => like(pattern, name),
+    }
+}
+
+/// The mock has no catalog or schema, so only a null filter can match.
+fn catalog_or_schema_matches(filter: &Option<String>) -> bool {
+    filter.is_none()
+}
+
+/// Whether a table type is selected by the value-list filter. A null filter is
+/// unconstrained and an empty list applies no restriction; otherwise the list
+/// is comma-separated and each item may be single-quoted.
+fn table_type_matches(filter: &Option<String>, table_type: &str) -> bool {
+    match filter {
+        None => true,
+        Some(list) => {
+            list.is_empty()
+                || list
+                    .split(',')
+                    .map(|item| item.trim().trim_matches('\''))
+                    .any(|item| item.eq_ignore_ascii_case(table_type))
+        }
+    }
+}
+
+/// Apply the four `SQLTables` filters to the sample catalog.
+fn filtered_tables(
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &Option<String>,
+    table_type: &Option<String>,
+) -> Vec<Row> {
+    if !catalog_or_schema_matches(catalog) || !catalog_or_schema_matches(schema) {
+        return Vec::new();
+    }
+    SAMPLE_TABLES
+        .iter()
+        .filter(|name| table_name_matches(table, name))
+        .filter(|_| table_type_matches(table_type, TABLE_TYPE))
+        .map(|name| table_row(name))
+        .collect()
 }
 
 /// The result metadata the mock returns for a query.
@@ -1067,6 +1235,7 @@ fn main() {
                     Some(connected) => {
                         *connected = false;
                         session.clear_prepared_connection(disconnect.connection_id);
+                        session.clear_table_cursors_connection(disconnect.connection_id);
                         operation(request_id, true, "", "", disconnect.connection_id, None)
                     }
                     None => operation(
@@ -1085,6 +1254,7 @@ fn main() {
                     .pending_fetch
                     .retain(|(connection_id, _), _| *connection_id != free.connection_id);
                 session.clear_prepared_connection(free.connection_id);
+                session.clear_table_cursors_connection(free.connection_id);
                 operation(request_id, true, "", "", free.connection_id, None)
             }
             request::Body::GetInfo(get_info) => {
@@ -1100,6 +1270,56 @@ fn main() {
                         _ => info_failure(request_id, "HYC00", "unsupported information type"),
                     },
                     _ => info_failure(request_id, "08003", "connection not open"),
+                }
+            }
+            request::Body::GetTables(tables) => {
+                match session.connections.get(&tables.connection_id) {
+                    None => operation(
+                        request_id,
+                        false,
+                        "HY000",
+                        "unknown connection id",
+                        tables.connection_id,
+                        None,
+                    ),
+                    Some(false) => operation(
+                        request_id,
+                        false,
+                        "08003",
+                        "connection not open",
+                        tables.connection_id,
+                        None,
+                    ),
+                    Some(true) if mode == "tables-fail" => {
+                        let state =
+                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+                        let message = env_var("MOCK_SIDECAR_MESSAGE")
+                            .unwrap_or_else(|| "mock get_tables failure".to_owned());
+                        operation(
+                            request_id,
+                            false,
+                            &state,
+                            &message,
+                            tables.connection_id,
+                            None,
+                        )
+                    }
+                    Some(true) => {
+                        // A catalog call replaces the statement's query state.
+                        let key = (tables.connection_id, tables.statement_id);
+                        session.pending_fetch.remove(&key);
+                        session.prepared.remove(&key);
+                        let rows = filtered_tables(
+                            &tables.catalog,
+                            &tables.schema,
+                            &tables.table,
+                            &tables.table_type,
+                        );
+                        let mut cursor = TableCursor { rows, next: 0 };
+                        let page = cursor.take_page(tables.max_rows);
+                        session.table_cursors.insert(key, cursor);
+                        result_operation(request_id, tables.connection_id, tables_result(), page)
+                    }
                 }
             }
             request::Body::ExecDirect(exec) => match session.connections.get(&exec.connection_id) {
@@ -1150,9 +1370,11 @@ fn main() {
                 // A successful non-query has no result set and no page, so
                 // the host reports a column count of 0.
                 Some(true) if normalize_sql(&exec.query) == "set nocount on" => {
+                    session.clear_table_cursor(exec.connection_id, exec.statement_id);
                     operation(request_id, true, "", "", exec.connection_id, None)
                 }
                 Some(true) if mode == "fetch-batches" && !exec.query.contains("where 1 = 0") => {
+                    session.clear_table_cursor(exec.connection_id, exec.statement_id);
                     let mut full = demo_page(&exec.query);
                     let first = if full.rows.is_empty() {
                         Page::default()
@@ -1173,12 +1395,15 @@ fn main() {
                         first,
                     )
                 }
-                Some(true) => result_operation(
-                    request_id,
-                    exec.connection_id,
-                    demo_result(&exec.query),
-                    demo_page(&exec.query),
-                ),
+                Some(true) => {
+                    session.clear_table_cursor(exec.connection_id, exec.statement_id);
+                    result_operation(
+                        request_id,
+                        exec.connection_id,
+                        demo_result(&exec.query),
+                        demo_page(&exec.query),
+                    )
+                }
             },
             request::Body::Prepare(prepare) => {
                 match session.connections.get(&prepare.connection_id) {
@@ -1219,6 +1444,7 @@ fn main() {
                                 });
                         }
                         let result = known_result(&prepare.query);
+                        session.clear_table_cursor(prepare.connection_id, prepare.statement_id);
                         session
                             .prepared
                             .insert((prepare.connection_id, prepare.statement_id), prepare.query);
@@ -1262,6 +1488,10 @@ fn main() {
                             // The prepared query is kept, so the statement can be
                             // executed again after its cursor is closed.
                             Some(query) => {
+                                session.clear_table_cursor(
+                                    execute.connection_id,
+                                    execute.statement_id,
+                                );
                                 execute_prepared(request_id, execute.connection_id, &query)
                             }
                             None => operation(
@@ -1294,16 +1524,20 @@ fn main() {
                     None,
                 ),
                 Some(true) => {
-                    let page = session
-                        .pending_fetch
-                        .remove(&(fetch.connection_id, fetch.statement_id))
-                        .unwrap_or_default();
+                    let key = (fetch.connection_id, fetch.statement_id);
+                    let page = match session.table_cursors.get_mut(&key) {
+                        Some(cursor) => cursor.take_page(fetch.max_rows),
+                        None => session.pending_fetch.remove(&key).unwrap_or_default(),
+                    };
                     operation(request_id, true, "", "", fetch.connection_id, Some(page))
                 }
             },
             request::Body::FreeStmt(free) => {
                 session
                     .pending_fetch
+                    .remove(&(free.connection_id, free.statement_id));
+                session
+                    .table_cursors
                     .remove(&(free.connection_id, free.statement_id));
                 session
                     .prepared
@@ -1457,5 +1691,100 @@ mod tests {
         let cell = &page.rows[0].cells[0];
         assert!(cell.null);
         assert!(cell.value.is_none());
+    }
+
+    #[test]
+    fn like_supports_percent_and_underscore() {
+        assert!(like("%", "anything"));
+        assert!(like("c%", "customers"));
+        assert!(like("c%", "c"));
+        assert!(like("_ustomers", "customers"));
+        assert!(!like("_ustomers", "customersx"));
+        assert!(like("customers", "customers"));
+        assert!(!like("customers", "orders"));
+        assert!(!like("", "customers"));
+        assert!(like("", ""));
+        assert!(like("c_stomers", "customers"));
+        assert!(!like("c_stomers", "customersx"));
+    }
+
+    #[test]
+    fn table_type_is_a_value_list() {
+        assert!(table_type_matches(&None, "TABLE"));
+        assert!(table_type_matches(&Some(String::new()), "TABLE"));
+        assert!(table_type_matches(&Some("TABLE".to_owned()), "TABLE"));
+        assert!(table_type_matches(&Some("'TABLE'".to_owned()), "TABLE"));
+        assert!(table_type_matches(&Some("VIEW, TABLE".to_owned()), "TABLE"));
+        assert!(!table_type_matches(&Some("VIEW".to_owned()), "TABLE"));
+    }
+
+    #[test]
+    fn filters_select_the_sample_catalog() {
+        let names = |rows: &[Row]| -> Vec<String> {
+            rows.iter()
+                .map(
+                    |row| match row.cells[2].value.as_ref().and_then(|v| v.kind.as_ref()) {
+                        Some(value::Kind::Text(name)) => name.clone(),
+                        other => panic!("unexpected table name cell: {other:?}"),
+                    },
+                )
+                .collect()
+        };
+
+        assert_eq!(
+            names(&filtered_tables(&None, &None, &None, &None)),
+            ["customers", "orders"]
+        );
+        assert_eq!(
+            names(&filtered_tables(
+                &None,
+                &None,
+                &Some("customers".to_owned()),
+                &None
+            )),
+            ["customers"]
+        );
+        assert_eq!(
+            names(&filtered_tables(
+                &None,
+                &None,
+                &Some("c%".to_owned()),
+                &None
+            )),
+            ["customers"]
+        );
+        assert!(filtered_tables(&None, &None, &Some("zzz".to_owned()), &None).is_empty());
+        assert!(filtered_tables(&None, &None, &Some(String::new()), &None).is_empty());
+        assert!(
+            filtered_tables(&Some(String::new()), &None, &None, &None).is_empty(),
+            "the sample catalog has no catalog name"
+        );
+        assert!(
+            filtered_tables(&None, &Some("%".to_owned()), &None, &None).is_empty(),
+            "the sample catalog has no schema name"
+        );
+        assert_eq!(
+            names(&filtered_tables(
+                &None,
+                &None,
+                &None,
+                &Some("VIEW".to_owned())
+            )),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn table_cursor_pages_and_reports_has_more() {
+        let rows = filtered_tables(&None, &None, &None, &None);
+        let mut cursor = TableCursor { rows, next: 0 };
+
+        let first = cursor.take_page(1);
+        assert_eq!(first.rows.len(), 1);
+        assert!(first.has_more);
+        let second = cursor.take_page(1);
+        assert_eq!(second.rows.len(), 1);
+        assert!(!second.has_more);
+        assert!(cursor.take_page(1).rows.is_empty());
     }
 }

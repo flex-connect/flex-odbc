@@ -5,7 +5,8 @@ use flex_odbc_proto::{GetInfoResponse, OperationResponse};
 
 use crate::data::CsvDataSource;
 use crate::model::{
-    QueryCatalog, QueryEvaluator, QueryKind, QueryNormalizer, RowCursor, SampleData,
+    QueryCatalog, QueryEvaluator, QueryKind, QueryNormalizer, RowCursor, SampleData, TableCatalog,
+    TableFilters,
 };
 use crate::view::{ResponseFactory, ResultProjection};
 
@@ -206,6 +207,29 @@ impl Backend for CsvBackend {
         ResponseFactory::success_with_page(connection_id, ResultProjection::page(&page))
     }
 
+    fn get_tables(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        filters: &TableFilters,
+        max_rows: u32,
+    ) -> OperationResponse {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return ResponseFactory::failure("08003", "connection not open");
+        }
+        // A catalog call replaces the statement's query state.
+        self.prepared.remove(&(connection_id, statement_id));
+        let (schema, rows) = TableCatalog::select(filters);
+        let mut cursor = RowCursor::new(rows);
+        let page = cursor.take_page(max_rows);
+        self.cursors.insert((connection_id, statement_id), cursor);
+        ResponseFactory::success_with_result(
+            connection_id,
+            ResultProjection::result(&schema),
+            ResultProjection::page(&page),
+        )
+    }
+
     fn free_stmt(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse {
         self.cursors.remove(&(connection_id, statement_id));
         self.prepared.remove(&(connection_id, statement_id));
@@ -228,7 +252,7 @@ impl Backend for CsvBackend {
 mod tests {
     use flex_odbc_proto::{Cell, DecimalValue, get_info_response, value};
 
-    use super::{Backend, SQL_ATTR_ODBC_VERSION};
+    use super::{Backend, SQL_ATTR_ODBC_VERSION, TableFilters};
     use crate::test_support::{backend, connected};
 
     fn kind(cell: &Cell) -> value::Kind {
@@ -587,6 +611,203 @@ mod tests {
         assert!(response.success);
         assert_eq!(response.connection_id, id);
         assert!(backend.fetch(id, 7, 0).page.expect("page").rows.is_empty());
+    }
+
+    #[test]
+    fn get_tables_returns_the_sample_catalog() {
+        let (mut backend, id) = connected();
+        let response = backend.get_tables(id, 1, &TableFilters::default(), 0);
+
+        assert!(response.success);
+        let result = response.result.expect("result");
+        let names: Vec<&str> = result.columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "TABLE_CAT",
+                "TABLE_SCHEM",
+                "TABLE_NAME",
+                "TABLE_TYPE",
+                "REMARKS"
+            ]
+        );
+        let page = response.page.expect("page");
+        assert_eq!(page.rows.len(), 2);
+        assert!(!page.has_more);
+        assert!(page.rows[0].cells[0].null);
+        assert!(page.rows[0].cells[1].null);
+        assert_eq!(
+            kind(&page.rows[0].cells[2]),
+            value::Kind::Text("customers".to_owned())
+        );
+        assert_eq!(
+            kind(&page.rows[0].cells[3]),
+            value::Kind::Text("TABLE".to_owned())
+        );
+        assert!(page.rows[0].cells[4].null);
+        assert_eq!(
+            kind(&page.rows[1].cells[2]),
+            value::Kind::Text("orders".to_owned())
+        );
+    }
+
+    #[test]
+    fn get_tables_applies_the_pattern_and_value_list_filters() {
+        let (mut backend, id) = connected();
+
+        let exact = TableFilters {
+            table: Some("customers".to_owned()),
+            ..Default::default()
+        };
+        let response = backend.get_tables(id, 1, &exact, 0);
+        let page = response.page.expect("page");
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(
+            kind(&page.rows[0].cells[2]),
+            value::Kind::Text("customers".to_owned())
+        );
+
+        let wildcard = TableFilters {
+            table: Some("c%".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            backend
+                .get_tables(id, 2, &wildcard, 0)
+                .page
+                .expect("page")
+                .rows
+                .len(),
+            1
+        );
+
+        let no_match = TableFilters {
+            table: Some("no_such_table_xyz".to_owned()),
+            ..Default::default()
+        };
+        let response = backend.get_tables(id, 3, &no_match, 0);
+        assert!(response.success);
+        assert!(response.page.expect("page").rows.is_empty());
+
+        // An empty TableType applies no restriction in the sample backend.
+        let empty_type = TableFilters {
+            table_type: Some(String::new()),
+            ..Default::default()
+        };
+        assert_eq!(
+            backend
+                .get_tables(id, 4, &empty_type, 0)
+                .page
+                .expect("page")
+                .rows
+                .len(),
+            2
+        );
+
+        let view = TableFilters {
+            table_type: Some("'VIEW'".to_owned()),
+            ..Default::default()
+        };
+        assert!(
+            backend
+                .get_tables(id, 5, &view, 0)
+                .page
+                .expect("page")
+                .rows
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn get_tables_treats_an_empty_filter_as_the_empty_string() {
+        let (mut backend, id) = connected();
+
+        let empty_table = TableFilters {
+            table: Some(String::new()),
+            ..Default::default()
+        };
+        assert!(
+            backend
+                .get_tables(id, 1, &empty_table, 0)
+                .page
+                .expect("page")
+                .rows
+                .is_empty()
+        );
+
+        // The sample has NULL catalog/schema, so any non-null filter is no
+        // match.
+        for filters in [
+            TableFilters {
+                catalog: Some(String::new()),
+                ..Default::default()
+            },
+            TableFilters {
+                schema: Some("%".to_owned()),
+                ..Default::default()
+            },
+        ] {
+            assert!(
+                backend
+                    .get_tables(id, 2, &filters, 0)
+                    .page
+                    .expect("page")
+                    .rows
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn get_tables_pages_with_fetch() {
+        let (mut backend, id) = connected();
+        let response = backend.get_tables(id, 1, &TableFilters::default(), 1);
+        let first = response.page.expect("page");
+        assert_eq!(first.rows.len(), 1);
+        assert!(first.has_more);
+
+        let second = backend.fetch(id, 1, 1).page.expect("page");
+        assert_eq!(second.rows.len(), 1);
+        assert!(!second.has_more);
+        assert!(backend.fetch(id, 1, 1).page.expect("page").rows.is_empty());
+    }
+
+    #[test]
+    fn get_tables_requires_a_connected_connection() {
+        let mut backend = backend();
+        let id = backend.alloc_connect().connection_id;
+        assert_eq!(
+            backend
+                .get_tables(id, 1, &TableFilters::default(), 0)
+                .sql_state,
+            "08003"
+        );
+        assert_eq!(
+            backend
+                .get_tables(99, 1, &TableFilters::default(), 0)
+                .sql_state,
+            "08003"
+        );
+    }
+
+    #[test]
+    fn get_tables_clears_the_prepared_statement() {
+        let (mut backend, id) = connected();
+        assert!(
+            backend
+                .prepare(
+                    id,
+                    1,
+                    "select customer_id from customers order by customer_id",
+                )
+                .success
+        );
+        assert!(
+            backend
+                .get_tables(id, 1, &TableFilters::default(), 0)
+                .success
+        );
+        assert_eq!(backend.execute(id, 1, 0).sql_state, "HY010");
     }
 
     #[test]

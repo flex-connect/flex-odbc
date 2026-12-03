@@ -29,5 +29,14 @@ public interface SidecarBackend {
 
     OperationResponse fetch(long connectionId, long statementId, int maxRows);
 
+    OperationResponse getTables(
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            String tableType,
+            int maxRows);
+
     GetInfoResponse getInfo(long connectionId, int infoType);
 }

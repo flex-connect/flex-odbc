@@ -5,6 +5,7 @@ mod csv_backend;
 
 use flex_odbc_proto::{GetInfoResponse, OperationResponse};
 
+use crate::model::TableFilters;
 use crate::view::ResponseFactory;
 
 pub use csv_backend::CsvBackend;
@@ -57,6 +58,16 @@ pub trait Backend {
 
     /// Return the next page of rows for a statement's open cursor.
     fn fetch(&mut self, connection_id: u64, statement_id: u64, max_rows: u32) -> OperationResponse;
+
+    /// Return the tables matching the four catalog filters, replacing the
+    /// statement's query state with the catalog cursor.
+    fn get_tables(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        filters: &TableFilters,
+        max_rows: u32,
+    ) -> OperationResponse;
 
     /// Release a statement and any pending results it owns.
     fn free_stmt(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse;

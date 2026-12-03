@@ -1070,6 +1070,146 @@ pub unsafe extern "system" fn SQLGetTypeInfo(
     })
 }
 
+/// Read one `SQLTables` filter argument.
+///
+/// A null pointer is the unconstrained (null) filter, distinct from a valid
+/// zero-length filter. `SQL_NTS` and non-negative lengths are read in the
+/// active code page; any other negative length is an invalid buffer length.
+///
+/// # Safety
+///
+/// The caller guarantees a non-null `pointer` is readable for `length` bytes,
+/// or NUL-terminated when `length` is `SQL_NTS`.
+unsafe fn read_table_filter(
+    pointer: *const SQLCHAR,
+    length: SQLSMALLINT,
+) -> Result<Option<String>, ()> {
+    if pointer.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: forwarded from the caller.
+    unsafe { read_string(pointer, SQLINTEGER::from(length)) }
+        .map(Some)
+        .map_err(|_| ())
+}
+
+/// Return the tables in the data source that match the four catalog filters.
+///
+/// This is sidecar-backed: the host forwards the filters verbatim in a
+/// `get_tables` request and installs the returned `Result`/first `Page` like a
+/// query execution, so `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/
+/// `SQLDescribeCol`/`SQLColAttribute` read it as usual. A null filter pointer is
+/// the unconstrained filter; a non-null filter carries its text (including a
+/// zero-length string), and a negative length other than `SQL_NTS` is
+/// `SQL_ERROR`/`HY090`. An open cursor is `SQL_ERROR`/`24000` before any state
+/// change, and a successful call clears the statement's prepared state. A stale
+/// handle or disconnected connection is `SQL_INVALID_HANDLE`; a sidecar
+/// rejection is mapped from the operation reply; an unexpected response is
+/// `HY000`; and a transport failure is `08S01` with the sidecar shut down.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLTables(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLCHAR,
+    name_length3: SQLSMALLINT,
+    table_type: *mut SQLCHAR,
+    name_length4: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        // The reference does not permit opening a catalog cursor over an open
+        // one; the check comes before any state change.
+        if handles::lock(&stmt.result).is_some() {
+            stmt.diags.set(
+                "24000",
+                0,
+                "Invalid cursor state: the statement has an open cursor",
+            );
+            return SQL_ERROR;
+        }
+
+        // SAFETY: the caller guarantees each non-null buffer is readable for
+        // its length, or NUL-terminated for SQL_NTS.
+        let filters = match unsafe {
+            (
+                read_table_filter(catalog_name, name_length1),
+                read_table_filter(schema_name, name_length2),
+                read_table_filter(table_name, name_length3),
+                read_table_filter(table_type, name_length4),
+            )
+        } {
+            (Ok(catalog), Ok(schema), Ok(table), Ok(table_type)) => handles::TableFilters {
+                catalog,
+                schema,
+                table,
+                table_type,
+            },
+            _ => {
+                stmt.diags
+                    .set("HY090", 0, "Invalid string or buffer length");
+                return SQL_ERROR;
+            }
+        };
+
+        let Some(env) = handles::get_env(dbc.env) else {
+            stmt.diags
+                .set("08001", 0, "The environment is not available");
+            return SQL_ERROR;
+        };
+
+        // A catalog call replaces the statement's query and result state. A
+        // request failure leaves the statement idle; a validation failure
+        // leaves the previous state unchanged.
+        stmt.begin_catalog_call();
+
+        let request =
+            request::Body::GetTables(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
+        match env.request(request) {
+            Ok(response::Body::Operation(operation)) if operation.success => {
+                let result = operation.result.unwrap_or_default();
+                // A successful catalog reply always opens a cursor, even when
+                // the filtered table list is empty.
+                let page = operation.page.unwrap_or_default();
+                stmt.install_catalog_result(result, page);
+                SQL_SUCCESS
+            }
+            Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+            Ok(_) => {
+                stmt.diags.set(
+                    "HY000",
+                    0,
+                    "The sidecar returned an unexpected response to get_tables",
+                );
+                SQL_ERROR
+            }
+            Err(error) => {
+                stmt.diags
+                    .set("08S01", 0, format!("Sidecar communication failed: {error}"));
+                env.shutdown();
+                SQL_ERROR
+            }
+        }
+    })
+}
+
 /// Close the cursor opened on the statement and discard pending results.
 ///
 /// This is host-local and sends nothing to the sidecar. Closing when no cursor
