@@ -187,8 +187,7 @@ strings, and freeing the environment while connections remain (HY010).
 The harness also replays the captured function baselines
 (`test-harness/src/function_baseline_replay.rs`): flex/portable scenarios run against the driver
 and are asserted with the baseline matcher, including the host-local
-`SQLPrepare`, `SQLExecute`, `SQLBindCol`, `SQLBindParameter`, `SQLNumParams`,
-`SQLDescribeParam`, `SQLNumResultCols`, `SQLDescribeCol`,
+`SQLPrepare`, `SQLExecute`, `SQLBindCol`, `SQLNumResultCols`, `SQLDescribeCol`,
 `SQLColAttribute`, and `SQLRowCount` scenarios; scenarios that cannot replay yet
 are listed in `PENDING_REPLAY` with reasons (a known deviation, or an
 entrypoint that has not landed). `test-harness/tests` runs the replay against
@@ -284,13 +283,14 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   a bound column. The captured `bind_col_*` scenarios cover the same outcomes
   through the replay tier.
 - `statement_bind_parameter` covers the host-local parameter surface:
-  `SQLBindParameter` binding/rebinding/unbinding with no sidecar frame, the
-  reference argument rules (`07009`, `HY003`, `HY004`, `HY090`, `HY105`,
-  `HY009`, and `HYC00` for output parameters), `SQLNumParams` reporting the APD
-  record count after a successful prepare (`HY010` before it), and
-  `SQLDescribeParam` reporting a bound parameter's type/size/digits/nullability
-  with `07009` for an unbound number. Parameter execution (sending bound values
-  to the sidecar) is deferred; see `docs/deferred.md`.
+  `SQLBindParameter` binding, rebinding, and NULL-parameter binding with no
+  sidecar frame, the reference argument rules (`07009`, `HY003`, `HY004`,
+  `HY090`, `HY105`, `HY009`, `HY104`, and `HYC00` for output/streamed
+  parameters), `SQLNumParams` reporting the APD record count after a successful
+  prepare (`HY010` before it), and `SQLDescribeParam` reporting a bound
+  parameter's type/size/digits/nullability with `07009` for an unbound number.
+  Parameter execution (sending bound values to the sidecar) is deferred; see
+  `docs/deferred.md`.
 - `statement_num_result_cols` covers the host-local `SQLNumResultCols` contract:
   the IRD count after a successful select, 0 after a successful non-query,
   `HY010` before execute and after `SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)`,
