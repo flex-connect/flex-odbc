@@ -5,10 +5,15 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|close|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|hang|slow`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|close|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|hang|slow|cancel-hang`
 //!
 //! `hang` serves the handshake and `alloc_env`, then reads each later request
-//! and never replies; `slow` delays every reply by 100 ms.
+//! and never replies; `slow` delays every reply by 100 ms. `cancel-hang`
+//! advertises `supports_cancel`, serves the pre-connect requests normally, and
+//! holds a `connect` request without replying while it keeps reading: a
+//! matching `cancel` is acknowledged with `success` and the held connect then
+//! fails with `HY008`, while a non-matching cancel is rejected with `HY010`.
+//! A second connect while one is held is `HY010` rather than queued.
 //!   (default `ok`); `exec-fail` rejects every `exec_direct`, `execute-fail`
 //!   rejects every `execute`, `prepare-fail` rejects every `prepare`,
 //!   `tables-fail` rejects every `get_tables`, `columns-fail` rejects every
@@ -1791,6 +1796,9 @@ fn main() {
     let mut session = Session::new();
     let mut first_request = true;
     let mut env_live = false;
+    // The held `connect` in `cancel-hang` mode: its request id and the
+    // connection id the host sent.
+    let mut held_connect: Option<(u64, u64)> = None;
 
     loop {
         let payload = match read_frame(&mut reader) {
@@ -1862,6 +1870,9 @@ fn main() {
 
         let mut free_env = false;
         let mut die_after = false;
+        // A match arm wrote its own frames (or deliberately held the request),
+        // so the common reply write below must be skipped.
+        let mut skip_reply = false;
         let is_connect = matches!(&body, request::Body::Connect(_));
         let reply = match body {
             request::Body::Hello(_) => {
@@ -1875,7 +1886,7 @@ fn main() {
                     response::Body::Hello(HelloResponse {
                         version,
                         implementation: "mock-sidecar".to_owned(),
-                        supports_cancel: false,
+                        supports_cancel: mode == "cancel-hang",
                     }),
                 )
             }
@@ -1931,44 +1942,65 @@ fn main() {
                 operation(request_id, true, "", "", connection_id, None)
             }
             request::Body::Connect(connect) => {
-                if mode == "die-after-connect" {
-                    die_after = true;
-                }
-                if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
-                    let _ = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(report)
-                        .and_then(|mut file| writeln!(file, "{}", connect.connection_string));
-                }
-
-                let should_fail = mode == "fail" || connect.connection_string.contains("FAIL");
-                if should_fail {
-                    let state =
-                        env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                    let message = env_var("MOCK_SIDECAR_MESSAGE")
-                        .unwrap_or_else(|| "mock connection failure".to_owned());
-                    operation(
-                        request_id,
-                        false,
-                        &state,
-                        &message,
-                        connect.connection_id,
-                        None,
-                    )
-                } else if let Some(connected) = session.connections.get_mut(&connect.connection_id)
-                {
-                    *connected = true;
-                    operation(request_id, true, "", "", connect.connection_id, None)
+                if mode == "cancel-hang" {
+                    // Hold one connect without replying so the read loop stays
+                    // free to take its cancel. A second connect is an
+                    // in-flight conflict, not something to queue.
+                    if held_connect.is_some() {
+                        operation(
+                            request_id,
+                            false,
+                            "HY010",
+                            "a data operation is already in flight",
+                            connect.connection_id,
+                            None,
+                        )
+                    } else {
+                        held_connect = Some((request_id, connect.connection_id));
+                        skip_reply = true;
+                        operation(request_id, true, "", "", connect.connection_id, None)
+                    }
                 } else {
-                    operation(
-                        request_id,
-                        false,
-                        "HY000",
-                        "unknown connection id",
-                        connect.connection_id,
-                        None,
-                    )
+                    if mode == "die-after-connect" {
+                        die_after = true;
+                    }
+                    if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
+                        let _ = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(report)
+                            .and_then(|mut file| writeln!(file, "{}", connect.connection_string));
+                    }
+
+                    let should_fail = mode == "fail" || connect.connection_string.contains("FAIL");
+                    if should_fail {
+                        let state =
+                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+                        let message = env_var("MOCK_SIDECAR_MESSAGE")
+                            .unwrap_or_else(|| "mock connection failure".to_owned());
+                        operation(
+                            request_id,
+                            false,
+                            &state,
+                            &message,
+                            connect.connection_id,
+                            None,
+                        )
+                    } else if let Some(connected) =
+                        session.connections.get_mut(&connect.connection_id)
+                    {
+                        *connected = true;
+                        operation(request_id, true, "", "", connect.connection_id, None)
+                    } else {
+                        operation(
+                            request_id,
+                            false,
+                            "HY000",
+                            "unknown connection id",
+                            connect.connection_id,
+                            None,
+                        )
+                    }
                 }
             }
             request::Body::Disconnect(disconnect) => {
@@ -2341,17 +2373,69 @@ fn main() {
                 }
             }
             // No worker here, so cancellation is never advertised or accepted.
-            request::Body::Cancel(cancel) => response(
-                request_id,
-                response::Body::Cancel(CancelResponse {
-                    target_request_id: cancel.target_request_id,
-                    accepted: false,
-                    success: false,
-                    sql_state: "HYC00".to_owned(),
-                    error_message: "mock sidecar does not support cancellation".to_owned(),
-                }),
-            ),
+            // `cancel-hang` is the exception: it advertises support and holds a
+            // connect so the cancel exchange can be exercised.
+            request::Body::Cancel(cancel) => {
+                if mode == "cancel-hang" {
+                    match held_connect {
+                        Some((held_id, held_connection_id))
+                            if held_id == cancel.target_request_id =>
+                        {
+                            held_connect = None;
+                            let acknowledgement = response(
+                                request_id,
+                                response::Body::Cancel(CancelResponse {
+                                    target_request_id: cancel.target_request_id,
+                                    accepted: true,
+                                    success: true,
+                                    sql_state: String::new(),
+                                    error_message: String::new(),
+                                }),
+                            );
+                            // The original operation completes after the
+                            // acknowledgement, as ADR 0002 decision 5 requires.
+                            let cancelled = operation(
+                                held_id,
+                                false,
+                                "HY008",
+                                "operation cancelled",
+                                held_connection_id,
+                                None,
+                            );
+                            let _ = write_frame(&mut writer, &acknowledgement.encode_to_vec());
+                            let _ = write_frame(&mut writer, &cancelled.encode_to_vec());
+                            skip_reply = true;
+                            operation(request_id, true, "", "", held_connection_id, None)
+                        }
+                        _ => response(
+                            request_id,
+                            response::Body::Cancel(CancelResponse {
+                                target_request_id: cancel.target_request_id,
+                                accepted: false,
+                                success: false,
+                                sql_state: "HY010".to_owned(),
+                                error_message: "no matching operation in flight".to_owned(),
+                            }),
+                        ),
+                    }
+                } else {
+                    response(
+                        request_id,
+                        response::Body::Cancel(CancelResponse {
+                            target_request_id: cancel.target_request_id,
+                            accepted: false,
+                            success: false,
+                            sql_state: "HYC00".to_owned(),
+                            error_message: "mock sidecar does not support cancellation".to_owned(),
+                        }),
+                    )
+                }
+            }
         };
+
+        if skip_reply {
+            continue;
+        }
 
         // Framing-level faults: write a deliberately malformed length prefix
         // (or nothing) and exit, so the host fails before decoding a reply.
