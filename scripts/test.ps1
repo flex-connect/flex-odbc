@@ -103,7 +103,7 @@ try {
                 'SQLAllocEnv', 'SQLFreeEnv',
                 'SQLAllocConnect', 'SQLFreeConnect',
                 'SQLSetEnvAttr',
-                'SQLConnect', 'SQLDriverConnect', 'SQLDriverConnectW', 'SQLDisconnect',
+                'SQLConnect', 'SQLConnectW', 'SQLDriverConnect', 'SQLDriverConnectW', 'SQLDisconnect',
                 'SQLPrepare',
                 'SQLExecDirect',
                 'SQLExecute',

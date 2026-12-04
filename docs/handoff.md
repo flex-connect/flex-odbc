@@ -26,17 +26,17 @@ ledger/docs updates, the first DM compatibility findings (#57), the
 `client-simulator` tool and Power BI Import fixture (#58), and the rename to
 `client-simulator` (#59).
 
-**Implemented surface:** 37 exports — lifecycle, connect/disconnect (including
-the wide `SQLDriverConnectW`), `SQLSetEnvAttr`, `SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFetch`,
+**Implemented surface:** 38 exports — lifecycle, connect/disconnect (including
+the wide `SQLDriverConnectW` and `SQLConnectW`), `SQLSetEnvAttr`, `SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFetch`,
 `SQLBindCol`, `SQLBindParameter`, `SQLGetData`, `SQLNumResultCols`,
 `SQLDescribeCol`, `SQLColAttribute`, `SQLRowCount`, `SQLNumParams`,
 `SQLDescribeParam`, `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`,
 `SQLTables`, `SQLColumns`, `SQLCloseCursor`, `SQLFreeStmt`, `SQLSetStmtAttr`,
 `SQLGetStmtAttr`, `SQLSetConnectAttr`, `SQLGetConnectAttr`, diagnostics. ANSI
-entrypoints plus the wide `SQLDriverConnectW`; `SQL_C_WCHAR` is a supported C
+entrypoints plus the wide `SQLDriverConnectW` and `SQLConnectW`; `SQL_C_WCHAR` is a supported C
 target. Phases 0–4 are **done** in the roadmap ledger; the ANSI attributes
-landed and the first Phase 5 wide entrypoint (`SQLDriverConnectW`) is in place;
-the remaining wide entrypoints remain. Bound input parameters execute end to end: the host
+landed and two Phase 5 wide entrypoints (`SQLDriverConnectW` and `SQLConnectW`)
+are in place; the remaining wide entrypoints remain. Bound input parameters execute end to end: the host
 snapshots the APD, converts each value to its bound SQL type, and sends
 `repeated Parameter` with `SQLExecDirect`/`SQLExecute` (ADR 0004); the mock and
 all three CSV samples substitute each marker. The function replay against the
