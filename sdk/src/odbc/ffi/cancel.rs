@@ -28,12 +28,14 @@ pub unsafe extern "system" fn SQLCancel(statement_handle: SQLHSTMT) -> SQLRETURN
 /// statement handle.
 ///
 /// An idle handle, or one with no matching operation in flight, is
-/// `SQL_SUCCESS` and writes no frame. An operation in flight when the sidecar
-/// did not advertise `supports_cancel` is `SQL_ERROR`/`HYC00`, also without a
-/// frame. A connection cancel with support writes a `CancelRequest` and maps a
-/// transport failure or missed acknowledgement to `SQL_ERROR`/`08001`. A
-/// statement cancel is an advisory no-op success until sidecar workers can
-/// interrupt.
+/// `SQL_SUCCESS` and writes no frame. A valid environment or explicit
+/// descriptor handle is `SQL_ERROR`/`HY092`; a freed, null, or unknown token,
+/// or a handle that does not match `HandleType`, is `SQL_INVALID_HANDLE`. An
+/// operation in flight when the sidecar did not advertise `supports_cancel` is
+/// `SQL_ERROR`/`HYC00`, also without a frame. A connection cancel with support
+/// writes a `CancelRequest` and maps a transport failure or missed
+/// acknowledgement to `SQL_ERROR`/`08001`. A statement cancel is an advisory
+/// no-op success until sidecar workers can interrupt.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLCancelHandle(
     handle_type: SQLSMALLINT,
@@ -84,7 +86,32 @@ pub unsafe extern "system" fn SQLCancelHandle(
                 &stmt.diags,
             )
         }
-        // `SQL_HANDLE_ENV`, `SQL_HANDLE_DESC`, and unknown types are invalid.
+        // The reference reports `HY092` for a valid handle whose type
+        // cancellation does not accept; a freed or unknown token is invalid.
+        SQL_HANDLE_ENV => {
+            let Some(id) = handles::from_handle(handle) else {
+                return SQL_INVALID_HANDLE;
+            };
+            let Some(env) = handles::get_env(id) else {
+                return SQL_INVALID_HANDLE;
+            };
+            env.diags.clear();
+            env.diags
+                .set("HY092", 0, "Invalid handle type for cancellation");
+            SQL_ERROR
+        }
+        SQL_HANDLE_DESC => {
+            let Some(id) = handles::from_handle(handle) else {
+                return SQL_INVALID_HANDLE;
+            };
+            let Some(desc) = handles::get_desc(id) else {
+                return SQL_INVALID_HANDLE;
+            };
+            desc.diags.clear();
+            desc.diags
+                .set("HY092", 0, "Invalid handle type for cancellation");
+            SQL_ERROR
+        }
         _ => SQL_INVALID_HANDLE,
     })
 }

@@ -572,13 +572,35 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
         assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
         assert!(!stmt.is_null());
 
-        // Cancellation with nothing in flight succeeds without a frame. An
-        // invalid handle, SQL_HANDLE_ENV, and a handle/type mismatch are
+        // Cancellation with nothing in flight succeeds without a frame. A
+        // valid ENV handle is HY092; a null, bogus, or wrong-type handle is
         // invalid.
         assert_eq!(cancel(stmt), SQL_SUCCESS);
         assert_eq!(cancel_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(cancel(std::ptr::null_mut()), SQL_INVALID_HANDLE);
-        assert_eq!(cancel_handle(SQL_HANDLE_ENV, env), SQL_INVALID_HANDLE);
+        assert_eq!(cancel_handle(SQL_HANDLE_ENV, env), SQL_ERROR);
+        assert_eq!(
+            get_diag_rec(
+                SQL_HANDLE_ENV,
+                env,
+                1,
+                state.as_mut_ptr(),
+                &mut native_error,
+                message.as_mut_ptr(),
+                message.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&state[..5], b"HY092");
+        assert_eq!(
+            cancel_handle(SQL_HANDLE_ENV, std::ptr::null_mut()),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            cancel_handle(SQL_HANDLE_ENV, 0xDEAD_BEEF_usize as SqlHandle),
+            SQL_INVALID_HANDLE
+        );
         assert_eq!(cancel_handle(SQL_HANDLE_STMT, dbc), SQL_INVALID_HANDLE);
         assert_eq!(cancel_handle(SQL_HANDLE_DBC, stmt), SQL_INVALID_HANDLE);
         assert_eq!(cancel_handle(SQL_HANDLE_DESC, stmt), SQL_INVALID_HANDLE);

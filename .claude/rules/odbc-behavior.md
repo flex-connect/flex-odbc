@@ -47,9 +47,10 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   add locks "because ODBC requires them", do not put the cancel path behind the
   data-channel mutex, and do not claim the DM serializes cross-handle calls.
 - `SQLCancel`/`SQLCancelHandle` are out-of-band cancellation entrypoints.
-  `SQLCancel(stmt)` delegates to `SQLCancelHandle(SQL_HANDLE_STMT, stmt)`. An
-  invalid or stale handle, `SQL_HANDLE_ENV`, `SQL_HANDLE_DESC`, or a
-  handle/type mismatch is `SQL_INVALID_HANDLE`. With no matching operation in
+  `SQLCancel(stmt)` delegates to `SQLCancelHandle(SQL_HANDLE_STMT, stmt)`. A
+  valid `SQL_HANDLE_ENV` or `SQL_HANDLE_DESC` handle is `SQL_ERROR`/`HY092`; a
+  freed or unknown token, a null handle, or a handle that does not match
+  `HandleType` is `SQL_INVALID_HANDLE`. With no matching operation in
   flight (idle, or a different connection/statement) the call is `SQL_SUCCESS`
   and writes no frame. A matching operation in flight when the sidecar did not
   advertise `HelloResponse.supports_cancel` is `SQL_ERROR`/`HYC00`, also with no
@@ -57,9 +58,11 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   (not behind the data round-trip slot), waits for `CancelResponse` under
   `ipc.timeout.ms`, and reports `SQL_SUCCESS` when the reply's `success` is
   true; a transport failure or missed acknowledgement is `SQL_ERROR`/`08001`
-  and kills the sidecar. A statement cancel is an advisory no-op `SQL_SUCCESS`
-  until sidecar workers can interrupt, but still returns `HYC00` when the
-  sidecar lacks support and a statement operation is in flight.
+  and kills the sidecar. At most one cancel is outstanding: a concurrent cancel
+  that cannot take the control slot is an advisory `SQL_SUCCESS` with no frame.
+  A statement cancel is an advisory no-op `SQL_SUCCESS` until sidecar workers
+  can interrupt, but still returns `HYC00` when the sidecar lacks support and a
+  statement operation is in flight.
 - Connection: `SQLAllocEnv` spawns the sidecar and can fail if the
   configuration or handshake fails (details on stderr, since there is no handle
   yet); empty connection string → `08001`; reconnect while open → `08002`;

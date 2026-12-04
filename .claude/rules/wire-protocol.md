@@ -78,7 +78,9 @@ paths:
   carries `CancelResponse { target_request_id, accepted, success, sql_state,
   error_message }`. The host sends it only when the sidecar advertised support,
   out of band without taking the data round-trip slot, and waits for the reply
-  under the same `ipc.timeout.ms` deadline. A blocked frame write has no deadline
+  under the same `ipc.timeout.ms` deadline. At most one cancel control request is
+  outstanding; a concurrent cancel is an advisory success and writes no frame. A
+  blocked frame write has no deadline
   of its own; killing the child unblocks it.
 - There is no empty-frame disconnect: every operation is carried in the
   envelope, and a zero-length frame is a protocol error.

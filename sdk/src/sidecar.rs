@@ -25,8 +25,21 @@ use crate::ipc::PROTOCOL_VERSION;
 use crate::ipc::pipe::{PipeReader, PipeTransport, PipeWriter};
 use crate::platform::CommandSpec;
 
+/// Which channel a pending response belongs to.
+///
+/// The lone-waiter fallback must not hand a cancel acknowledgement to a data
+/// waiter (or vice versa), so waiters are tagged and the fallback only considers
+/// waiters of the same kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaiterKind {
+    Data,
+    Cancel,
+}
+
+type Waiter = (WaiterKind, Sender<Response>);
+
 /// Responses awaiting their waiter, keyed by the request id they answer.
-type Pending = Arc<Mutex<HashMap<u64, Sender<Response>>>>;
+type Pending = Arc<Mutex<HashMap<u64, Waiter>>>;
 
 /// The data request occupying the round-trip slot, readable by cancel without
 /// taking that slot (ADR 0002 decision 3).
@@ -187,8 +200,11 @@ pub struct Sidecar {
     /// One data request in flight per environment (ADR 0002 decision 1).
     slot: Mutex<()>,
     /// The request currently occupying `slot`, readable by cancel without the
-    /// slot (ADR 0002 decision 3).
-    in_flight: Mutex<Option<InFlight>>,
+    /// slot (ADR 0002 decision 3). Shared with the reader so dispatch can clear
+    /// it as soon as the response arrives.
+    in_flight: Arc<Mutex<Option<InFlight>>>,
+    /// At most one cancel control request outstanding (ADR 0002 decision 4).
+    cancel_slot: Mutex<()>,
     /// Whether the sidecar advertised `HelloResponse.supports_cancel`.
     supports_cancel: AtomicBool,
     reader: Mutex<Option<JoinHandle<()>>>,
@@ -223,12 +239,14 @@ impl Sidecar {
         let (writer, reader) = PipeTransport::new(stdin, stdout).into_split();
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let dead = Arc::new(AtomicBool::new(false));
+        let in_flight: Arc<Mutex<Option<InFlight>>> = Arc::new(Mutex::new(None));
 
         let reader_pending = Arc::clone(&pending);
         let reader_dead = Arc::clone(&dead);
+        let reader_in_flight = Arc::clone(&in_flight);
         let handle = match std::thread::Builder::new()
             .name("flex-odbc-sidecar-reader".to_owned())
-            .spawn(move || read_loop(reader, reader_pending, reader_dead))
+            .spawn(move || read_loop(reader, reader_pending, reader_dead, reader_in_flight))
         {
             Ok(handle) => handle,
             Err(error) => {
@@ -246,7 +264,8 @@ impl Sidecar {
             pending,
             dead,
             slot: Mutex::new(()),
-            in_flight: Mutex::new(None),
+            in_flight,
+            cancel_slot: Mutex::new(()),
             supports_cancel: AtomicBool::new(false),
             reader: Mutex::new(Some(handle)),
             timeout,
@@ -278,7 +297,7 @@ impl Sidecar {
             body: Some(body),
         };
         let (sender, receiver) = mpsc::channel();
-        lock(&self.pending).insert(request_id, sender);
+        lock(&self.pending).insert(request_id, (WaiterKind::Data, sender));
 
         // Re-check after registering so a reader that exited concurrently
         // wakes this waiter instead of leaving it to run out its deadline.
@@ -287,15 +306,22 @@ impl Sidecar {
             return Err(IpcError::Closed);
         }
 
-        // Publish the target before the frame goes out, so an out-of-band
-        // cancel can find it as soon as the request is on the wire.
+        // Hold the writer across publishing the in-flight record and writing
+        // the frame, so a concurrent cancel cannot send a CancelRequest before
+        // the request it targets is on the wire.
+        let payload = request.encode_to_vec();
+        let mut writer_guard = lock(&self.writer);
+        let Some(writer) = writer_guard.as_mut() else {
+            lock(&self.pending).remove(&request_id);
+            return Err(IpcError::Closed);
+        };
         lock(&self.in_flight).replace(in_flight);
-
-        if let Err(error) = self.write(&request.encode_to_vec()) {
+        if let Err(error) = writer.send_frame(&payload) {
             lock(&self.pending).remove(&request_id);
             self.clear_in_flight(request_id);
             return Err(error);
         }
+        drop(writer_guard);
 
         let response = match self.wait(&receiver) {
             Ok(response) => response,
@@ -338,10 +364,7 @@ impl Sidecar {
 
     /// Clear the in-flight record if it still names this request.
     fn clear_in_flight(&self, request_id: u64) {
-        let mut in_flight = lock(&self.in_flight);
-        if in_flight.is_some_and(|record| record.request_id == request_id) {
-            *in_flight = None;
-        }
+        clear_in_flight_record(&self.in_flight, request_id);
     }
 
     /// Cancel the in-flight request `target` names, without taking the
@@ -356,6 +379,12 @@ impl Sidecar {
             CancelPlan::NoOperation => CancelOutcome::NoOperation,
             CancelPlan::Unsupported => CancelOutcome::Unsupported,
             CancelPlan::Send { target_request_id } => {
+                // At most one cancel control request may be outstanding. A
+                // concurrent cancel is advisory: report success without a
+                // frame rather than blocking or queueing (ADR 0002).
+                let Some(_cancel_slot) = try_cancel_slot(&self.cancel_slot) else {
+                    return CancelOutcome::NoOperation;
+                };
                 self.send_cancel(request_id, target_request_id)
             }
         }
@@ -374,7 +403,7 @@ impl Sidecar {
             body: Some(request::Body::Cancel(CancelRequest { target_request_id })),
         };
         let (sender, receiver) = mpsc::channel();
-        lock(&self.pending).insert(request_id, sender);
+        lock(&self.pending).insert(request_id, (WaiterKind::Cancel, sender));
 
         if self.dead.load(Ordering::SeqCst) {
             lock(&self.pending).remove(&request_id);
@@ -456,20 +485,56 @@ fn wait_for(
 
 /// Hand a response to the waiter for its request id.
 ///
-/// With a single waiter, a mismatched id is routed to it so the waiter's echo
-/// check reports a protocol error instead of a deadline. That fallback does not
-/// apply while a cancel waiter is also registered: each response then goes only
-/// to its own id.
-fn dispatch_response(waiters: &mut HashMap<u64, Sender<Response>>, response: Response) {
-    if let Some(sender) = waiters.remove(&response.request_id) {
+/// With a single waiter of the response's kind, a mismatched id is routed to it
+/// so the waiter's echo check reports a protocol error instead of a deadline.
+/// The fallback is limited to the same kind so a late cancel acknowledgement
+/// cannot reach a data waiter (or the reverse); it also requires exactly one
+/// waiter of that kind.
+fn dispatch_response(waiters: &mut HashMap<u64, Waiter>, response: Response) {
+    if let Some((_, sender)) = waiters.remove(&response.request_id) {
         let _ = sender.send(response);
-    } else if waiters.len() == 1 {
-        let id = *waiters.keys().next().expect("one waiter");
-        if let Some(sender) = waiters.remove(&id) {
+        return;
+    }
+
+    let kind = match &response.body {
+        Some(response::Body::Cancel(_)) => WaiterKind::Cancel,
+        _ => WaiterKind::Data,
+    };
+    let sole = {
+        let mut matching = waiters
+            .iter()
+            .filter(|(_, (waiter_kind, _))| *waiter_kind == kind);
+        match (matching.next(), matching.next()) {
+            (Some((id, _)), None) => Some(*id),
+            _ => None,
+        }
+    };
+    if let Some(id) = sole {
+        if let Some((_, sender)) = waiters.remove(&id) {
             let _ = sender.send(response);
         }
     }
     // Otherwise the request already gave up; drop the late response.
+}
+
+/// Take the single cancel-control slot without blocking.
+///
+/// Returns `None` when another cancel is outstanding; a poisoned lock is
+/// recovered rather than propagated across the FFI boundary.
+fn try_cancel_slot(slot: &Mutex<()>) -> Option<MutexGuard<'_, ()>> {
+    match slot.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+/// Clear the in-flight record if it still names `request_id`.
+fn clear_in_flight_record(in_flight: &Mutex<Option<InFlight>>, request_id: u64) {
+    let mut record = lock(in_flight);
+    if record.is_some_and(|in_flight| in_flight.request_id == request_id) {
+        *record = None;
+    }
 }
 
 /// Map a completed cancel exchange onto its outcome.
@@ -519,15 +584,24 @@ fn malformed_cancel() -> CancelOutcome {
 
 /// Decode responses and hand each to the waiter registered for its id.
 ///
+/// The in-flight record is cleared as soon as its response is dispatched, so a
+/// cancel cannot frame a request the reader already finished.
+///
 /// On any read or decode failure the loop stops, marks the transport dead, and
 /// clears the pending map so waiters fail promptly.
-fn read_loop(mut reader: PipeReader, pending: Pending, dead: Arc<AtomicBool>) {
+fn read_loop(
+    mut reader: PipeReader,
+    pending: Pending,
+    dead: Arc<AtomicBool>,
+    in_flight: Arc<Mutex<Option<InFlight>>>,
+) {
     while let Ok(payload) = reader.recv_frame() {
         let response = match Response::decode(payload.as_slice()) {
             Ok(response) => response,
             Err(_) => break,
         };
 
+        clear_in_flight_record(&in_flight, response.request_id);
         let mut waiters = lock(&pending);
         dispatch_response(&mut waiters, response);
     }
@@ -663,12 +737,39 @@ mod tests {
     }
 
     #[test]
+    fn only_one_cancel_can_hold_the_control_slot() {
+        let slot = Mutex::new(());
+        let first = try_cancel_slot(&slot).expect("the first cancel takes the slot");
+        assert!(
+            try_cancel_slot(&slot).is_none(),
+            "a concurrent cancel is advisory and writes no frame"
+        );
+
+        drop(first);
+        assert!(
+            try_cancel_slot(&slot).is_some(),
+            "the slot is reusable once the first cancel finishes"
+        );
+    }
+
+    #[test]
+    fn dispatching_a_response_clears_only_its_in_flight_record() {
+        let record = Mutex::new(Some(in_flight(42, 7, None)));
+
+        clear_in_flight_record(&record, 41);
+        assert!(lock(&record).is_some(), "a different id is not cleared");
+
+        clear_in_flight_record(&record, 42);
+        assert!(lock(&record).is_none(), "the matching record is cleared");
+    }
+
+    #[test]
     fn cancel_responses_route_by_their_request_id() {
         let mut waiters = HashMap::new();
         let (data_sender, data_receiver) = mpsc::channel();
         let (cancel_sender, cancel_receiver) = mpsc::channel();
-        waiters.insert(1, data_sender);
-        waiters.insert(2, cancel_sender);
+        waiters.insert(1, (WaiterKind::Data, data_sender));
+        waiters.insert(2, (WaiterKind::Cancel, cancel_sender));
 
         dispatch_response(&mut waiters, cancel_response(2, 1, true));
 
@@ -681,6 +782,30 @@ mod tests {
             .expect("the cancel waiter receives its response");
         assert_eq!(routed.request_id, 2);
         assert_eq!(cancel_outcome(Ok(routed), 2, 1), CancelOutcome::Accepted);
+    }
+
+    #[test]
+    fn the_lone_waiter_fallback_does_not_cross_data_and_cancel() {
+        // A mismatched data response must not reach a lone cancel waiter.
+        let mut only_cancel = HashMap::new();
+        let (cancel_sender, cancel_receiver) = mpsc::channel();
+        only_cancel.insert(2, (WaiterKind::Cancel, cancel_sender));
+        let data_response = Response {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: 3,
+            body: Some(response::Body::Operation(Default::default())),
+        };
+        dispatch_response(&mut only_cancel, data_response);
+        assert!(cancel_receiver.try_recv().is_err());
+        assert_eq!(only_cancel.len(), 1, "the cancel waiter stays registered");
+
+        // A mismatched cancel response must not reach a lone data waiter.
+        let mut only_data = HashMap::new();
+        let (data_sender, data_receiver) = mpsc::channel();
+        only_data.insert(1, (WaiterKind::Data, data_sender));
+        dispatch_response(&mut only_data, cancel_response(2, 1, true));
+        assert!(data_receiver.try_recv().is_err());
+        assert_eq!(only_data.len(), 1, "the data waiter stays registered");
     }
 
     #[test]
