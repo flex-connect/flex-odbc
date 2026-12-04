@@ -1,7 +1,7 @@
 # ADR 0004: Parameter values on execute requests
 
-- **Status:** Accepted; input-parameter wire fields and host materialization
-  implemented, sample substitution pending
+- **Status:** Accepted; input-parameter wire fields, host materialization, and
+  substitution in the mock and the three CSV samples implemented
 - **Date:** 2026-12-03
 - **Deciders:** project owner
 - **Related:** ADR 0003 (query pipeline; parameter markers deferred there),
