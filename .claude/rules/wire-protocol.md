@@ -64,9 +64,12 @@ paths:
   transport. This serialization is a host choice, not a Driver Manager
   requirement; the DM permits out-of-band `SQLCancel` (ADR 0002).
 - Data dispatch is ordered: one data request is outstanding per environment and
-  the sidecar answers in order. `request_id` is echoed and validated. There is
-  no deadline, cancel frame, or reader dispatcher yet; a hung sidecar blocks the
-  caller and every other request under the environment (issue #1, ADR 0002).
+  the sidecar answers in order. `request_id` is echoed and validated. A reader
+  thread owns stdout and dispatches each response by `request_id`; a writer
+  mutex keeps frames atomic. Every cross-process request has a deadline from
+  `ipc.timeout.ms` (default 30000, `0` disables); on expiry the host kills and
+  reaps the sidecar, records `08001` on the calling handle, and later calls fail
+  without blocking (ADR 0002). There is no cancel frame yet.
 - There is no empty-frame disconnect: every operation is carried in the
   envelope, and a zero-length frame is a protocol error.
 - Protobuf `string` fields are UTF-8. ANSI ODBC entrypoints receive characters

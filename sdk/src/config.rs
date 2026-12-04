@@ -16,12 +16,16 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::error::ConfigError;
 use crate::platform;
 
 pub const CONFIG_FILE: &str = "driver.properties";
 pub const CONFIG_PATH_ENV: &str = "FLEX_ODBC_CONFIG";
+
+/// Per-request deadline used when `ipc.timeout.ms` is not configured.
+pub const DEFAULT_IPC_TIMEOUT_MS: u64 = 30_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriverConfig {
@@ -31,6 +35,15 @@ pub struct DriverConfig {
     pub protocol_type: String,
     /// Transport; only `pipe` is implemented.
     pub ipc_mode: String,
+    /// Per-request deadline in milliseconds; `0` disables it.
+    pub ipc_timeout_ms: u64,
+}
+
+impl DriverConfig {
+    /// The per-request deadline, or `None` when `ipc.timeout.ms=0`.
+    pub fn ipc_timeout(&self) -> Option<Duration> {
+        (self.ipc_timeout_ms != 0).then(|| Duration::from_millis(self.ipc_timeout_ms))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -72,10 +85,18 @@ impl DriverConfig {
                 .ok_or(ConfigError::MissingProperty(key))
         };
 
+        let ipc_timeout_ms = match properties.get("ipc.timeout.ms") {
+            None => DEFAULT_IPC_TIMEOUT_MS,
+            Some(value) => value
+                .parse::<u64>()
+                .map_err(|_| ConfigError::InvalidIpcTimeout(value.clone()))?,
+        };
+
         Ok(Self {
             implementation_cmd: required("implementation.cmd")?,
             protocol_type: required("protocol.type")?,
             ipc_mode: required("ipc.mode")?,
+            ipc_timeout_ms,
         })
     }
 }
@@ -165,6 +186,54 @@ mod tests {
         assert_eq!(config.implementation_cmd, "./sidecar.exe");
         assert_eq!(config.protocol_type, "protobuf");
         assert_eq!(config.ipc_mode, "pipe");
+        assert_eq!(config.ipc_timeout_ms, DEFAULT_IPC_TIMEOUT_MS);
+        assert_eq!(
+            config.ipc_timeout(),
+            Some(Duration::from_millis(DEFAULT_IPC_TIMEOUT_MS))
+        );
+    }
+
+    #[test]
+    fn configured_timeout_is_used() {
+        let text = format!("{VALID}ipc.timeout.ms=1500\n");
+        let config = DriverConfig::parse(&text).expect("parse");
+        assert_eq!(config.ipc_timeout_ms, 1500);
+        assert_eq!(config.ipc_timeout(), Some(Duration::from_millis(1500)));
+    }
+
+    #[test]
+    fn zero_timeout_disables_the_deadline() {
+        let text = format!("{VALID}ipc.timeout.ms=0\n");
+        let config = DriverConfig::parse(&text).expect("parse");
+        assert_eq!(config.ipc_timeout_ms, 0);
+        assert_eq!(config.ipc_timeout(), None);
+    }
+
+    #[test]
+    fn negative_timeout_is_an_error() {
+        let text = format!("{VALID}ipc.timeout.ms=-1\n");
+        assert!(matches!(
+            DriverConfig::parse(&text),
+            Err(ConfigError::InvalidIpcTimeout(value)) if value == "-1"
+        ));
+    }
+
+    #[test]
+    fn non_numeric_timeout_is_an_error() {
+        let text = format!("{VALID}ipc.timeout.ms=soon\n");
+        assert!(matches!(
+            DriverConfig::parse(&text),
+            Err(ConfigError::InvalidIpcTimeout(value)) if value == "soon"
+        ));
+    }
+
+    #[test]
+    fn empty_timeout_is_an_error() {
+        let text = format!("{VALID}ipc.timeout.ms=\n");
+        assert!(matches!(
+            DriverConfig::parse(&text),
+            Err(ConfigError::InvalidIpcTimeout(value)) if value.is_empty()
+        ));
     }
 
     #[test]

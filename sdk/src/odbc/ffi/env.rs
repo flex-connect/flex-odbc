@@ -1,5 +1,7 @@
 //! Environment entrypoints.
 
+use std::sync::Arc;
+
 use flex_odbc_proto::{AllocEnvRequest, HelloRequest, SetEnvAttrRequest, request, response};
 
 use crate::config::DriverConfig;
@@ -31,8 +33,9 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
 
     let spec = CommandSpec::parse(&loaded.config.implementation_cmd, loaded.path.parent())
         .map_err(|error| format!("Cannot launch the sidecar: {error}"))?;
-    let mut sidecar =
-        Sidecar::spawn(&spec).map_err(|error| format!("Cannot spawn the sidecar: {error}"))?;
+    let timeout = loaded.config.ipc_timeout();
+    let sidecar = Sidecar::spawn(&spec, timeout)
+        .map_err(|error| format!("Cannot spawn the sidecar: {error}"))?;
 
     let hello = sidecar.request(
         0,
@@ -81,7 +84,7 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
         }
     }
 
-    *handles::lock(&env.sidecar) = Some(sidecar);
+    *handles::lock(&env.sidecar) = Some(Arc::new(sidecar));
     env.set_next_request_id(2);
     Ok(())
 }

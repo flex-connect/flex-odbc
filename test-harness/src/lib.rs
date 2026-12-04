@@ -83,18 +83,28 @@ impl SidecarConfig {
         Self::from_command(&format!("\"{}\"", executable.display()))
     }
 
+    /// Like [`SidecarConfig::new`], with an explicit `ipc.timeout.ms`.
+    pub fn new_with_timeout(executable: &Path, timeout_ms: u64) -> Self {
+        Self::from_command_with_timeout(&format!("\"{}\"", executable.display()), Some(timeout_ms))
+    }
+
     /// Use a full command line as `implementation.cmd`.
     ///
     /// This allows sidecars that are launched through a runtime, such as
     /// `java -jar …` or `dotnet … CSharpSidecar.dll`.
     pub fn from_command(command: &str) -> Self {
+        Self::from_command_with_timeout(command, None)
+    }
+
+    fn from_command_with_timeout(command: &str, timeout_ms: Option<u64>) -> Self {
         let temp = tempfile::tempdir().expect("tempdir");
         let config = temp.path().join("driver.properties");
-        std::fs::write(
-            &config,
-            format!("implementation.cmd={command}\nprotocol.type=protobuf\nipc.mode=pipe\n"),
-        )
-        .expect("write driver.properties");
+        let mut text =
+            format!("implementation.cmd={command}\nprotocol.type=protobuf\nipc.mode=pipe\n");
+        if let Some(timeout_ms) = timeout_ms {
+            text.push_str(&format!("ipc.timeout.ms={timeout_ms}\n"));
+        }
+        std::fs::write(&config, text).expect("write driver.properties");
 
         let report = temp.path().join("report.txt");
         let pidfile = temp.path().join("pid.txt");

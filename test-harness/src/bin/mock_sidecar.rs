@@ -5,7 +5,10 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|close|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|close|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|hang|slow`
+//!
+//! `hang` serves the handshake and `alloc_env`, then reads each later request
+//! and never replies; `slow` delays every reply by 100 ms.
 //!   (default `ok`); `exec-fail` rejects every `exec_direct`, `execute-fail`
 //!   rejects every `execute`, `prepare-fail` rejects every `prepare`,
 //!   `tables-fail` rejects every `get_tables`, `columns-fail` rejects every
@@ -1785,6 +1788,7 @@ fn main() {
 
     let mut session = Session::new();
     let mut first_request = true;
+    let mut env_live = false;
 
     loop {
         let payload = match read_frame(&mut reader) {
@@ -1843,6 +1847,17 @@ fn main() {
                 .and_then(|mut file| writeln!(file, "request {}", request_name(&body)));
         }
 
+        if mode == "hang" && env_live {
+            // The request was read; never answer it. The host deadline kills
+            // this process.
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        }
+        if mode == "slow" {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+
         let mut free_env = false;
         let mut die_after = false;
         let is_connect = matches!(&body, request::Body::Connect(_));
@@ -1875,6 +1890,7 @@ fn main() {
                     if mode == "die-after-env" {
                         die_after = true;
                     }
+                    env_live = true;
                     operation(request_id, true, "", "", 0, None)
                 }
             }

@@ -6,7 +6,7 @@ frames on stdin/stdout.
 
 `ipc.mode=pipe` is the only accepted transport. A remote/gRPC sidecar is not a
 configuration switch; see ADR 0002. `ipc.timeout.ms` (default 30000, `0` = no
-deadline) is planned in issue #1 and is not read by the current host.
+deadline) bounds every cross-process request in the host.
 
 ## Prerequisites
 
