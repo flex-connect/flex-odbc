@@ -108,6 +108,45 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void DispatchesExecDirectParameters()
+        {
+            CsvBackend backend = FixtureData.Backend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+            var request = new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 10,
+                ExecDirect = new ExecDirectRequest
+                {
+                    ConnectionId = connectionId,
+                    StatementId = 1,
+                    Query = "select name from customers where customer_id = ?",
+                    MaxRows = 0,
+                    Parameters =
+                    {
+                        new Parameter
+                        {
+                            Number = 1,
+                            SqlType = 4,
+                            Value = new Cell
+                            {
+                                Null = false,
+                                Value = new Value { Integer = 2 },
+                            },
+                        },
+                    },
+                },
+            };
+
+            RoutingResult result = RequestRouter.Route(request, backend);
+
+            Assert.False(result.Close);
+            Assert.True(result.Response.Operation.Success);
+            Assert.Equal("Bob", result.Response.Operation.Page.Rows[0].Cells[0].Value.Text);
+        }
+
+        [Fact]
         public void DispatchesFetch()
         {
             CsvBackend backend = FixtureData.Backend();
@@ -247,6 +286,48 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             Assert.True(result.Response.Operation.Success);
             Assert.Single(result.Response.Operation.Result.Columns);
             Assert.Equal(2, result.Response.Operation.Page.Rows.Count);
+        }
+
+        [Fact]
+        public void DispatchesExecuteParameters()
+        {
+            CsvBackend backend = FixtureData.Backend();
+            ulong connectionId = backend.AllocConnect().ConnectionId;
+            Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+            Assert.True(backend.Prepare(
+                connectionId,
+                1,
+                "select name from customers where customer_id = ?").Success);
+            var request = new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 15,
+                Execute = new ExecuteRequest
+                {
+                    ConnectionId = connectionId,
+                    StatementId = 1,
+                    MaxRows = 0,
+                    Parameters =
+                    {
+                        new Parameter
+                        {
+                            Number = 1,
+                            SqlType = 4,
+                            Value = new Cell
+                            {
+                                Null = false,
+                                Value = new Value { Integer = 4 },
+                            },
+                        },
+                    },
+                },
+            };
+
+            RoutingResult result = RequestRouter.Route(request, backend);
+
+            Assert.False(result.Close);
+            Assert.True(result.Response.Operation.Success);
+            Assert.Equal("Dan", result.Response.Operation.Page.Rows[0].Cells[0].Value.Text);
         }
 
         [Fact]

@@ -1,12 +1,14 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use flex_odbc_proto::{DescribeParamResponse, GetInfoResponse, OperationResponse};
+use flex_odbc_proto::{
+    DescribeParamResponse, GetInfoResponse, OperationResponse, Parameter,
+};
 
 use crate::data::CsvDataSource;
 use crate::model::{
     ColumnCatalog, ColumnFilters, QueryCatalog, QueryEvaluator, QueryKind, QueryNormalizer,
-    RowCursor, SampleData, TableCatalog, TableFilters,
+    RowCursor, SampleData, TableCatalog, TableFilters, substitute_parameters,
 };
 use crate::view::{ResponseFactory, ResultProjection};
 
@@ -162,12 +164,17 @@ impl Backend for CsvBackend {
         connection_id: u64,
         statement_id: u64,
         query: &str,
+        parameters: &[Parameter],
         max_rows: u32,
     ) -> OperationResponse {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::failure("08003", "connection not open");
         }
-        let normalized = QueryNormalizer::normalize(query);
+        let query = match substitute_parameters(query, parameters) {
+            Ok(query) => query,
+            Err(error) => return ResponseFactory::failure(error.sql_state, &error.message),
+        };
+        let normalized = QueryNormalizer::normalize(&query);
         let Some(spec) = QueryCatalog::lookup(&normalized) else {
             return ResponseFactory::failure("HY000", "unknown query");
         };
@@ -192,6 +199,7 @@ impl Backend for CsvBackend {
         &mut self,
         connection_id: u64,
         statement_id: u64,
+        parameters: &[Parameter],
         max_rows: u32,
     ) -> OperationResponse {
         if self.connections.get(&connection_id) != Some(&true) {
@@ -199,6 +207,10 @@ impl Backend for CsvBackend {
         }
         let Some(query) = self.prepared.get(&(connection_id, statement_id)).cloned() else {
             return ResponseFactory::failure("HY010", "statement is not prepared");
+        };
+        let query = match substitute_parameters(&query, parameters) {
+            Ok(query) => query,
+            Err(error) => return ResponseFactory::failure(error.sql_state, &error.message),
         };
         // Executing the prepared statement replaces the statement's catalog
         // cursor, including when the statement is a non-query.
@@ -315,7 +327,7 @@ fn parameter_marker_count(query: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use flex_odbc_proto::{Cell, DecimalValue, get_info_response, value};
+    use flex_odbc_proto::{Cell, DecimalValue, Parameter, Value, get_info_response, value};
 
     use super::{Backend, ColumnFilters, SQL_ATTR_ODBC_VERSION, TableFilters};
     use crate::test_support::{backend, connected};
@@ -344,6 +356,77 @@ mod tests {
             .kind
             .clone()
             .expect("a value has a kind")
+    }
+
+    fn integer_parameter(integer: i64) -> Parameter {
+        Parameter {
+            number: 1,
+            sql_type: 4,
+            value: Some(Cell {
+                null: false,
+                value: Some(Value {
+                    kind: Some(value::Kind::Integer(integer)),
+                }),
+            }),
+        }
+    }
+
+    #[test]
+    fn exec_direct_substitutes_bound_parameters() {
+        let (mut backend, id) = connected();
+        let response = backend.exec_direct(
+            id,
+            1,
+            "select name from customers where customer_id = ?",
+            &[integer_parameter(2)],
+            0,
+        );
+        assert!(response.success, "execute: {}", response.sql_state);
+        let page = response.page.expect("page");
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(
+            kind(&page.rows[0].cells[0]),
+            value::Kind::Text("Bob".to_owned())
+        );
+    }
+
+    #[test]
+    fn execute_substitutes_the_current_parameter_values() {
+        let (mut backend, id) = connected();
+        assert!(
+            backend
+                .prepare(id, 1, "select name from customers where customer_id = ?")
+                .success
+        );
+
+        let first = backend.execute(id, 1, &[integer_parameter(1)], 0);
+        assert!(first.success, "execute 1: {}", first.sql_state);
+        assert_eq!(
+            kind(&first.page.expect("page").rows[0].cells[0]),
+            value::Kind::Text("Alice".to_owned())
+        );
+
+        // The prepared text keeps its marker; the next execute substitutes the
+        // values the application binds now.
+        let second = backend.execute(id, 1, &[integer_parameter(2)], 0);
+        assert!(second.success, "execute 2: {}", second.sql_state);
+        assert_eq!(
+            kind(&second.page.expect("page").rows[0].cells[0]),
+            value::Kind::Text("Bob".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_marker_count_mismatch_is_07001() {
+        let (mut backend, id) = connected();
+        let response = backend.exec_direct(
+            id,
+            1,
+            "select name from customers where customer_id = ? and customer_id = ?",
+            &[integer_parameter(1)],
+            0,
+        );
+        assert_eq!(response.sql_state, "07001");
     }
 
     #[test]
@@ -387,6 +470,7 @@ mod tests {
             id,
             1,
             "select customer_id from customers order by customer_id",
+            &[],
             0,
         );
 
@@ -407,6 +491,7 @@ mod tests {
             id,
             1,
             "select customer_id from customers order by customer_id",
+            &[],
             0,
         );
         assert_eq!(response.page.expect("page").rows.len(), 2);
@@ -424,8 +509,13 @@ mod tests {
     #[test]
     fn exec_direct_returns_no_rows_for_an_empty_result_set() {
         let (mut backend, id) = connected();
-        let response =
-            backend.exec_direct(id, 1, "select customer_id from customers where 1 = 0", 0);
+        let response = backend.exec_direct(
+            id,
+            1,
+            "select customer_id from customers where 1 = 0",
+            &[],
+            0,
+        );
         assert!(response.success);
         assert_eq!(response.result.expect("result").columns.len(), 1);
         assert!(response.page.expect("page").rows.is_empty());
@@ -451,14 +541,20 @@ mod tests {
     fn exec_direct_requires_a_connected_connection() {
         let mut backend = backend();
         let id = backend.alloc_connect().connection_id;
-        assert_eq!(backend.exec_direct(id, 1, "select 1", 0).sql_state, "08003");
-        assert_eq!(backend.exec_direct(99, 1, "select 1", 0).sql_state, "08003");
+        assert_eq!(
+            backend.exec_direct(id, 1, "select 1", &[], 0).sql_state,
+            "08003"
+        );
+        assert_eq!(
+            backend.exec_direct(99, 1, "select 1", &[], 0).sql_state,
+            "08003"
+        );
     }
 
     #[test]
     fn exec_direct_rejects_unknown_queries() {
         let (mut backend, id) = connected();
-        let response = backend.exec_direct(id, 1, "select * from nowhere", 0);
+        let response = backend.exec_direct(id, 1, "select * from nowhere", &[], 0);
         assert!(!response.success);
         assert_eq!(response.sql_state, "HY000");
     }
@@ -466,7 +562,7 @@ mod tests {
     #[test]
     fn a_non_query_succeeds_without_a_result_or_page() {
         let (mut backend, id) = connected();
-        let response = backend.exec_direct(id, 1, "set nocount on", 0);
+        let response = backend.exec_direct(id, 1, "set nocount on", &[], 0);
 
         assert!(response.success);
         assert!(response.result.is_none());
@@ -481,6 +577,7 @@ mod tests {
             id,
             1,
             "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id",
+            &[],
             0,
         );
         let result = customers.result.expect("result");
@@ -505,6 +602,7 @@ mod tests {
             id,
             2,
             "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country",
+            &[],
             0,
         );
         let page = revenue.page.expect("page");
@@ -664,7 +762,7 @@ mod tests {
                 .success
         );
 
-        let response = backend.execute(id, 1, 0);
+        let response = backend.execute(id, 1, &[], 0);
 
         assert!(response.success);
         let result = response.result.expect("result");
@@ -694,11 +792,11 @@ mod tests {
                 .success
         );
 
-        let first = backend.execute(id, 1, 0);
+        let first = backend.execute(id, 1, &[], 0);
         assert!(first.success);
         assert_eq!(first.page.expect("page").rows.len(), 2);
 
-        let second = backend.execute(id, 1, 0);
+        let second = backend.execute(id, 1, &[], 0);
         assert!(second.success);
         let second_page = second.page.expect("page");
         assert_eq!(second_page.rows.len(), 2);
@@ -710,15 +808,15 @@ mod tests {
         let (mut backend, id) = connected();
 
         assert!(backend.prepare(id, 1, "set nocount on").success);
-        let non_query = backend.execute(id, 1, 0);
+        let non_query = backend.execute(id, 1, &[], 0);
         assert!(non_query.success);
         assert!(non_query.result.is_none());
         assert!(non_query.page.is_none());
         // A non-query has no cursor, so it executes again.
-        assert!(backend.execute(id, 1, 0).success);
+        assert!(backend.execute(id, 1, &[], 0).success);
 
         assert!(backend.prepare(id, 2, "").success);
-        let empty = backend.execute(id, 2, 0);
+        let empty = backend.execute(id, 2, &[], 0);
         assert!(empty.success);
         assert!(empty.result.is_none());
         assert!(empty.page.is_none());
@@ -762,7 +860,7 @@ mod tests {
     fn execute_requires_a_prepared_statement() {
         let (mut backend, id) = connected();
 
-        assert_eq!(backend.execute(id, 1, 0).sql_state, "HY010");
+        assert_eq!(backend.execute(id, 1, &[], 0).sql_state, "HY010");
 
         // Unknown SQL is stored by prepare and surfaces its deferred error at
         // execute.
@@ -771,7 +869,7 @@ mod tests {
                 .prepare(id, 1, "select * from missing_table")
                 .success
         );
-        let response = backend.execute(id, 1, 0);
+        let response = backend.execute(id, 1, &[], 0);
         assert!(!response.success);
         assert_eq!(response.sql_state, "HY000");
     }
@@ -781,8 +879,8 @@ mod tests {
         let mut backend = backend();
         let id = backend.alloc_connect().connection_id;
 
-        assert_eq!(backend.execute(id, 1, 0).sql_state, "08003");
-        assert_eq!(backend.execute(99, 1, 0).sql_state, "08003");
+        assert_eq!(backend.execute(id, 1, &[], 0).sql_state, "08003");
+        assert_eq!(backend.execute(99, 1, &[], 0).sql_state, "08003");
     }
 
     #[test]
@@ -804,6 +902,7 @@ mod tests {
             id,
             7,
             "select customer_id from customers order by customer_id",
+            &[],
             0,
         );
         assert!(response.success);
@@ -1008,7 +1107,7 @@ mod tests {
                 .get_tables(id, 1, &TableFilters::default(), 0)
                 .success
         );
-        assert_eq!(backend.execute(id, 1, 0).sql_state, "HY010");
+        assert_eq!(backend.execute(id, 1, &[], 0).sql_state, "HY010");
     }
 
     #[test]
@@ -1185,7 +1284,7 @@ mod tests {
         );
         let response = backend.get_columns(id, 1, &ColumnFilters::default(), 0);
         assert!(response.success);
-        assert_eq!(backend.execute(id, 1, 0).sql_state, "HY010");
+        assert_eq!(backend.execute(id, 1, &[], 0).sql_state, "HY010");
         // The table cursor was replaced by the column cursor.
         assert_eq!(
             drain_columns(response.page.expect("page"), &mut backend, id, 1).len(),

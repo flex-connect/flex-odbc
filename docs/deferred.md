@@ -342,7 +342,7 @@ behavior to resolve an item silently.
 - Needed: none for the host and mock. Sample substitution and the remaining
   conversion pairs are tracked below.
 
-### 2026-12-03 — The samples do not substitute parameters — open
+### 2026-12-03 — The samples do not substitute parameters — resolved
 - Found by: architect, on the parameter-execution slice
 - Observed: the host sends `repeated Parameter` and the mock substitutes each
   `?` marker; the Rust, C#, and Java samples ignore the field and execute the
@@ -350,9 +350,25 @@ behavior to resolve an item silently.
   return the bound row.
 - Expected: a sidecar executes the statement with the values the application
   bound at execution time.
-- Needed: substitute markers in each sample's backend (Rust, C#, and Java,
-  including `OdbcBackend` where the database does its own binding) and add a
-  cross-implementation harness scenario once all three substitute.
+- Decision (architect): each sample renders each bound `Cell` value as a SQL
+  literal and replaces the `?` markers in `exec_direct`/`execute` before query
+  normalization, mirroring the mock. `OdbcBackend` substitutes literals too so
+  both C# backends share one rule. A marker/count or number mismatch is
+  `07001`; binary values are `HYC00`.
+- Needed: none. The per-sample unit tests cover direct execution, per-execute
+  rebinding, and the mismatch state; a cross-implementation harness scenario is
+  tracked below.
+
+### 2026-12-03 — No cross-implementation scenario binds a parameter — open
+- Found by: architect, after adding sample substitution
+- Observed: the sample unit tests cover parameter substitution, but the
+  cross-implementation harness (`--library`/`--dll`) runs only the golden
+  function and query baselines, none of which carries a `?` marker.
+- Expected: the same parameterized statement should return the same row through
+  the mock and through every sample.
+- Needed: a harness scenario that prepares or executes a parameterized
+  statement with bound values against `FLEX_ODBC_CONFORMANCE_SIDECARS`; it
+  needs a case format for bound values beyond the baseline JSON.
 
 ### 2026-12-03 — Parameter conversion covers a subset of the reference matrix — open
 - Found by: architect, while implementing ADR 0004

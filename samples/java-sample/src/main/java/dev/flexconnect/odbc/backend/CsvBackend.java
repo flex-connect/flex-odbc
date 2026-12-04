@@ -4,6 +4,8 @@ import dev.flexconnect.odbc.data.CsvDataSource;
 import dev.flexconnect.odbc.model.ColumnCatalog;
 import dev.flexconnect.odbc.model.ColumnFilters;
 import dev.flexconnect.odbc.model.DataPage;
+import dev.flexconnect.odbc.model.ParameterSubstitution;
+import dev.flexconnect.odbc.model.ParameterSubstitutionException;
 import dev.flexconnect.odbc.model.QueryCatalog;
 import dev.flexconnect.odbc.model.QueryEvaluator;
 import dev.flexconnect.odbc.model.QueryNormalizer;
@@ -15,10 +17,12 @@ import dev.flexconnect.odbc.model.TableFilters;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
+import dev.flexconnect.odbc.proto.Parameter;
 import dev.flexconnect.odbc.view.ResponseFactory;
 import dev.flexconnect.odbc.view.ResultProjection;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /** A backend that answers the fixture queries from the source CSVs. */
@@ -160,11 +164,22 @@ public final class CsvBackend implements SidecarBackend {
 
     @Override
     public OperationResponse execDirect(
-            long connectionId, long statementId, String query, int maxRows) {
+            long connectionId,
+            long statementId,
+            String query,
+            List<Parameter> parameters,
+            int maxRows) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
-        QueryCatalog.Spec selected = QueryCatalog.lookup(QueryNormalizer.normalize(query));
+        String substituted;
+        try {
+            substituted = ParameterSubstitution.substitute(query, parameters);
+        } catch (ParameterSubstitutionException error) {
+            return ResponseFactory.failure(error.getSqlState(), error.getMessage());
+        }
+        QueryCatalog.Spec selected =
+            QueryCatalog.lookup(QueryNormalizer.normalize(substituted));
         if (selected == null) {
             return ResponseFactory.failure("HY000", "unknown query");
         }
@@ -185,7 +200,8 @@ public final class CsvBackend implements SidecarBackend {
     }
 
     @Override
-    public OperationResponse execute(long connectionId, long statementId, int maxRows) {
+    public OperationResponse execute(
+            long connectionId, long statementId, List<Parameter> parameters, int maxRows) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
@@ -193,10 +209,17 @@ public final class CsvBackend implements SidecarBackend {
         if (query == null) {
             return ResponseFactory.failure("HY010", "statement is not prepared");
         }
+        String substituted;
+        try {
+            substituted = ParameterSubstitution.substitute(query, parameters);
+        } catch (ParameterSubstitutionException error) {
+            return ResponseFactory.failure(error.getSqlState(), error.getMessage());
+        }
         // Executing the prepared statement replaces the statement's catalog
         // cursor, including when the statement is a non-query.
         cursors.remove(new Key(connectionId, statementId));
-        QueryCatalog.Spec selected = QueryCatalog.lookup(QueryNormalizer.normalize(query));
+        QueryCatalog.Spec selected =
+            QueryCatalog.lookup(QueryNormalizer.normalize(substituted));
         if (selected == null) {
             return ResponseFactory.failure("HY000", "unknown query");
         }

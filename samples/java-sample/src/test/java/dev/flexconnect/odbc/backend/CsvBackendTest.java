@@ -1,10 +1,13 @@
 package dev.flexconnect.odbc.backend;
 
+import dev.flexconnect.odbc.proto.Cell;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.Page;
+import dev.flexconnect.odbc.proto.Parameter;
 import dev.flexconnect.odbc.proto.Row;
+import dev.flexconnect.odbc.proto.Value;
 import dev.flexconnect.odbc.support.TestData;
 import org.junit.jupiter.api.Test;
 
@@ -94,6 +97,64 @@ class CsvBackendTest {
         assertTrue(response.getPage().getHasMore());
         assertEquals(1L, response.getPage().getRows(0).getCells(0).getValue().getInteger());
         assertEquals(2L, response.getPage().getRows(1).getCells(0).getValue().getInteger());
+    }
+
+    private static Parameter integerParameter(long integer) {
+        return Parameter.newBuilder()
+            .setNumber(1)
+            .setSqlType(4)
+            .setValue(Cell.newBuilder()
+                .setNull(false)
+                .setValue(Value.newBuilder().setInteger(integer)))
+            .build();
+    }
+
+    @Test
+    void execDirectSubstitutesBoundParameters() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select name from customers where customer_id = ?",
+            List.of(integerParameter(2)),
+            0);
+
+        assertTrue(response.getSuccess());
+        assertEquals(1, response.getResult().getColumnsCount());
+        assertEquals(1, response.getPage().getRowsCount());
+        assertEquals("Bob", response.getPage().getRows(0).getCells(0).getValue().getText());
+    }
+
+    @Test
+    void executeSubstitutesTheCurrentParameterValues() {
+        Connected fixture = connected();
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(),
+            1,
+            "select name from customers where customer_id = ?").getSuccess());
+
+        OperationResponse first = fixture.backend().execute(
+            fixture.connectionId(), 1, List.of(integerParameter(1)), 0);
+        assertEquals("Alice", first.getPage().getRows(0).getCells(0).getValue().getText());
+
+        OperationResponse second = fixture.backend().execute(
+            fixture.connectionId(), 1, List.of(integerParameter(2)), 0);
+        assertEquals("Bob", second.getPage().getRows(0).getCells(0).getValue().getText());
+    }
+
+    @Test
+    void markerCountMismatchIs07001() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select name from customers where customer_id = ?",
+            0);
+
+        assertFalse(response.getSuccess());
+        assertEquals("07001", response.getSqlState());
     }
 
     @Test
