@@ -77,6 +77,7 @@ namespace FlexOdbc.Sidecar.CSharp.View
                 {
                     Version = ProtocolVersion,
                     Implementation = implementation,
+                    SupportsCancel = false,
                 },
             };
         }
@@ -152,6 +153,27 @@ namespace FlexOdbc.Sidecar.CSharp.View
                 ProtocolVersion = ProtocolVersion,
                 RequestId = requestId,
                 DescribeParam = parameter,
+            };
+        }
+
+        /// <summary>
+        /// A refusal for a <c>CancelRequest</c> that arrived despite the
+        /// handshake advertising no support (no worker exists in this sample).
+        /// </summary>
+        public static Response CancelRefusal(ulong requestId, ulong targetRequestId)
+        {
+            return new Response
+            {
+                ProtocolVersion = ProtocolVersion,
+                RequestId = requestId,
+                Cancel = new CancelResponse
+                {
+                    TargetRequestId = targetRequestId,
+                    Accepted = false,
+                    Success = false,
+                    SqlState = "HYC00",
+                    ErrorMessage = "the sidecar does not support cancellation",
+                },
             };
         }
     }

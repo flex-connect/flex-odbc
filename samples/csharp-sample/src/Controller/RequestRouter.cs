@@ -145,6 +145,12 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                                 request.DescribeParam.StatementId,
                                 request.DescribeParam.ParameterNumber)),
                         Close: false);
+                case Request.BodyOneofCase.Cancel:
+                    return new RoutingResult(
+                        ResponseFactory.CancelRefusal(
+                            request.RequestId,
+                            request.Cancel.TargetRequestId),
+                        Close: false);
                 default:
                     return new RoutingResult(
                         ResponseFactory.Operation(

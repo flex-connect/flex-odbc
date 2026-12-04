@@ -20,9 +20,10 @@ paths:
   `oneof` body). 64 MiB maximum, checked before allocation.
 - The envelope carries `hello`, `alloc_env`, `free_env`, `set_env_attr`,
   `alloc_connect`, `connect`, `disconnect`, `free_connect`, `get_info = 23`,
-  `get_tables = 24`, `get_columns = 25`, `describe_param = 26`, and the statement
+  `get_tables = 24`, `get_columns = 25`, `describe_param = 26`, the statement
   entries `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
-  `free_stmt = 22`. The host sends every envelope entry today: the lifecycle
+  `free_stmt = 22`, and the out-of-band `cancel = 30` control entry. The host
+  sends every envelope entry today: the lifecycle
   entries, `prepare`, `execute`, `exec_direct`, `fetch`, `free_stmt`, `connect`,
   `disconnect`, `get_info`, `get_tables`, `get_columns`, and `describe_param`.
   `GetTablesRequest` and `GetColumnsRequest` carry their filter strings as
@@ -42,8 +43,8 @@ paths:
   (ADR 0004). The host snapshots the APD at execution and omits unbound
   numbers; a sidecar that counts markers may reject a count mismatch with
   `07002`. The response
-  carries `hello = 10`, `operation = 11`, `get_info = 12`, and
-  `describe_param = 13`.
+  carries `hello = 10`, `operation = 11`, `get_info = 12`,
+  `describe_param = 13`, and `cancel = 30`.
   `OperationResponse.result` carries `Result`/`Column`
   metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
   batch with `has_more`. A `Cell` is `{ null = 1; reserved 2, 3; value = 4 }`:
@@ -70,7 +71,16 @@ paths:
   from `ipc.timeout.ms` (default 30000, `0` disables); on expiry the host kills
   and reaps the sidecar, records the transport-failure SQLSTATE (`08001` while
   establishing, `08S01` mid-operation), and later calls fail without blocking
-  (ADR 0002). There is no cancel frame yet. A blocked frame write has no deadline
+  (ADR 0002). Cancellation is negotiated by capability, not a protocol version
+  bump: `HelloRequest.supports_cancel` says the host can send a cancel frame and
+  `HelloResponse.supports_cancel` says the sidecar can process one. A
+  `cancel = 30` frame carries `CancelRequest { target_request_id }` and its reply
+  carries `CancelResponse { target_request_id, accepted, success, sql_state,
+  error_message }`. The host sends it only when the sidecar advertised support,
+  out of band without taking the data round-trip slot, and waits for the reply
+  under the same `ipc.timeout.ms` deadline. At most one cancel control request is
+  outstanding; a concurrent cancel is an advisory success and writes no frame. A
+  blocked frame write has no deadline
   of its own; killing the child unblocks it.
 - There is no empty-frame disconnect: every operation is carried in the
   envelope, and a zero-length frame is a protocol error.

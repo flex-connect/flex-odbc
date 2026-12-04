@@ -1,9 +1,9 @@
 //! Pins the live envelope encoding so a file split cannot change the wire.
 
 use flex_odbc_proto::{
-    Cell, Column, ConnectRequest, DecimalValue, ExecDirectRequest, ExecuteRequest, FreeStmtRequest,
-    OperationResponse, Page, Parameter, Request, Result, Row, SetEnvAttrRequest, TimestampValue,
-    Value, request, value,
+    CancelRequest, Cell, Column, ConnectRequest, DecimalValue, ExecDirectRequest, ExecuteRequest,
+    FreeStmtRequest, OperationResponse, Page, Parameter, Request, Result, Row, SetEnvAttrRequest,
+    TimestampValue, Value, request, value,
 };
 use prost::Message;
 
@@ -61,6 +61,26 @@ fn free_stmt_request_bytes_are_unchanged() {
             0x08, 0x01, 0x10, 0x07, // field 22 (0xB2 0x01), length 4
             0xB2, 0x01, 0x04, // connection_id = 42, statement_id = 7
             0x08, 0x2A, 0x10, 0x07,
+        ]
+    );
+}
+
+#[test]
+fn cancel_request_bytes_are_pinned() {
+    // Field 30, wire type 2: tag = (30 << 3) | 2 = 242 -> varint 0xF2 0x01.
+    let request = Request {
+        protocol_version: 1,
+        request_id: 9,
+        body: Some(request::Body::Cancel(CancelRequest {
+            target_request_id: 7,
+        })),
+    };
+    assert_eq!(
+        request.encode_to_vec(),
+        [
+            0x08, 0x01, 0x10, 0x09, // protocol_version = 1, request_id = 9
+            0xF2, 0x01, 0x02, // cancel: field 30, length 2
+            0x08, 0x07, // target_request_id = 7
         ]
     );
 }

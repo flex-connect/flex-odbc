@@ -42,10 +42,13 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
         request::Body::Hello(HelloRequest {
             min_version: PROTOCOL_VERSION,
             max_version: PROTOCOL_VERSION,
+            supports_cancel: true,
         }),
     );
     match hello {
-        Ok(response::Body::Hello(hello)) if hello.version == PROTOCOL_VERSION => {}
+        Ok(response::Body::Hello(hello)) if hello.version == PROTOCOL_VERSION => {
+            sidecar.set_supports_cancel(hello.supports_cancel);
+        }
         Ok(response::Body::Hello(hello)) => {
             sidecar.shutdown();
             return Err(format!(

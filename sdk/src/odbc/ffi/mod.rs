@@ -15,6 +15,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 mod allocation;
+mod cancel;
 mod common;
 mod connection;
 mod diagnostics;
@@ -23,6 +24,7 @@ mod statement;
 mod strings;
 
 pub use allocation::{SQLAllocHandle, SQLFreeHandle};
+pub use cancel::{SQLCancel, SQLCancelHandle};
 pub use connection::{
     SQLAllocConnect, SQLConnect, SQLConnectW, SQLDisconnect, SQLDriverConnect, SQLDriverConnectW,
     SQLFreeConnect, SQLGetConnectAttr, SQLGetConnectAttrW, SQLGetFunctions, SQLGetInfo,

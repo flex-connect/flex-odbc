@@ -128,6 +128,8 @@ type DescribeParamFn = unsafe extern "system" fn(
 ) -> SqlReturn;
 type FreeStmtFn = unsafe extern "system" fn(SqlHandle, u16) -> SqlReturn;
 type CloseCursorFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
+type CancelFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
+type CancelHandleFn = unsafe extern "system" fn(i16, SqlHandle) -> SqlReturn;
 type SetAttrFn = unsafe extern "system" fn(SqlHandle, i32, *mut c_void, i32) -> SqlReturn;
 type GetAttrFn = unsafe extern "system" fn(SqlHandle, i32, *mut c_void, i32, *mut i32) -> SqlReturn;
 type RowCountFn = unsafe extern "system" fn(SqlHandle, *mut isize) -> SqlReturn;
@@ -264,13 +266,14 @@ const SQL_API_ODBC3_ALL_FUNCTIONS: u16 = 999;
 const SQL_API_ODBC3_ALL_FUNCTIONS_SIZE: usize = 250;
 const SQL_API_ALL_FUNCTIONS_SIZE: usize = 100;
 const SQL_API_SQLFETCH: u16 = 13;
+const SQL_API_SQLCANCEL: u16 = 5;
 const SQL_API_SQLCANCELHANDLE: u16 = 1550;
 const SQL_API_SQLGETFUNCTIONS: u16 = 44;
 const SQL_API_SQLDRIVERS: u16 = 71;
 const SQL_TRUE: u16 = 1;
 const SQL_FALSE: u16 = 0;
 
-const EXPORTED: [&str; 52] = [
+const EXPORTED: [&str; 54] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -290,6 +293,8 @@ const EXPORTED: [&str; 52] = [
     "SQLExecute",
     "SQLFreeStmt",
     "SQLCloseCursor",
+    "SQLCancel",
+    "SQLCancelHandle",
     "SQLFetch",
     "SQLBindCol",
     "SQLBindParameter",
@@ -478,6 +483,9 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
         unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
     let free_stmt: Symbol<'_, FreeStmtFn> =
         unsafe { library.get(b"SQLFreeStmt\0") }.expect("SQLFreeStmt");
+    let cancel: Symbol<'_, CancelFn> = unsafe { library.get(b"SQLCancel\0") }.expect("SQLCancel");
+    let cancel_handle: Symbol<'_, CancelHandleFn> =
+        unsafe { library.get(b"SQLCancelHandle\0") }.expect("SQLCancelHandle");
 
     let mut env: SqlHandle = std::ptr::null_mut();
     let mut dbc: SqlHandle = std::ptr::null_mut();
@@ -563,6 +571,39 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
         );
         assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
         assert!(!stmt.is_null());
+
+        // Cancellation with nothing in flight succeeds without a frame. A
+        // valid ENV handle is HY092; a null, bogus, or wrong-type handle is
+        // invalid.
+        assert_eq!(cancel(stmt), SQL_SUCCESS);
+        assert_eq!(cancel_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(cancel(std::ptr::null_mut()), SQL_INVALID_HANDLE);
+        assert_eq!(cancel_handle(SQL_HANDLE_ENV, env), SQL_ERROR);
+        assert_eq!(
+            get_diag_rec(
+                SQL_HANDLE_ENV,
+                env,
+                1,
+                state.as_mut_ptr(),
+                &mut native_error,
+                message.as_mut_ptr(),
+                message.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&state[..5], b"HY092");
+        assert_eq!(
+            cancel_handle(SQL_HANDLE_ENV, std::ptr::null_mut()),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            cancel_handle(SQL_HANDLE_ENV, 0xDEAD_BEEF_usize as SqlHandle),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(cancel_handle(SQL_HANDLE_STMT, dbc), SQL_INVALID_HANDLE);
+        assert_eq!(cancel_handle(SQL_HANDLE_DBC, stmt), SQL_INVALID_HANDLE);
+        assert_eq!(cancel_handle(SQL_HANDLE_DESC, stmt), SQL_INVALID_HANDLE);
 
         // SQLFetch before any execution is a function-sequence error.
         assert_eq!(fetch(stmt), SQL_ERROR);
@@ -2015,9 +2056,15 @@ fn get_functions_through_the_dll() {
             SQL_SUCCESS
         );
 
-        // Individual selector: SQLFetch is exported, SQLCancelHandle is not.
+        // Individual selector: SQLFetch, SQLCancel, and SQLCancelHandle are
+        // exported; SQLBulkOperations is not.
         assert_eq!(
             get_functions(dbc, SQL_API_SQLFETCH, &mut supported),
+            SQL_SUCCESS
+        );
+        assert_eq!(supported, SQL_TRUE);
+        assert_eq!(
+            get_functions(dbc, SQL_API_SQLCANCEL, &mut supported),
             SQL_SUCCESS
         );
         assert_eq!(supported, SQL_TRUE);
@@ -2025,6 +2072,8 @@ fn get_functions_through_the_dll() {
             get_functions(dbc, SQL_API_SQLCANCELHANDLE, &mut supported),
             SQL_SUCCESS
         );
+        assert_eq!(supported, SQL_TRUE);
+        assert_eq!(get_functions(dbc, 24, &mut supported), SQL_SUCCESS);
         assert_eq!(supported, SQL_FALSE);
 
         // An undefined id is HY095.
@@ -2043,7 +2092,8 @@ fn get_functions_through_the_dll() {
         assert!(sql_func_exists(&bitmap, SQL_API_SQLFETCH));
         assert!(sql_func_exists(&bitmap, SQL_API_SQLGETFUNCTIONS));
         assert!(sql_func_exists(&bitmap, SQL_API_SQLDRIVERS));
-        assert!(!sql_func_exists(&bitmap, SQL_API_SQLCANCELHANDLE));
+        assert!(sql_func_exists(&bitmap, SQL_API_SQLCANCEL));
+        assert!(sql_func_exists(&bitmap, SQL_API_SQLCANCELHANDLE));
 
         // The ODBC2 array is indexed directly by the function id.
         let mut array = vec![0u16; SQL_API_ALL_FUNCTIONS_SIZE];

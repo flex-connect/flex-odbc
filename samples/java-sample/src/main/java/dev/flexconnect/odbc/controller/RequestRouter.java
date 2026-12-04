@@ -166,6 +166,11 @@ public final class RequestRouter {
                         request.getDescribeParam().getStatementId(),
                         request.getDescribeParam().getParameterNumber()));
                 break;
+            case CANCEL:
+                response = ResponseFactory.cancelRefusal(
+                    request.getRequestId(),
+                    request.getCancel().getTargetRequestId());
+                break;
             case BODY_NOT_SET:
             default:
                 response = ResponseFactory.response(

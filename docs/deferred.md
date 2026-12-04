@@ -1129,7 +1129,14 @@ behavior to resolve an item silently.
   hung sidecar no longer blocks the registry. A blocked `write_frame` (a frame
   larger than the pipe buffer against a sidecar that stopped reading) has no
   deadline of its own; `shutdown` kills the child first, which unblocks it.
-  Out-of-band cancellation is tracked in #1 and ADR 0002 (slice 2).
+  Out-of-band cancellation is tracked in #1 and ADR 0002 (slices 2a/2b).
+- **The Phase 4 `sql-get-functions` spec still calls id 1550 unsupported.**
+  `docs/test-specs/phase-4/sql-get-functions.md` and its
+  `get_functions_unsupported` scenario (1550 = `SQL_API_SQLCANCELHANDLE`, expected
+  `SQL_FALSE`) predate the cancellation exports. Slice 2a makes 1550 `true`, but
+  the captured scenario matches only the return code (`SQL_SUCCESS`), not the
+  `supported` value, so replay is unaffected. The tester should refresh the spec
+  and scenario in a new fixture commit; do not hand-edit the baseline.
 - **General multiplexing and per-connection parallelism are not implemented.**
   The host serializes data requests per environment by choice; the Driver Manager
   permits out-of-band `SQLCancel` and does not require the host mutex. The first

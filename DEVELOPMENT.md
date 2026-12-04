@@ -142,7 +142,7 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 200 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 216 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 68 | CSV backend, data parsing, envelope handling, parameter substitution |
 | Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 32 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
@@ -175,7 +175,7 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 72 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 68 | Envelope routing, `CsvBackend`, and parameter substitution |
 
-`docs/conformance-matrix.md` maps each of the 52 exports to the SQLSTATEs and
+`docs/conformance-matrix.md` maps each of the 54 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (60),
@@ -183,7 +183,7 @@ Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (60),
 `odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/parameters.rs` (6),
 `odbc/type_info.rs` (6), `odbc/ffi/` (28: common 2, diagnostics 2, env 2,
 strings 22), `odbc/handles/` (19: registry 12, statement 7),
-`odbc/result_set.rs` (15), `platform.rs` (7).
+`odbc/result_set.rs` (15), `platform.rs` (7), `sidecar.rs` (11).
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`
 write a temporary `driver.properties`, set `FLEX_ODBC_CONFIG`, provide the ODBC

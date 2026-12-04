@@ -146,7 +146,8 @@ The host sends a cancel frame only when the sidecar advertised
 unknown body and therefore never closes on it.
 
 Exports: `SQLCancel(SQLHSTMT)` and `SQLCancelHandle(SQLSMALLINT, SQLHANDLE)`.
-With the current 15-entry export table, these bring the total to 17.
+With the 52-entry export table at the time cancellation landed, these bring the
+total to 54.
 
 Semantics:
 
@@ -158,7 +159,13 @@ Semantics:
 | Sidecar lacks support, operation in flight | unchanged until deadline | `SQL_ERROR`/`HYC00` |
 | Cancel ack timeout or transport failure | `08001` after kill | `SQL_ERROR`/`08001` |
 | Request timeout | `SQL_ERROR`/`08001` (establishing) or `08S01` (mid-operation) | n/a |
-| Invalid handle or `SQL_HANDLE_ENV` | n/a | `SQL_INVALID_HANDLE` |
+| Valid `SQL_HANDLE_ENV` / `SQL_HANDLE_DESC` | n/a | `SQL_ERROR`/`HY092` |
+| Invalid handle of the named type | n/a | `SQL_INVALID_HANDLE` |
+
+The `HY092` row follows the
+[SQLCancelHandle reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcancelhandle-function?view=sql-server-ver17):
+"*HandleType* was set to SQL\_HANDLE\_ENV or SQL\_HANDLE\_DESC" is `HY092`, and
+a handle that is not valid for the named type is `SQL_INVALID_HANDLE`.
 
 `SQLCancelHandle(DBC)` targets the in-flight request for that connection.
 `SQLCancelHandle(STMT)` targets a statement request, and `SQLCancel(stmt)`
