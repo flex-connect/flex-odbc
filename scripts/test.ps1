@@ -122,6 +122,7 @@ try {
                 'SQLColAttributeW',
                 'SQLRowCount',
                 'SQLGetInfo',
+                'SQLGetInfoW',
                 'SQLGetFunctions',
                 'SQLGetTypeInfo',
                 'SQLTables',

@@ -25,7 +25,7 @@ mod strings;
 pub use allocation::{SQLAllocHandle, SQLFreeHandle};
 pub use connection::{
     SQLAllocConnect, SQLConnect, SQLConnectW, SQLDisconnect, SQLDriverConnect, SQLDriverConnectW,
-    SQLFreeConnect, SQLGetConnectAttr, SQLGetFunctions, SQLGetInfo, SQLSetConnectAttr,
+    SQLFreeConnect, SQLGetConnectAttr, SQLGetFunctions, SQLGetInfo, SQLGetInfoW, SQLSetConnectAttr,
 };
 pub use diagnostics::{SQLGetDiagField, SQLGetDiagFieldW, SQLGetDiagRec, SQLGetDiagRecW};
 pub use env::{SQLAllocEnv, SQLFreeEnv, SQLSetEnvAttr};

@@ -15,8 +15,8 @@ paths:
 **ANSI and wide (Unicode) are both requirements, in two independent places.**
 Entrypoint width: every character-bearing export needs an ANSI (`SQL...`) and a
 wide (`SQL...W`) form; wide arguments and `BufferLength`/`TextLength` count
-`SQLWCHAR` units (`SQLColAttributeW`'s `BufferLength` and `StringLengthPtr` are
-the reference's byte-counted exception), ANSI counts bytes in the active code
+`SQLWCHAR` units (`SQLColAttributeW`'s and `SQLGetInfoW`'s `BufferLength` and
+`StringLengthPtr` are the reference's byte-counted exceptions), ANSI counts bytes in the active code
 page, and functions that
 take only handles or numerics (`SQLAllocHandle`, `SQLFreeHandle`, `SQLFetch`,
 `SQLRowCount`, `SQLNumResultCols`, `SQLSetEnvAttr`) have no wide form. C target
@@ -27,10 +27,10 @@ through `CP_ACP` (lossy), differs by DM version, does not exist for direct-FFI
 callers (the ABI tests and the harness call the DLL directly), and never
 converts `SQL_C_CHAR`/`SQL_C_WCHAR` result buffers. `SQLWCHAR` is 16-bit on
 Windows and 32-bit on unixODBC. The ANSI `SQLGetData` and `SQLBindCol` accept
-`SQL_C_WCHAR` as a C target; eight wide entrypoints are implemented
+`SQL_C_WCHAR` as a C target; nine wide entrypoints are implemented
 (`SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`,
-`SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, and
-`SQLGetDiagFieldW`), and the remaining `SQL...W` entrypoints are Phase 5 in
+`SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`,
+and `SQLGetInfoW`), and the remaining `SQL...W` entrypoints are Phase 5 in
 `docs/roadmap.md`.
 
 - **Synchronization is a host choice, not a Driver Manager rule.** The DM
@@ -348,11 +348,20 @@ Windows and 32-bit on unixODBC. The ANSI `SQLGetData` and `SQLBindCol` accept
   the C width the InfoType names. A negative `BufferLength` is `HY090` for
   character output with a non-null `InfoValuePtr`; numeric output and a null
   `InfoValuePtr` ignore it. A transport failure is `08S01` and shuts the
-  sidecar down; a malformed reply is `HY000`. The wide entrypoint is Phase 5.
+  sidecar down; a malformed reply is `HY000`. The wide form, `SQLGetInfoW`,
+  writes character output as UTF-16LE and counts `BufferLength` and
+  `StringLengthPtr` in **bytes** (not `SQLWCHAR` units); `BufferLength` must be
+  even, and a negative or odd value with a non-null `InfoValuePtr` on a
+  character InfoType is `HY090` with nothing written. A null `InfoValuePtr`
+  ignores `BufferLength` and still reports the untruncated byte count (26 for
+  `SQL_DRIVER_NAME`, 40 for `SQL_DBMS_NAME`). Numeric InfoTypes keep the ANSI
+  ABI and ignore `BufferLength`. Truncation keeps `BufferLength - 2` bytes of
+  whole units, is pair-safe, and warns `01004`; a zero `BufferLength` writes no
+  text and succeeds.
 - `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
   domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
-  ids; the supported column is the DLL's 36 supported ids (44 exported symbols,
-  since the eight wide symbols share ids 6, 7, 8, 11, 19, 41, 1010, and 1011) plus the Driver Manager's
+  ids; the supported column is the DLL's 36 supported ids (45 exported symbols,
+  since the nine wide symbols share ids 6, 7, 8, 11, 19, 41, 45, 1010, and 1011) plus the Driver Manager's
   always-supported `SQLDataSources` and `SQLDrivers`. An individual `FunctionId` returns `SQL_SUCCESS` with
   `SQL_TRUE`/`SQL_FALSE` (a defined but unimplemented function is `SQL_FALSE`);
   an undefined id is `SQL_ERROR`/`HY095`. `SQL_API_ODBC3_ALL_FUNCTIONS` (999)
