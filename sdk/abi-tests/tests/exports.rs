@@ -717,6 +717,190 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
     unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
 }
 
+/// `SQLCancelHandle(SQL_HANDLE_DBC)` during a hung connect.
+///
+/// The mock's `cancel-hang` mode advertises `supports_cancel`, holds the
+/// connect frame without replying, and answers a matching cancel with
+/// `success` before failing the held connect with `HY008`. An idle cancel is
+/// `SQL_SUCCESS` and writes no frame.
+#[test]
+fn cancel_handle_interrupts_a_hung_connect_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\nipc.timeout.ms=5000\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+    let report = temp.path().join("report.log");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    unsafe { std::env::set_var("MOCK_SIDECAR_MODE", "cancel-hang") };
+    unsafe { std::env::set_var("MOCK_SIDECAR_REPORT", &report) };
+
+    // Remove the process-global test variables even if an assertion later
+    // panics, so a leaked mode or config cannot affect a later test.
+    struct EnvVars;
+    impl Drop for EnvVars {
+        fn drop(&mut self) {
+            // SAFETY: `CONFIG_ENV_LOCK` still serializes config-using tests.
+            unsafe {
+                std::env::remove_var("FLEX_ODBC_CONFIG");
+                std::env::remove_var("MOCK_SIDECAR_MODE");
+                std::env::remove_var("MOCK_SIDECAR_REPORT");
+            }
+        }
+    }
+    let _env_vars = EnvVars;
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let cancel_handle: Symbol<'_, CancelHandleFn> =
+        unsafe { library.get(b"SQLCancelHandle\0") }.expect("SQLCancelHandle");
+
+    // Count the cancel frames that reached the mock. `request_name` logs
+    // `request cancel`, so a host that writes no frame leaves the count alone.
+    let cancel_frames = || -> usize {
+        std::fs::read_to_string(&report)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| *line == "request cancel")
+            .count()
+    };
+    let connect_seen = || -> bool {
+        std::fs::read_to_string(&report)
+            .unwrap_or_default()
+            .lines()
+            .any(|line| line == "request connect")
+    };
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        // Before any connect starts, cancellation has nothing to target: it
+        // succeeds and writes no frame.
+        assert_eq!(cancel_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(
+            cancel_frames(),
+            0,
+            "an idle cancel must not write a CancelRequest"
+        );
+
+        let connect_fn: DriverConnectFn = *driver_connect;
+        let dbc_value = dbc as usize;
+        let connect_thread = std::thread::spawn(move || {
+            let dbc = dbc_value as SqlHandle;
+            let mut input = b"DSN=mock;\0".to_vec();
+            let mut output = [0u8; 128];
+            let mut output_length: i16 = 0;
+            // SAFETY: the handle lives until this thread joins, and the outer
+            // unsafe block covers the FFI call.
+            connect_fn(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            )
+        });
+
+        // The host publishes its in-flight record before the frame reaches the
+        // mock, so seeing `request connect` in the report proves the cancel
+        // below targets a live request rather than racing the connect. Record
+        // the observation instead of asserting here: the connect thread must be
+        // joined before any panic can unwind past this point.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut saw_connect = false;
+        while std::time::Instant::now() < deadline {
+            if connect_seen() {
+                saw_connect = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let cancel_code = cancel_handle(SQL_HANDLE_DBC, dbc);
+        // Join unconditionally: a panic before this would leave the thread in
+        // DLL code while `library` unloads.
+        let connected = connect_thread.join().expect("connect thread");
+        let state = diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc);
+        let frames_after_cancel = cancel_frames();
+
+        // After completion the connection is idle again: success, no frame.
+        let idle_code = cancel_handle(SQL_HANDLE_DBC, dbc);
+        let frames_after_idle = cancel_frames();
+
+        // Free the handles before the assertions so a failure cannot leak them.
+        let free_dbc = free(SQL_HANDLE_DBC, dbc);
+        let free_env = free(SQL_HANDLE_ENV, env);
+
+        assert!(
+            saw_connect,
+            "the sidecar never received the connect request"
+        );
+        assert_eq!(
+            cancel_code, SQL_SUCCESS,
+            "an acknowledged cancel must succeed"
+        );
+        assert_eq!(connected, SQL_ERROR, "a cancelled connect must fail");
+        assert_eq!(&state, b"HY008", "the cancelled connect must report HY008");
+        assert_eq!(
+            frames_after_cancel, 1,
+            "the cancel must write exactly one CancelRequest frame"
+        );
+        assert_eq!(
+            idle_code, SQL_SUCCESS,
+            "an idle cancel after completion must succeed"
+        );
+        assert_eq!(
+            frames_after_idle, 1,
+            "an idle cancel after completion must write no frame"
+        );
+        assert_eq!(free_dbc, SQL_SUCCESS);
+        assert_eq!(free_env, SQL_SUCCESS);
+    }
+}
+
 /// `SQLExecDirectW` through the real DLL: UTF-16 text, `SQLWCHAR`-counted
 /// lengths, the shared validation order, the sidecar round trip, and statement
 /// reuse.

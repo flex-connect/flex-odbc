@@ -105,15 +105,31 @@ Two function-table facts this slice changes: `SQL_API_SQLCANCEL` is **5** and
 the 1550 bit **must be clear** — that assertion flips. The export count goes
 52 -> 54; the wide count is unchanged.
 
-## Slice 2b — sidecar workers and real cancellation
+## Slice 2b — mock worker and end-to-end cancellation
 
-Mock + Rust sample: a worker so the read loop stays free while an operation
-runs, the cancel hook, and `supports_cancel=true`. On a matching
-`CancelRequest` the worker replies `CancelResponse { accepted: true, success:
-true }` and lets the original operation finish with
-`OperationResponse { success: false, sql_state: "HY008" }`. C#/Java advertise
-`supports_cancel=false` until their hooks land, so the host never sends them a
-cancel frame.
+The mock gains a `cancel-hang` fault mode: `Hello` advertises
+`supports_cancel=true`; a `Connect` request is held (its id recorded) while the
+loop keeps reading; a matching `CancelRequest` is answered with
+`CancelResponse { accepted: true, success: true }` and then the held `Connect`
+is answered `OperationResponse { success: false, sql_state: "HY008" }`. A
+concurrent second data request is still `HY010`-eligible / not queued.
+
+End-to-end ABI test: allocate an environment in `cancel-hang` mode, call
+`SQLDriverConnect` on one thread, call `SQLCancelHandle(SQL_HANDLE_DBC, dbc)` on
+another, and assert the connect returns `SQL_ERROR`/`HY008` while the cancel
+returns `SQL_SUCCESS`; also assert an idle cancel is `SQL_SUCCESS` with no frame
+(report file). `SQLCancel`'s statement delegation is covered by the existing
+exports test (idle success and wrong-type handling); `cancel-hang` cannot
+allocate a statement after a cancelled connect, so it is not repeated there.
+
+C#/Java remain `supports_cancel=false` and are untouched.
+
+## Slice 2c — Rust sample worker
+
+The Rust sample implements the same worker and cancel hook, advertises
+`supports_cancel=true`, and passes the existing cross-implementation tier plus a
+cancel scenario. The sample's `server::serve` grows a per-request worker; the
+read loop remains free to take a `CancelRequest`.
 
 ## Slice 3 — idle shutdown and Job Object (#22)
 
