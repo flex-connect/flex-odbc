@@ -169,6 +169,12 @@ impl RequestRouter {
                     close: false,
                 };
             }
+            request::Body::Cancel(cancel) => {
+                return RoutingResult {
+                    response: ResponseFactory::cancel(request_id, cancel.target_request_id),
+                    close: false,
+                };
+            }
         };
 
         RoutingResult {

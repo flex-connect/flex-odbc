@@ -39,6 +39,9 @@ message Request {
         GetTablesRequest get_tables = 24;
         GetColumnsRequest get_columns = 25;
         DescribeParamRequest describe_param = 26;
+        // Out-of-band cancellation control (ADR 0002). Sent only when the
+        // sidecar advertised `HelloResponse.supports_cancel`.
+        CancelRequest cancel = 30;
     }
 }
 
@@ -50,17 +53,33 @@ message Response {
         OperationResponse operation = 11;
         GetInfoResponse get_info = 12;
         DescribeParamResponse describe_param = 13;
+        CancelResponse cancel = 30;
     }
 }
 
 message HelloRequest {
     uint32 min_version = 1;
     uint32 max_version = 2;
+    bool supports_cancel = 3; // the host can send CancelRequest
 }
 
 message HelloResponse {
     uint32 version = 1;
     string implementation = 2;
+    bool supports_cancel = 3; // the sidecar can process CancelRequest
+}
+
+// Out-of-band cancellation of one in-flight data request (ADR 0002).
+message CancelRequest {
+    uint64 target_request_id = 1;
+}
+
+message CancelResponse {
+    uint64 target_request_id = 1;
+    bool accepted = 2;
+    bool success = 3;
+    string sql_state = 4;
+    string error_message = 5;
 }
 
 message OperationResponse {

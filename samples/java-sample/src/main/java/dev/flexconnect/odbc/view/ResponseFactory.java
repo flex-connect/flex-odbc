@@ -1,5 +1,6 @@
 package dev.flexconnect.odbc.view;
 
+import dev.flexconnect.odbc.proto.CancelResponse;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.ParameterMetadata;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
@@ -70,7 +71,8 @@ public final class ResponseFactory {
             .setRequestId(requestId)
             .setHello(HelloResponse.newBuilder()
                 .setVersion(PROTOCOL_VERSION)
-                .setImplementation(implementation))
+                .setImplementation(implementation)
+                .setSupportsCancel(false))
             .build();
     }
 
@@ -128,6 +130,23 @@ public final class ResponseFactory {
             .setProtocolVersion(PROTOCOL_VERSION)
             .setRequestId(requestId)
             .setDescribeParam(parameter)
+            .build();
+    }
+
+    /**
+     * A refusal for a {@code CancelRequest} that arrived despite the handshake
+     * advertising no support (no worker exists in this sample).
+     */
+    public static Response cancelRefusal(long requestId, long targetRequestId) {
+        return Response.newBuilder()
+            .setProtocolVersion(PROTOCOL_VERSION)
+            .setRequestId(requestId)
+            .setCancel(CancelResponse.newBuilder()
+                .setTargetRequestId(targetRequestId)
+                .setAccepted(false)
+                .setSuccess(false)
+                .setSqlState("HYC00")
+                .setErrorMessage("the sidecar does not support cancellation"))
             .build();
     }
 }

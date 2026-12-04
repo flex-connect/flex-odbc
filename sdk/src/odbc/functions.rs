@@ -80,7 +80,7 @@ function_table! {
     SQL_API_SQLALLOCENV = 2, "SQL_API_SQLALLOCENV", true;
     SQL_API_SQLALLOCSTMT = 3, "SQL_API_SQLALLOCSTMT", false;
     SQL_API_SQLBINDCOL = 4, "SQL_API_SQLBINDCOL", true;
-    SQL_API_SQLCANCEL = 5, "SQL_API_SQLCANCEL", false;
+    SQL_API_SQLCANCEL = 5, "SQL_API_SQLCANCEL", true;
     SQL_API_SQLCOLATTRIBUTE = 6, "SQL_API_SQLCOLATTRIBUTE", true;
     SQL_API_SQLCONNECT = 7, "SQL_API_SQLCONNECT", true;
     SQL_API_SQLDESCRIBECOL = 8, "SQL_API_SQLDESCRIBECOL", true;
@@ -157,7 +157,7 @@ function_table! {
     SQL_API_SQLSETENVATTR = 1019, "SQL_API_SQLSETENVATTR", true;
     SQL_API_SQLSETSTMTATTR = 1020, "SQL_API_SQLSETSTMTATTR", true;
     SQL_API_SQLFETCHSCROLL = 1021, "SQL_API_SQLFETCHSCROLL", false;
-    SQL_API_SQLCANCELHANDLE = 1550, "SQL_API_SQLCANCELHANDLE", false;
+    SQL_API_SQLCANCELHANDLE = 1550, "SQL_API_SQLCANCELHANDLE", true;
     SQL_API_SQLCOMPLETEASYNC = 1551, "SQL_API_SQLCOMPLETEASYNC", false;
 }
 
@@ -262,6 +262,8 @@ mod tests {
             "SQL_API_SQLALLOCENV",
             "SQL_API_SQLBINDCOL",
             "SQL_API_SQLBINDPARAMETER",
+            "SQL_API_SQLCANCEL",
+            "SQL_API_SQLCANCELHANDLE",
             "SQL_API_SQLCOLATTRIBUTE",
             "SQL_API_SQLCONNECT",
             "SQL_API_SQLDESCRIBECOL",
@@ -315,8 +317,6 @@ mod tests {
     #[test]
     fn defined_but_unimplemented_functions_are_not_supported() {
         for name in [
-            "SQL_API_SQLCANCEL",
-            "SQL_API_SQLCANCELHANDLE",
             "SQL_API_SQLMORERESULTS",
             "SQL_API_SQLALLOCHANDLESTD",
             "SQL_API_SQLPRIVATEDRIVERS",
@@ -331,10 +331,8 @@ mod tests {
     #[test]
     fn individual_answers_distinguish_defined_and_supported() {
         assert_eq!(individual(id("SQL_API_SQLFETCH").unwrap()), SQL_TRUE);
-        assert_eq!(
-            individual(id("SQL_API_SQLCANCELHANDLE").unwrap()),
-            SQL_FALSE
-        );
+        assert_eq!(individual(id("SQL_API_SQLCANCELHANDLE").unwrap()), SQL_TRUE);
+        assert_eq!(individual(id("SQL_API_SQLMORERESULTS").unwrap()), SQL_FALSE);
     }
 
     #[test]
@@ -351,6 +349,11 @@ mod tests {
             all_functions_entry(id("SQL_API_SQLPRIVATEDRIVERS").unwrap()),
             SQL_FALSE
         );
+        assert_eq!(
+            all_functions_entry(id("SQL_API_SQLCANCEL").unwrap()),
+            SQL_TRUE
+        );
+        // SQL_API_SQLCANCELHANDLE is 1550, beyond the 100-element array.
         assert_eq!(
             all_functions_entry(id("SQL_API_SQLCANCELHANDLE").unwrap()),
             SQL_FALSE
@@ -371,6 +374,8 @@ mod tests {
             "SQL_API_SQLDRIVERS",
             "SQL_API_SQLALLOCHANDLE",
             "SQL_API_SQLSETENVATTR",
+            "SQL_API_SQLCANCEL",
+            "SQL_API_SQLCANCELHANDLE",
         ] {
             assert!(
                 sql_func_exists(&bitmap, id(supported).unwrap()),
@@ -379,16 +384,12 @@ mod tests {
         }
         assert!(!sql_func_exists(
             &bitmap,
-            id("SQL_API_SQLCANCELHANDLE").unwrap()
-        ));
-        assert!(!sql_func_exists(
-            &bitmap,
             id("SQL_API_SQLMORERESULTS").unwrap()
         ));
 
         // SQL_API_SQLFETCH is 13: word 0, bit 13.
         assert_eq!(bitmap[0] & (1 << 13), 1 << 13);
-        // SQL_API_SQLCANCELHANDLE is 1550: word 96, bit 14, which is clear.
-        assert_eq!(bitmap[96] & (1 << 14), 0);
+        // SQL_API_SQLCANCELHANDLE is 1550: word 96, bit 14, which is set.
+        assert_eq!(bitmap[96] & (1 << 14), 1 << 14);
     }
 }

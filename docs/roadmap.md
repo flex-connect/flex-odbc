@@ -193,9 +193,14 @@ same commit that completes a phase.
   DLL, or sidecar processes); none go through the ODBC Driver Manager. A
   DM-mediated end-to-end tier is required for real-application compatibility;
   it is planned in "Driver Manager end-to-end testing".
-- No `SQLCancel`/`SQLCancelHandle` or ODBC asynchronous
-  execution exists. One data request is outstanding per environment, and a hung
-  sidecar blocks the caller (issue #1, ADR 0002).
+- The ADR 0002 slice 2a cancellation protocol and exports landed:
+  `SQLCancel`/`SQLCancelHandle`, `supports_cancel` capability negotiation, the
+  in-flight record, and the `CancelRequest`/`CancelResponse` frames. Real
+  interruption (sidecar workers) is slice 2b, so no sidecar advertises
+  `supports_cancel` yet and a matching in-flight cancel is `HYC00`. ODBC
+  asynchronous execution does not exist. One data request is outstanding per
+  environment, and a hung sidecar blocks the caller until its deadline (issue
+  #1, ADR 0002).
 
 ## Decisions
 
@@ -710,7 +715,7 @@ not change the ledger.
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 3 | done (bind, marker counting, sidecar-backed describe, parameter execution against the mock, and marker parsing plus substitution in the samples) | `main` | `docs/deferred.md` (no capture, HY009 deviation, output parameters, conversion subset, cross-implementation parameter scenario) |
 | 4 | done | `main` (all five catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and `SQLColumns`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
-| 5 | in progress | `main` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, and `SQLGetStmtAttrW` landed; the remaining reference W-list functions are `SQLGetCursorNameW`/`SQLSetCursorNameW`, `SQLNativeSqlW`, the descriptor field/record forms, `SQLPrimaryKeysW`/`SQLForeignKeysW`, and the statistics/procedure/privilege catalog W forms) | `docs/deferred.md` (row-wise/array binding, descriptor field API, remaining wide entrypoints) |
+| 5 | in progress | `main` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, and `SQLGetStmtAttrW` landed; the ADR 0002 slice 2a cancellation protocol, capability negotiation, in-flight record, and `SQLCancel`/`SQLCancelHandle` exports landed, with sidecar interruption (slice 2b) still pending; the remaining reference W-list functions are `SQLGetCursorNameW`/`SQLSetCursorNameW`, `SQLNativeSqlW`, the descriptor field/record forms, `SQLPrimaryKeysW`/`SQLForeignKeysW`, and the statistics/procedure/privilege catalog W forms) | `docs/deferred.md` (row-wise/array binding, descriptor field API, remaining wide entrypoints) |
 
 The Phase 3 entry keeps its three functions in one branch and PR. That is a
 delivery-boundary exception to D18: `SQLBindParameter`, `SQLNumParams`, and

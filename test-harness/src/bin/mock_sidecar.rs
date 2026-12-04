@@ -48,9 +48,10 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 
 use flex_odbc_proto::{
-    Cell, Column, DecimalValue, DescribeParamResponse, ExecDirectRequest, GetInfoResponse,
-    HelloResponse, OperationResponse, Page, Parameter, ParameterMetadata, Request, Response,
-    Result as ResultMeta, Row, TimestampValue, Value, get_info_response, request, response, value,
+    CancelResponse, Cell, Column, DecimalValue, DescribeParamResponse, ExecDirectRequest,
+    GetInfoResponse, HelloResponse, OperationResponse, Page, Parameter, ParameterMetadata, Request,
+    Response, Result as ResultMeta, Row, TimestampValue, Value, get_info_response, request,
+    response, value,
 };
 use prost::Message;
 
@@ -697,6 +698,7 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::Execute(_) => "execute",
         request::Body::Fetch(_) => "fetch",
         request::Body::FreeStmt(_) => "free_stmt",
+        request::Body::Cancel(_) => "cancel",
     }
 }
 
@@ -1873,6 +1875,7 @@ fn main() {
                     response::Body::Hello(HelloResponse {
                         version,
                         implementation: "mock-sidecar".to_owned(),
+                        supports_cancel: false,
                     }),
                 )
             }
@@ -2337,6 +2340,17 @@ fn main() {
                     operation(request_id, true, "", "", free.connection_id, None)
                 }
             }
+            // No worker here, so cancellation is never advertised or accepted.
+            request::Body::Cancel(cancel) => response(
+                request_id,
+                response::Body::Cancel(CancelResponse {
+                    target_request_id: cancel.target_request_id,
+                    accepted: false,
+                    success: false,
+                    sql_state: "HYC00".to_owned(),
+                    error_message: "mock sidecar does not support cancellation".to_owned(),
+                }),
+            ),
         };
 
         // Framing-level faults: write a deliberately malformed length prefix

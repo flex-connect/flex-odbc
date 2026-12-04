@@ -1,5 +1,5 @@
 use flex_odbc_proto::{
-    DescribeParamResponse, GetInfoResponse, HelloResponse, OperationResponse, Page,
+    CancelResponse, DescribeParamResponse, GetInfoResponse, HelloResponse, OperationResponse, Page,
     ParameterMetadata, Response, Result as ResultMeta, get_info_response, response,
 };
 
@@ -125,6 +125,24 @@ impl ResponseFactory {
         HelloResponse {
             version: PROTOCOL_VERSION,
             implementation: implementation.to_owned(),
+            // No worker here, so the sample cannot interrupt a running
+            // operation and does not advertise cancellation (ADR 0002).
+            supports_cancel: false,
         }
+    }
+
+    /// A refusal for a `CancelRequest` that arrived despite the handshake
+    /// advertising no support.
+    pub fn cancel(request_id: u64, target_request_id: u64) -> Response {
+        Self::response(
+            request_id,
+            response::Body::Cancel(CancelResponse {
+                target_request_id,
+                accepted: false,
+                success: false,
+                sql_state: "HYC00".to_owned(),
+                error_message: "the sidecar does not support cancellation".to_owned(),
+            }),
+        )
     }
 }

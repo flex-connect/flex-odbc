@@ -46,6 +46,20 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   serialization in this host is deliberate (one data request, ADR 0002). Do not
   add locks "because ODBC requires them", do not put the cancel path behind the
   data-channel mutex, and do not claim the DM serializes cross-handle calls.
+- `SQLCancel`/`SQLCancelHandle` are out-of-band cancellation entrypoints.
+  `SQLCancel(stmt)` delegates to `SQLCancelHandle(SQL_HANDLE_STMT, stmt)`. An
+  invalid or stale handle, `SQL_HANDLE_ENV`, `SQL_HANDLE_DESC`, or a
+  handle/type mismatch is `SQL_INVALID_HANDLE`. With no matching operation in
+  flight (idle, or a different connection/statement) the call is `SQL_SUCCESS`
+  and writes no frame. A matching operation in flight when the sidecar did not
+  advertise `HelloResponse.supports_cancel` is `SQL_ERROR`/`HYC00`, also with no
+  frame. With support, a connection cancel writes `CancelRequest` out of band
+  (not behind the data round-trip slot), waits for `CancelResponse` under
+  `ipc.timeout.ms`, and reports `SQL_SUCCESS` when the reply's `success` is
+  true; a transport failure or missed acknowledgement is `SQL_ERROR`/`08001`
+  and kills the sidecar. A statement cancel is an advisory no-op `SQL_SUCCESS`
+  until sidecar workers can interrupt, but still returns `HYC00` when the
+  sidecar lacks support and a statement operation is in flight.
 - Connection: `SQLAllocEnv` spawns the sidecar and can fail if the
   configuration or handshake fails (details on stderr, since there is no handle
   yet); empty connection string → `08001`; reconnect while open → `08002`;
@@ -372,7 +386,7 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   text and succeeds.
 - `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
   domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
-  ids; the supported column is the DLL's 36 supported ids (52 exported symbols,
+  ids; the supported column is the DLL's 38 supported ids (54 exported symbols,
   since the sixteen wide symbols share ids 6, 7, 8, 11, 19, 40, 41, 45, 47, 54,
   1007, 1010, 1011, 1014, 1016, and 1020) plus the Driver Manager's
   always-supported `SQLDataSources` and `SQLDrivers`. An individual `FunctionId` returns `SQL_SUCCESS` with

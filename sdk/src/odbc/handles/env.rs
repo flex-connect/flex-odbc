@@ -9,7 +9,7 @@ use flex_odbc_proto::{request, response};
 use crate::error::IpcError;
 use crate::odbc::SQLINTEGER;
 use crate::odbc::diag::DiagSink;
-use crate::sidecar::Sidecar;
+use crate::sidecar::{CancelOutcome, CancelTarget, Sidecar};
 
 use super::lock;
 
@@ -54,6 +54,19 @@ impl Environment {
             .ok_or(IpcError::Closed)?;
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         sidecar.request(request_id, body)
+    }
+
+    /// Send a cancel frame for the in-flight request `target` names.
+    ///
+    /// This does not take the sidecar's round-trip slot: cancellation is
+    /// out-of-band control (ADR 0002 decision 4). With no sidecar nothing can
+    /// be in flight, so the outcome is [`CancelOutcome::NoOperation`].
+    pub fn cancel(&self, target: CancelTarget) -> CancelOutcome {
+        let Some(sidecar) = lock(&self.sidecar).as_ref().cloned() else {
+            return CancelOutcome::NoOperation;
+        };
+        let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
+        sidecar.cancel(request_id, target)
     }
 
     /// Terminate the sidecar, if present. Idempotent.
