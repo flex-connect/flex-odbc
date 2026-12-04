@@ -142,6 +142,11 @@ that refuses nesting must still work. Unit test: a spawned child joins the job.
 The kill-on-close guarantee itself is the documented Job Object behaviour and is
 not exercised by the suite (it needs a host that exits abruptly).
 
+Known limitation: the child is assigned after it has already started, so a
+process the sidecar itself spawns in that short window is not in the job.
+`std::process::Command` does not expose the primary thread for
+`CREATE_SUSPENDED`; closing that window would need a raw `CreateProcess`.
+
 ## Slice 3b — reuse and idle shutdown (needs a decision)
 
 Reuse requires `free_env` to be a guaranteed full reset of connection,

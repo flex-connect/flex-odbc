@@ -237,8 +237,9 @@ out of band.
 
 Keep the current lifetime: spawn at environment allocation;
 `free_env` + kill/reap at environment free. Reuse and idle shutdown are tracked
-in #22. ADR 0001's Windows Job Object follow-up
-(`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) remains open and is part of #22.
+in #22. The Windows Job Object
+(`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) has landed
+(`platform.rs::keep_child_on_host_exit`); Unix reaping remains open under #4.
 
 ## Alternatives considered
 
@@ -270,13 +271,15 @@ in #22. ADR 0001's Windows Job Object follow-up
 - Diagnostics can race between the original call and `SQLCancel`; the original
   call owns `HY008`/`08001`/`08S01` (by phase, as above), and cancel reports
   only its own outcome.
-- Idle reuse makes orphan prevention more important; the Job Object follow-up
-  in #22 remains open.
+- Idle reuse makes orphan prevention more important; the Windows Job Object now
+  kills children with the host, and Unix reaping is part of #4.
 
 ## Implementation status
 
 - Timeouts, the reader/dispatcher, and cancellation: tracked in #1, implemented
-  in phases (mock + Rust first, then C#/Java).
-- Sidecar reuse and idle shutdown: tracked in #22.
+  in phases (slice 1 deadline; slice 2a protocol/exports; slice 2b mock worker).
+  The Rust sample worker (2c) and C#/Java hooks remain.
+- Sidecar reuse and idle shutdown: tracked in #22. The Windows Job Object has
+  landed; reuse awaits a `free_env`-is-a-full-reset contract.
 - ODBC asynchronous execution: not scheduled; out of scope in #1.
 - Remote/gRPC transport: not scheduled; requires a separate ADR.

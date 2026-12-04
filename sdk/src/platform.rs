@@ -322,15 +322,19 @@ pub fn keep_child_on_host_exit(child: &std::process::Child) -> Result<(), Platfo
         SetInformationJobObject,
     };
 
-    // `HANDLE` is a raw pointer and is not `Sync`; store it as `usize`. Zero
-    // means creation failed.
-    static JOB: OnceLock<usize> = OnceLock::new();
-    let job = *JOB.get_or_init(|| {
+    // `HANDLE` is a raw pointer and is not `Sync`, so the job is stored as a
+    // `usize`. The creation error is kept so a configure failure is not
+    // misreported as a creation failure.
+    static JOB: OnceLock<Result<usize, String>> = OnceLock::new();
+    let job = match JOB.get_or_init(|| {
         // SAFETY: both arguments may be null; the call creates an unnamed job
         // owned by this process.
         let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
         if job.is_null() {
-            return 0;
+            return Err(format!(
+                "CreateJobObjectW failed: {}",
+                std::io::Error::last_os_error()
+            ));
         }
         // SAFETY: a zeroed extended-limit structure is valid before the flag
         // and sizes are set.
@@ -346,17 +350,16 @@ pub fn keep_child_on_host_exit(child: &std::process::Child) -> Result<(), Platfo
             )
         };
         if set == 0 {
+            let error = std::io::Error::last_os_error();
             // SAFETY: `job` was created above and is owned here.
             unsafe { CloseHandle(job) };
-            return 0;
+            return Err(format!("SetInformationJobObject failed: {error}"));
         }
-        job as usize
-    });
-    if job == 0 {
-        return Err(PlatformError::JobObject(
-            "could not create the host Job Object".to_owned(),
-        ));
-    }
+        Ok(job as usize)
+    }) {
+        Ok(job) => *job,
+        Err(message) => return Err(PlatformError::JobObject(message.clone())),
+    };
 
     // SAFETY: `process` is the live child handle and `job` is the job created
     // above.
