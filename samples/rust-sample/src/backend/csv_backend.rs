@@ -1,9 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use flex_odbc_proto::{
-    DescribeParamResponse, GetInfoResponse, OperationResponse, Parameter,
-};
+use flex_odbc_proto::{DescribeParamResponse, GetInfoResponse, OperationResponse, Parameter};
 
 use crate::data::CsvDataSource;
 use crate::model::{
@@ -830,7 +828,7 @@ mod tests {
                 .get_tables(id, 1, &TableFilters::default(), 1)
                 .success
         );
-        assert!(backend.exec_direct(id, 1, "set nocount on", 0).success);
+        assert!(backend.exec_direct(id, 1, "set nocount on", &[], 0).success);
         assert!(backend.fetch(id, 1, 0).page.expect("page").rows.is_empty());
     }
 
@@ -846,13 +844,14 @@ mod tests {
                     id,
                     1,
                     "select customer_id from customers order by customer_id",
+                    &[],
                     1,
                 )
                 .success
         );
         assert!(!backend.fetch(id, 1, 0).page.expect("page").rows.is_empty());
 
-        assert!(backend.execute(id, 1, 0).success);
+        assert!(backend.execute(id, 1, &[], 0).success);
         assert!(backend.fetch(id, 1, 0).page.expect("page").rows.is_empty());
     }
 
