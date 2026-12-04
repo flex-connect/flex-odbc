@@ -139,11 +139,12 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 155 | One module, including private items |
-| Unit | `samples/rust-sample/src/**` | 57 | CSV backend, data parsing, and envelope handling |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 17 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 182 | One module, including private items |
+| Unit | `samples/rust-sample/src/**` | 60 | CSV backend, data parsing, and envelope handling |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 19 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
+| SDK conformance | `test-harness/tests/connection_attributes.rs` | 1 | Host-local connection attributes, live-value gates, and invalidation |
 | SDK conformance | `test-harness/tests/connection_get_functions.rs` | 1 | Host supported-function table, both array shapes, and direct-FFI state errors |
 | SDK conformance | `test-harness/tests/descriptor_handles.rs` | 1 | Explicit `SQL_HANDLE_DESC` lifetime and host-local behavior |
 | SDK conformance | `test-harness/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
@@ -153,6 +154,9 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/statement_fetch.rs` | 1 | `fetch-batches` (`FetchRequest`) and disconnect invalidation |
 | SDK conformance | `test-harness/tests/statement_get_data.rs` | 2 | Host-defined indicator/text translation and validation, plus a malformed-cell `HY000` |
 | SDK conformance | `test-harness/tests/statement_bind_col.rs` | 1 | Column-wise binding, bound fetch buffers, unbind/rebind, and lifetime |
+| SDK conformance | `test-harness/tests/statement_bind_parameter.rs` | 7 | Host-local binding rules, `SQLNumParams`, and `SQLDescribeParam` |
+| SDK conformance | `test-harness/tests/statement_parameter_execution.rs` | 5 | Bound values sent with execute, C-to-SQL conversion, and mock substitution |
+| SDK conformance | `test-harness/tests/statement_attributes.rs` | 1 | Host-local statement attributes, substitution, and cursor gates |
 | SDK conformance | `test-harness/tests/statement_num_result_cols.rs` | 1 | Host-local count, execution state, and invalidation |
 | SDK conformance | `test-harness/tests/statement_describe_col.rs` | 1 | Host-local descriptor values, truncation, state, and invalidation |
 | SDK conformance | `test-harness/tests/statement_col_attribute.rs` | 1 | Host-local descriptor fields, count, truncation, state, and invalidation |
@@ -171,11 +175,12 @@ The test tiers are:
 `docs/conformance-matrix.md` maps each of the 32 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
-Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (52),
-`odbc/descriptor.rs` (14), `odbc/diag.rs` (3), `odbc/functions.rs` (8),
-`odbc/info.rs` (3), `odbc/type_info.rs` (6), `odbc/ffi/` (16: common 2,
-diagnostics 2, env 2, strings 10), `odbc/handles/` (19: registry 12,
-statement 7), `odbc/result_set.rs` (11), `platform.rs` (7).
+Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (58),
+`odbc/attributes.rs` (9), `odbc/descriptor.rs` (16), `odbc/diag.rs` (3),
+`odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/parameters.rs` (6),
+`odbc/type_info.rs` (6), `odbc/ffi/` (16: common 2, diagnostics 2, env 2,
+strings 10), `odbc/handles/` (19: registry 12, statement 7),
+`odbc/result_set.rs` (15), `platform.rs` (7).
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`
 write a temporary `driver.properties`, set `FLEX_ODBC_CONFIG`, provide the ODBC
@@ -291,13 +296,18 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   `SQLBindParameter` binding, rebinding, and NULL-parameter binding with no
   sidecar frame, the reference argument rules (`07009`, `HY003`, `HY004`,
   `HY090`, `HY105`, `HY009`, `HY104`, and `HYC00` for output/streamed
-  parameters), `SQLNumParams` reporting 0 as a placeholder after a successful
-  prepare (`HY010` before it), and `SQLDescribeParam` reporting the mock
-  sidecar's per-marker type/size/digits/nullability, with `07009` for parameter
-  0 and for a number past the markers, `HY000` for malformed metadata, and
-  `08S01` when the sidecar exits. Parameter execution (sending bound values to
-  the sidecar) and marker parsing in the samples are deferred; see
-  `docs/deferred.md`.
+  parameters), `SQLNumParams` counting the prepared text's `?` markers after a
+  successful prepare (`HY010` before it), and `SQLDescribeParam` reporting the
+  mock sidecar's per-marker type/size/digits/nullability, with `07009` for
+  parameter 0 and for a number past the markers, `HY000` for malformed
+  metadata, and `08S01` when the sidecar exits.
+  `statement_parameter_execution` covers the execution half: the host snapshots
+  the APD and sends `repeated Parameter` with `SQLExecDirect`/`SQLExecute`, a
+  rebound value is sent by the next execute, a NULL binding arrives as a NULL
+  cell, character text converts to the bound integer type, `SQL_C_WCHAR`
+  follows the same path, and the deferred or unconvertible cases are
+  `HYC00`/`07006`/`22018`/`22003` with no frame reaching the sidecar. Marker
+  parsing in the samples remains deferred; see `docs/deferred.md`.
 - `statement_num_result_cols` covers the host-local `SQLNumResultCols` contract:
   the IRD count after a successful select, 0 after a successful non-query,
   `HY010` before execute and after `SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)`,

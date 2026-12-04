@@ -107,7 +107,14 @@ SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVAL
 
 ## Scope of this slice
 
-`SQLBindParameter` is host-local APD state and sends nothing to the sidecar.
+`SQLBindParameter` is host-local APD state and sends nothing to the sidecar at
+bind time. `SQLExecDirect` and `SQLExecute` snapshot the bindings, convert each
+C value to the bound SQL type, and send `repeated Parameter { number, sql_type,
+value }` with the request (ADR 0004); the mock and the three CSV samples
+substitute each `?` marker with the value's SQL literal. The conversion matrix
+is a subset of the reference
+(text-to-decimal, text-to-timestamp, date/time targets, and data-at-execution
+are deferred; see "Conflicts / pending").
 `SQLNumParams` is host-local and counts the `?` parameter markers in the text a
 successful prepare stored, skipping string literals, quoted and bracketed
 identifiers, and `--`/`/* */` comments; bindings do not change the count.
@@ -116,8 +123,6 @@ identifiers, and `--`/`/* */` comments; bindings do not change the count.
 implements that parsing so the SDK and ABI tiers exercise the channel, and the
 three CSV samples parse markers the same way for the cross-implementation tier:
 `?` counts only outside single-quoted text, so a quoted `?` is a literal.
-Sending bound values to the sidecar at `SQLExecute`/`SQLExecDirect` is deferred
-(see "Conflicts / pending").
 
 ## Scenarios
 
@@ -134,6 +139,19 @@ stray frame would be observable.
 | `describe_param_ignores_markers_inside_string_literals` | mock sidecar | A quoted `?` is a literal, not a marker: `select '?' ... where id = ?` has one parameter, so parameter 2 is `07009`. |
 | `describe_param_rejects_malformed_sidecar_metadata` | mock sidecar | A successful reply whose SQL type is not a valid ODBC type is `HY000`. |
 | `describe_param_reports_a_transport_failure` | mock sidecar | A sidecar that exits after prepare makes `SQLDescribeParam` `08S01` and leaves the process exited. |
+
+The execution half is in
+`test-harness/tests/statement_parameter_execution.rs` against the mock's
+`select name from customers where customer_id = ?` shape (the substituted
+literal selects the row):
+
+| Scenario | Portability | What it proves |
+|---|---|---|
+| `exec_direct_sends_a_text_binding_converted_to_the_sql_type` | mock sidecar | `SQL_C_CHAR` `"3"` bound as `SQL_INTEGER` is converted, sent, and substituted; the row is `Carol`. |
+| `execute_sends_the_current_apd_snapshot_each_time` | mock sidecar | A prepared statement executes with `1` (`Alice`), then a rebind to `2` is sent by the next `SQLExecute` (`Bob`). |
+| `a_null_parameter_is_sent_as_a_null_cell` | mock sidecar | A NULL binding arrives as a NULL cell; the substituted `= NULL` matches no row (empty page, row count 0). |
+| `execute_rejects_deferred_and_unconvertible_parameter_values` | mock sidecar / host-local | Data-at-execution is `HYC00` with no frame sent; `SQL_C_DOUBLE` to `SQL_INTEGER` is `07006`; non-numeric text is `22018`; out-of-range text is `22003`; `SQL_C_WCHAR` converts like `SQL_C_CHAR`. |
+| `the_mock_rejects_a_marker_count_mismatch` | mock sidecar | One binding for two markers, and no bindings after `SQL_RESET_PARAMS`, are the mock's `07001`. |
 
 ## Expected outcomes
 

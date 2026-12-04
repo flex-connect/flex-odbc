@@ -1,9 +1,9 @@
 //! Pins the live envelope encoding so a file split cannot change the wire.
 
 use flex_odbc_proto::{
-    Cell, Column, ConnectRequest, DecimalValue, ExecDirectRequest, FreeStmtRequest,
-    OperationResponse, Page, Request, Result, Row, SetEnvAttrRequest, TimestampValue, Value,
-    request, value,
+    Cell, Column, ConnectRequest, DecimalValue, ExecDirectRequest, ExecuteRequest, FreeStmtRequest,
+    OperationResponse, Page, Parameter, Request, Result, Row, SetEnvAttrRequest, TimestampValue,
+    Value, request, value,
 };
 use prost::Message;
 
@@ -76,6 +76,7 @@ fn exec_direct_request_bytes_are_pinned() {
             statement_id: 7,
             query: "select 1".to_owned(),
             max_rows: 0,
+            parameters: Vec::new(),
         })),
     };
     assert_eq!(
@@ -85,6 +86,56 @@ fn exec_direct_request_bytes_are_pinned() {
             b'e', b'l', b'e', b'c', b't', b' ', b'1',
         ]
     );
+}
+
+#[test]
+fn exec_direct_parameter_bytes_are_pinned() {
+    // Field 5, wire type 2: tag = (5 << 3) | 2 = 42 (0x2A).
+    let request = ExecDirectRequest {
+        parameters: vec![Parameter {
+            number: 1,
+            sql_type: 4,
+            value: Some(integer_cell(7)),
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        request.encode_to_vec(),
+        [
+            0x2A, 0x0A, // parameters: field 5, length 10
+            0x08, 0x01, // number = 1
+            0x10, 0x04, // sql_type = 4 (SQL_INTEGER)
+            0x1A, 0x04, // value: field 3, length 4
+            0x22, 0x02, // Cell.value: field 4, length 2
+            0x08, 0x0E, // integer = 7 (zigzag)
+        ]
+    );
+}
+
+#[test]
+fn execute_request_parameters_round_trip() {
+    let parameters = vec![
+        Parameter {
+            number: 1,
+            sql_type: 4,
+            value: Some(integer_cell(7)),
+        },
+        Parameter {
+            number: 2,
+            sql_type: 12,
+            value: Some(null_cell()),
+        },
+    ];
+    let request = ExecuteRequest {
+        connection_id: 42,
+        statement_id: 7,
+        max_rows: 100,
+        parameters: parameters.clone(),
+    };
+    let encoded = request.encode_to_vec();
+    let decoded = ExecuteRequest::decode(encoded.as_slice()).expect("decode");
+    assert_eq!(decoded, request);
+    assert_eq!(decoded.parameters, parameters);
 }
 
 #[test]

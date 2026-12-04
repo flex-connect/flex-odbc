@@ -8,6 +8,8 @@ option java_package = "dev.flexconnect.odbc.proto";
 option java_multiple_files = true;
 option csharp_namespace = "FlexConnect.Odbc.Proto";
 
+import "row.proto";
+
 message PrepareRequest {
     uint64 connection_id = 1;
     uint64 statement_id = 2;
@@ -40,10 +42,21 @@ message ParameterMetadata {
     int32 nullable = 4;       // SQL_NO_NULLS, SQL_NULLABLE, or SQL_NULLABLE_UNKNOWN
 }
 
+// One bound input parameter sent with execute/exec_direct. `number` is the
+// 1-based SQLBindParameter parameter number, `sql_type` the application's SQL
+// type (ODBC ParameterType), and `value` the typed value. An unbound parameter
+// is omitted; the host sends the current APD snapshot for each execution.
+message Parameter {
+    uint32 number = 1;
+    int32 sql_type = 2;
+    Cell value = 3;
+}
+
 message ExecuteRequest {
     uint64 connection_id = 1;
     uint64 statement_id = 2;
     uint32 max_rows = 3; // page size; 0 asks the sidecar for its default
+    repeated Parameter parameters = 4;
 }
 
 message ExecDirectRequest {
@@ -51,6 +64,7 @@ message ExecDirectRequest {
     uint64 statement_id = 2;
     string query = 3;
     uint32 max_rows = 4; // page size; 0 asks the sidecar for its default
+    repeated Parameter parameters = 5;
 }
 
 message FetchRequest {
