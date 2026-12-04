@@ -35,16 +35,24 @@ ledger/docs updates, the first DM compatibility findings (#57), the
 `SQLGetStmtAttr`, `SQLSetConnectAttr`, `SQLGetConnectAttr`, diagnostics. ANSI
 entrypoints only; `SQL_C_WCHAR` is a supported C target. Phases 0, 1, 2, and 4
 are **done** in the roadmap ledger; the ANSI attributes landed; Phase 5 wide
-entrypoints remain. The function replay against the mock is 212 passed,
-4 pending, 0 failed.
+entrypoints remain. Bound input parameters execute end to end: the host
+snapshots the APD, converts each value to its bound SQL type, and sends
+`repeated Parameter` with `SQLExecDirect`/`SQLExecute` (ADR 0004); the mock and
+all three CSV samples substitute each marker. The function replay against the
+mock is **213 passed, 3 pending, 0 failed**; the pending entries are
+`set_env_attr_invalid_attribute`, `connect_empty_connection_string`, and
+`diag_rec_iteration` (known capture/host deviations in `docs/deferred.md`).
 
 **Not implemented / explicitly deferred:**
 - `SQLMoreResults`, `SQLPrimaryKeys`, `SQLForeignKeys`.
 - All `SQL...W` entrypoints (Phase 5); direct replay normalizes W→ANSI.
+- Output parameters, data-at-execution, character-to-timestamp/decimal
+  conversions, and date/time SQL parameter targets (`HYC00`).
 - Row-wise/array binding, bind offsets, descriptor field API, DML row counts,
   scrollable/positioned fetch, bookmarks, `SQLDriverConnect` prompting.
   `SQLSetStmtAttr` records and reads back these attributes but rejects the
   behavior with `HYC00`.
+- Cancellation/timeouts and idle shutdown (#1, ADR 0002).
 
 ## Read first
 
@@ -132,31 +140,32 @@ DM compatibility findings (details in `docs/deferred.md`, traces in
 
 ## Recommended next steps
 
-1. **Phase 4 is done** — all five catalog/info functions landed. The driver
-   reports `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`, `SQL_DRIVER_ODBC_VER`,
-   `SQL_DBMS_NAME`/`SQL_DBMS_VER` (forwarded to the sidecar), the single
-   activity limit, `SQL_GETDATA_EXTENSIONS`, and its supported-function
-   surface; `SQLGetTypeInfo` builds a host-local basic-type catalog (seven
-   types, 19 reference columns, an empty result set for a valid unsupported
-   type, and `HY004` for an invalid one); `SQLTables` forwards the four
-   filters to the sidecar and installs the five-column catalog result; and
-   `SQLColumns` forwards the four column filters and installs the eighteen
-   reference columns (the mock and CSV samples expose `customers`/`orders`).
-   Next are the wide entrypoints and a `SQLMoreResults` returning `SQL_NO_DATA`.
-   The ANSI statement and connection attributes (`SQLSetStmtAttr`/
-   `SQLGetStmtAttr`, `SQLSetConnectAttr`/`SQLGetConnectAttr`) now land
-   host-local acceptance, defaults, and `SQL_ATTR_MAX_ROWS` enforcement. The DM's
-   2.x classification is **not** yet fixed: the pre-connect probe and the
-   3.x-path `SQLExecDirect` crash are **deferred** in `docs/deferred.md` (user
-   decision), so the DM tier stays diagnostic and flex-odbc remains classified
-   2.x until the wider Phase 4/5 surface lands.
-2. **Capture Power BI DirectQuery** with the ODBC connector and replay it with
-   `client-simulator`; this reveals whether prepare/execute/parameters are
-   needed.
-3. **DM tier** (`scripts/test-dm.ps1`, provisioned CI) after the remaining
-   Phase 4/5 surface; re-run the Power BI fixtures with
+1. **Phase 5 wide entrypoints** are the next block. The ANSI surface is
+   complete: the driver reports `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`,
+   `SQL_DRIVER_ODBC_VER`, `SQL_DBMS_NAME`/`SQL_DBMS_VER` (forwarded to the
+   sidecar), the single activity limit, `SQL_GETDATA_EXTENSIONS`, and its
+   supported-function surface; `SQLGetTypeInfo` builds a host-local basic-type
+   catalog; `SQLTables`/`SQLColumns` forward the filters and install the catalog
+   result; the statement and connection attributes land host-local acceptance,
+   defaults, substitution (`01S02`), and `SQL_ATTR_MAX_ROWS` enforcement; and
+   bound input parameters execute end to end (ADR 0004). The next functions are
+   `SQL...W` forms of the character-bearing exports with UTF-16 conversion and
+   `SQL_C_WCHAR` truncation, plus `SQLMoreResults` returning `SQL_NO_DATA`.
+   The DM's 2.x classification is **not** yet fixed: the pre-connect probe and
+   the 3.x-path `SQLExecDirect` crash are **deferred** in `docs/deferred.md`
+   (user decision), so the DM tier stays diagnostic and flex-odbc remains
+   classified 2.x until the wider Phase 5 surface lands.
+2. **Cancellation and timeouts** (#1, ADR 0002) need the ADR decision and the
+   issue scope agreed: cancel frames behind `supports_cancel`, `SQLCancel` plus
+   the DM-required `SQLCancelHandle` decision, and a reader dispatcher so a hung
+   sidecar does not block every caller.
+3. **Capture Power BI DirectQuery** with the ODBC connector and replay it with
+   `client-simulator`; this exercises the wide entrypoints and attribute probes
+   that the Import fixture already models.
+4. **DM tier** (`scripts/test-dm.ps1`, provisioned CI) after the remaining
+   Phase 5 surface; re-run the Power BI fixtures with
    `--dm --dsn flex-odbc-trace`.
-4. **Wide `SQL...W` entrypoints** (Phase 5) only after the DM/Power BI path is
+5. **Wide `SQL...W` entrypoints** (Phase 5) only after the DM/Power BI path is
    green and the user approves.
 
 ## Guardrails / process
