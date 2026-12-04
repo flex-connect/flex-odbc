@@ -160,7 +160,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/statement_get_type_info.rs` | 1 | Host-local basic-type catalog, columns/attributes, and state errors |
 | SDK conformance | `test-harness/tests/statement_tables.rs` | 1 | Sidecar-backed catalog columns/rows, filter semantics, cursor state, and failure modes |
 | SDK conformance | `test-harness/tests/statement_columns.rs` | 1 | Sidecar-backed column catalog, filters/metadata, cursor state, and failure modes |
-| SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
+| SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake, malformed framing, request-id/body faults, and mid-session transport failures |
 | SDK conformance | `test-harness/tests/function_baseline_replay.rs` | 2 | Captured function baselines replayed against the mock |
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
 | Client simulator | `tools/client-simulator/src/**` | 26 | Trace parsing, fixture building, dispatch, classification, report |
