@@ -1063,6 +1063,23 @@ behavior to resolve an item silently.
   - `SQLSetEnvAttr` with an unknown attribute: SQL Server returns `HY011`;
     the host returns `HY092`. (The too-late case, after a connection is
     allocated, matches: both return `HY010`.)
+  Both deviations are **expected and permanent for a host-local driver**, so
+  they stay pending rather than being "fixed" (2026-12-05 review):
+  - The unknown-attribute case is a Driver Manager behavior. The reference's
+    [SQLSetEnvAttr](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetenvattr-function?view=sql-server-ver17)
+    SQLSTATE table assigns an invalid attribute to `HY092` (marked "(DM)") and
+    says connection attributes set through `SQLSetEnvAttr` also return `HY092`.
+    The captured `HY011` comes from `sqlsrv32.dll`'s own handling; the host's
+    `HY092` matches the reference, so the host must not change. `diag_rec_iteration`
+    is pending for the same reason: its asserted `set_env_attr` step carries the
+    `HY011` capture, and the dependent diagnostic steps are consequences of it.
+  - The empty-connection-string case is likewise a Driver Manager behavior: a
+    connection string with no `DRIVER`/`DSN`/`FILEDSN` keyword is a DSN lookup
+    the DM performs and answers `IM002`; the host never sees the DM's lookup and
+    reports `08001` (client unable to establish a connection), which the
+    reference defines for a driver-level connect failure.
+  Replaying these green would require the DM's behavior inside a driver, so the
+  entries stay in `PENDING_REPLAY` with these reasons.
   - A sidecar transport failure during connect: the host returns `08001`
     (unable to establish). The reference also defines `08S01` for a link
     failure before completion; the host keeps `08001`.
