@@ -205,7 +205,7 @@ Verbatim from the function page:
 
 > For maximum interoperability, an application should unbind all parameters that
 > applied to an old SQL statement before preparing a new SQL statement on the
-> same statement handle.
+> same statement.
 
 This confirms deferred server-side validation: the driver may return
 `SQL_SUCCESS` from prepare for SQL the backend will reject at execute, and a new
