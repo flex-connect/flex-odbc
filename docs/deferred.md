@@ -1123,15 +1123,22 @@ behavior to resolve an item silently.
 
 ## IPC and concurrency (cross-cutting)
 
-- **#22 is partially landed: the Job Object exists, reuse and idle shutdown do
-  not.** Every spawned sidecar is now assigned to a process-wide Windows Job
+- **#22 is closed as option C: the Job Object landed; reuse and idle shutdown
+  are deferred.** Every spawned sidecar is assigned to a process-wide Windows Job
   Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
   (`platform.rs::keep_child_on_host_exit`), so a crashed host reaps its children.
   Assignment is best-effort: if the host is already inside a job that refuses
   nesting it logs and continues. Cross-environment reuse and `ipc.idle.timeout.ms`
-  remain open because reuse requires `free_env` to be a guaranteed full reset of
-  connection/statement/session state — the issue's own "prefer a fresh process"
-  caveat. Do not implement reuse without that reset contract.
+  are **not** implemented (user decision, 2026-12-05): reuse requires `free_env`
+  to be a guaranteed full reset of connection/statement/session state in every
+  sample, and the issue's own "prefer a fresh process" caveat. Revisit only with
+  that reset contract written into ADR 0002.
+- **Sample-level cancellation is deferred until a gRPC/out-of-band transport
+  (user decision, 2026-12-05).** The host's same-pipe cancel path is proven end
+  to end against the mock (slice 2b); the Rust, C#, and Java samples advertise
+  `supports_cancel=false` and never receive a cancel frame. A sample worker means
+  sharing the borrow of `Backend` or a request queue, which is not worth doing
+  before gRPC provides genuinely out-of-band requests.
 - **The request deadline covers the response, not the write.** `ipc.timeout.ms`
   bounds the wait for a response; `Sidecar` now dispatches by `request_id` from a
   reader thread and releases the environment lock before the round trip, so a

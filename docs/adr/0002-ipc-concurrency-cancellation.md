@@ -276,10 +276,14 @@ in #22. The Windows Job Object
 
 ## Implementation status
 
-- Timeouts, the reader/dispatcher, and cancellation: tracked in #1, implemented
-  in phases (slice 1 deadline; slice 2a protocol/exports; slice 2b mock worker).
-  The Rust sample worker (2c) and C#/Java hooks remain.
-- Sidecar reuse and idle shutdown: tracked in #22. The Windows Job Object has
-  landed; reuse awaits a `free_env`-is-a-full-reset contract.
+- Timeouts, the reader/dispatcher, and cancellation: landed on the host
+  (slice 1 deadline; slice 2a protocol/exports; slice 2b mock worker and an
+  end-to-end test). Sample-level cancellation is deferred until a gRPC /
+  out-of-band transport (user decision, 2026-12-05); all samples advertise
+  `supports_cancel=false`.
+- Sidecar reuse and idle shutdown: **deferred as option C** (user decision,
+  2026-12-05). The Windows Job Object has landed; one sidecar per environment
+  stays, and reuse would need a `free_env` full-reset contract first.
 - ODBC asynchronous execution: not scheduled; out of scope in #1.
-- Remote/gRPC transport: not scheduled; requires a separate ADR.
+- Remote/gRPC transport: the destination for out-of-band cancellation; requires
+  a separate ADR.

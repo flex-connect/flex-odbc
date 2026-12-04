@@ -124,12 +124,14 @@ allocate a statement after a cancelled connect, so it is not repeated there.
 
 C#/Java remain `supports_cancel=false` and are untouched.
 
-## Slice 2c — Rust sample worker
+## Slice 2c — Rust sample worker (deferred)
 
-The Rust sample implements the same worker and cancel hook, advertises
-`supports_cancel=true`, and passes the existing cross-implementation tier plus a
-cancel scenario. The sample's `server::serve` grows a per-request worker; the
-read loop remains free to take a `CancelRequest`.
+**Deferred (user decision, 2026-12-05): sample-level cancellation waits for a
+gRPC/out-of-band transport.** The host cancel path is already proven end to end
+against the mock (slice 2b); adding a worker to `server::serve` means sharing the
+borrow of `Backend` or restructuring into a request queue, and same-pipe cancel
+is the interim mechanism. C#/Java and the Rust sample stay
+`supports_cancel=false`, so the host never sends them a cancel frame.
 
 ## Slice 3a — Job Object (landed)
 
@@ -147,20 +149,15 @@ process the sidecar itself spawns in that short window is not in the job.
 `std::process::Command` does not expose the primary thread for
 `CREATE_SUSPENDED`; closing that window would need a raw `CreateProcess`.
 
-## Slice 3b — reuse and idle shutdown (needs a decision)
+## Slice 3b — reuse and idle shutdown (closed as option C)
 
-Reuse requires `free_env` to be a guaranteed full reset of connection,
-statement, and session state, and every sample to honor it. The issue itself
-says "if a sidecar cannot guarantee reset, prefer a fresh process," so this is
-gated on an explicit decision: reuse (with a documented reset contract) or keep
-one process per environment and defer the idle-timeout criterion.
-
-If reuse is chosen: add `ipc.idle.timeout.ms` (default TBD; `0` = never
-self-exit) owned by a host supervisor, reset on every request, close stdin on
-expiry, and kill after a grace period. Preserve spawn-at-allocation and
-`free_env`; `SQLDisconnect` keeps leaving the process up. A reused sidecar must
-not expose the previous environment's connections, statements, credentials, or
-session state.
+**Decision (user, 2026-12-05): option C — stop at the Job Object.** One sidecar
+per environment stays; cross-environment reuse and `ipc.idle.timeout.ms` are not
+implemented. Reuse would require `free_env` to be a guaranteed full reset of
+connection, statement, and session state in every sample, and the issue itself
+says "if a sidecar cannot guarantee reset, prefer a fresh process," so the
+same-PID and idle-timeout acceptance criteria are deferred. If reuse is ever
+revisited, the reset contract must be written into ADR 0002 first.
 
 ## Notes for the coder
 
