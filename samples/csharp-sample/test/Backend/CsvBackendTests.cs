@@ -17,6 +17,16 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             return (backend, connectionId);
         }
 
+        private static Parameter IntegerParameter(uint number, long integer)
+        {
+            return new Parameter
+            {
+                Number = number,
+                SqlType = 4,
+                Value = new Cell { Null = false, Value = new Value { Integer = integer } },
+            };
+        }
+
         private static List<Row> CollectColumns(
             CsvBackend backend,
             ulong connectionId,
@@ -423,6 +433,63 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             OperationResponse response = backend.Execute(connectionId, 1, 0);
             Assert.False(response.Success);
             Assert.Equal("HY000", response.SqlState);
+        }
+
+        [Fact]
+        public void ExecDirectSubstitutesBoundParameters()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse response = backend.ExecDirect(
+                connectionId,
+                1,
+                "select name from customers where customer_id = ?",
+                0,
+                new[] { IntegerParameter(1, 2) });
+
+            Assert.True(response.Success);
+            Assert.Single(response.Result.Columns);
+            Assert.Single(response.Page.Rows);
+            Assert.Equal("Bob", response.Page.Rows[0].Cells[0].Value.Text);
+        }
+
+        [Fact]
+        public void ExecuteSubstitutesTheCurrentParameterValues()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+            Assert.True(backend.Prepare(
+                connectionId,
+                1,
+                "select name from customers where customer_id = ?").Success);
+
+            OperationResponse first = backend.Execute(
+                connectionId,
+                1,
+                0,
+                new[] { IntegerParameter(1, 1) });
+            Assert.Equal("Alice", first.Page.Rows[0].Cells[0].Value.Text);
+
+            OperationResponse second = backend.Execute(
+                connectionId,
+                1,
+                0,
+                new[] { IntegerParameter(1, 2) });
+            Assert.Equal("Bob", second.Page.Rows[0].Cells[0].Value.Text);
+        }
+
+        [Fact]
+        public void AMarkerCountMismatchIs07001()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse response = backend.ExecDirect(
+                connectionId,
+                1,
+                "select name from customers where customer_id = ?",
+                0);
+
+            Assert.False(response.Success);
+            Assert.Equal("07001", response.SqlState);
         }
 
         [Fact]

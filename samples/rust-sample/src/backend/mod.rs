@@ -3,7 +3,9 @@
 
 mod csv_backend;
 
-use flex_odbc_proto::{DescribeParamResponse, GetInfoResponse, OperationResponse};
+use flex_odbc_proto::{
+    DescribeParamResponse, GetInfoResponse, OperationResponse, Parameter,
+};
 
 use crate::model::{ColumnFilters, TableFilters};
 use crate::view::ResponseFactory;
@@ -47,20 +49,24 @@ pub trait Backend {
         parameter_number: u32,
     ) -> DescribeParamResponse;
 
-    /// Execute SQL text directly on a statement.
+    /// Execute SQL text directly on a statement, substituting the bound input
+    /// parameters into the text first.
     fn exec_direct(
         &mut self,
         connection_id: u64,
         statement_id: u64,
         query: &str,
+        parameters: &[Parameter],
         max_rows: u32,
     ) -> OperationResponse;
 
-    /// Execute the query a successful prepare stored on the statement.
+    /// Execute the query a successful prepare stored on the statement, with the
+    /// current bound input parameters.
     fn execute(
         &mut self,
         connection_id: u64,
         statement_id: u64,
+        parameters: &[Parameter],
         max_rows: u32,
     ) -> OperationResponse;
 

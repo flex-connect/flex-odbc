@@ -10,6 +10,7 @@ public final class QueryCatalog {
         NON_QUERY,
         CUSTOMER_IDS,
         CUSTOMER_NAMES,
+        CUSTOMER_NAME_BY_ID,
         CUSTOMER_ID_AND_NAME,
         NULLABLE_VALUE,
         NO_ROWS,
@@ -26,13 +27,32 @@ public final class QueryCatalog {
     }
 
     /** A matched query's kind and result descriptor. */
-    public record Spec(Kind kind, ResultSchema schema) {
+    public record Spec(Kind kind, ResultSchema schema, Long customerId) {
+        public Spec(Kind kind, ResultSchema schema) {
+            this(kind, schema, null);
+        }
     }
+
+    private static final String BY_ID_PREFIX =
+        "select name from customers where customer_id = ";
 
     private QueryCatalog() {
     }
 
     public static Spec lookup(String query) {
+        // The parameterized lookup shape after `?` substitution (ADR 0004).
+        // A NULL or non-integer literal selects no row.
+        if (query.startsWith(BY_ID_PREFIX)) {
+            String literal = query.substring(BY_ID_PREFIX.length());
+            Long customerId;
+            try {
+                customerId = Long.parseLong(literal.trim());
+            } catch (NumberFormatException exception) {
+                customerId = null;
+            }
+            return new Spec(Kind.CUSTOMER_NAME_BY_ID, nameResult(), customerId);
+        }
+
         switch (query) {
             case "":
             case "select 1":

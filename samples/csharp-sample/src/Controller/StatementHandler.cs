@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using FlexConnect.Odbc.Proto;
 using FlexOdbc.Sidecar.CSharp.Backend;
 
@@ -29,18 +30,20 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
             ulong connectionId,
             ulong statementId,
             string query,
-            uint maxRows)
+            uint maxRows,
+            IReadOnlyList<Parameter>? parameters = null)
         {
-            return backend.ExecDirect(connectionId, statementId, query, maxRows);
+            return backend.ExecDirect(connectionId, statementId, query, maxRows, parameters);
         }
 
         public static OperationResponse Execute(
             ISidecarBackend backend,
             ulong connectionId,
             ulong statementId,
-            uint maxRows)
+            uint maxRows,
+            IReadOnlyList<Parameter>? parameters = null)
         {
-            return backend.Execute(connectionId, statementId, maxRows);
+            return backend.Execute(connectionId, statementId, maxRows, parameters);
         }
 
         public static OperationResponse Fetch(
