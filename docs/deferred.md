@@ -285,10 +285,10 @@ behavior to resolve an item silently.
   located the fault in the DM/odbc32 boundary, and no native debugger was
   available to capture a stack.
 - Expected: a 3.x-classified driver must satisfy the DM's 3.x statement path.
-  The untested candidates are the missing statement-attribute exports
-  (`SQLGetStmtAttr`/`SQLSetStmtAttr`), `SQLGetFunctions`, and the wide
-  `SQL...W` entrypoints the DM may call internally once it treats the driver as
-  3.x. The direct-ABI tiers never exercise `odbc32`.
+  The untested candidates are the statement-attribute exports (the ANSI
+  `SQLGetStmtAttr`/`SQLSetStmtAttr` now exist; the wide `SQL...W` forms the DM
+  may call internally do not), `SQLGetFunctions`, and the wide
+  `SQL...W` entrypoints. The direct-ABI tiers never exercise `odbc32`.
 - Needed: capture a native stack (cdb or a WER local dump) and identify the
   missing entrypoint before relaxing the pre-connect check. Likely pairs with
   Phase 4 attributes/`SQLGetFunctions` and/or Phase 5 wide entrypoints; do not
@@ -428,9 +428,10 @@ behavior to resolve an item silently.
 - Observed: the host accepts a bind before the statement is executed and defers
   the column-number check to the first fetch; a binding to a column past the
   eventual result therefore fails that fetch with `07009`.
-  `SQLGetDescField`/`SQLSetDescField`, `SQLGetStmtAttr`/`SQLSetStmtAttr`, and
-  `SQL_ATTR_ROW_BIND_OFFSET_PTR` do not exist, so an application cannot inspect
-  or adjust the ARD and cannot use row-wise binding, arrays, or offsets.
+  `SQLGetDescField`/`SQLSetDescField` and
+  `SQL_ATTR_ROW_BIND_OFFSET_PTR` do not exist, and `SQLSetStmtAttr`/
+  `SQLGetStmtAttr` reject row-wise and offset behavior with `HYC00`, so an
+  application cannot adjust the ARD or use row-wise binding, arrays, or offsets.
 - Expected: the
   [SQLBindCol reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17)
   allows binding at any time; descriptor fields and row-wise/array binding are
@@ -477,9 +478,11 @@ behavior to resolve an item silently.
 ### 2026-12-02 — Row-wise and array binding are not captured — open
 - Found by: tester, while capturing `SQLBindCol` (Phase 2)
 - Observed: the fixture covers column-wise, single-row binding only.
-  `SQLSetStmtAttr` (`SQL_ATTR_ROW_BIND_TYPE`, `SQL_ATTR_ROW_ARRAY_SIZE`,
-  `SQL_ATTR_ROW_BIND_OFFSET_PTR`, `SQL_ATTR_APP_ROW_DESC`), the binding-offset
-  rules, row-wise structs, and the `SQL*Desc*` field API do not exist.
+  The `SQLSetStmtAttr`/`SQLGetStmtAttr` exports exist but reject
+  `SQL_ATTR_ROW_BIND_TYPE` above `SQL_BIND_BY_COLUMN`, `SQL_ATTR_ROW_ARRAY_SIZE`
+  above 1, `SQL_ATTR_ROW_BIND_OFFSET_PTR`, and `SQL_ATTR_APP_ROW_DESC` with
+  `HYC00`; the binding-offset rules, row-wise structs, and the `SQL*Desc*` field
+  API do not exist.
 - Expected: the
   [SQLBindCol reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17)
   "Binding Offsets", "Binding Arrays", "Column-Wise Binding", and "Row-Wise

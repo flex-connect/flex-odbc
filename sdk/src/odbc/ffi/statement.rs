@@ -7,13 +7,16 @@ use flex_odbc_proto::{
     PrepareRequest, request, response,
 };
 
+use crate::odbc::attributes::{AttributeSet, AttributeValue};
 use crate::odbc::convert::types::{is_known_c_type, is_known_sql_type};
 use crate::odbc::descriptor::{ColumnBinding, ParameterBinding, ParameterMetadata};
 use crate::odbc::handles;
 use crate::odbc::result_set::{CursorStep, ResultSet};
 use crate::odbc::*;
 
-use super::common::{guard_with_handle, handle_operation};
+use super::common::{
+    guard_with_handle, handle_operation, set_attribute_error, write_attribute_output,
+};
 use super::strings::{read_string, write_output_string};
 
 /// Best-effort `free_stmt` notification for a statement that is being dropped.
@@ -121,7 +124,11 @@ pub unsafe extern "system" fn SQLExecDirect(
                         // The IRD is the host's column-metadata source and is
                         // materialized from the result the sidecar returned.
                         stmt.ird.materialize(&result.columns);
-                        *handles::lock(&stmt.result) = Some(ResultSet::new(result, page));
+                        *handles::lock(&stmt.result) = Some(ResultSet::with_limit(
+                            result,
+                            page,
+                            stmt.attributes.max_rows(),
+                        ));
                     }
                     // A successful statement without a page has no result set.
                     None => *handles::lock(&stmt.result) = None,
@@ -389,7 +396,11 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                 match operation.page {
                     Some(page) => {
                         stmt.ird.materialize(&result.columns);
-                        *handles::lock(&stmt.result) = Some(ResultSet::new(result, page));
+                        *handles::lock(&stmt.result) = Some(ResultSet::with_limit(
+                            result,
+                            page,
+                            stmt.attributes.max_rows(),
+                        ));
                     }
                     // A successful statement without a page has no result set.
                     None => *handles::lock(&stmt.result) = None,
@@ -1442,7 +1453,11 @@ pub unsafe extern "system" fn SQLGetTypeInfo(
         } else {
             handles::UNKNOWN_ROW_COUNT
         };
-        *handles::lock(&stmt.result) = Some(ResultSet::new(catalog.result, catalog.page));
+        *handles::lock(&stmt.result) = Some(ResultSet::with_limit(
+            catalog.result,
+            catalog.page,
+            stmt.attributes.max_rows(),
+        ));
         stmt.mark_executed(row_count);
         SQL_SUCCESS
     })
@@ -1800,6 +1815,132 @@ pub unsafe extern "system" fn SQLFreeStmt(
                 stmt.diags.set("HY092", 0, "Option type out of range");
                 SQL_ERROR
             }
+        }
+    })
+}
+
+// -------------------------------------------------------------------------
+// Statement attributes
+// -------------------------------------------------------------------------
+
+/// `SQLSetStmtAttr`: record one host-local statement attribute.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLSetStmtAttr(
+    statement_handle: SQLHSTMT,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    _string_length: SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        // The reference forbids changing these cursor-shaping attributes while
+        // a cursor is open (`24000`) or a statement is prepared (`HY011`). The
+        // host only accepts their default values, but the sequencing rule holds
+        // for a set to the current value too.
+        if matches!(
+            attribute,
+            SQL_ATTR_CONCURRENCY
+                | SQL_ATTR_CURSOR_TYPE
+                | SQL_ATTR_SIMULATE_CURSOR
+                | SQL_ATTR_USE_BOOKMARKS
+        ) {
+            if handles::lock(&stmt.result).is_some() {
+                stmt.diags.set(
+                    "24000",
+                    0,
+                    "Invalid cursor state: the attribute cannot be set while a cursor is open",
+                );
+                return SQL_ERROR;
+            }
+            if stmt.is_prepared() {
+                stmt.diags.set(
+                    "HY011",
+                    0,
+                    "Attribute cannot be set now: the statement is prepared",
+                );
+                return SQL_ERROR;
+            }
+        }
+
+        // Every statement attribute this host accepts is an integer (or a
+        // pointer) passed by value in ValuePtr.
+        let cursor_open = attribute == SQL_ATTR_MAX_ROWS && handles::lock(&stmt.result).is_some();
+        match stmt.attributes.set(attribute, value_pointer as isize) {
+            Ok(AttributeSet::Applied) if cursor_open => {
+                // The open cursor keeps the limit it was installed with; the
+                // new value applies to later result sets.
+                stmt.diags.push(
+                    "01S02",
+                    0,
+                    "Option value changed: the new row limit applies to later result sets",
+                );
+                SQL_SUCCESS_WITH_INFO
+            }
+            Ok(AttributeSet::Applied) => SQL_SUCCESS,
+            Ok(AttributeSet::Substituted(message)) => {
+                stmt.diags.push("01S02", 0, message);
+                SQL_SUCCESS_WITH_INFO
+            }
+            Err(error) => set_attribute_error(&stmt.diags, error),
+        }
+    })
+}
+
+/// `SQLGetStmtAttr`: read one host-local statement attribute.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLGetStmtAttr(
+    statement_handle: SQLHSTMT,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+    string_length_pointer: *mut SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        let value = if attribute == SQL_ATTR_ROW_NUMBER {
+            AttributeValue::Integer(stmt.row_number() as isize)
+        } else {
+            match stmt.attributes.get(attribute) {
+                Ok(value) => value,
+                Err(error) => return set_attribute_error(&stmt.diags, error),
+            }
+        };
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            write_attribute_output(
+                &stmt.diags,
+                attribute,
+                value,
+                value_pointer,
+                buffer_length,
+                string_length_pointer,
+            )
         }
     })
 }

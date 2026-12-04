@@ -6,6 +6,7 @@
 
 use std::ffi::c_void;
 
+pub mod attributes;
 pub mod convert;
 pub mod descriptor;
 pub mod diag;
@@ -55,6 +56,97 @@ pub const SQL_HANDLE_DESC: SQLSMALLINT = 4;
 pub const SQL_OV_ODBC2: SQLINTEGER = 2;
 pub const SQL_OV_ODBC3: SQLINTEGER = 3;
 pub const SQL_ATTR_ODBC_VERSION: SQLINTEGER = 200;
+
+/// `SQLSetStmtAttr`/`SQLGetStmtAttr` identifiers.
+pub const SQL_ATTR_QUERY_TIMEOUT: SQLINTEGER = 0;
+pub const SQL_ATTR_MAX_ROWS: SQLINTEGER = 1;
+pub const SQL_ATTR_NOSCAN: SQLINTEGER = 2;
+pub const SQL_ATTR_MAX_LENGTH: SQLINTEGER = 3;
+pub const SQL_ATTR_ASYNC_ENABLE: SQLINTEGER = 4;
+pub const SQL_ATTR_ROW_BIND_TYPE: SQLINTEGER = 5;
+pub const SQL_ATTR_CURSOR_TYPE: SQLINTEGER = 6;
+pub const SQL_ATTR_CONCURRENCY: SQLINTEGER = 7;
+pub const SQL_ATTR_SIMULATE_CURSOR: SQLINTEGER = 10;
+pub const SQL_ATTR_RETRIEVE_DATA: SQLINTEGER = 11;
+pub const SQL_ATTR_USE_BOOKMARKS: SQLINTEGER = 12;
+pub const SQL_ATTR_ROW_NUMBER: SQLINTEGER = 14;
+pub const SQL_ATTR_ENABLE_AUTO_IPD: SQLINTEGER = 15;
+pub const SQL_ATTR_FETCH_BOOKMARK_PTR: SQLINTEGER = 16;
+pub const SQL_ATTR_PARAM_BIND_OFFSET_PTR: SQLINTEGER = 17;
+pub const SQL_ATTR_PARAM_BIND_TYPE: SQLINTEGER = 18;
+pub const SQL_ATTR_PARAM_OPERATION_PTR: SQLINTEGER = 19;
+pub const SQL_ATTR_PARAM_STATUS_PTR: SQLINTEGER = 20;
+pub const SQL_ATTR_PARAMS_PROCESSED_PTR: SQLINTEGER = 21;
+pub const SQL_ATTR_PARAMSET_SIZE: SQLINTEGER = 22;
+pub const SQL_ATTR_ROW_BIND_OFFSET_PTR: SQLINTEGER = 23;
+pub const SQL_ATTR_ROW_OPERATION_PTR: SQLINTEGER = 24;
+pub const SQL_ATTR_ROW_STATUS_PTR: SQLINTEGER = 25;
+pub const SQL_ATTR_ROWS_FETCHED_PTR: SQLINTEGER = 26;
+pub const SQL_ATTR_ROW_ARRAY_SIZE: SQLINTEGER = 27;
+pub const SQL_ATTR_CURSOR_SCROLLABLE: SQLINTEGER = -1;
+pub const SQL_ATTR_CURSOR_SENSITIVITY: SQLINTEGER = -2;
+pub const SQL_ATTR_APP_ROW_DESC: SQLINTEGER = 10010;
+pub const SQL_ATTR_APP_PARAM_DESC: SQLINTEGER = 10011;
+pub const SQL_ATTR_IMP_ROW_DESC: SQLINTEGER = 10012;
+pub const SQL_ATTR_IMP_PARAM_DESC: SQLINTEGER = 10013;
+
+/// `SQLSetConnectAttr`/`SQLGetConnectAttr` identifiers.
+pub const SQL_ATTR_ACCESS_MODE: SQLINTEGER = 101;
+pub const SQL_ATTR_AUTOCOMMIT: SQLINTEGER = 102;
+pub const SQL_ATTR_LOGIN_TIMEOUT: SQLINTEGER = 103;
+pub const SQL_ATTR_TRACE: SQLINTEGER = 104;
+pub const SQL_ATTR_TRACEFILE: SQLINTEGER = 105;
+pub const SQL_ATTR_TRANSLATE_LIB: SQLINTEGER = 106;
+pub const SQL_ATTR_TRANSLATE_OPTION: SQLINTEGER = 107;
+pub const SQL_ATTR_TXN_ISOLATION: SQLINTEGER = 108;
+pub const SQL_ATTR_CURRENT_CATALOG: SQLINTEGER = 109;
+pub const SQL_ATTR_ODBC_CURSORS: SQLINTEGER = 110;
+pub const SQL_ATTR_QUIET_MODE: SQLINTEGER = 111;
+pub const SQL_ATTR_PACKET_SIZE: SQLINTEGER = 112;
+pub const SQL_ATTR_CONNECTION_TIMEOUT: SQLINTEGER = 113;
+pub const SQL_ATTR_DISCONNECT_BEHAVIOR: SQLINTEGER = 114;
+pub const SQL_ATTR_ENLIST_IN_DTC: SQLINTEGER = 1207;
+pub const SQL_ATTR_ENLIST_IN_XA: SQLINTEGER = 1208;
+pub const SQL_ATTR_CONNECTION_DEAD: SQLINTEGER = 1209;
+pub const SQL_ATTR_AUTO_IPD: SQLINTEGER = 10001;
+pub const SQL_ATTR_METADATA_ID: SQLINTEGER = 10014;
+
+/// Attribute values shared by the statement and connection attribute calls.
+pub const SQL_NOSCAN_OFF: isize = 0;
+pub const SQL_NOSCAN_ON: isize = 1;
+pub const SQL_RD_OFF: isize = 0;
+pub const SQL_RD_ON: isize = 1;
+pub const SQL_ASYNC_ENABLE_OFF: isize = 0;
+pub const SQL_ASYNC_ENABLE_ON: isize = 1;
+pub const SQL_BIND_BY_COLUMN: isize = 0;
+pub const SQL_CURSOR_FORWARD_ONLY: isize = 0;
+pub const SQL_CURSOR_KEYSET_DRIVEN: isize = 1;
+pub const SQL_CURSOR_DYNAMIC: isize = 2;
+pub const SQL_CURSOR_STATIC: isize = 3;
+pub const SQL_CONCUR_READ_ONLY: isize = 1;
+pub const SQL_CONCUR_LOCK: isize = 2;
+pub const SQL_CONCUR_ROWVER: isize = 3;
+pub const SQL_CONCUR_VALUES: isize = 4;
+pub const SQL_UB_OFF: isize = 0;
+pub const SQL_UB_ON: isize = 1;
+pub const SQL_NONSCROLLABLE: isize = 0;
+pub const SQL_SCROLLABLE: isize = 1;
+pub const SQL_SENSITIVITY_UNSPECIFIED: isize = 0;
+pub const SQL_SENSITIVITY_INSENSITIVE: isize = 1;
+pub const SQL_SENSITIVITY_SENSITIVE: isize = 2;
+pub const SQL_MODE_READ_WRITE: isize = 0;
+pub const SQL_MODE_READ_ONLY: isize = 1;
+pub const SQL_AUTOCOMMIT_OFF: isize = 0;
+pub const SQL_AUTOCOMMIT_ON: isize = 1;
+pub const SQL_TXN_READ_UNCOMMITTED: isize = 1;
+pub const SQL_TXN_READ_COMMITTED: isize = 2;
+pub const SQL_TXN_REPEATABLE_READ: isize = 4;
+pub const SQL_TXN_SERIALIZABLE: isize = 8;
+pub const SQL_CD_FALSE: isize = 0;
+pub const SQL_CD_TRUE: isize = 1;
+
+/// A `StringLength` meaning "the value is the pointer itself".
+pub const SQL_IS_POINTER: SQLINTEGER = -4;
 
 pub const SQL_DRIVER_NOPROMPT: SQLUSMALLINT = 0;
 pub const SQL_DRIVER_COMPLETE: SQLUSMALLINT = 1;

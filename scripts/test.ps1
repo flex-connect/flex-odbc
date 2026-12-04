@@ -124,7 +124,9 @@ try {
                 'SQLGetTypeInfo',
                 'SQLTables',
                 'SQLColumns',
-                'SQLGetDiagRec', 'SQLGetDiagField'
+                'SQLGetDiagRec', 'SQLGetDiagField',
+                'SQLSetStmtAttr', 'SQLGetStmtAttr',
+                'SQLSetConnectAttr', 'SQLGetConnectAttr'
             )
             # Stdout only. Do not add 2>&1: see the note at the top of this file.
             $exports = (& $Dumpbin /nologo /exports $Dll) -join "`n"

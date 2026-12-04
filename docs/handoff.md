@@ -26,22 +26,25 @@ ledger/docs updates, the first DM compatibility findings (#57), the
 `client-simulator` tool and Power BI Import fixture (#58), and the rename to
 `client-simulator` (#59).
 
-**Implemented surface:** 29 exports — lifecycle, connect/disconnect,
+**Implemented surface:** 36 exports — lifecycle, connect/disconnect,
 `SQLSetEnvAttr`, `SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFetch`,
-`SQLBindCol`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
-`SQLColAttribute`, `SQLRowCount`, `SQLGetInfo`, `SQLGetFunctions`,
-`SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, `SQLCloseCursor`, `SQLFreeStmt`,
-diagnostics. ANSI entrypoints only; `SQL_C_WCHAR` is a supported C target.
-Phases 0, 1, 2, and 4 are **done** in the roadmap ledger; Phase 5 (attributes
-and wide entrypoints) remains. The function replay against the mock is 212
-passed, 4 pending, 0 failed.
+`SQLBindCol`, `SQLBindParameter`, `SQLGetData`, `SQLNumResultCols`,
+`SQLDescribeCol`, `SQLColAttribute`, `SQLRowCount`, `SQLNumParams`,
+`SQLDescribeParam`, `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`,
+`SQLTables`, `SQLColumns`, `SQLCloseCursor`, `SQLFreeStmt`, `SQLSetStmtAttr`,
+`SQLGetStmtAttr`, `SQLSetConnectAttr`, `SQLGetConnectAttr`, diagnostics. ANSI
+entrypoints only; `SQL_C_WCHAR` is a supported C target. Phases 0, 1, 2, and 4
+are **done** in the roadmap ledger; the ANSI attributes landed; Phase 5 wide
+entrypoints remain. The function replay against the mock is 212 passed,
+4 pending, 0 failed.
 
 **Not implemented / explicitly deferred:**
-- `SQLSetConnectAttr`, `SQLSetStmtAttr`, `SQLMoreResults`, `SQLPrimaryKeys`,
-  `SQLForeignKeys`.
+- `SQLMoreResults`, `SQLPrimaryKeys`, `SQLForeignKeys`.
 - All `SQL...W` entrypoints (Phase 5); direct replay normalizes W→ANSI.
 - Row-wise/array binding, bind offsets, descriptor field API, DML row counts,
   scrollable/positioned fetch, bookmarks, `SQLDriverConnect` prompting.
+  `SQLSetStmtAttr` records and reads back these attributes but rejects the
+  behavior with `HYC00`.
 
 ## Read first
 
@@ -139,8 +142,10 @@ DM compatibility findings (details in `docs/deferred.md`, traces in
    filters to the sidecar and installs the five-column catalog result; and
    `SQLColumns` forwards the four column filters and installs the eighteen
    reference columns (the mock and CSV samples expose `customers`/`orders`).
-   Next are the Phase 5 attributes (`SQLSetConnectAttr`/`SQLSetStmtAttr`), a
-   `SQLMoreResults` returning `SQL_NO_DATA`, and the wide entrypoints. The DM's
+   Next are the wide entrypoints and a `SQLMoreResults` returning `SQL_NO_DATA`.
+   The ANSI statement and connection attributes (`SQLSetStmtAttr`/
+   `SQLGetStmtAttr`, `SQLSetConnectAttr`/`SQLGetConnectAttr`) now land
+   host-local acceptance, defaults, and `SQL_ATTR_MAX_ROWS` enforcement. The DM's
    2.x classification is **not** yet fixed: the pre-connect probe and the
    3.x-path `SQLExecDirect` crash are **deferred** in `docs/deferred.md` (user
    decision), so the DM tier stays diagnostic and flex-odbc remains classified
@@ -186,6 +191,5 @@ DM compatibility findings (details in `docs/deferred.md`, traces in
 4. `cargo test -p client-simulator -- --test-threads=1`.
 5. Check whether `%TEMP%\SQL.LOG` and the flex-odbc DSN are present; the DM
    mode skips cleanly when the DSN is absent.
-6. Ask the user for the go on the Phase 5 attributes (`SQLSetConnectAttr`/
-   `SQLSetStmtAttr`) or wide entrypoints, and whether they want to capture
-   DirectQuery alongside them.
+6. Ask the user for the go on the Phase 5 wide entrypoints and whether they want
+   to capture DirectQuery alongside them.

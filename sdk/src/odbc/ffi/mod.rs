@@ -24,13 +24,14 @@ mod strings;
 
 pub use allocation::{SQLAllocHandle, SQLFreeHandle};
 pub use connection::{
-    SQLAllocConnect, SQLConnect, SQLDisconnect, SQLDriverConnect, SQLFreeConnect, SQLGetFunctions,
-    SQLGetInfo,
+    SQLAllocConnect, SQLConnect, SQLDisconnect, SQLDriverConnect, SQLFreeConnect,
+    SQLGetConnectAttr, SQLGetFunctions, SQLGetInfo, SQLSetConnectAttr,
 };
 pub use diagnostics::{SQLGetDiagField, SQLGetDiagRec};
 pub use env::{SQLAllocEnv, SQLFreeEnv, SQLSetEnvAttr};
 pub use statement::{
     SQLBindCol, SQLBindParameter, SQLCloseCursor, SQLColAttribute, SQLColumns, SQLDescribeCol,
-    SQLDescribeParam, SQLExecDirect, SQLExecute, SQLFetch, SQLFreeStmt, SQLGetData, SQLGetTypeInfo,
-    SQLNumParams, SQLNumResultCols, SQLPrepare, SQLRowCount, SQLTables,
+    SQLDescribeParam, SQLExecDirect, SQLExecute, SQLFetch, SQLFreeStmt, SQLGetData, SQLGetStmtAttr,
+    SQLGetTypeInfo, SQLNumParams, SQLNumResultCols, SQLPrepare, SQLRowCount, SQLSetStmtAttr,
+    SQLTables,
 };

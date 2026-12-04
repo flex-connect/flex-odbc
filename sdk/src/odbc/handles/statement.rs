@@ -113,6 +113,8 @@ pub struct Statement {
     pub ird: Descriptor,
     /// Implementation parameter descriptor.
     pub ipd: Descriptor,
+    /// Host-local `SQLSetStmtAttr`/`SQLGetStmtAttr` state.
+    pub attributes: crate::odbc::attributes::StatementAttributes,
     pub diags: DiagSink,
 }
 
@@ -130,6 +132,7 @@ impl Statement {
             apd: Descriptor::implicit(DescriptorKind::Apd, handle),
             ird: Descriptor::implicit(DescriptorKind::Ird, handle),
             ipd: Descriptor::implicit(DescriptorKind::Ipd, handle),
+            attributes: crate::odbc::attributes::StatementAttributes::new(),
             diags: DiagSink::new(),
         }
     }
@@ -146,6 +149,15 @@ impl Statement {
     pub fn mark_executed(&self, row_count: SQLLEN) {
         self.row_count.store(row_count, Ordering::Release);
         self.executed.store(true, Ordering::Release);
+    }
+
+    /// The 1-based row number of the cursor's current row, or 0 before the
+    /// first row of the current result set.
+    pub fn row_number(&self) -> usize {
+        let result = lock(&self.result);
+        result
+            .as_ref()
+            .map_or(0, |result_set| result_set.cursor.row_number())
     }
 
     /// The row count cached by the last successful execute, or `None` when the
@@ -212,7 +224,11 @@ impl Statement {
             UNKNOWN_ROW_COUNT
         };
         self.ird.materialize(&result.columns);
-        *lock(&self.result) = Some(ResultSet::new(result, page));
+        *lock(&self.result) = Some(ResultSet::with_limit(
+            result,
+            page,
+            self.attributes.max_rows(),
+        ));
         self.mark_executed(row_count);
         row_count
     }
