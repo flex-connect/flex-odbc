@@ -140,7 +140,7 @@ The test tiers are:
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 155 | One module, including private items |
-| Unit | `samples/rust-sample/src/**` | 54 | CSV backend, data parsing, and envelope handling |
+| Unit | `samples/rust-sample/src/**` | 57 | CSV backend, data parsing, and envelope handling |
 | Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 17 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
@@ -160,13 +160,16 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/statement_get_type_info.rs` | 1 | Host-local basic-type catalog, columns/attributes, and state errors |
 | SDK conformance | `test-harness/tests/statement_tables.rs` | 1 | Sidecar-backed catalog columns/rows, filter semantics, cursor state, and failure modes |
 | SDK conformance | `test-harness/tests/statement_columns.rs` | 2 | Sidecar-backed column catalog, filters/metadata, cursor state, failure modes, and multi-page continuation |
-| SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake and mid-session transport failures |
+| SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake, malformed framing, request-id/body faults, and mid-session transport failures |
 | SDK conformance | `test-harness/tests/function_baseline_replay.rs` | 2 | Captured function baselines replayed against the mock |
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
 | Client simulator | `tools/client-simulator/src/**` | 26 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
-| C# sample | `samples/csharp-sample/test` | 55 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 51 | Envelope routing and `CsvBackend` |
+| C# sample | `samples/csharp-sample/test` | 59 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 55 | Envelope routing and `CsvBackend` |
+
+`docs/conformance-matrix.md` maps each of the 32 exports to the SQLSTATEs and
+argument rules the host enforces and to the test of record that asserts them.
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (52),
 `odbc/descriptor.rs` (14), `odbc/diag.rs` (3), `odbc/functions.rs` (8),
@@ -273,8 +276,8 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   `get_data_*` scenarios cover invalid columns, before-fetch, NULL values, and
   consumed columns. A second test drives the mock's `exec-malformed-cell` mode:
   the fetch succeeds and reading the type-mismatched cell is `HY000`.
-  `SQLGetData` still reads the buffered cell for a column that is also bound;
-  the captured bound-column `07009` is Driver-Manager-only.
+  `SQLGetData` still reads the buffered cell for a column
+  that is also bound; the captured bound-column `07009` is Driver-Manager-only.
 - `statement_bind_col` covers column-wise `SQLBindCol`: character/wide and
   fixed-target buffer writes with their indicators, two columns, NULL with and
   without an indicator (`22002`), truncation (`"Al"`, converted length 5,

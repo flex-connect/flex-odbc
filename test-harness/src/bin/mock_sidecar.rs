@@ -5,7 +5,7 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|close|garbage|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|close|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed`
 //!   (default `ok`); `exec-fail` rejects every `exec_direct`, `execute-fail`
 //!   rejects every `execute`, `prepare-fail` rejects every `prepare`,
 //!   `tables-fail` rejects every `get_tables`, `columns-fail` rejects every
@@ -15,7 +15,12 @@
 //!   query with a text cell where an integer is expected so the host's
 //!   type-mismatch `HY000` path runs, `columns-batches` returns more
 //!   `SQLColumns` rows than one page holds so the host's catalog `fetch`
-//!   continuation is exercised, `get-info-fail` rejects every `get_info`
+//!   continuation is exercised, `garbage-after-connect` answers the
+//!   connect request with bytes that are not valid protobuf,
+//!   `truncated-frame`/`zero-length-frame`/`oversized-frame` emit a malformed
+//!   length prefix, `wrong-request-id` echoes a different id,
+//!   `no-response-body` sends an envelope with no body, `alloc-env-fail`
+//!   rejects `alloc_env`, and `get-info-fail` rejects every `get_info`
 //!   request, `get-info-malformed` returns a successful reply with no
 //!   value, and `describe-param-malformed` returns a successful
 //!   `describe_param` reply whose SQL type the host cannot accept;
@@ -1393,6 +1398,21 @@ fn prepared_operation(request_id: u64, connection_id: u64, result: Option<Result
     )
 }
 
+/// Count `?` parameter markers outside single-quoted SQL strings, matching the
+/// samples' marker scan.
+fn parameter_marker_count(query: &str) -> usize {
+    let mut in_string = false;
+    let mut markers = 0;
+    for character in query.chars() {
+        match character {
+            '\'' => in_string = !in_string,
+            '?' if !in_string => markers += 1,
+            _ => {}
+        }
+    }
+    markers
+}
+
 /// A successful `describe_param` reply carrying one parameter's metadata. The
 /// shape is deterministic so the host's indexing is observable: parameter `n`
 /// is a VARCHAR whose column size is `10 * n`.
@@ -1563,6 +1583,7 @@ fn main() {
 
         let mut free_env = false;
         let mut die_after = false;
+        let is_connect = matches!(&body, request::Body::Connect(_));
         let reply = match body {
             request::Body::Hello(_) => {
                 let version = if mode == "bad-version" {
@@ -1579,10 +1600,21 @@ fn main() {
                 )
             }
             request::Body::AllocEnv(_) => {
-                if mode == "die-after-env" {
-                    die_after = true;
+                if mode == "alloc-env-fail" {
+                    operation(
+                        request_id,
+                        false,
+                        "HY001",
+                        "mock alloc_env failure",
+                        0,
+                        None,
+                    )
+                } else {
+                    if mode == "die-after-env" {
+                        die_after = true;
+                    }
+                    operation(request_id, true, "", "", 0, None)
                 }
-                operation(request_id, true, "", "", 0, None)
             }
             request::Body::FreeEnv(_) => {
                 free_env = true;
@@ -2043,7 +2075,7 @@ fn main() {
                 {
                     // The mock parses markers so the host's SQLDescribeParam
                     // path is exercised without a real data source.
-                    let count = query.matches('?').count() as u32;
+                    let count = parameter_marker_count(query) as u32;
                     if describe.parameter_number == 0 || describe.parameter_number > count {
                         describe_param_failure(request_id, "07009", "invalid parameter number")
                     } else {
@@ -2090,6 +2122,32 @@ fn main() {
                 }
             }
         };
+
+        // Framing-level faults: write a deliberately malformed length prefix
+        // (or nothing) and exit, so the host fails before decoding a reply.
+        if mode == "garbage-after-connect" && is_connect {
+            let _ = write_frame(&mut writer, &[0xFF]);
+            break;
+        }
+        if mode == "truncated-frame" {
+            let _ = writer.write_all(&[0u8, 0u8]);
+            break;
+        }
+        if mode == "zero-length-frame" {
+            let _ = writer.write_all(&0u32.to_le_bytes());
+            break;
+        }
+        if mode == "oversized-frame" {
+            let _ = writer.write_all(&(MAX_FRAME_BYTES as u32 + 1).to_le_bytes());
+            break;
+        }
+
+        let mut reply = reply;
+        if mode == "wrong-request-id" {
+            reply.request_id = reply.request_id.wrapping_add(1);
+        } else if mode == "no-response-body" {
+            reply.body = None;
+        }
 
         if write_frame(&mut writer, &reply.encode_to_vec()).is_err() {
             break;
