@@ -25,8 +25,9 @@ through `CP_ACP` (lossy), differs by DM version, does not exist for direct-FFI
 callers (the ABI tests and the harness call the DLL directly), and never
 converts `SQL_C_CHAR`/`SQL_C_WCHAR` result buffers. `SQLWCHAR` is 16-bit on
 Windows and 32-bit on unixODBC. The ANSI `SQLGetData` and `SQLBindCol` accept
-`SQL_C_WCHAR` as a C target; the first wide entrypoint, `SQLDriverConnectW`, is
-implemented, and the remaining `SQL...W` entrypoints are Phase 5 in
+`SQL_C_WCHAR` as a C target; five wide entrypoints are implemented
+(`SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, and
+`SQLGetDiagRecW`), and the remaining `SQL...W` entrypoints are Phase 5 in
 `docs/roadmap.md`.
 
 - **Synchronization is a host choice, not a Driver Manager rule.** The DM
@@ -335,8 +336,8 @@ implemented, and the remaining `SQL...W` entrypoints are Phase 5 in
   sidecar down; a malformed reply is `HY000`. The wide entrypoint is Phase 5.
 - `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
   domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
-  ids; the supported column is the DLL's 36 supported ids (37 exported symbols,
-  since `SQLDriverConnectW` shares id 41) plus the Driver Manager's
+  ids; the supported column is the DLL's 36 supported ids (41 exported symbols,
+  since the five wide symbols share ids 7, 11, 19, 41, and 1011) plus the Driver Manager's
   always-supported `SQLDataSources` and `SQLDrivers`. An individual `FunctionId` returns `SQL_SUCCESS` with
   `SQL_TRUE`/`SQL_FALSE` (a defined but unimplemented function is `SQL_FALSE`);
   an undefined id is `SQL_ERROR`/`HY095`. `SQL_API_ODBC3_ALL_FUNCTIONS` (999)
@@ -422,7 +423,8 @@ implemented, and the remaining `SQL...W` entrypoints are Phase 5 in
   fetch/execute/page replacement reset the read. A consumed column — including
   a NULL cell — answers `SQL_NO_DATA` for every target. `SQLGetData` still reads a
   cell for a column that is also bound (the captured bound-column `07009` is
-  Driver-Manager-only). The wide entrypoints are still pending.
+  Driver-Manager-only). There is no `SQLGetDataW`; `SQL_C_WCHAR` is the wide
+  result target.
 - `SQLSetEnvAttr`: only `SQL_ATTR_ODBC_VERSION` (ODBC 2/3), set before
   connections are allocated; unknown attribute → `HY092`, bad value → `HY024`,
   too late → `HY010`.
