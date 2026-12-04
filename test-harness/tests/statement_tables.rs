@@ -261,6 +261,13 @@ fn statement_tables() {
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
     }
 
+    // --- A negative length other than SQL_NTS is HY090 ---
+    assert_eq!(
+        call_table(stmt, FilterArg::explicit(b"customers", -5)),
+        SQL_ERROR
+    );
+    expect_state(stmt, "HY090", "SQLTables with a negative filter length");
+
     // --- Metadata and get-data read the installed catalog ---
     assert_eq!(call_all_null(stmt), SQL_SUCCESS);
     let (return_code, count) = col_attribute_numeric(stmt, 2, SQL_DESC_COUNT);

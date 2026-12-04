@@ -983,6 +983,9 @@ behavior to resolve an item silently.
   - `SQLSetEnvAttr` with an unknown attribute: SQL Server returns `HY011`;
     the host returns `HY092`. (The too-late case, after a connection is
     allocated, matches: both return `HY010`.)
+  - A sidecar transport failure during connect: the host returns `08001`
+    (unable to establish). The reference also defines `08S01` for a link
+    failure before completion; the host keeps `08001`.
   Resolve each in the phase that touches it, using the captured scenario; do not
   change behavior in the capture-only change.
 - **Server-specific scenarios are capture-only.** SQL syntax and object errors
