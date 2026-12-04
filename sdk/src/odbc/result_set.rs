@@ -213,22 +213,17 @@ impl ResultSet {
             }
         };
 
-        // The read position is keyed by (column, target type). A NULL cell
-        // still consumes the column: the first read reports SQL_NULL_DATA and
-        // a repeated read of the same column and target is SQL_NO_DATA.
-        let fresh =
-            !self.cursor.read_state.as_ref().is_some_and(|state| {
-                state.column == column - 1 && state.target_type == target_type
-            });
-        if !fresh
-            && self
-                .cursor
-                .read_state
-                .as_ref()
-                .is_some_and(|state| state.consumed)
-        {
+        // A consumed column answers SQL_NO_DATA for any later read, including
+        // one with a different C target: once all data for a column has been
+        // returned, the reference says SQL_NO_DATA for all calls after the
+        // first. A NULL cell consumes the column on its first read.
+        let read_state = self.cursor.read_state.as_ref();
+        let same_column = read_state.is_some_and(|state| state.column == column - 1);
+        if same_column && read_state.is_some_and(|state| state.consumed) {
             return SQL_NO_DATA;
         }
+        let fresh =
+            !same_column || !read_state.is_some_and(|state| state.target_type == target_type);
 
         if value == SqlValue::Null {
             if !length_or_indicator.is_null() {
@@ -923,7 +918,7 @@ mod tests {
         assert_eq!(return_code, SQL_NO_DATA);
         assert_eq!(indicator, SQL_NULL_DATA);
 
-        // A different target type starts a new read of the column.
+        // A different target type does not restart a consumed column.
         let mut text = [0xFFu8; 8];
         // SAFETY: the character target holds 8 bytes and the indicator is live.
         let return_code = unsafe {
@@ -936,7 +931,7 @@ mod tests {
                 &mut indicator,
             )
         };
-        assert_eq!((return_code, indicator), (SQL_SUCCESS, SQL_NULL_DATA));
-        assert_eq!(text, [0xFF; 8], "a NULL cell leaves the data buffer alone");
+        assert_eq!(return_code, SQL_NO_DATA);
+        assert_eq!(text, [0xFF; 8], "a consumed column writes nothing");
     }
 }

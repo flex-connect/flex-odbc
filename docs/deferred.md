@@ -929,11 +929,11 @@ behavior to resolve an item silently.
   `SQL_NO_DATA` on the second, agreeing with the reference.
 - Expected: [SQLGetData reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
   "Retrieving Data with SQLGetData", steps 1-2.
-- Resolution: the NULL path now installs a consumed read state keyed by
-  `(column, target type)`, so the second read is `SQL_NO_DATA` while a read
-  with a different target type starts over. Per D18 this was a separate fix,
-  not part of the C-type conversion PR; `get_data_null_repeated` left
-  `PENDING_REPLAY` and replays green.
+- Resolution: the NULL path now installs a consumed read state for the column,
+  so a second read with either the same or a different target type is
+  `SQL_NO_DATA`, matching the reference's "all calls after the first". Per D18
+  this was a separate fix, not part of the C-type conversion PR;
+  `get_data_null_repeated` left `PENDING_REPLAY` and replays green.
 
 ### 2026-12-01 — SQLGetData partial reads use CP_ACP byte offsets — open
 - Found by: reviewer, while reviewing `SQLGetData` (Phase 2)

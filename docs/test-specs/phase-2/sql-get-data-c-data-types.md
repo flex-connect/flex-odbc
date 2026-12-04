@@ -267,7 +267,7 @@ Per-scenario outcome:
 | `get_data_wvarchar_wchar_truncation` | flex / portable | auto-pending on `SQL_C_WCHAR` | **green**; enters the golden set |
 | `get_data_timestamp_targets` | flex / portable | auto-pending on `SQL_C_TYPE_TIMESTAMP`/`SQL_C_TYPE_DATE`/`SQL_C_SLONG` | **green**; enters the golden set |
 | `get_data_null_targets` | flex / portable | auto-pending on `SQL_C_SLONG`/`SQL_C_WCHAR` | **green**; enters the golden set |
-| `get_data_null_repeated` | flex / portable | explicit `PENDING_REPLAY` | pending at the fixture commit; the follow-up fix consumes a NULL column and the scenario replays green (`docs/deferred.md`) |
+| `get_data_null_repeated` | flex / portable | auto-pending on `SQL_C_SLONG` | **green**; the follow-up fix consumes the NULL column and the scenario is in the golden set (`docs/deferred.md`) |
 | `describe_col_timestamp` | flex / portable | auto-pending on the `SQLDescribeCol` call | stays pending until the Phase 1 metadata entrypoint replays |
 | `describe_col_bit` | flex / portable | auto-pending on the `SQLDescribeCol` call | stays pending until the Phase 1 metadata entrypoint replays |
 | `describe_col_double` | flex / portable | auto-pending on the `SQLDescribeCol` call | stays pending until the Phase 1 metadata entrypoint replays |
