@@ -33,5 +33,5 @@ pub use statement::{
     SQLBindCol, SQLBindParameter, SQLCloseCursor, SQLColAttribute, SQLColAttributeW, SQLColumns,
     SQLDescribeCol, SQLDescribeColW, SQLDescribeParam, SQLExecDirect, SQLExecDirectW, SQLExecute,
     SQLFetch, SQLFreeStmt, SQLGetData, SQLGetStmtAttr, SQLGetTypeInfo, SQLNumParams,
-    SQLNumResultCols, SQLPrepare, SQLPrepareW, SQLRowCount, SQLSetStmtAttr, SQLTables,
+    SQLNumResultCols, SQLPrepare, SQLPrepareW, SQLRowCount, SQLSetStmtAttr, SQLTables, SQLTablesW,
 };

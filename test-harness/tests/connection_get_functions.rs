@@ -139,8 +139,8 @@ fn connection_get_functions() {
             "SQL_FUNC_EXISTS unexpectedly set for {unsupported}"
         );
     }
-    // The whole bitmap pins the host surface: 45 exported symbols over 36
-    // supported ids (the nine W symbols share ids 6, 7, 8, 11, 19, 41, 45,
+    // The whole bitmap pins the host surface: 46 exported symbols over 36
+    // supported ids (the ten W symbols share ids 6, 7, 8, 11, 19, 41, 45, 54,
     // 1010, and 1011), plus the two Driver Manager functions SQLDataSources
     // and SQLDrivers.
     let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();

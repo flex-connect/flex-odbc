@@ -126,6 +126,7 @@ try {
                 'SQLGetFunctions',
                 'SQLGetTypeInfo',
                 'SQLTables',
+                'SQLTablesW',
                 'SQLColumns',
                 'SQLGetDiagRec', 'SQLGetDiagRecW', 'SQLGetDiagField', 'SQLGetDiagFieldW',
                 'SQLSetStmtAttr', 'SQLGetStmtAttr',
