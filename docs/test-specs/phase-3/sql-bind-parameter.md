@@ -121,8 +121,9 @@ identifiers, and `--`/`/* */` comments; bindings do not change the count.
 `SQLDescribeParam` is sidecar-backed: the host forwards a
 `describe_param` request and the sidecar parses the markers. The mock sidecar
 implements that parsing so the SDK and ABI tiers exercise the channel, and the
-three CSV samples parse markers the same way for the cross-implementation tier:
-`?` counts only outside single-quoted text, so a quoted `?` is a literal.
+three CSV samples parse markers the same way for the cross-implementation tier
+(a `?` counts only outside single-quoted text, so a quoted `?` is a literal) and
+substitute bound parameter values.
 
 ## Scenarios
 
@@ -209,8 +210,8 @@ literal selects the row):
   The reference reads `SQL_DESC_CONCISE_TYPE`/`SQL_DESC_NULLABLE` from the IPD,
   which the driver normally populates from the data source. The host forwards
   `describe_param` and reports the sidecar's record. The mock parses markers; the
-  three CSV samples do not and answer `HYC00`. Marker parsing and value
-  substitution in the samples are deferred with the execution work.
+  three CSV samples parse markers the same way and substitute bound values like
+  the mock.
 - **`SQLDescribeParam` after `SQLExecDirect` is `HY010`.**
   The reference permits it (its `HY010` covers calls before either prepare or
   exec-direct), but the statement does not retain the directly executed text, so
