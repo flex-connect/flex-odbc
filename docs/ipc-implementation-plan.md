@@ -86,8 +86,15 @@ with the ADR's semantics table. The testable path first is
 statement cancel is a no-op success until statement operations can run
 concurrently in a sidecar.
 
+Note two function-table facts this slice changes: `SQL_API_SQLCANCEL` is **5**
+and `SQL_API_SQLCANCELHANDLE` is **1550**, both currently `false`.
+`set_bits` goes 38 -> 40, and `test-harness/tests/connection_get_functions.rs`
+currently asserts the 1550 bit **must be clear** — that assertion flips. The
+export count goes 52 -> 54 and the wide count is unchanged.
+
 Mock + Rust sample implement the worker and cancel hook first; C#/Java advertise
-`supports_cancel=false` until theirs land.
+`supports_cancel=false` until theirs land, so the host never sends them a cancel
+frame.
 
 ## Slice 3 — idle shutdown and Job Object (#22)
 
