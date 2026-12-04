@@ -483,3 +483,36 @@ fn statement_columns() {
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
 }
+
+#[test]
+fn statement_columns_fetches_more_than_one_page() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    // Set before the environment spawns its sidecar.
+    config.set_mode("columns-batches");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    assert_eq!(call_all_null(stmt), SQL_SUCCESS);
+    let rows = read_rows(stmt);
+
+    // The first page holds PAGE_SIZE rows; the tail arrives through the host's
+    // catalog fetch continuation.
+    assert_eq!(rows.len(), 102);
+    assert_eq!(rows[0][3].as_deref(), Some("customer_id"));
+    assert_eq!(rows[101][3].as_deref(), Some("column_101"));
+    assert!(
+        config.reported().contains("request fetch"),
+        "the catalog continuation must send a fetch request: {}",
+        config.reported()
+    );
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
