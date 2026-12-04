@@ -43,14 +43,20 @@ dispatcher. #22 does not depend on cancellation.
   orchestration.
 
 ### Timeout behavior (ADR decision 2)
-On expiry: record `08001` on the calling handle, kill and reap the sidecar,
-mark the environment transport dead, return `SQL_ERROR`. Later calls fail
-`08001` without blocking. `SQLFreeHandle(ENV)` stays idempotent and does not
+On expiry: record the transport-failure SQLSTATE on the calling handle, kill and
+reap the sidecar, mark the environment transport dead, return `SQL_ERROR`. Later
+calls fail without blocking. `SQLFreeHandle(ENV)` stays idempotent and does not
 block on a dead child.
 
+The SQLSTATE follows the phase (amended in ADR 0002): `08001` when the timed-out
+request was establishing the environment/connection, `08S01` when it interrupted
+an operation on an established connection — the same state a hard pipe break
+reports there. The message names the deadline.
+
 Add an `IpcError::Timeout { .. }` (or equivalent) distinct from `Closed` so
-callers/tests can tell them apart; all call sites map it to `08001` with a
-message naming the deadline.
+callers/tests can tell them apart; all call sites already map `Timeout` to the
+transport-failure SQLSTATE, which `08001` at establishment and `08S01`
+mid-operation.
 
 ### Tests
 - Config: absent -> 30000; `0` -> disabled; negative and non-numeric -> error.

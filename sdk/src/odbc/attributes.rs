@@ -157,8 +157,9 @@ impl StatementAttributes {
                     "SQL_ATTR_RETRIEVE_DATA does not accept {value}"
                 ))),
             },
-            // The host has no deadline or cancel frame yet (issue #1), so only
-            // the default of "no timeout" is honest.
+            // The host has no cancel frame yet (issue #1), so only the default
+            // of "no timeout" is honest. The IPC deadline (`ipc.timeout.ms`) is
+            // a separate transport bound, not the ODBC query timeout.
             SQL_ATTR_QUERY_TIMEOUT => match value {
                 0 => Ok(AttributeSet::Applied),
                 _ => Err(AttributeError::Unsupported(

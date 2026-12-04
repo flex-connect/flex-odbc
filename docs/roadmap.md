@@ -193,7 +193,7 @@ same commit that completes a phase.
   DLL, or sidecar processes); none go through the ODBC Driver Manager. A
   DM-mediated end-to-end tier is required for real-application compatibility;
   it is planned in "Driver Manager end-to-end testing".
-- No `SQLCancel`/`SQLCancelHandle`, request deadline, or ODBC asynchronous
+- No `SQLCancel`/`SQLCancelHandle` or ODBC asynchronous
   execution exists. One data request is outstanding per environment, and a hung
   sidecar blocks the caller (issue #1, ADR 0002).
 

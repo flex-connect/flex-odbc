@@ -71,10 +71,19 @@ impl Sidecar {
 
         let reader_pending = Arc::clone(&pending);
         let reader_dead = Arc::clone(&dead);
-        let handle = std::thread::Builder::new()
+        let handle = match std::thread::Builder::new()
             .name("flex-odbc-sidecar-reader".to_owned())
             .spawn(move || read_loop(reader, reader_pending, reader_dead))
-            .map_err(SidecarError::Spawn)?;
+        {
+            Ok(handle) => handle,
+            Err(error) => {
+                // The child is already running; reap it rather than leaking an
+                // orphan when the reader cannot start.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(SidecarError::Spawn(error));
+            }
+        };
 
         Ok(Self {
             child: Mutex::new(Some(child)),
@@ -181,13 +190,16 @@ impl Sidecar {
 
     fn terminate(&self) {
         self.dead.store(true, Ordering::SeqCst);
-        // Close stdin first so a healthy sidecar sees EOF; a hung one is then
-        // terminated.
-        let _ = lock(&self.writer).take();
+        // Kill and reap first: closing the child's stdin reader end unblocks a
+        // writer stuck in `send_frame` on a full pipe, so taking the writer lock
+        // below cannot deadlock against an in-progress write.
         if let Some(mut child) = lock(&self.child).take() {
             let _ = child.kill();
             let _ = child.wait();
         }
+        // Dropping the writer closes stdin, so a healthy sidecar that is still
+        // reading sees EOF.
+        let _ = lock(&self.writer).take();
         // Wake every waiter with `Disconnected` rather than a deadline.
         lock(&self.pending).clear();
         if let Some(handle) = lock(&self.reader).take() {
