@@ -112,9 +112,12 @@ behavior to resolve an item silently.
   exercised.
 - Expected: the definition of done's malformed-reply mapping (`HY000`) and the
   shared `fetch` path.
+- Covered: the mock's `columns-batches` mode returns more than `PAGE_SIZE`
+  `SQLColumns` rows, and `statement_columns_fetches_more_than_one_page` asserts
+  the total across two pages plus the host's `fetch` request. The malformed
+  success reply (`HY000`) is still open.
 - Needed: treat a successful catalog reply with no `Result` as `HY000` in both
-  catalog functions, and add a mock mode with more than `PAGE_SIZE` column rows to
-  exercise the continuation.
+  catalog functions.
 
 ## SQLPrepare (Phase 0)
 
@@ -884,15 +887,17 @@ behavior to resolve an item silently.
 - Needed: capture SQL Server's behavior, then tighten the checks; the harness's
   zero-length read path must allocate a non-null buffer first.
 
-### 2026-12-02 — Malformed typed cells have no transport-level test — open
+### 2026-12-02 — Malformed typed cells have no transport-level test — resolved
 - Found by: reviewer, while reviewing the typed result-value wire foundation
 - Observed: `value_from_cell` maps a type-mismatched or malformed `Value` to
   `SQL_ERROR`/`HY000`, but the mock cannot emit one, so no conformance test
   exercises the path end to end.
 - Expected: PR 2's conversion tests (or a mock failure mode) assert the
   `HY000` path without failing the fetch that produced the row.
-- Needed: add the mock mode/test in a later PR; the mock has no fault mode
-  that can emit a type-mismatched cell today.
+- Resolution: the mock's `exec-malformed-cell` mode replaces the first cell of
+  a modeled query with a text value under an integer column.
+  `test-harness/tests/statement_get_data.rs` asserts that the fetch still
+  succeeds and that `SQLGetData` returns `SQL_ERROR`/`HY000`.
 
 ### 2026-12-01 — Query tier and CSV backend are the next Phase 2 work — resolved
 - Found by: coder, while implementing `SQLGetData` (Phase 2)

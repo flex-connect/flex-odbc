@@ -318,3 +318,29 @@ fn statement_get_data() {
         "free ENV after disconnect",
     );
 }
+
+#[test]
+fn statement_get_data_rejects_a_mismatched_cell() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    // Set before the environment spawns its sidecar.
+    config.set_mode("exec-malformed-cell");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    // The row with the type-mismatched value still fetches; reading the cell
+    // is the protocol error.
+    positioned(stmt, CUSTOMER_QUERY);
+    let (return_code, _, _) = get_data_bytes(stmt, 1, SQL_C_SLONG, 0);
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY000", "mismatched typed cell");
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
