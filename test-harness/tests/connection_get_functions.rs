@@ -139,10 +139,10 @@ fn connection_get_functions() {
             "SQL_FUNC_EXISTS unexpectedly set for {unsupported}"
         );
     }
-    // The whole bitmap pins the host surface: 48 exported symbols over 36
-    // supported ids (the twelve W symbols share ids 6, 7, 8, 11, 19, 40, 41,
-    // 45, 47, 54, 1010, and 1011), plus the two Driver Manager functions
-    // SQLDataSources and SQLDrivers.
+    // The whole bitmap pins the host surface: 52 exported symbols over 36
+    // supported ids (the sixteen W symbols share ids 6, 7, 8, 11, 19, 40, 41,
+    // 45, 47, 54, 1007, 1010, 1011, 1014, 1016, and 1020), plus the two Driver
+    // Manager functions SQLDataSources and SQLDrivers.
     let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
     assert_eq!(set_bits, 38, "the supported-function surface drifted");
     // SQL_API_SQLCANCELHANDLE (1550) is word 96, bit 14, which must be clear.

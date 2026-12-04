@@ -2419,71 +2419,100 @@ pub unsafe extern "system" fn SQLSetStmtAttr(
     _string_length: SQLINTEGER,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
-            return SQL_INVALID_HANDLE;
-        };
-        if !dbc.connected.load(Ordering::Acquire) {
-            return SQL_INVALID_HANDLE;
-        }
-        stmt.diags.clear();
-
-        // The reference forbids changing these cursor-shaping attributes while
-        // a cursor is open (`24000`) or a statement is prepared (`HY011`). The
-        // host only accepts their default values, but the sequencing rule holds
-        // for a set to the current value too.
-        if matches!(
-            attribute,
-            SQL_ATTR_CONCURRENCY
-                | SQL_ATTR_CURSOR_TYPE
-                | SQL_ATTR_SIMULATE_CURSOR
-                | SQL_ATTR_USE_BOOKMARKS
-        ) {
-            if handles::lock(&stmt.result).is_some() {
-                stmt.diags.set(
-                    "24000",
-                    0,
-                    "Invalid cursor state: the attribute cannot be set while a cursor is open",
-                );
-                return SQL_ERROR;
-            }
-            if stmt.is_prepared() {
-                stmt.diags.set(
-                    "HY011",
-                    0,
-                    "Attribute cannot be set now: the statement is prepared",
-                );
-                return SQL_ERROR;
-            }
-        }
-
-        // Every statement attribute this host accepts is an integer (or a
-        // pointer) passed by value in ValuePtr.
-        let cursor_open = attribute == SQL_ATTR_MAX_ROWS && handles::lock(&stmt.result).is_some();
-        match stmt.attributes.set(attribute, value_pointer as isize) {
-            Ok(AttributeSet::Applied) if cursor_open => {
-                // The open cursor keeps the limit it was installed with; the
-                // new value applies to later result sets.
-                stmt.diags.push(
-                    "01S02",
-                    0,
-                    "Option value changed: the new row limit applies to later result sets",
-                );
-                SQL_SUCCESS_WITH_INFO
-            }
-            Ok(AttributeSet::Applied) => SQL_SUCCESS,
-            Ok(AttributeSet::Substituted(message)) => {
-                stmt.diags.push("01S02", 0, message);
-                SQL_SUCCESS_WITH_INFO
-            }
-            Err(error) => set_attribute_error(&stmt.diags, error),
-        }
+        // SAFETY: the caller guarantees the handle and value pointer.
+        unsafe { set_stmt_attr(statement_handle, attribute, value_pointer) }
     })
+}
+
+/// `SQLSetStmtAttrW`: the wide form of `SQLSetStmtAttr`.
+///
+/// Every statement attribute this host accepts is an integer or a pointer, so
+/// the wide form is behaviorally identical to ANSI: `ValuePtr` is passed by
+/// value and `StringLength` is ignored. There is no character path and
+/// therefore no `HY009`/`HY090`/`01004` through an accepted attribute.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLSetStmtAttrW(
+    statement_handle: SQLHSTMT,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    _string_length: SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: the caller guarantees the handle and value pointer.
+        unsafe { set_stmt_attr(statement_handle, attribute, value_pointer) }
+    })
+}
+
+/// Shared body of `SQLSetStmtAttr` / `SQLSetStmtAttrW`.
+unsafe fn set_stmt_attr(
+    statement_handle: SQLHSTMT,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+) -> SQLRETURN {
+    let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(stmt) = handles::get_stmt(stmt_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        return SQL_INVALID_HANDLE;
+    };
+    if !dbc.connected.load(Ordering::Acquire) {
+        return SQL_INVALID_HANDLE;
+    }
+    stmt.diags.clear();
+
+    // The reference forbids changing these cursor-shaping attributes while
+    // a cursor is open (`24000`) or a statement is prepared (`HY011`). The
+    // host only accepts their default values, but the sequencing rule holds
+    // for a set to the current value too.
+    if matches!(
+        attribute,
+        SQL_ATTR_CONCURRENCY
+            | SQL_ATTR_CURSOR_TYPE
+            | SQL_ATTR_SIMULATE_CURSOR
+            | SQL_ATTR_USE_BOOKMARKS
+    ) {
+        if handles::lock(&stmt.result).is_some() {
+            stmt.diags.set(
+                "24000",
+                0,
+                "Invalid cursor state: the attribute cannot be set while a cursor is open",
+            );
+            return SQL_ERROR;
+        }
+        if stmt.is_prepared() {
+            stmt.diags.set(
+                "HY011",
+                0,
+                "Attribute cannot be set now: the statement is prepared",
+            );
+            return SQL_ERROR;
+        }
+    }
+
+    // Every statement attribute this host accepts is an integer (or a
+    // pointer) passed by value in ValuePtr.
+    let cursor_open = attribute == SQL_ATTR_MAX_ROWS && handles::lock(&stmt.result).is_some();
+    match stmt.attributes.set(attribute, value_pointer as isize) {
+        Ok(AttributeSet::Applied) if cursor_open => {
+            // The open cursor keeps the limit it was installed with; the
+            // new value applies to later result sets.
+            stmt.diags.push(
+                "01S02",
+                0,
+                "Option value changed: the new row limit applies to later result sets",
+            );
+            SQL_SUCCESS_WITH_INFO
+        }
+        Ok(AttributeSet::Applied) => SQL_SUCCESS,
+        Ok(AttributeSet::Substituted(message)) => {
+            stmt.diags.push("01S02", 0, message);
+            SQL_SUCCESS_WITH_INFO
+        }
+        Err(error) => set_attribute_error(&stmt.diags, error),
+    }
 }
 
 /// `SQLGetStmtAttr`: read one host-local statement attribute.
@@ -2496,38 +2525,92 @@ pub unsafe extern "system" fn SQLGetStmtAttr(
     string_length_pointer: *mut SQLINTEGER,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
-            return SQL_INVALID_HANDLE;
-        };
-        if !dbc.connected.load(Ordering::Acquire) {
-            return SQL_INVALID_HANDLE;
-        }
-        stmt.diags.clear();
-
-        let value = if attribute == SQL_ATTR_ROW_NUMBER {
-            AttributeValue::Integer(stmt.row_number() as isize)
-        } else {
-            match stmt.attributes.get(attribute) {
-                Ok(value) => value,
-                Err(error) => return set_attribute_error(&stmt.diags, error),
-            }
-        };
-        // SAFETY: forwarded from the caller.
+        // SAFETY: the caller guarantees the output buffers.
         unsafe {
-            write_attribute_output(
-                &stmt.diags,
+            get_stmt_attr(
+                statement_handle,
                 attribute,
-                value,
                 value_pointer,
                 buffer_length,
                 string_length_pointer,
             )
         }
     })
+}
+
+/// `SQLGetStmtAttrW`: the wide form of `SQLGetStmtAttr`.
+///
+/// Every accepted statement attribute is an integer, so the wide form is
+/// behaviorally identical to ANSI: it writes the ANSI C width and ignores
+/// `BufferLength` and `StringLengthPtr`. There is no character path and
+/// therefore no `01004`.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLGetStmtAttrW(
+    statement_handle: SQLHSTMT,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+    string_length_pointer: *mut SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: the caller guarantees the output buffers.
+        unsafe {
+            get_stmt_attr(
+                statement_handle,
+                attribute,
+                value_pointer,
+                buffer_length,
+                string_length_pointer,
+            )
+        }
+    })
+}
+
+/// Shared body of `SQLGetStmtAttr` / `SQLGetStmtAttrW`.
+///
+/// # Safety
+///
+/// `value_pointer` must be null or writable for the attribute's output width,
+/// and `string_length_pointer` must be null or writable.
+unsafe fn get_stmt_attr(
+    statement_handle: SQLHSTMT,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+    string_length_pointer: *mut SQLINTEGER,
+) -> SQLRETURN {
+    let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(stmt) = handles::get_stmt(stmt_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        return SQL_INVALID_HANDLE;
+    };
+    if !dbc.connected.load(Ordering::Acquire) {
+        return SQL_INVALID_HANDLE;
+    }
+    stmt.diags.clear();
+
+    let value = if attribute == SQL_ATTR_ROW_NUMBER {
+        AttributeValue::Integer(stmt.row_number() as isize)
+    } else {
+        match stmt.attributes.get(attribute) {
+            Ok(value) => value,
+            Err(error) => return set_attribute_error(&stmt.diags, error),
+        }
+    };
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        write_attribute_output(
+            &stmt.diags,
+            attribute,
+            value,
+            value_pointer,
+            buffer_length,
+            string_length_pointer,
+            false,
+        )
+    }
 }

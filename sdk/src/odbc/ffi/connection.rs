@@ -727,58 +727,135 @@ pub unsafe extern "system" fn SQLSetConnectAttr(
     string_length: SQLINTEGER,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        let Some(dbc_id) = handles::from_handle(connection_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(dbc_id) else {
-            return SQL_INVALID_HANDLE;
-        };
-        dbc.diags.clear();
-
-        // The reference forbids changing the catalog while a result set is
-        // pending (`24000`), and packet size is a pre-connect attribute
-        // (`HY011` once connected).
-        if attribute == SQL_ATTR_CURRENT_CATALOG && has_pending_result_set(&dbc) {
-            dbc.diags
-                .set("24000", 0, "Invalid cursor state: a result set is pending");
-            return SQL_ERROR;
-        }
-        if attribute == SQL_ATTR_PACKET_SIZE && dbc.connected.load(Ordering::Acquire) {
-            dbc.diags.set(
-                "HY011",
-                0,
-                "Attribute cannot be set now: the connection is open",
-            );
-            return SQL_ERROR;
-        }
-
-        let result = if attribute == SQL_ATTR_CURRENT_CATALOG {
-            if value_pointer.is_null() {
-                dbc.diags.set("HY009", 0, "Invalid use of null pointer");
-                return SQL_ERROR;
-            }
-            // SAFETY: the caller guarantees the pointer/length pair is valid.
-            match unsafe { read_string(value_pointer.cast(), string_length) } {
-                Ok(catalog) => dbc.attributes.set_catalog(catalog),
-                Err(error) => {
-                    dbc.diags.set(
-                        "HY090",
-                        0,
-                        format!("Invalid current catalog value: {error}"),
-                    );
-                    return SQL_ERROR;
-                }
-            }
-        } else {
-            dbc.attributes
-                .set_integer(attribute, value_pointer as isize)
-        };
-
-        match result {
-            Ok(()) => SQL_SUCCESS,
-            Err(error) => set_attribute_error(&dbc.diags, error),
+        // SAFETY: the caller guarantees the pointer/length pair is valid.
+        unsafe {
+            set_connect_attr(
+                connection_handle,
+                attribute,
+                value_pointer,
+                string_length,
+                false,
+            )
         }
     })
+}
+
+/// `SQLSetConnectAttrW`: the wide form of `SQLSetConnectAttr`.
+///
+/// Only `SQL_ATTR_CURRENT_CATALOG` is character-valued. Its `ValuePtr` is
+/// UTF-16LE and, per the reference, `StringLength` counts **bytes**, so the
+/// byte count is halved before decoding; `SQL_NTS` still scans to the NUL unit.
+/// A null pointer is `HY009` and any other negative length is `HY090`. An odd
+/// non-negative byte count cannot encode a whole unit and is also `HY090`: the
+/// reference gives no even-length rule for this function, so that rejection is
+/// a documented host gap, not a reference rule. The integer attributes keep
+/// the ANSI behavior.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLSetConnectAttrW(
+    connection_handle: SQLHDBC,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    string_length: SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+        // SAFETY: the caller guarantees the wide pointer/length pair is valid.
+        unsafe {
+            set_connect_attr(
+                connection_handle,
+                attribute,
+                value_pointer,
+                string_length,
+                true,
+            )
+        }
+    })
+}
+
+/// Shared body of `SQLSetConnectAttr` / `SQLSetConnectAttrW`.
+///
+/// # Safety
+///
+/// For `SQL_ATTR_CURRENT_CATALOG`, `value_pointer` must be null or point at
+/// `string_length` readable units (wide) or bytes (ANSI), or at a
+/// NUL-terminated string when the length is `SQL_NTS`.
+unsafe fn set_connect_attr(
+    connection_handle: SQLHDBC,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    string_length: SQLINTEGER,
+    wide: bool,
+) -> SQLRETURN {
+    let Some(dbc_id) = handles::from_handle(connection_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(dbc) = handles::get_dbc(dbc_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    dbc.diags.clear();
+
+    // The reference forbids changing the catalog while a result set is
+    // pending (`24000`), and packet size is a pre-connect attribute
+    // (`HY011` once connected).
+    if attribute == SQL_ATTR_CURRENT_CATALOG && has_pending_result_set(&dbc) {
+        dbc.diags
+            .set("24000", 0, "Invalid cursor state: a result set is pending");
+        return SQL_ERROR;
+    }
+    if attribute == SQL_ATTR_PACKET_SIZE && dbc.connected.load(Ordering::Acquire) {
+        dbc.diags.set(
+            "HY011",
+            0,
+            "Attribute cannot be set now: the connection is open",
+        );
+        return SQL_ERROR;
+    }
+
+    let result = if attribute == SQL_ATTR_CURRENT_CATALOG {
+        if value_pointer.is_null() {
+            dbc.diags.set("HY009", 0, "Invalid use of null pointer");
+            return SQL_ERROR;
+        }
+        let read = if wide {
+            if string_length < 0 && string_length != SQL_NTS as SQLINTEGER {
+                dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+                return SQL_ERROR;
+            }
+            if string_length >= 0 && string_length % 2 != 0 {
+                // Reference gap: an odd byte count is not a whole UTF-16 unit.
+                dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+                return SQL_ERROR;
+            }
+            let units = if string_length == SQL_NTS as SQLINTEGER {
+                string_length
+            } else {
+                string_length / 2
+            };
+            // SAFETY: the caller guarantees the pointer/unit pair is valid.
+            unsafe { read_wide_string(value_pointer.cast(), units) }
+        } else {
+            // SAFETY: the caller guarantees the pointer/length pair is valid.
+            unsafe { read_string(value_pointer.cast(), string_length) }
+        };
+        match read {
+            Ok(catalog) => dbc.attributes.set_catalog(catalog),
+            Err(error) => {
+                dbc.diags.set(
+                    "HY090",
+                    0,
+                    format!("Invalid current catalog value: {error}"),
+                );
+                return SQL_ERROR;
+            }
+        }
+    } else {
+        dbc.attributes
+            .set_integer(attribute, value_pointer as isize)
+    };
+
+    match result {
+        Ok(()) => SQL_SUCCESS,
+        Err(error) => set_attribute_error(&dbc.diags, error),
+    }
 }
 
 /// `SQLGetConnectAttr`: read one host-local connection attribute.
@@ -791,40 +868,102 @@ pub unsafe extern "system" fn SQLGetConnectAttr(
     string_length_pointer: *mut SQLINTEGER,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        let Some(dbc_id) = handles::from_handle(connection_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(dbc_id) else {
-            return SQL_INVALID_HANDLE;
-        };
-        dbc.diags.clear();
-
-        let value = if attribute == SQL_ATTR_CONNECTION_DEAD {
-            AttributeValue::Integer(if dbc.connected.load(Ordering::Acquire) {
-                SQL_CD_FALSE
-            } else {
-                SQL_CD_TRUE
-            })
-        } else if attribute == SQL_ATTR_CURRENT_CATALOG && dbc.attributes.catalog().is_none() {
-            // The reference: an attribute with no default that was never set
-            // returns SQL_NO_DATA.
-            return SQL_NO_DATA;
-        } else {
-            match dbc.attributes.get(attribute) {
-                Ok(value) => value,
-                Err(error) => return set_attribute_error(&dbc.diags, error),
-            }
-        };
-        // SAFETY: forwarded from the caller.
+        // SAFETY: the caller guarantees the output buffers.
         unsafe {
-            write_attribute_output(
-                &dbc.diags,
+            get_connect_attr(
+                connection_handle,
                 attribute,
-                value,
                 value_pointer,
                 buffer_length,
                 string_length_pointer,
+                false,
             )
         }
     })
+}
+
+/// `SQLGetConnectAttrW`: the wide form of `SQLGetConnectAttr`.
+///
+/// Only `SQL_ATTR_CURRENT_CATALOG` is character-valued. Its output is UTF-16LE
+/// and, per the reference, `BufferLength` and `StringLengthPtr` count
+/// **bytes**. A non-negative, even `BufferLength` is required on that attribute;
+/// a negative or odd value is `HY090` with nothing written. Truncation keeps
+/// `BufferLength - 2` bytes of whole units, is pair-safe, and warns `01004`;
+/// `StringLengthPtr` still receives the untruncated byte count. A null
+/// `ValuePtr` writes no text but still sets `StringLengthPtr`. Integer
+/// attributes ignore `BufferLength` and keep the ANSI widths.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLGetConnectAttrW(
+    connection_handle: SQLHDBC,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+    string_length_pointer: *mut SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+        // SAFETY: the caller guarantees the output buffers.
+        unsafe {
+            get_connect_attr(
+                connection_handle,
+                attribute,
+                value_pointer,
+                buffer_length,
+                string_length_pointer,
+                true,
+            )
+        }
+    })
+}
+
+/// Shared body of `SQLGetConnectAttr` / `SQLGetConnectAttrW`.
+///
+/// # Safety
+///
+/// `value_pointer` must be null or writable for the attribute's output width
+/// (`buffer_length` bytes for a character attribute), and
+/// `string_length_pointer` must be null or writable.
+unsafe fn get_connect_attr(
+    connection_handle: SQLHDBC,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+    string_length_pointer: *mut SQLINTEGER,
+    wide: bool,
+) -> SQLRETURN {
+    let Some(dbc_id) = handles::from_handle(connection_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(dbc) = handles::get_dbc(dbc_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    dbc.diags.clear();
+
+    let value = if attribute == SQL_ATTR_CONNECTION_DEAD {
+        AttributeValue::Integer(if dbc.connected.load(Ordering::Acquire) {
+            SQL_CD_FALSE
+        } else {
+            SQL_CD_TRUE
+        })
+    } else if attribute == SQL_ATTR_CURRENT_CATALOG && dbc.attributes.catalog().is_none() {
+        // The reference: an attribute with no default that was never set
+        // returns SQL_NO_DATA.
+        return SQL_NO_DATA;
+    } else {
+        match dbc.attributes.get(attribute) {
+            Ok(value) => value,
+            Err(error) => return set_attribute_error(&dbc.diags, error),
+        }
+    };
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        write_attribute_output(
+            &dbc.diags,
+            attribute,
+            value,
+            value_pointer,
+            buffer_length,
+            string_length_pointer,
+            wide,
+        )
+    }
 }

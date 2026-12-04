@@ -26,21 +26,25 @@ ledger/docs updates, the first DM compatibility findings (#57), the
 `client-simulator` tool and Power BI Import fixture (#58), and the rename to
 `client-simulator` (#59).
 
-**Implemented surface:** 48 exports — lifecycle, connect/disconnect (including
+**Implemented surface:** 52 exports — lifecycle, connect/disconnect (including
 the wide `SQLDriverConnectW` and `SQLConnectW`), `SQLSetEnvAttr`, `SQLPrepare`, `SQLPrepareW`, `SQLExecDirect`, `SQLExecDirectW`, `SQLExecute`, `SQLFetch`,
 `SQLBindCol`, `SQLBindParameter`, `SQLGetData`, `SQLNumResultCols`,
 `SQLDescribeCol`, `SQLDescribeColW`, `SQLColAttribute`, `SQLColAttributeW`, `SQLRowCount`, `SQLNumParams`,
 `SQLGetTypeInfoW`, `SQLTables`, `SQLTablesW`, `SQLColumns`, `SQLColumnsW`, `SQLCloseCursor`, `SQLFreeStmt`, `SQLSetStmtAttr`,
-`SQLGetStmtAttr`, `SQLSetConnectAttr`, `SQLGetConnectAttr`, `SQLGetDiagField`,
+`SQLGetStmtAttr`, `SQLSetConnectAttr`, `SQLGetConnectAttr`, `SQLSetStmtAttrW`,
+`SQLGetStmtAttrW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLGetDiagField`,
 `SQLGetDiagFieldW`, diagnostics. ANSI
-entrypoints plus the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, and `SQLGetTypeInfoW`; `SQL_C_WCHAR` is a supported C
+entrypoints plus the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, and `SQLGetStmtAttrW`; `SQL_C_WCHAR` is a supported C
 target. Phases 0–4 are **done** in the roadmap ledger; the ANSI attributes
-landed and twelve Phase 5 wide entrypoints (`SQLDriverConnectW`, `SQLConnectW`,
+landed and sixteen Phase 5 wide entrypoints (`SQLDriverConnectW`, `SQLConnectW`,
 `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`,
 `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`,
-`SQLColumnsW`, and `SQLGetTypeInfoW`) are in place; the remaining wide exports are the wide
-attribute forms (`SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLSetConnectAttrW`,
-`SQLGetConnectAttrW`) and other reference W-list functions. Bound input parameters execute end to end: the host
+`SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`,
+`SQLSetStmtAttrW`, and `SQLGetStmtAttrW`) are in place; the remaining wide
+exports are the rest of the reference W-list (`SQLGetCursorNameW`/
+`SQLSetCursorNameW`, `SQLNativeSqlW`, the descriptor field/record forms,
+`SQLPrimaryKeysW`/`SQLForeignKeysW`, and the statistics/procedure/privilege
+catalog forms). Bound input parameters execute end to end: the host
 snapshots the APD, converts each value to its bound SQL type, and sends
 `repeated Parameter` with `SQLExecDirect`/`SQLExecute` (ADR 0004); the mock and
 all three CSV samples substitute each marker. The function replay against the
@@ -50,10 +54,11 @@ mock is **213 passed, 3 pending, 0 failed**; the pending entries are
 
 **Not implemented / explicitly deferred:**
 - `SQLMoreResults`, `SQLPrimaryKeys`, `SQLForeignKeys`.
-- The remaining `SQL...W` entrypoints (Phase 5) — the wide attribute forms
-  (`SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLSetConnectAttrW`,
-  `SQLGetConnectAttrW`) and other reference W-list functions; direct replay
-  normalizes W→ANSI.
+- The remaining reference W-list functions (Phase 5) beyond the four wide
+  attribute forms just landed — for example `SQLGetCursorNameW`,
+  `SQLSetCursorNameW`, `SQLNativeSqlW`, the descriptor field/rec forms,
+  `SQLPrimaryKeysW`/`SQLForeignKeysW`, and the statistics/procedure/privilege
+  catalog W forms; direct replay normalizes W→ANSI.
 - Output parameters, data-at-execution, character-to-timestamp/decimal
   conversions, and date/time SQL parameter targets (`HYC00`).
 - Row-wise/array binding, bind offsets, descriptor field API, DML row counts,
@@ -207,5 +212,7 @@ DM compatibility findings (details in `docs/deferred.md`, traces in
 4. `cargo test -p client-simulator -- --test-threads=1`.
 5. Check whether `%TEMP%\SQL.LOG` and the flex-odbc DSN are present; the DM
    mode skips cleanly when the DSN is absent.
-6. Ask the user for the go on the Phase 5 wide entrypoints and whether they want
-   to capture DirectQuery alongside them.
+6. Ask the user which of the remaining blocks to take next: the remaining
+   reference W-list functions, `SQLPrimaryKeys`/`SQLForeignKeys`, or the IPC
+   work (#1 timeouts/cancellation, #22 idle shutdown); also whether they want to
+   capture DirectQuery.
