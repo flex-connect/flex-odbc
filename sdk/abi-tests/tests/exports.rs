@@ -48,6 +48,8 @@ type DriverConnectWFn = unsafe extern "system" fn(
     *mut i16,
     u16,
 ) -> SqlReturn;
+type ConnectWFn =
+    unsafe extern "system" fn(SqlHandle, *mut u16, i16, *mut u16, i16, *mut u16, i16) -> SqlReturn;
 type DisconnectFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 type PrepareFn = unsafe extern "system" fn(SqlHandle, *mut u8, i32) -> SqlReturn;
 type ExecDirectFn = unsafe extern "system" fn(SqlHandle, *mut u8, i32) -> SqlReturn;
@@ -179,7 +181,7 @@ const SQL_API_SQLDRIVERS: u16 = 71;
 const SQL_TRUE: u16 = 1;
 const SQL_FALSE: u16 = 0;
 
-const EXPORTED: [&str; 37] = [
+const EXPORTED: [&str; 38] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -188,6 +190,7 @@ const EXPORTED: [&str; 37] = [
     "SQLFreeConnect",
     "SQLSetEnvAttr",
     "SQLConnect",
+    "SQLConnectW",
     "SQLDriverConnect",
     "SQLDriverConnectW",
     "SQLDisconnect",
@@ -848,6 +851,363 @@ fn driver_connect_w_through_the_dll() {
     }
 
     // SAFETY: cleanup matches the set above.
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+}
+
+/// `SQLConnectW` through the real DLL: UTF-16 `ServerName`/`UserName`/
+/// `Authentication`, `SQLWCHAR`-counted lengths, connection-string quoting, and
+/// the shared connect validation. The built request string is asserted through
+/// the mock's report file.
+#[test]
+fn connect_w_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+    let report = temp.path().join("report.log");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    unsafe { std::env::set_var("MOCK_SIDECAR_REPORT", &report) };
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let connect_w: Symbol<'_, ConnectWFn> =
+        unsafe { library.get(b"SQLConnectW\0") }.expect("SQLConnectW");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+
+    // The mock appends one line per `connect`; the last line is the request
+    // string it received.
+    let last_report_line = || -> String {
+        std::fs::read_to_string(&report)
+            .expect("read mock report")
+            .lines()
+            .last()
+            .unwrap_or_default()
+            .to_owned()
+    };
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut freed_dbc: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        // 1. UTF-16 DSN with SQL_NTS and null credentials.
+        let mut server = wide("mock");
+        assert_eq!(
+            connect_w(
+                dbc,
+                server.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(last_report_line(), "DSN=mock;");
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+
+        // 2. An explicit length counts SQLWCHAR units, not bytes.
+        assert_eq!(
+            connect_w(
+                dbc,
+                server.as_mut_ptr(),
+                4,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(last_report_line(), "DSN=mock;");
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+
+        // 3. Credentials become UID=/PWD=.
+        let mut user = wide("user");
+        let mut auth = wide("secret");
+        assert_eq!(
+            connect_w(
+                dbc,
+                server.as_mut_ptr(),
+                -3,
+                user.as_mut_ptr(),
+                -3,
+                auth.as_mut_ptr(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(last_report_line(), "DSN=mock;UID=user;PWD=secret;");
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+
+        // 4. A non-ASCII value survives UTF-16 -> UTF-8.
+        let mut non_ascii = wide("café");
+        assert_eq!(
+            connect_w(
+                dbc,
+                non_ascii.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(last_report_line(), "DSN=café;");
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+
+        // 5. A surrogate pair is two units; explicit length 2 keeps it intact.
+        let mut emoji = wide("😀");
+        assert_eq!(
+            connect_w(
+                dbc,
+                emoji.as_mut_ptr(),
+                2,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(last_report_line(), "DSN=😀;");
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+
+        // 6. Special characters are braced and `}` is doubled.
+        let mut special = wide("a;b}");
+        assert_eq!(
+            connect_w(
+                dbc,
+                special.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(last_report_line(), "DSN={a;b}}};");
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+
+        // 7. A null ServerName reads as empty; the null check precedes the
+        // length check, so -5 is IM002 rather than HY090.
+        assert_eq!(
+            connect_w(
+                dbc,
+                std::ptr::null_mut(),
+                -5,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"IM002"
+        );
+
+        // 8. An empty ServerName is IM002.
+        let mut empty = wide("");
+        assert_eq!(
+            connect_w(
+                dbc,
+                empty.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"IM002"
+        );
+
+        // 9. A whitespace-only ServerName trims to empty and is IM002.
+        let mut whitespace = wide("  ");
+        assert_eq!(
+            connect_w(
+                dbc,
+                whitespace.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"IM002"
+        );
+
+        // 10. A negative NameLength1 other than SQL_NTS is HY090.
+        assert_eq!(
+            connect_w(
+                dbc,
+                server.as_mut_ptr(),
+                -5,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HY090"
+        );
+
+        // 11. The ordered reads report a bad user length even with a valid
+        // server.
+        assert_eq!(
+            connect_w(
+                dbc,
+                server.as_mut_ptr(),
+                -3,
+                user.as_mut_ptr(),
+                -5,
+                std::ptr::null_mut(),
+                0
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HY090"
+        );
+
+        // 12. A second connect on the open DBC is 08002; an empty ServerName
+        // while it is still open is IM002, checked before connect.
+        assert_eq!(
+            connect_w(
+                dbc,
+                server.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(last_report_line(), "DSN=mock;");
+        assert_eq!(
+            connect_w(
+                dbc,
+                server.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"08002"
+        );
+        assert_eq!(
+            connect_w(
+                dbc,
+                empty.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"IM002"
+        );
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+
+        // 13. A null DBC and a stale/freed DBC are invalid handles.
+        assert_eq!(
+            connect_w(
+                std::ptr::null_mut(),
+                server.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut freed_dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, freed_dbc), SQL_SUCCESS);
+        assert_eq!(
+            connect_w(
+                freed_dbc,
+                server.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_INVALID_HANDLE
+        );
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // SAFETY: cleanup matches the set above, still under CONFIG_ENV_LOCK.
+    unsafe { std::env::remove_var("MOCK_SIDECAR_REPORT") };
     unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
 }
 

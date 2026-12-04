@@ -81,6 +81,77 @@ pub unsafe extern "system" fn SQLConnect(
     })
 }
 
+/// `SQLConnectW`: the wide form of `SQLConnect`.
+///
+/// The three string arguments arrive as UTF-16LE and their lengths are
+/// `SQLWCHAR` (16-bit unit) counts. The entrypoint decodes them, builds the same
+/// `DSN`/`UID`/`PWD` connection string as the ANSI form, and uses the shared
+/// `connect` path. There are no output arguments.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLConnectW(
+    connection_handle: SQLHDBC,
+    server_name: *mut SQLWCHAR,
+    name_length_1: SQLSMALLINT,
+    user_name: *mut SQLWCHAR,
+    name_length_2: SQLSMALLINT,
+    authentication: *mut SQLWCHAR,
+    name_length_3: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+        let Some(dbc_id) = handles::from_handle(connection_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(dbc_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        dbc.diags.clear();
+
+        let read = |ptr: *mut SQLWCHAR, length: SQLSMALLINT, what: &str| -> Option<String> {
+            // SAFETY: the caller guarantees the pointer/length pair is valid.
+            match unsafe { read_wide_string(ptr, i32::from(length)) } {
+                Ok(value) => Some(value),
+                Err(error) => {
+                    dbc.diags.set(
+                        "HY090",
+                        0,
+                        format!("Invalid {what} length or buffer: {error}"),
+                    );
+                    None
+                }
+            }
+        };
+
+        let Some(server) = read(server_name, name_length_1, "server name") else {
+            return SQL_ERROR;
+        };
+        let Some(user) = read(user_name, name_length_2, "user name") else {
+            return SQL_ERROR;
+        };
+        let Some(auth) = read(authentication, name_length_3, "authentication") else {
+            return SQL_ERROR;
+        };
+
+        if server.trim().is_empty() {
+            dbc.diags.set("IM002", 0, "The data source name is empty");
+            return SQL_ERROR;
+        }
+
+        // SQLConnectW has no output buffer; build the equivalent connection
+        // string and use the same path as SQLConnect.
+        let mut connection_string = String::new();
+        for (key, value) in [("DSN", server), ("UID", user), ("PWD", auth)] {
+            if !value.is_empty() {
+                connection_string.push_str(key);
+                connection_string.push('=');
+                connection_string.push_str(&quote_value(&value));
+                connection_string.push(';');
+            }
+        }
+
+        connect(&dbc, &connection_string)
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLDriverConnect(
     connection_handle: SQLHDBC,
