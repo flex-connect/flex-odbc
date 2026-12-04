@@ -105,7 +105,7 @@ try {
                 'SQLSetEnvAttr',
                 'SQLConnect', 'SQLConnectW', 'SQLDriverConnect', 'SQLDriverConnectW', 'SQLDisconnect',
                 'SQLPrepare',
-                'SQLExecDirect',
+                'SQLExecDirect', 'SQLExecDirectW',
                 'SQLExecute',
                 'SQLFreeStmt',
                 'SQLCloseCursor',

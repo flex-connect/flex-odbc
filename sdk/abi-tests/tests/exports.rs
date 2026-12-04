@@ -53,6 +53,7 @@ type ConnectWFn =
 type DisconnectFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 type PrepareFn = unsafe extern "system" fn(SqlHandle, *mut u8, i32) -> SqlReturn;
 type ExecDirectFn = unsafe extern "system" fn(SqlHandle, *mut u8, i32) -> SqlReturn;
+type ExecDirectWFn = unsafe extern "system" fn(SqlHandle, *mut u16, i32) -> SqlReturn;
 type ExecuteFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 type FetchFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 type NumResultColsFn = unsafe extern "system" fn(SqlHandle, *mut i16) -> SqlReturn;
@@ -181,7 +182,7 @@ const SQL_API_SQLDRIVERS: u16 = 71;
 const SQL_TRUE: u16 = 1;
 const SQL_FALSE: u16 = 0;
 
-const EXPORTED: [&str; 38] = [
+const EXPORTED: [&str; 39] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -196,6 +197,7 @@ const EXPORTED: [&str; 38] = [
     "SQLDisconnect",
     "SQLPrepare",
     "SQLExecDirect",
+    "SQLExecDirectW",
     "SQLExecute",
     "SQLFreeStmt",
     "SQLCloseCursor",
@@ -539,6 +541,351 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
     }
 
     // SAFETY: cleanup matches the set above.
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+}
+
+/// `SQLExecDirectW` through the real DLL: UTF-16 text, `SQLWCHAR`-counted
+/// lengths, the shared validation order, the sidecar round trip, and statement
+/// reuse.
+#[test]
+fn exec_direct_w_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+    let report = temp.path().join("report.log");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    unsafe { std::env::set_var("MOCK_SIDECAR_REPORT", &report) };
+    unsafe { std::env::set_var("MOCK_SIDECAR_SQLSTATE", "42S02") };
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let exec_direct_w: Symbol<'_, ExecDirectWFn> =
+        unsafe { library.get(b"SQLExecDirectW\0") }.expect("SQLExecDirectW");
+    let num_result_cols: Symbol<'_, NumResultColsFn> =
+        unsafe { library.get(b"SQLNumResultCols\0") }.expect("SQLNumResultCols");
+    let describe_col: Symbol<'_, DescribeColFn> =
+        unsafe { library.get(b"SQLDescribeCol\0") }.expect("SQLDescribeCol");
+    let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+    let get_data: Symbol<'_, GetDataFn> =
+        unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
+
+    // The mock logs one `request exec_direct` line per frame. The text is not
+    // echoed, so the row effect is the behavioral oracle.
+    let exec_direct_frames = || -> usize {
+        std::fs::read_to_string(&report)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| *line == "request exec_direct")
+            .count()
+    };
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut connect_text = b"DSN=mock;\0".to_vec();
+        let mut connect_output = [0u8; 128];
+        let mut connect_output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                connect_text.as_mut_ptr(),
+                -3,
+                connect_output.as_mut_ptr(),
+                connect_output.len() as i16,
+                &mut connect_output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        let mut count: i16 = -1;
+        let mut value = [0u8; 64];
+        let mut indicator: isize = 0;
+
+        // 1. A UTF-16 modeled query with SQL_NTS executes, and the mock's
+        // column metadata and six rows come back.
+        let mut select = wide("select name from customers order by customer_id");
+        let mut frames = exec_direct_frames();
+        assert_eq!(exec_direct_w(stmt, select.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(exec_direct_frames(), frames + 1);
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 1);
+
+        let mut name = [0u8; 32];
+        let mut name_length: i16 = -1;
+        let mut data_type: i16 = 0;
+        let mut column_size: usize = 0;
+        let mut decimal_digits: i16 = 0;
+        let mut nullable: i16 = 0;
+        assert_eq!(
+            describe_col(
+                stmt,
+                1,
+                name.as_mut_ptr(),
+                name.len() as i16,
+                &mut name_length,
+                &mut data_type,
+                &mut column_size,
+                &mut decimal_digits,
+                &mut nullable,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(name_length, 4);
+        assert_eq!(&name[..4], b"name");
+
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                value.as_mut_ptr() as *mut c_void,
+                value.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(indicator, 5);
+        assert_eq!(&value[..6], b"Alice\0");
+        for _ in 0..5 {
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+        }
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+
+        // 2. An explicit SQLWCHAR length selects the prefix and excludes the
+        // trailing ` where 1 = 0` that would empty the result.
+        let prefix = "select name from customers order by customer_id";
+        let mut prefix_buffer = wide("select name from customers order by customer_id where 1 = 0");
+        frames = exec_direct_frames();
+        assert_eq!(
+            exec_direct_w(
+                stmt,
+                prefix_buffer.as_mut_ptr(),
+                prefix.encode_utf16().count() as i32,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(exec_direct_frames(), frames + 1);
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 1);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                value.as_mut_ptr() as *mut c_void,
+                value.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&value[..6], b"Alice\0");
+
+        // 3. SQL_NTS stops at the first NUL unit; the trailing units never
+        // reach the sidecar.
+        let mut nul_stop: Vec<u16> = "select name from customers order by customer_id"
+            .encode_utf16()
+            .collect();
+        nul_stop.push(0);
+        nul_stop.extend(" where 1 = 0".encode_utf16());
+        assert_eq!(exec_direct_w(stmt, nul_stop.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 1);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                value.as_mut_ptr() as *mut c_void,
+                value.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&value[..6], b"Alice\0");
+
+        // 4. A trailing non-ASCII comment decodes without corrupting the query.
+        let mut commented = wide("select name from customers order by customer_id -- café");
+        assert_eq!(exec_direct_w(stmt, commented.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 1);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                value.as_mut_ptr() as *mut c_void,
+                value.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&value[..6], b"Alice\0");
+
+        // 5. An empty UTF-16 string with SQL_NTS is forwarded, not rejected.
+        let mut empty = wide("");
+        frames = exec_direct_frames();
+        assert_eq!(exec_direct_w(stmt, empty.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(exec_direct_frames(), frames + 1);
+
+        // 6. A null pointer is HY009 before the length check; -5 is not HY090.
+        frames = exec_direct_frames();
+        assert_eq!(exec_direct_w(stmt, std::ptr::null_mut(), -5), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY009"
+        );
+        assert_eq!(exec_direct_frames(), frames);
+
+        // 7. A non-null text with TextLength 0 is HY090; no frame is sent.
+        let mut one = wide("select 1");
+        frames = exec_direct_frames();
+        assert_eq!(exec_direct_w(stmt, one.as_mut_ptr(), 0), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY090"
+        );
+        assert_eq!(exec_direct_frames(), frames);
+
+        // 8. A negative TextLength other than SQL_NTS is HY090.
+        frames = exec_direct_frames();
+        assert_eq!(exec_direct_w(stmt, one.as_mut_ptr(), -5), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY090"
+        );
+        assert_eq!(exec_direct_frames(), frames);
+
+        // 9. A length above the host bound is HY090 without reading the buffer.
+        let mut tiny = [b'a' as u16; 8];
+        frames = exec_direct_frames();
+        assert_eq!(exec_direct_w(stmt, tiny.as_mut_ptr(), 1_000_000), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY090"
+        );
+        assert_eq!(exec_direct_frames(), frames);
+
+        // 10. A second execute replaces the open cursor (no 24000); a
+        // non-query then reports 0 columns.
+        assert_eq!(exec_direct_w(stmt, select.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(exec_direct_w(stmt, select.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                value.as_mut_ptr() as *mut c_void,
+                value.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&value[..6], b"Alice\0");
+
+        let mut nocount = wide("set nocount on");
+        assert_eq!(exec_direct_w(stmt, nocount.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 0);
+
+        // 11. FAIL reaches the sidecar and its 42S02 maps through
+        // handle_operation.
+        let mut failing = wide("select 1 FAIL");
+        frames = exec_direct_frames();
+        assert_eq!(exec_direct_w(stmt, failing.as_mut_ptr(), -3), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"42S02"
+        );
+        assert_eq!(exec_direct_frames(), frames + 1);
+
+        // 12. A null STMT, a freed STMT, and a statement after SQLDisconnect are
+        // invalid handles with no diagnostic.
+        assert_eq!(
+            exec_direct_w(std::ptr::null_mut(), select.as_mut_ptr(), -3),
+            SQL_INVALID_HANDLE
+        );
+        let mut freed_stmt: SqlHandle = std::ptr::null_mut();
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut freed_stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_STMT, freed_stmt), SQL_SUCCESS);
+        assert_eq!(
+            exec_direct_w(freed_stmt, select.as_mut_ptr(), -3),
+            SQL_INVALID_HANDLE
+        );
+        let mut disconnected_stmt: SqlHandle = std::ptr::null_mut();
+        assert_eq!(
+            alloc(SQL_HANDLE_STMT, dbc, &mut disconnected_stmt),
+            SQL_SUCCESS
+        );
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(
+            exec_direct_w(disconnected_stmt, select.as_mut_ptr(), -3),
+            SQL_INVALID_HANDLE
+        );
+
+        // SQLDisconnect invalidated the live statement handles, so only the
+        // connection and environment remain to free.
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // SAFETY: cleanup matches the set above, still under CONFIG_ENV_LOCK.
+    unsafe { std::env::remove_var("MOCK_SIDECAR_SQLSTATE") };
+    unsafe { std::env::remove_var("MOCK_SIDECAR_REPORT") };
     unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
 }
 

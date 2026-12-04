@@ -19,7 +19,7 @@ use crate::odbc::*;
 use super::common::{
     guard_with_handle, handle_operation, set_attribute_error, write_attribute_output,
 };
-use super::strings::{read_string, write_output_string};
+use super::strings::{read_string, read_wide_string, write_output_string};
 
 /// Best-effort `free_stmt` notification for a statement that is being dropped.
 ///
@@ -39,6 +39,100 @@ pub(super) fn notify_free_stmt(statement_id: usize) {
         connection_id: dbc.connection_id,
         statement_id: statement_id as u64,
     }));
+}
+
+/// Shared execution path behind `SQLExecDirect` and `SQLExecDirectW`.
+///
+/// The caller has already validated the handle, the connection state, the text
+/// pointer, and the length, and decoded the text to `query`. This resolves the
+/// environment, snapshots the APD, resets the execution state, sends the
+/// `exec_direct` request, and installs or maps the reply.
+fn exec_direct(
+    dbc: &handles::Connection,
+    stmt: &handles::Statement,
+    statement_id: usize,
+    query: String,
+) -> SQLRETURN {
+    let Some(env) = handles::get_env(dbc.env) else {
+        stmt.diags
+            .set("08001", 0, "The environment is not available");
+        return SQL_ERROR;
+    };
+
+    // Snapshot the APD before resetting execution state: a conversion
+    // failure is a validation failure and leaves the previous state alone.
+    // SAFETY: SQLBindParameter requires the application buffers to remain
+    // valid until the statement is executed.
+    let parameters = match unsafe { parameter::parameter_values(&stmt.apd.bound_parameters()) } {
+        Ok(parameters) => parameters,
+        Err(error) => {
+            stmt.diags.set(error.sql_state, 0, error.message);
+            return SQL_ERROR;
+        }
+    };
+
+    // A new execution replaces the previous result and prepared state. A
+    // request failure leaves the statement idle; a validation failure
+    // leaves the previous state unchanged.
+    stmt.reset_execution();
+    stmt.clear_prepared();
+    *handles::lock(&stmt.result) = None;
+    stmt.ird.clear_records();
+
+    let request = request::Body::ExecDirect(ExecDirectRequest {
+        connection_id: dbc.connection_id,
+        statement_id: statement_id as u64,
+        query,
+        // The host drives bulk reads with a bounded page size.
+        max_rows: PAGE_SIZE,
+        parameters,
+    });
+    match env.request(request) {
+        Ok(response::Body::Operation(operation)) if operation.success => {
+            let result = operation.result.unwrap_or_default();
+            // The row count is fixed when the result is installed: an empty
+            // initial page is a zero-row result set, and every other
+            // successful execute (a non-empty result set or a non-query
+            // with no page) reports "not available".
+            let row_count = match operation.page.as_ref() {
+                Some(page) if page.rows.is_empty() && !page.has_more => 0,
+                _ => handles::UNKNOWN_ROW_COUNT,
+            };
+            match operation.page {
+                Some(page) => {
+                    // The IRD is the host's column-metadata source and is
+                    // materialized from the result the sidecar returned.
+                    stmt.ird.materialize(&result.columns);
+                    *handles::lock(&stmt.result) = Some(ResultSet::with_limit(
+                        result,
+                        page,
+                        stmt.attributes.max_rows(),
+                    ));
+                }
+                // A successful statement without a page has no result set.
+                None => *handles::lock(&stmt.result) = None,
+            }
+            // The statement is now in the executed state even when it
+            // produced no result set.
+            stmt.mark_executed(row_count);
+            SQL_SUCCESS
+        }
+        Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+        Ok(_) => {
+            stmt.diags.set(
+                "08001",
+                0,
+                "The sidecar returned an unexpected response to exec_direct",
+            );
+            SQL_ERROR
+        }
+        Err(error) => {
+            stmt.diags
+                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
+            env.shutdown();
+            SQL_ERROR
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -89,87 +183,66 @@ pub unsafe extern "system" fn SQLExecDirect(
             }
         };
 
-        let Some(env) = handles::get_env(dbc.env) else {
-            stmt.diags
-                .set("08001", 0, "The environment is not available");
-            return SQL_ERROR;
-        };
+        exec_direct(&dbc, &stmt, stmt_id, query)
+    })
+}
 
-        // Snapshot the APD before resetting execution state: a conversion
-        // failure is a validation failure and leaves the previous state alone.
-        // SAFETY: SQLBindParameter requires the application buffers to remain
-        // valid until the statement is executed.
-        let parameters = match unsafe { parameter::parameter_values(&stmt.apd.bound_parameters()) }
-        {
-            Ok(parameters) => parameters,
+/// `SQLExecDirectW`: the wide form of `SQLExecDirect`.
+///
+/// `StatementText` arrives as UTF-16LE and `TextLength` counts `SQLWCHAR`
+/// (16-bit) units; the decoded `String` goes through the same validation and
+/// prepare+execute path as the ANSI entrypoint. A null text pointer is
+/// `HY009` before the length check, and a length that is zero or negative other
+/// than `SQL_NTS` is `HY090`. There are no output arguments.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLExecDirectW(
+    statement_handle: SQLHSTMT,
+    statement_text: *mut SQLWCHAR,
+    text_length: SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        if statement_text.is_null() {
+            stmt.diags.set("HY009", 0, "Invalid use of null pointer");
+            return SQL_ERROR;
+        }
+
+        if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
+            stmt.diags
+                .set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+
+        // SAFETY: the caller guarantees the buffer is readable for
+        // `text_length` units, or NUL-terminated for SQL_NTS.
+        let query = match unsafe { read_wide_string(statement_text, text_length) } {
+            Ok(query) => query,
             Err(error) => {
-                stmt.diags.set(error.sql_state, 0, error.message);
+                stmt.diags.set(
+                    "HY090",
+                    0,
+                    format!("Invalid string or buffer length: {error}"),
+                );
                 return SQL_ERROR;
             }
         };
 
-        // A new execution replaces the previous result and prepared state. A
-        // request failure leaves the statement idle; a validation failure
-        // leaves the previous state unchanged.
-        stmt.reset_execution();
-        stmt.clear_prepared();
-        *handles::lock(&stmt.result) = None;
-        stmt.ird.clear_records();
-
-        let request = request::Body::ExecDirect(ExecDirectRequest {
-            connection_id: dbc.connection_id,
-            statement_id: stmt_id as u64,
-            query,
-            // The host drives bulk reads with a bounded page size.
-            max_rows: PAGE_SIZE,
-            parameters,
-        });
-        match env.request(request) {
-            Ok(response::Body::Operation(operation)) if operation.success => {
-                let result = operation.result.unwrap_or_default();
-                // The row count is fixed when the result is installed: an empty
-                // initial page is a zero-row result set, and every other
-                // successful execute (a non-empty result set or a non-query
-                // with no page) reports "not available".
-                let row_count = match operation.page.as_ref() {
-                    Some(page) if page.rows.is_empty() && !page.has_more => 0,
-                    _ => handles::UNKNOWN_ROW_COUNT,
-                };
-                match operation.page {
-                    Some(page) => {
-                        // The IRD is the host's column-metadata source and is
-                        // materialized from the result the sidecar returned.
-                        stmt.ird.materialize(&result.columns);
-                        *handles::lock(&stmt.result) = Some(ResultSet::with_limit(
-                            result,
-                            page,
-                            stmt.attributes.max_rows(),
-                        ));
-                    }
-                    // A successful statement without a page has no result set.
-                    None => *handles::lock(&stmt.result) = None,
-                }
-                // The statement is now in the executed state even when it
-                // produced no result set.
-                stmt.mark_executed(row_count);
-                SQL_SUCCESS
-            }
-            Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
-            Ok(_) => {
-                stmt.diags.set(
-                    "08001",
-                    0,
-                    "The sidecar returned an unexpected response to exec_direct",
-                );
-                SQL_ERROR
-            }
-            Err(error) => {
-                stmt.diags
-                    .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-                env.shutdown();
-                SQL_ERROR
-            }
-        }
+        exec_direct(&dbc, &stmt, stmt_id, query)
     })
 }
 
