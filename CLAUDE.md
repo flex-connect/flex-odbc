@@ -121,6 +121,14 @@ Roles: architect (main session), `odbc-tester`, `odbc-coder`, `odbc-reviewer`.
 Sequence and artifacts: `docs/roadmap.md` — read the section for the target
 phase.
 
+**Role boundary (strict).** Every change under `sdk/`, `proto/`, the mock
+(`test-harness/src/bin/`), and `samples/` is implemented by `odbc-coder`, not by
+the architect. The architect orchestrates, settles protocol/spine shape, writes
+plans, ADRs, docs, and counts, commits, merges, and edits documentation; it does
+not implement a slice itself. If a coder run fails or a one-line fallout fix is
+needed, the architect may make that minimal fix but must say so explicitly in
+its report and keep it out of a slice's substantive design.
+
 ### Agent sequencing and consultation
 
 - One function, in order: tester → fixture commit → coder → reviewer. Do not
