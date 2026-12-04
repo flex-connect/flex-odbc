@@ -12,6 +12,8 @@
 # ==========================================
 # Cargo.lock is committed: the workspace contains binaries.
 **/target/
+# Git worktrees created by parallel review/agent runs.
+/.worktrees/
 
 # ==========================================
 # ⚡ C# / .NET

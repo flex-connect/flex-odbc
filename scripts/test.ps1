@@ -125,6 +125,7 @@ try {
                 'SQLGetInfoW',
                 'SQLGetFunctions',
                 'SQLGetTypeInfo',
+                'SQLGetTypeInfoW',
                 'SQLTables',
                 'SQLTablesW',
                 'SQLColumns',

@@ -26,21 +26,21 @@ ledger/docs updates, the first DM compatibility findings (#57), the
 `client-simulator` tool and Power BI Import fixture (#58), and the rename to
 `client-simulator` (#59).
 
-**Implemented surface:** 47 exports — lifecycle, connect/disconnect (including
+**Implemented surface:** 48 exports — lifecycle, connect/disconnect (including
 the wide `SQLDriverConnectW` and `SQLConnectW`), `SQLSetEnvAttr`, `SQLPrepare`, `SQLPrepareW`, `SQLExecDirect`, `SQLExecDirectW`, `SQLExecute`, `SQLFetch`,
 `SQLBindCol`, `SQLBindParameter`, `SQLGetData`, `SQLNumResultCols`,
 `SQLDescribeCol`, `SQLDescribeColW`, `SQLColAttribute`, `SQLColAttributeW`, `SQLRowCount`, `SQLNumParams`,
-`SQLDescribeParam`, `SQLGetInfo`, `SQLGetInfoW`, `SQLGetFunctions`, `SQLGetTypeInfo`,
-`SQLTables`, `SQLTablesW`, `SQLColumns`, `SQLColumnsW`, `SQLCloseCursor`, `SQLFreeStmt`, `SQLSetStmtAttr`,
+`SQLGetTypeInfoW`, `SQLTables`, `SQLTablesW`, `SQLColumns`, `SQLColumnsW`, `SQLCloseCursor`, `SQLFreeStmt`, `SQLSetStmtAttr`,
 `SQLGetStmtAttr`, `SQLSetConnectAttr`, `SQLGetConnectAttr`, `SQLGetDiagField`,
 `SQLGetDiagFieldW`, diagnostics. ANSI
-entrypoints plus the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, and `SQLColumnsW`; `SQL_C_WCHAR` is a supported C
+entrypoints plus the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, and `SQLGetTypeInfoW`; `SQL_C_WCHAR` is a supported C
 target. Phases 0–4 are **done** in the roadmap ledger; the ANSI attributes
-landed and eleven Phase 5 wide entrypoints (`SQLDriverConnectW`, `SQLConnectW`,
+landed and twelve Phase 5 wide entrypoints (`SQLDriverConnectW`, `SQLConnectW`,
 `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`,
-`SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, and
-`SQLColumnsW`) are in
-place; the remaining wide entrypoints remain. Bound input parameters execute end to end: the host
+`SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`,
+`SQLColumnsW`, and `SQLGetTypeInfoW`) are in place; the remaining wide exports are the wide
+attribute forms (`SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLSetConnectAttrW`,
+`SQLGetConnectAttrW`) and other reference W-list functions. Bound input parameters execute end to end: the host
 snapshots the APD, converts each value to its bound SQL type, and sends
 `repeated Parameter` with `SQLExecDirect`/`SQLExecute` (ADR 0004); the mock and
 all three CSV samples substitute each marker. The function replay against the
@@ -50,7 +50,10 @@ mock is **213 passed, 3 pending, 0 failed**; the pending entries are
 
 **Not implemented / explicitly deferred:**
 - `SQLMoreResults`, `SQLPrimaryKeys`, `SQLForeignKeys`.
-- The remaining `SQL...W` entrypoints (Phase 5); direct replay normalizes W→ANSI.
+- The remaining `SQL...W` entrypoints (Phase 5) — the wide attribute forms
+  (`SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLSetConnectAttrW`,
+  `SQLGetConnectAttrW`) and other reference W-list functions; direct replay
+  normalizes W→ANSI.
 - Output parameters, data-at-execution, character-to-timestamp/decimal
   conversions, and date/time SQL parameter targets (`HYC00`).
 - Row-wise/array binding, bind offsets, descriptor field API, DML row counts,

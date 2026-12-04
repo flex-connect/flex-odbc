@@ -27,11 +27,11 @@ through `CP_ACP` (lossy), differs by DM version, does not exist for direct-FFI
 callers (the ABI tests and the harness call the DLL directly), and never
 converts `SQL_C_CHAR`/`SQL_C_WCHAR` result buffers. `SQLWCHAR` is 16-bit on
 Windows and 32-bit on unixODBC. The ANSI `SQLGetData` and `SQLBindCol` accept
-`SQL_C_WCHAR` as a C target; eleven wide entrypoints are implemented
+`SQL_C_WCHAR` as a C target; twelve wide entrypoints are implemented
 (`SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`,
 `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`,
-`SQLGetInfoW`, `SQLTablesW`, and `SQLColumnsW`), and the remaining `SQL...W`
-entrypoints are Phase 5 in `docs/roadmap.md`.
+`SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, and `SQLGetTypeInfoW`), and the
+remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
 
 - **Synchronization is a host choice, not a Driver Manager rule.** The DM
   enforces per-handle function-sequence rules (`HY010`) but explicitly permits
@@ -360,9 +360,9 @@ entrypoints are Phase 5 in `docs/roadmap.md`.
   text and succeeds.
 - `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
   domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
-  ids; the supported column is the DLL's 36 supported ids (47 exported symbols,
-  since the eleven W symbols share ids 6, 7, 8, 11, 19, 40, 41, 45, 54, 1010,
-  and 1011) plus the Driver Manager's
+  ids; the supported column is the DLL's 36 supported ids (48 exported symbols,
+  since the twelve wide symbols share ids 6, 7, 8, 11, 19, 40, 41, 45, 47, 54,
+  1010, and 1011) plus the Driver Manager's
   always-supported `SQLDataSources` and `SQLDrivers`. An individual `FunctionId` returns `SQL_SUCCESS` with
   `SQL_TRUE`/`SQL_FALSE` (a defined but unimplemented function is `SQL_FALSE`);
   an undefined id is `SQL_ERROR`/`HY095`. `SQL_API_ODBC3_ALL_FUNCTIONS` (999)
@@ -386,7 +386,10 @@ entrypoints are Phase 5 in `docs/roadmap.md`.
   `HY010`, and installs the catalog IRD and page with the execute row-count rule
   (`-1` for a non-empty page, `0` for an empty one) for `SQLFetch`,
   `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, and
-  `SQLRowCount`. The wide entrypoint is Phase 5.
+  `SQLRowCount`. The wide form, `SQLGetTypeInfoW`, has the identical
+  `(SQLHSTMT, SQLSMALLINT)` signature and no wide arguments, installs the
+  identical 19-column result set (the character columns stay `SQL_VARCHAR`),
+  and reaches the text through `SQL_C_WCHAR` in `SQLGetData`/`SQLBindCol`.
 - `SQLTables` is sidecar-backed: the host forwards the four filters verbatim in
   a `get_tables` request and the backend owns the catalog and the
   pattern/value-list semantics (a null filter is unconstrained, a zero-length

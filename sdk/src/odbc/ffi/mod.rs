@@ -32,6 +32,7 @@ pub use env::{SQLAllocEnv, SQLFreeEnv, SQLSetEnvAttr};
 pub use statement::{
     SQLBindCol, SQLBindParameter, SQLCloseCursor, SQLColAttribute, SQLColAttributeW, SQLColumns,
     SQLColumnsW, SQLDescribeCol, SQLDescribeColW, SQLDescribeParam, SQLExecDirect, SQLExecDirectW,
-    SQLExecute, SQLFetch, SQLFreeStmt, SQLGetData, SQLGetStmtAttr, SQLGetTypeInfo, SQLNumParams,
-    SQLNumResultCols, SQLPrepare, SQLPrepareW, SQLRowCount, SQLSetStmtAttr, SQLTables, SQLTablesW,
+    SQLExecute, SQLFetch, SQLFreeStmt, SQLGetData, SQLGetStmtAttr, SQLGetTypeInfo, SQLGetTypeInfoW,
+    SQLNumParams, SQLNumResultCols, SQLPrepare, SQLPrepareW, SQLRowCount, SQLSetStmtAttr,
+    SQLTables, SQLTablesW,
 };
