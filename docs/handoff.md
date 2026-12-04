@@ -54,10 +54,11 @@ mock is **213 passed, 3 pending, 0 failed**; the pending entries are
 
 **Not implemented / explicitly deferred:**
 - `SQLMoreResults`, `SQLPrimaryKeys`, `SQLForeignKeys`.
-- The remaining `SQL...W` entrypoints (Phase 5) — the wide attribute forms
-  (`SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLSetConnectAttrW`,
-  `SQLGetConnectAttrW`) and other reference W-list functions; direct replay
-  normalizes W→ANSI.
+- The remaining reference W-list functions (Phase 5) beyond the four wide
+  attribute forms just landed — for example `SQLGetCursorNameW`,
+  `SQLSetCursorNameW`, `SQLNativeSqlW`, the descriptor field/rec forms,
+  `SQLPrimaryKeysW`/`SQLForeignKeysW`, and the statistics/procedure/privilege
+  catalog W forms; direct replay normalizes W→ANSI.
 - Output parameters, data-at-execution, character-to-timestamp/decimal
   conversions, and date/time SQL parameter targets (`HYC00`).
 - Row-wise/array binding, bind offsets, descriptor field API, DML row counts,
@@ -211,5 +212,7 @@ DM compatibility findings (details in `docs/deferred.md`, traces in
 4. `cargo test -p client-simulator -- --test-threads=1`.
 5. Check whether `%TEMP%\SQL.LOG` and the flex-odbc DSN are present; the DM
    mode skips cleanly when the DSN is absent.
-6. Ask the user for the go on the Phase 5 wide entrypoints and whether they want
-   to capture DirectQuery alongside them.
+6. Ask the user which of the remaining blocks to take next: the remaining
+   reference W-list functions, `SQLPrimaryKeys`/`SQLForeignKeys`, or the IPC
+   work (#1 timeouts/cancellation, #22 idle shutdown); also whether they want to
+   capture DirectQuery.
