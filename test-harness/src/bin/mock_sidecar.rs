@@ -1945,7 +1945,9 @@ fn main() {
                 if mode == "cancel-hang" {
                     // Hold one connect without replying so the read loop stays
                     // free to take its cancel. A second connect is an
-                    // in-flight conflict, not something to queue.
+                    // in-flight conflict, not something to queue. The host
+                    // serializes data requests, so this branch is defensive:
+                    // only a direct-frame client can reach it.
                     if held_connect.is_some() {
                         operation(
                             request_id,
@@ -2407,6 +2409,9 @@ fn main() {
                             skip_reply = true;
                             operation(request_id, true, "", "", held_connection_id, None)
                         }
+                        // Defensive: the host validates the cancel target
+                        // against its in-flight record before writing a frame,
+                        // so only a direct-frame client reaches this arm.
                         _ => response(
                             request_id,
                             response::Body::Cancel(CancelResponse {
