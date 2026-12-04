@@ -1,0 +1,104 @@
+# IPC timeouts, cancellation, and idle shutdown — implementation plan
+
+Status: **in progress** (slice 1 started 2026-12-05).
+Source of truth for behavior: `docs/adr/0002-ipc-concurrency-cancellation.md`
+(accepted). This file only sequences the work into reviewable PRs; the ADR wins
+on any conflict.
+
+## Why slices
+
+ADR 0002 changes the IPC spine (reader thread, pending map, protocol additions,
+two new exports) plus the sidecar lifecycle (#22). One PR would span `proto/`,
+`sdk/`, three samples, the mock, and the export tables — unreviewable and
+harder to bisect. Split along the ADR's decisions:
+
+| Slice | ADR decisions | Delivers | Protocol change | New exports |
+|---|---|---|---|---|
+| **1** | 2, 3 | Per-request deadline `ipc.timeout.ms`; reader thread + pending map + writer lock; no more unbounded block | none | none |
+| **2** | 4, 5 | `supports_cancel`, `CancelRequest`/`CancelResponse`, in-flight record, mock + Rust sample cancel hook, `SQLCancel`/`SQLCancelHandle` | yes | 2 |
+| **3** | 9 (#22) | Idle shutdown + Job Object kill-on-close; respawn on next request | none | none |
+
+Slices are independent enough to land in order; slice 2 depends on slice 1's
+dispatcher. #22 does not depend on cancellation.
+
+## Slice 1 — per-request deadline (ADR 0002 decisions 2 and 3)
+
+### Config
+- `ipc.timeout.ms`, optional, default `30000`; `0` disables the deadline.
+- Parsed in `sdk/src/config.rs`. A non-numeric or negative value fails
+  `SQLAllocHandle(ENV)` with a clear message naming the property and value.
+- One deadline per request, not per sidecar. Applies to every cross-process
+  request, including `handshake`, `free_env`, and `free_stmt`.
+
+### Structure
+- `Sidecar` gains a **reader thread** that owns the stdout pipe, decodes each
+  frame, and dispatches by `request_id` through a **pending map**
+  (`request_id -> Sender`). A **writer mutex** makes writes atomic.
+- The environment keeps its one-request-in-flight rule (ADR decision 1): a
+  round-trip slot still serializes data requests. `Environment::request` must
+  not hold `Mutex<Option<Sidecar>>` across the wait — it takes a cloneable
+  handle, registers a waiter, releases the environment lock, sends, and waits
+  on the channel with the deadline.
+- Keep the `Transport` trait as the blocking pipe core. `Sidecar` owns the
+  orchestration.
+
+### Timeout behavior (ADR decision 2)
+On expiry: record `08001` on the calling handle, kill and reap the sidecar,
+mark the environment transport dead, return `SQL_ERROR`. Later calls fail
+`08001` without blocking. `SQLFreeHandle(ENV)` stays idempotent and does not
+block on a dead child.
+
+Add an `IpcError::Timeout { .. }` (or equivalent) distinct from `Closed` so
+callers/tests can tell them apart; all call sites map it to `08001` with a
+message naming the deadline.
+
+### Tests
+- Config: absent -> 30000; `0` -> disabled; negative and non-numeric -> error.
+- A mock `hang` fault mode (reads a request, never replies) proves the call
+  returns `08001` after the configured (small) deadline rather than hanging;
+  assert it returns within a bound, and that a subsequent call fails fast
+  `08001` without the sidecar.
+- `ipc.timeout.ms=0` + `hang` still blocks (do **not** test this by hanging the
+  suite — assert the disabled path by config/unit, not by an unbounded wait).
+- A normal request still round-trips; a slow-but-in-time reply succeeds.
+- `free_env` on a timed-out environment returns promptly.
+
+### Out of scope for slice 1
+Cancel frames, `SQLCancel`/`SQLCancelHandle`, `supports_cancel`, the sidecar
+worker, and idle shutdown. Do not add them here.
+
+## Slice 2 — cancellation (ADR 0002 decisions 4 and 5)
+
+Protocol: `HelloRequest.supports_cancel`, `HelloResponse.supports_cancel`,
+`CancelRequest { target_request_id }`, `CancelResponse`; `Request.body` gains
+`cancel = 30`, `Response.body` gains `cancel = 30`. The host sends a cancel
+frame only when the sidecar advertised `supports_cancel`.
+
+Exports `SQLCancel(SQLHSTMT)` and `SQLCancelHandle(SQLSMALLINT, SQLHANDLE)`,
+with the ADR's semantics table. The testable path first is
+`SQLCancelHandle(SQL_HANDLE_DBC, ...)` during a hung connect/disconnect; a
+statement cancel is a no-op success until statement operations can run
+concurrently in a sidecar.
+
+Mock + Rust sample implement the worker and cancel hook first; C#/Java advertise
+`supports_cancel=false` until theirs land.
+
+## Slice 3 — idle shutdown and Job Object (#22)
+
+- Idle timer on the environment; stop the sidecar after `ipc.idle.timeout.ms`
+  (name TBD) and respawn on the next request, or leave the process up and only
+  reap on free — decide from the ADR/issue before implementing.
+- Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so an orphaned
+  sidecar cannot outlive the host (`platform.rs`).
+- Preserve: spawn at environment allocation, `free_env` + reap at environment
+  free. Idle reuse must not change `SQLDisconnect` (leaves the process up).
+
+## Notes for the coder
+
+- Follow ADR 0003 placement: the reader thread and pending map live in
+  `sdk/src/sidecar.rs` (process/lifecycle), not in `sdk/src/odbc/ffi/`.
+- No ODBC function spec applies here (this is infrastructure, not an entrypoint
+  with a reference page); the ADR is the contract. Test with unit tests in
+  `sdk/src/**` and harness-level tests against the mock.
+- Wire rules in `.claude/rules/wire-protocol.md` still apply to any protocol
+  addition (slice 2 only).
