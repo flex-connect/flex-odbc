@@ -122,6 +122,8 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 return ResponseFactory.Failure("08003", "connection not open");
             }
 
+            // A new statement operation replaces the statement's catalog cursor.
+            cursors.Remove((connectionId, statementId));
             QuerySpec? spec = QueryCatalog.Lookup(QueryNormalizer.Normalize(query));
             prepared[(connectionId, statementId)] = query;
 
@@ -153,6 +155,8 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             {
                 return ResponseFactory.Failure("HY000", "unknown query");
             }
+            // A direct execution replaces the statement's catalog cursor.
+            cursors.Remove((connectionId, statementId));
             // A non-query succeeds without a result set or page.
             if (selected.Kind == QueryKind.NonQuery)
             {
@@ -180,6 +184,9 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 return ResponseFactory.Failure("HY010", "statement is not prepared");
             }
 
+            // Executing the prepared statement replaces the statement's catalog
+            // cursor, including when the statement is a non-query.
+            cursors.Remove((connectionId, statementId));
             QuerySpec? spec = QueryCatalog.Lookup(QueryNormalizer.Normalize(query));
             if (spec is null)
             {

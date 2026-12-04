@@ -87,7 +87,7 @@ behavior to resolve an item silently.
 
 ## SQLColumns (Phase 4)
 
-### 2026-12-03 — Sample backends keep a prior catalog cursor across prepare/non-query execute — open
+### 2026-12-03 — Sample backends keep a prior catalog cursor across prepare/non-query execute — resolved
 - Found by: reviewer, while reviewing `SQLColumns` (Phase 4)
 - Observed: the mock clears its shared catalog cursor on execute/prepare, but the Rust,
   C#, and Java samples only clear the prepared query and insert a cursor for
@@ -97,9 +97,11 @@ behavior to resolve an item silently.
   non-query execute on the same statement.
 - Expected: a new execute/prepare on a statement replaces its prior result; parity
   with the mock's shared catalog cursor.
-- Needed: remove the statement's catalog cursor in `prepare` and in the
-  non-query/empty branches of `exec_direct`/`execute` in all three samples, with a
-  unit test each.
+- Resolution: the Rust, C#, and Java `CsvBackend`s now remove the statement's
+  catalog cursor at the same points the mock does — on a successful `prepare`,
+  `exec_direct`, and `execute` — so a non-query or empty execution no longer
+  leaves stale catalog rows fetchable. Each sample has a unit test for the
+  prepare, direct-execute, and prepared-execute paths.
 
 ### 2026-12-03 — Catalog reply hardening and fetch-continuation coverage — open
 - Found by: reviewer, while reviewing `SQLColumns` (Phase 4)

@@ -116,6 +116,8 @@ impl Backend for CsvBackend {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::failure("08003", "connection not open");
         }
+        // A new statement operation replaces the statement's catalog cursor.
+        self.cursors.remove(&(connection_id, statement_id));
         let normalized = QueryNormalizer::normalize(query);
         let result = match QueryCatalog::lookup(&normalized) {
             Some(spec) if spec.kind != QueryKind::NonQuery => {
@@ -148,6 +150,8 @@ impl Backend for CsvBackend {
         let Some(spec) = QueryCatalog::lookup(&normalized) else {
             return ResponseFactory::failure("HY000", "unknown query");
         };
+        // A direct execution replaces the statement's catalog cursor.
+        self.cursors.remove(&(connection_id, statement_id));
         // A non-query succeeds without a result set or page.
         if spec.kind == QueryKind::NonQuery {
             return ResponseFactory::success(connection_id);
@@ -175,6 +179,9 @@ impl Backend for CsvBackend {
         let Some(query) = self.prepared.get(&(connection_id, statement_id)).cloned() else {
             return ResponseFactory::failure("HY010", "statement is not prepared");
         };
+        // Executing the prepared statement replaces the statement's catalog
+        // cursor, including when the statement is a non-query.
+        self.cursors.remove(&(connection_id, statement_id));
         let normalized = QueryNormalizer::normalize(&query);
         let Some(spec) = QueryCatalog::lookup(&normalized) else {
             return ResponseFactory::failure("HY000", "unknown query");
@@ -517,6 +524,28 @@ mod tests {
     }
 
     #[test]
+    fn prepare_clears_the_catalog_cursor() {
+        let (mut backend, id) = connected();
+        assert!(
+            backend
+                .get_tables(id, 1, &TableFilters::default(), 1)
+                .success
+        );
+        assert!(!backend.fetch(id, 1, 0).page.expect("page").rows.is_empty());
+
+        assert!(
+            backend
+                .prepare(
+                    id,
+                    1,
+                    "select customer_id from customers order by customer_id"
+                )
+                .success
+        );
+        assert!(backend.fetch(id, 1, 0).page.expect("page").rows.is_empty());
+    }
+
+    #[test]
     fn prepare_requires_a_connected_connection() {
         let mut backend = backend();
         let id = backend.alloc_connect().connection_id;
@@ -595,6 +624,40 @@ mod tests {
         assert!(empty.success);
         assert!(empty.result.is_none());
         assert!(empty.page.is_none());
+    }
+
+    #[test]
+    fn exec_direct_clears_the_catalog_cursor_for_a_non_query() {
+        let (mut backend, id) = connected();
+        assert!(
+            backend
+                .get_tables(id, 1, &TableFilters::default(), 1)
+                .success
+        );
+        assert!(backend.exec_direct(id, 1, "set nocount on", 0).success);
+        assert!(backend.fetch(id, 1, 0).page.expect("page").rows.is_empty());
+    }
+
+    #[test]
+    fn execute_clears_the_catalog_cursor_for_a_non_query() {
+        let (mut backend, id) = connected();
+        assert!(backend.prepare(id, 1, "set nocount on").success);
+        // A direct execution after prepare installs a query cursor while the
+        // prepared statement stays in place.
+        assert!(
+            backend
+                .exec_direct(
+                    id,
+                    1,
+                    "select customer_id from customers order by customer_id",
+                    1,
+                )
+                .success
+        );
+        assert!(!backend.fetch(id, 1, 0).page.expect("page").rows.is_empty());
+
+        assert!(backend.execute(id, 1, 0).success);
+        assert!(backend.fetch(id, 1, 0).page.expect("page").rows.is_empty());
     }
 
     #[test]
