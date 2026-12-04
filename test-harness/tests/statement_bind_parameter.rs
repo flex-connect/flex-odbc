@@ -1,11 +1,10 @@
 //! SDK conformance: host-local `SQLBindParameter`, `SQLNumParams`, and
-//! `SQLDescribeParam` on the catalog path.
+//! `SQLDescribeParam`.
 //!
-//! Parameter execution is exercised through a prepared `SQLTables` whose four
-//! filters arrive as bound parameters; the mock and sample sidecars do not parse
-//! `?` markers in arbitrary SQL. These tests pin the host-owned argument rules
-//! and APD/IPD state; the SQL Server capture of the functions is recorded in
-//! `docs/deferred.md`.
+//! These tests pin the host-owned argument rules and APD/IPD state. The
+//! execution half — the APD snapshot, C-to-SQL conversion, and the wire
+//! `Parameter` entries — is covered in `statement_parameter_execution.rs`.
+//! The SQL Server capture of the functions is recorded in `docs/deferred.md`.
 
 use flex_odbc_test_harness::*;
 

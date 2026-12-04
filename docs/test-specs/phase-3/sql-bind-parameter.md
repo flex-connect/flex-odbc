@@ -107,14 +107,20 @@ SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVAL
 
 ## Scope of this slice
 
-`SQLBindParameter` is host-local APD state and sends nothing to the sidecar.
+`SQLBindParameter` is host-local APD state and sends nothing to the sidecar at
+bind time. `SQLExecDirect` and `SQLExecute` snapshot the bindings, convert each
+C value to the bound SQL type, and send `repeated Parameter { number, sql_type,
+value }` with the request (ADR 0004); the mock substitutes each `?` marker with
+the value's SQL literal. The conversion matrix is a subset of the reference
+(text-to-decimal, text-to-timestamp, date/time targets, and data-at-execution
+are deferred; see "Conflicts / pending").
 `SQLNumParams` is host-local and reports 0 as a placeholder: the real count is
 the number of parameter markers in the prepared text, and the host does not
 parse markers. `SQLDescribeParam` is sidecar-backed: the host forwards a
 `describe_param` request and the sidecar parses the markers. The mock sidecar
 implements that parsing so the SDK and ABI tiers exercise the channel; the three
-CSV samples answer `HYC00` until they parse markers. Sending bound values to the
-sidecar at `SQLExecute`/`SQLExecDirect` is deferred (see "Conflicts / pending").
+CSV samples answer `HYC00` until they parse markers, and they do not yet
+substitute parameter values.
 
 ## Scenarios
 
@@ -131,6 +137,19 @@ stray frame would be observable.
 | `describe_param_rejects_malformed_sidecar_metadata` | mock sidecar | A successful reply whose SQL type is not a valid ODBC type is `HY000`. |
 | `describe_param_reports_a_transport_failure` | mock sidecar | A sidecar that exits after prepare makes `SQLDescribeParam` `08S01` and leaves the process exited. |
 
+The execution half is in
+`test-harness/tests/statement_parameter_execution.rs` against the mock's
+`select name from customers where customer_id = ?` shape (the substituted
+literal selects the row):
+
+| Scenario | Portability | What it proves |
+|---|---|---|
+| `exec_direct_sends_a_text_binding_converted_to_the_sql_type` | mock sidecar | `SQL_C_CHAR` `"3"` bound as `SQL_INTEGER` is converted, sent, and substituted; the row is `Carol`. |
+| `execute_sends_the_current_apd_snapshot_each_time` | mock sidecar | A prepared statement executes with `1` (`Alice`), then a rebind to `2` is sent by the next `SQLExecute` (`Bob`). |
+| `a_null_parameter_is_sent_as_a_null_cell` | mock sidecar | A NULL binding arrives as a NULL cell; the substituted `= NULL` matches no row (empty page, row count 0). |
+| `execute_rejects_deferred_and_unconvertible_parameter_values` | mock sidecar / host-local | Data-at-execution is `HYC00` with no frame sent; `SQL_C_DOUBLE` to `SQL_INTEGER` is `07006`; non-numeric text is `22018`; out-of-range text is `22003`; `SQL_C_WCHAR` converts like `SQL_C_CHAR`. |
+| `the_mock_rejects_a_marker_count_mismatch` | mock sidecar | One binding for two markers, and no bindings after `SQL_RESET_PARAMS`, are the mock's `07001`. |
+
 ## Expected outcomes
 
 | Call | Return | SQLSTATE | State |
@@ -146,6 +165,11 @@ stray frame would be observable.
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = 9)` | `SQL_ERROR` | `HY009` | any |
 | `SQLBindParameter(stmt, 1, ..., DecimalDigits = -1)` | `SQL_ERROR` | `HY104` | any |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = SQL_DATA_AT_EXEC)` | `SQL_SUCCESS` | — | a data-at-execution parameter is bound |
+| `SQLExecute` / `SQLExecDirect` with a data-at-execution binding | `SQL_ERROR` | `HYC00` | bound; no request is sent |
+| `SQLExecute` / `SQLExecDirect` with `SQL_C_DOUBLE` bound to `SQL_INTEGER` | `SQL_ERROR` | `07006` | bound; no request is sent |
+| `SQLExecute` / `SQLExecDirect` with non-numeric text bound to a numeric type | `SQL_ERROR` | `22018` | bound; no request is sent |
+| `SQLExecute` / `SQLExecDirect` with out-of-range numeric text | `SQL_ERROR` | `22003` | bound; no request is sent |
+| `SQLExecDirect` with fewer bindings than markers | `SQL_ERROR` | `07001` | mock reply |
 | `SQLNumParams(stmt)` | `SQL_ERROR` | `HY010` | before a successful prepare |
 | `SQLNumParams(stmt)` | `SQL_SUCCESS`, count = 0 | — | prepared (placeholder) |
 | `SQLDescribeParam(stmt, 1)` | `SQL_ERROR` | `HY010` | before a successful prepare |
@@ -178,7 +202,8 @@ stray frame would be observable.
   The reference defines the answer as the IPD `SQL_DESC_COUNT`, i.e. the number of
   parameter markers the statement contains. The real count requires sidecar-side
   marker parsing; until the wire answers it, the host reports 0 regardless of
-  bindings. Deferred with the execution work.
+  bindings. Deferred; the execution wire (ADR 0004) and `describe_param` prove
+  the sidecar can parse markers, so the count can ride on that parsing.
 - **`SQLNumParams` requires `SQLPrepare`.** The reference's argument rules say
   it can be called only after `SQLPrepare`; its `HY010` row also names
   `SQLExecDirect`. The host follows the argument rule, so a directly executed
@@ -188,7 +213,8 @@ stray frame would be observable.
   which the driver normally populates from the data source. The host forwards
   `describe_param` and reports the sidecar's record. The mock parses markers; the
   three CSV samples do not and answer `HYC00`. Marker parsing and value
-  substitution in the samples are deferred with the execution work.
+  substitution in the samples are deferred (see `docs/deferred.md`); the mock
+  substitutes.
 - **`SQLDescribeParam` after `SQLExecDirect` is `HY010`.**
   The reference permits it (its `HY010` covers calls before either prepare or
   exec-direct), but the statement does not retain the directly executed text, so
@@ -209,7 +235,14 @@ stray frame would be observable.
   reference defines `SQL_PARAM_OUTPUT`/`SQL_PARAM_INPUT_OUTPUT` and the streamed
   kinds; this driver cannot return output values, so it reports "optional
   feature not implemented". A NULL value with a data-at-execution marker is
-  accepted at bind, but `SQLParamData`/`SQLPutData` are not exported.
+  accepted at bind, but `SQLParamData`/`SQLPutData` are not exported and
+  execution reports `HYC00` before sending a request.
+- **Parameter conversion covers a subset of the reference matrix.** The host
+  converts character, fixed integer, approximate, bit, and timestamp C values
+  to character, integer, approximate, bit, decimal (fixed integer C values
+  only), and timestamp SQL targets. Text-to-decimal, text-to-timestamp,
+  date/time targets, and binary values are `07006`/`HYC00`. The complete table
+  is deferred in `docs/deferred.md`.
 - **Driver-Manager-screened SQLSTATEs.** `07009`, `HY009`, and `HY105` are marked
   "(DM)" in the reference. The Driver Manager screens them before the driver for
   DM callers; the host also enforces them directly so direct-FFI callers see the

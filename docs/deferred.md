@@ -323,7 +323,7 @@ behavior to resolve an item silently.
 
 ## SQLBindParameter (Phase 3)
 
-### 2026-12-02 — Bound parameter values are not sent at execute — open
+### 2026-12-02 — Bound parameter values are not sent at execute — resolved
 - Found by: architect, while completing the Phase 3 host-local slice
 - Observed: `SQLBindParameter` stores the APD binding and `SQLExecute`/`SQLExecDirect`
   do not read it; the wire protocol carries no parameter values and the samples
@@ -333,11 +333,39 @@ behavior to resolve an item silently.
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17)
   requires the driver to send bound values (or data-at-execution) at execution
   time.
-- Needed: add a `parameters` field to the execute requests (protocol change,
-  ADR required) and convert each APD value with the `SQLGetData` matrix, then
-  teach the mock and the three samples to substitute markers. This is the next
-  Phase 3 increment; the bind surface and the `SQLDescribeParam` channel are in
-  place.
+- Decision (architect, ADR 0004): `ExecDirectRequest` and `ExecuteRequest` carry
+  `repeated Parameter { number, sql_type, value }` with a typed `Cell`; the host
+  snapshots the APD at execution and converts each C value to the bound SQL
+  type, and the mock substitutes each marker with the value's SQL literal.
+- Needed: none for the host and mock. Sample substitution and the remaining
+  conversion pairs are tracked below.
+
+### 2026-12-03 — The samples do not substitute parameters — open
+- Found by: architect, on the parameter-execution slice
+- Observed: the host sends `repeated Parameter` and the mock substitutes each
+  `?` marker; the Rust, C#, and Java samples ignore the field and execute the
+  text with its markers, so a parameterized statement against a sample cannot
+  return the bound row.
+- Expected: a sidecar executes the statement with the values the application
+  bound at execution time.
+- Needed: substitute markers in each sample's backend (Rust, C#, and Java,
+  including `OdbcBackend` where the database does its own binding) and add a
+  cross-implementation harness scenario once all three substitute.
+
+### 2026-12-03 — Parameter conversion covers a subset of the reference matrix — open
+- Found by: architect, while implementing ADR 0004
+- Observed: the host converts character, fixed integer, approximate, bit, and
+  timestamp C values to character, integer, approximate, bit, decimal (fixed
+  integer C values only), and timestamp SQL targets. Text-to-decimal,
+  text-to-timestamp, date/time SQL targets, and binary values are
+  `07006`/`HYC00`; data-at-execution is `HYC00`.
+- Expected: the [SQLBindParameter
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17)
+  defines the full C-to-SQL conversion table, including character-to-decimal
+  and the date/time targets.
+- Needed: pin the remaining conversions (a SQL Server capture is preferable)
+  and implement text-to-decimal and text-to-timestamp; `SQLParamData`/
+  `SQLPutData` cover data-at-execution.
 
 ### 2026-12-02 — No SQL Server capture for the Phase 3 functions — open
 - Found by: tester, while writing `docs/test-specs/phase-3/sql-bind-parameter.md`
@@ -372,8 +400,9 @@ behavior to resolve an item silently.
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldescribeparam-function?view=sql-server-ver17)
   reads the IPD fields populated from the data source; a backend that cannot
   describe a parameter may return `HYC00`.
-- Needed: make the samples parse markers (and substitute values) with the
-  parameter-execution work; the host channel and the mock are complete.
+- Needed: make the samples parse markers (and substitute values); marker
+  parsing is tracked with the sample-substitution item above, while the host
+  channel and the mock are complete.
 
 ### 2026-12-03 — SQLDescribeParam after SQLExecDirect is HY010 — open
 - Found by: architect, while wiring the sidecar-backed describe
@@ -405,7 +434,8 @@ behavior to resolve an item silently.
 - Observed: `SQL_PARAM_OUTPUT`, `SQL_PARAM_INPUT_OUTPUT`, and the ODBC 3.8
   streamed kinds return `SQL_ERROR`/`HYC00`. A `SQL_PARAM_INPUT` with a null
   value and a data-at-execution indicator is accepted at bind, but
-  `SQLParamData`/`SQLPutData` are not exported, so it cannot be executed.
+  `SQLParamData`/`SQLPutData` are not exported, so `SQLExecute`/`SQLExecDirect`
+  report `SQL_ERROR`/`HYC00` without sending a request.
 - Expected: the reference defines these kinds; a driver that supports them
   fills the output buffer after execution or requests data with
   `SQLPutData`.

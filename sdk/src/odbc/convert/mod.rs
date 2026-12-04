@@ -6,6 +6,7 @@
 //! with the per-family helpers in `numeric.rs`, `temporal.rs`, and `text.rs`.
 
 pub mod numeric;
+pub mod parameter;
 pub mod temporal;
 pub mod text;
 pub mod to_c;
@@ -66,6 +67,30 @@ impl ConvertError {
     pub fn restricted(message: impl Into<String>) -> Self {
         Self {
             sql_state: "07006",
+            message: message.into(),
+        }
+    }
+
+    /// A length or indicator that the binding cannot describe: `HY090`.
+    pub fn invalid_length(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: "HY090",
+            message: message.into(),
+        }
+    }
+
+    /// Character data that does not parse as the target type: `22018`.
+    pub fn invalid_character(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: "22018",
+            message: message.into(),
+        }
+    }
+
+    /// A datetime component outside its calendar range: `22007`.
+    pub fn invalid_datetime(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: "22007",
             message: message.into(),
         }
     }
