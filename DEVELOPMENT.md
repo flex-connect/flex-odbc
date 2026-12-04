@@ -55,7 +55,7 @@ artifact rather than the Rust API, so it must run after the driver is built.
   binding storage and `SQLGetData` read state live on
   `odbc/result_set.rs` (`ResultSet`/`Cursor`) and the ARD/APD in
   `odbc/descriptor.rs`, and SQL-to-C conversion lives under `odbc/convert/`.
-  `SQLGetInfo` is exported from `ffi/connection.rs` and resolves its
+  `SQLGetInfo` (with its wide `SQLGetInfoW`) is exported from `ffi/connection.rs` and resolves its
   information types in `odbc/info.rs`; `SQLGetFunctions` shares
   `ffi/connection.rs` and reads the single supported-function table in
   `odbc/functions.rs`; `SQLGetTypeInfo` shares `ffi/statement.rs` and builds its
@@ -141,7 +141,7 @@ The test tiers are:
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 200 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 68 | CSV backend, data parsing, envelope handling, parameter substitution |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 27 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 28 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
 | SDK conformance | `test-harness/tests/connection_attributes.rs` | 1 | Host-local connection attributes, live-value gates, and invalidation |
@@ -172,7 +172,7 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 72 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 68 | Envelope routing, `CsvBackend`, and parameter substitution |
 
-`docs/conformance-matrix.md` maps each of the 44 exports to the SQLSTATEs and
+`docs/conformance-matrix.md` maps each of the 45 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (60),

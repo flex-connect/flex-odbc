@@ -14,6 +14,7 @@ use super::common::{
 };
 use super::strings::{
     quote_value, read_string, read_wide_string, write_output_string, write_wide_output_string,
+    write_wide_output_string_bytes,
 };
 
 #[unsafe(no_mangle)]
@@ -282,93 +283,172 @@ pub unsafe extern "system" fn SQLGetInfo(
     string_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
-        let Some(dbc_id) = handles::from_handle(connection_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(dbc_id) else {
-            return SQL_INVALID_HANDLE;
-        };
-        dbc.diags.clear();
-
-        if !dbc.connected.load(Ordering::Acquire) {
-            dbc.diags.set("08003", 0, "Connection not open");
-            return SQL_ERROR;
+        // SAFETY: the caller guarantees `info_value` is writable for
+        // `buffer_length` bytes (or null) and `string_length` is a writable
+        // SQLSMALLINT (or null).
+        unsafe {
+            get_info(
+                connection_handle,
+                info_type,
+                info_value,
+                buffer_length,
+                string_length,
+                false,
+            )
         }
+    })
+}
 
-        match info::get_info(&dbc, info_type) {
-            Ok(InfoValue::Text(text)) => {
-                // `BufferLength` applies only to character output with a real
-                // value pointer; the reference ignores it for numeric output
-                // and for a null `InfoValuePtr`.
-                if !info_value.is_null() && buffer_length < 0 {
-                    dbc.diags.set("HY090", 0, "Invalid string or buffer length");
-                    return SQL_ERROR;
-                }
-                let effective_length = if info_value.is_null() {
-                    0
+/// `SQLGetInfoW`: the wide form of `SQLGetInfo`.
+///
+/// Character values are UTF-16LE, and `BufferLength` and `StringLengthPtr`
+/// count **bytes** (unlike the `SQLWCHAR`-unit convention of most wide
+/// entrypoints). A non-null `InfoValuePtr` on a character InfoType therefore
+/// requires an even, non-negative `BufferLength`; a negative or odd value is
+/// `SQL_ERROR`/`HY090` with nothing written. A null `InfoValuePtr` ignores
+/// `BufferLength` and reports the untruncated byte count, mirroring ANSI.
+/// Numeric InfoTypes keep the ANSI ABI: `InfoValuePtr` points at the C width,
+/// `BufferLength` is ignored, and `StringLengthPtr` receives that width.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLGetInfoW(
+    connection_handle: SQLHDBC,
+    info_type: SQLUSMALLINT,
+    info_value: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+        // SAFETY: the caller guarantees `info_value` is writable for
+        // `buffer_length` bytes (or null) and `string_length` is a writable
+        // SQLSMALLINT (or null).
+        unsafe {
+            get_info(
+                connection_handle,
+                info_type,
+                info_value,
+                buffer_length,
+                string_length,
+                true,
+            )
+        }
+    })
+}
+
+/// Shared implementation of the ANSI and wide `SQLGetInfo` entrypoints.
+///
+/// Validates in the spec's order: the handle (`SQL_INVALID_HANDLE`), clears
+/// diagnostics, requires an open connection (`08003`), resolves the value
+/// (unsupported `HYC00`, sidecar failures as in ANSI), then writes the output.
+/// For character output `BufferLength` applies only to a non-null
+/// `InfoValuePtr`; the ANSI form rejects every negative length, while the wide
+/// form writes UTF-16LE byte-counted and rejects a negative or odd length. A
+/// null `InfoValuePtr` passes an effective length of 0 to the writer so an
+/// ignored `BufferLength` is never rejected. Numeric output ignores
+/// `BufferLength`. A `SQL_SUCCESS_WITH_INFO` output posts `01004`.
+unsafe fn get_info(
+    connection_handle: SQLHDBC,
+    info_type: SQLUSMALLINT,
+    info_value: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length: *mut SQLSMALLINT,
+    wide: bool,
+) -> SQLRETURN {
+    let Some(dbc_id) = handles::from_handle(connection_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(dbc) = handles::get_dbc(dbc_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    dbc.diags.clear();
+
+    if !dbc.connected.load(Ordering::Acquire) {
+        dbc.diags.set("08003", 0, "Connection not open");
+        return SQL_ERROR;
+    }
+
+    match info::get_info(&dbc, info_type) {
+        Ok(InfoValue::Text(text)) => {
+            // `BufferLength` applies only to character output with a real
+            // value pointer; the reference ignores it for numeric output and
+            // for a null `InfoValuePtr`. The wide form additionally requires
+            // an even byte length for its UTF-16LE buffer.
+            if !info_value.is_null() && (buffer_length < 0 || (wide && buffer_length % 2 != 0)) {
+                dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+                return SQL_ERROR;
+            }
+            let effective_length = if info_value.is_null() {
+                0
+            } else {
+                buffer_length
+            };
+            // SAFETY: the caller guarantees `info_value` is writable for
+            // `effective_length` bytes (or null) and `string_length` is a
+            // writable SQLSMALLINT (or null).
+            let return_code = unsafe {
+                if wide {
+                    write_wide_output_string_bytes(
+                        info_value.cast::<SQLWCHAR>(),
+                        effective_length,
+                        &text,
+                        string_length,
+                    )
                 } else {
-                    buffer_length
-                };
-                // SAFETY: the caller guarantees `info_value` is writable for
-                // `buffer_length` bytes (or null) and `string_length` is a
-                // writable SQLSMALLINT (or null).
-                let return_code = unsafe {
                     write_output_string(
                         info_value.cast::<SQLCHAR>(),
                         effective_length,
                         &text,
                         string_length,
                     )
-                };
-                if return_code == SQL_SUCCESS_WITH_INFO {
-                    dbc.diags.push("01004", 0, "String data, right truncated");
                 }
-                return_code
+            };
+            if return_code == SQL_SUCCESS_WITH_INFO {
+                dbc.diags.push("01004", 0, "String data, right truncated");
             }
-            Ok(value) => {
-                // SAFETY: numeric output ignores `BufferLength`; the caller
-                // guarantees the C width the InfoType names is writable (or
-                // `info_value` is null).
-                unsafe { write_number(info_value, value, string_length) }
-            }
-            Err(InfoError::Unsupported) => {
-                dbc.diags
-                    .set("HYC00", 0, "Optional feature not implemented");
-                SQL_ERROR
-            }
-            Err(InfoError::NoEnvironment) => {
-                dbc.diags
-                    .set("08001", 0, "The environment is not available");
-                SQL_ERROR
-            }
-            Err(InfoError::Sidecar { state, message }) => {
-                let state = if state.is_empty() { "HY000" } else { &state };
-                let message = if message.is_empty() {
-                    "The sidecar rejected the information request"
-                } else {
-                    &message
-                };
-                dbc.diags.set(state, 0, message);
-                SQL_ERROR
-            }
-            Err(InfoError::Malformed) => {
-                dbc.diags.set(
-                    "HY000",
-                    0,
-                    "The sidecar returned a malformed information response",
-                );
-                SQL_ERROR
-            }
-            Err(InfoError::Transport(error)) => {
-                dbc.diags
-                    .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-                if let Some(env) = handles::get_env(dbc.env) {
-                    env.shutdown();
-                }
-                SQL_ERROR
-            }
+            return_code
         }
-    })
+        Ok(value) => {
+            // SAFETY: numeric output ignores `BufferLength`; the caller
+            // guarantees the C width the InfoType names is writable (or
+            // `info_value` is null).
+            unsafe { write_number(info_value, value, string_length) }
+        }
+        Err(InfoError::Unsupported) => {
+            dbc.diags
+                .set("HYC00", 0, "Optional feature not implemented");
+            SQL_ERROR
+        }
+        Err(InfoError::NoEnvironment) => {
+            dbc.diags
+                .set("08001", 0, "The environment is not available");
+            SQL_ERROR
+        }
+        Err(InfoError::Sidecar { state, message }) => {
+            let state = if state.is_empty() { "HY000" } else { &state };
+            let message = if message.is_empty() {
+                "The sidecar rejected the information request"
+            } else {
+                &message
+            };
+            dbc.diags.set(state, 0, message);
+            SQL_ERROR
+        }
+        Err(InfoError::Malformed) => {
+            dbc.diags.set(
+                "HY000",
+                0,
+                "The sidecar returned a malformed information response",
+            );
+            SQL_ERROR
+        }
+        Err(InfoError::Transport(error)) => {
+            dbc.diags
+                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
+            if let Some(env) = handles::get_env(dbc.env) {
+                env.shutdown();
+            }
+            SQL_ERROR
+        }
+    }
 }
 
 /// Write a numeric information value and its C width.
