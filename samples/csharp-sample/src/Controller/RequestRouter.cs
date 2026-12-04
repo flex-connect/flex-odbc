@@ -137,9 +137,11 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                     return new RoutingResult(
                         ResponseFactory.DescribeParam(
                             request.RequestId,
-                            ResponseFactory.DescribeParamFailure(
-                                "HYC00",
-                                "parameter metadata is not implemented")),
+                            StatementHandler.DescribeParam(
+                                backend,
+                                request.DescribeParam.ConnectionId,
+                                request.DescribeParam.StatementId,
+                                request.DescribeParam.ParameterNumber)),
                         Close: false);
                 default:
                     return new RoutingResult(

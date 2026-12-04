@@ -27,7 +27,7 @@ pub mod function_baselines;
 pub mod query_baseline_replay;
 pub mod query_baselines;
 
-use flex_odbc::odbc::convert::types::c_type_size;
+use flex_odbc::odbc::convert::types::{SQL_VARCHAR, c_type_size};
 pub use flex_odbc::odbc::ffi::*;
 pub use flex_odbc::odbc::*;
 use flex_odbc::platform::{decode_ansi, encode_ansi};
@@ -429,6 +429,15 @@ pub trait DriverApi {
     /// `StatementText` pointer.
     fn prepare(&self, stmt: SQLHSTMT, text: Option<&mut [u8]>, length: SQLINTEGER) -> SQLRETURN;
 
+    /// `SQLDescribeParam`: the return code, data type, column size, decimal
+    /// digits, and nullability. Outputs are zero when the call fails.
+    #[allow(clippy::type_complexity)]
+    fn describe_param(
+        &self,
+        stmt: SQLHSTMT,
+        parameter_number: SQLUSMALLINT,
+    ) -> (SQLRETURN, SQLSMALLINT, SQLULEN, SQLSMALLINT, SQLSMALLINT);
+
     /// `SQLExecDirect`. `text` is null when the caller supplies a null
     /// `StatementText` pointer.
     fn exec_direct(&self, stmt: SQLHSTMT, text: Option<&mut [u8]>, length: SQLINTEGER)
@@ -641,6 +650,14 @@ impl DriverApi for LibraryDriver {
 
     fn prepare(&self, stmt: SQLHSTMT, text: Option<&mut [u8]>, length: SQLINTEGER) -> SQLRETURN {
         prepare(stmt, text, length)
+    }
+
+    fn describe_param(
+        &self,
+        stmt: SQLHSTMT,
+        parameter_number: SQLUSMALLINT,
+    ) -> (SQLRETURN, SQLSMALLINT, SQLULEN, SQLSMALLINT, SQLSMALLINT) {
+        describe_param(stmt, parameter_number)
     }
 
     fn exec_direct(
@@ -935,6 +952,14 @@ type GetInfoFn = unsafe extern "system" fn(
 ) -> SQLRETURN;
 type GetFunctionsFn =
     unsafe extern "system" fn(SQLHDBC, SQLUSMALLINT, *mut SQLUSMALLINT) -> SQLRETURN;
+type DescribeParamFn = unsafe extern "system" fn(
+    SQLHSTMT,
+    SQLUSMALLINT,
+    *mut SQLSMALLINT,
+    *mut SQLULEN,
+    *mut SQLSMALLINT,
+    *mut SQLSMALLINT,
+) -> SQLRETURN;
 type GetDataFn = unsafe extern "system" fn(
     SQLHSTMT,
     SQLUSMALLINT,
@@ -975,6 +1000,7 @@ pub struct DllDriver {
     connect: SqlConnectFn,
     disconnect: DisconnectFn,
     prepare: ExecDirectFn,
+    describe_param: DescribeParamFn,
     exec_direct: ExecDirectFn,
     execute: ExecuteFn,
     fetch: FetchFn,
@@ -1017,6 +1043,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLDisconnect: {error}"))?;
         let prepare = *unsafe { library.get::<ExecDirectFn>(b"SQLPrepare\0") }
             .map_err(|error| format!("missing SQLPrepare: {error}"))?;
+        let describe_param = *unsafe { library.get::<DescribeParamFn>(b"SQLDescribeParam\0") }
+            .map_err(|error| format!("missing SQLDescribeParam: {error}"))?;
         let exec_direct = *unsafe { library.get::<ExecDirectFn>(b"SQLExecDirect\0") }
             .map_err(|error| format!("missing SQLExecDirect: {error}"))?;
         let execute = *unsafe { library.get::<ExecuteFn>(b"SQLExecute\0") }
@@ -1063,6 +1091,7 @@ impl DllDriver {
             connect,
             disconnect,
             prepare,
+            describe_param,
             exec_direct,
             execute,
             fetch,
@@ -1157,6 +1186,36 @@ impl DriverApi for DllDriver {
         // SAFETY: the statement handle is live and the text buffer (when
         // present) is readable for the supplied length or NUL-terminated.
         unsafe { (self.prepare)(stmt, pointer, length) }
+    }
+
+    fn describe_param(
+        &self,
+        stmt: SQLHSTMT,
+        parameter_number: SQLUSMALLINT,
+    ) -> (SQLRETURN, SQLSMALLINT, SQLULEN, SQLSMALLINT, SQLSMALLINT) {
+        let mut data_type: SQLSMALLINT = 0;
+        let mut column_size: SQLULEN = 0;
+        let mut decimal_digits: SQLSMALLINT = 0;
+        let mut nullable: SQLSMALLINT = 0;
+        // SAFETY: the statement handle is live and every output pointer is
+        // valid.
+        let return_code = unsafe {
+            (self.describe_param)(
+                stmt,
+                parameter_number,
+                &mut data_type,
+                &mut column_size,
+                &mut decimal_digits,
+                &mut nullable,
+            )
+        };
+        (
+            return_code,
+            data_type,
+            column_size,
+            decimal_digits,
+            nullable,
+        )
     }
 
     fn exec_direct(
@@ -2593,6 +2652,45 @@ pub fn run_ok_path(driver: &dyn DriverApi, config: &SidecarConfig, expectations:
         SQL_ERROR
     );
     expect_sqlstate_with(driver, SQL_HANDLE_DBC, dbc2, "IM002", "empty DSN");
+
+    // SQLDescribeParam reads the prepared statement's markers from the
+    // sidecar; the mock and the CSV samples report the same shape.
+    let (stmt_return, stmt) = driver.alloc_stmt(dbc1);
+    assert_eq!(stmt_return, SQL_SUCCESS, "SQLAllocHandle(STMT) failed");
+    let mut text =
+        b"select customer_id from customers where customer_id = ? and name = ?\0".to_vec();
+    expect_success(
+        driver.prepare(stmt, Some(&mut text), SQL_NTS_LEN.into()),
+        "SQLPrepare with markers",
+    );
+    let (return_code, data_type, column_size, decimal_digits, nullable) =
+        driver.describe_param(stmt, 1);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "SQLDescribeParam failed: {}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        (data_type, column_size, decimal_digits, nullable),
+        (SQL_VARCHAR, 10, 0, SQL_NULLABLE)
+    );
+    let (second_return, _, second_size, _, _) = driver.describe_param(stmt, 2);
+    assert_eq!(second_return, SQL_SUCCESS);
+    assert_eq!(second_size, 20);
+    let (past_return, ..) = driver.describe_param(stmt, 3);
+    assert_eq!(past_return, SQL_ERROR);
+    expect_sqlstate_with(
+        driver,
+        SQL_HANDLE_STMT,
+        stmt,
+        "07009",
+        "describe past the markers",
+    );
+    expect_success(
+        driver.free_handle(SQL_HANDLE_STMT, stmt),
+        "SQLFreeHandle(STMT)",
+    );
 
     // Freeing the last connection and then the environment reaps the child.
     expect_success(

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use flex_odbc_proto::{GetInfoResponse, OperationResponse};
+use flex_odbc_proto::{DescribeParamResponse, GetInfoResponse, OperationResponse};
 
 use crate::data::CsvDataSource;
 use crate::model::{
@@ -134,6 +134,27 @@ impl Backend for CsvBackend {
             Some(result) => ResponseFactory::success_with_result_only(connection_id, result),
             None => ResponseFactory::success(connection_id),
         }
+    }
+
+    fn describe_param(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        parameter_number: u32,
+    ) -> DescribeParamResponse {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return ResponseFactory::describe_param_failure("08003", "connection not open");
+        }
+        let Some(query) = self.prepared.get(&(connection_id, statement_id)) else {
+            return ResponseFactory::describe_param_failure("HY010", "statement is not prepared");
+        };
+        let markers = parameter_marker_count(query);
+        if parameter_number == 0 || parameter_number as usize > markers {
+            return ResponseFactory::describe_param_failure("07009", "invalid parameter number");
+        }
+        // The fixture database has no parameter metadata, so report the same
+        // deterministic shape as the mock: VARCHAR(10 * n), nullable.
+        ResponseFactory::describe_param_metadata(12, 10 * u64::from(parameter_number), 0, 1)
     }
 
     fn exec_direct(
@@ -276,6 +297,20 @@ impl Backend for CsvBackend {
             _ => ResponseFactory::info_failure("HYC00", "unsupported information type"),
         }
     }
+}
+
+/// Count `?` parameter markers outside single-quoted SQL strings.
+fn parameter_marker_count(query: &str) -> usize {
+    let mut in_string = false;
+    let mut markers = 0;
+    for character in query.chars() {
+        match character {
+            '\'' => in_string = !in_string,
+            '?' if !in_string => markers += 1,
+            _ => {}
+        }
+    }
+    markers
 }
 
 #[cfg(test)]
@@ -551,6 +586,69 @@ mod tests {
         let id = backend.alloc_connect().connection_id;
         assert_eq!(backend.prepare(id, 1, "select 1").sql_state, "08003");
         assert_eq!(backend.prepare(99, 1, "select 1").sql_state, "08003");
+    }
+
+    #[test]
+    fn describe_param_reports_each_marker() {
+        let (mut backend, id) = connected();
+        assert!(
+            backend
+                .prepare(
+                    id,
+                    1,
+                    "select customer_id from customers where customer_id = ? and name = ?",
+                )
+                .success
+        );
+
+        let first = backend.describe_param(id, 1, 1);
+        assert!(first.success);
+        let parameter = first.parameter.expect("parameter");
+        assert_eq!(parameter.data_type, 12);
+        assert_eq!(parameter.column_size, 10);
+        assert_eq!(parameter.decimal_digits, 0);
+        assert_eq!(parameter.nullable, 1);
+
+        let second = backend.describe_param(id, 1, 2);
+        assert!(second.success);
+        assert_eq!(second.parameter.expect("parameter").column_size, 20);
+    }
+
+    #[test]
+    fn describe_param_rejects_a_missing_statement_or_parameter() {
+        let mut backend = backend();
+        let id = backend.alloc_connect().connection_id;
+        assert_eq!(backend.describe_param(id, 1, 1).sql_state, "08003");
+        assert_eq!(backend.describe_param(99, 1, 1).sql_state, "08003");
+
+        assert!(backend.connect(id, "DSN=mock").success);
+        // Nothing is prepared on statement 1 yet.
+        assert_eq!(backend.describe_param(id, 1, 1).sql_state, "HY010");
+
+        assert!(
+            backend
+                .prepare(
+                    id,
+                    1,
+                    "select customer_id from customers where customer_id = ?"
+                )
+                .success
+        );
+        assert_eq!(backend.describe_param(id, 1, 0).sql_state, "07009");
+        assert_eq!(backend.describe_param(id, 1, 2).sql_state, "07009");
+    }
+
+    #[test]
+    fn describe_param_ignores_a_marker_inside_a_string_literal() {
+        let (mut backend, id) = connected();
+        assert!(
+            backend
+                .prepare(id, 1, "select '?' from customers where customer_id = ?")
+                .success
+        );
+
+        assert!(backend.describe_param(id, 1, 1).success);
+        assert_eq!(backend.describe_param(id, 1, 2).sql_state, "07009");
     }
 
     #[test]

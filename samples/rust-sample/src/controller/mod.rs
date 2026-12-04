@@ -153,13 +153,15 @@ impl RequestRouter {
             request::Body::FreeStmt(free) => {
                 StatementHandler::free_stmt(backend, free.connection_id, free.statement_id)
             }
-            request::Body::DescribeParam(_) => {
+            request::Body::DescribeParam(describe) => {
                 return RoutingResult {
                     response: ResponseFactory::describe_param_response(
                         request_id,
-                        ResponseFactory::describe_param_failure(
-                            "HYC00",
-                            "parameter metadata is not implemented",
+                        StatementHandler::describe_param(
+                            backend,
+                            describe.connection_id,
+                            describe.statement_id,
+                            describe.parameter_number,
                         ),
                     ),
                     close: false,

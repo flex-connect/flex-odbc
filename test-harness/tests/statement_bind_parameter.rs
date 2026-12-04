@@ -441,6 +441,28 @@ fn describe_param_reports_the_sidecar_parameter_metadata() {
 }
 
 #[test]
+fn describe_param_ignores_markers_inside_string_literals() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut sql = b"select '?' from customers where customer_id = ?\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(sql.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // The quoted '?' is a string literal, not a parameter marker, so only the
+    // trailing marker is a parameter.
+    assert_eq!(describe_param(stmt, 1).0, SQL_SUCCESS);
+    assert_eq!(describe_param(stmt, 2).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "07009", "quoted marker is literal");
+}
+
+#[test]
 fn describe_param_rejects_malformed_sidecar_metadata() {
     let config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"

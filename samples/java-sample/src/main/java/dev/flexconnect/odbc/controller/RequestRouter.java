@@ -158,8 +158,11 @@ public final class RequestRouter {
             case DESCRIBE_PARAM:
                 response = ResponseFactory.describeParam(
                     request.getRequestId(),
-                    ResponseFactory.describeParamFailure(
-                        "HYC00", "parameter metadata is not implemented"));
+                    StatementHandler.describeParam(
+                        backend,
+                        request.getDescribeParam().getConnectionId(),
+                        request.getDescribeParam().getStatementId(),
+                        request.getDescribeParam().getParameterNumber()));
                 break;
             case BODY_NOT_SET:
             default:

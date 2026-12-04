@@ -12,6 +12,7 @@ import dev.flexconnect.odbc.model.RowCursor;
 import dev.flexconnect.odbc.model.SampleData;
 import dev.flexconnect.odbc.model.TableCatalog;
 import dev.flexconnect.odbc.model.TableFilters;
+import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.view.ResponseFactory;
@@ -136,6 +137,25 @@ public final class CsvBackend implements SidecarBackend {
         }
         return ResponseFactory.successWithResult(
             connectionId, ResultProjection.toResult(selected.schema()));
+    }
+
+    @Override
+    public DescribeParamResponse describeParam(
+            long connectionId, long statementId, int parameterNumber) {
+        if (!Boolean.TRUE.equals(connections.get(connectionId))) {
+            return ResponseFactory.describeParamFailure("08003", "connection not open");
+        }
+        String query = prepared.get(new Key(connectionId, statementId));
+        if (query == null) {
+            return ResponseFactory.describeParamFailure("HY010", "statement is not prepared");
+        }
+        int markers = parameterMarkerCount(query);
+        if (parameterNumber < 1 || parameterNumber > markers) {
+            return ResponseFactory.describeParamFailure("07009", "invalid parameter number");
+        }
+        // The fixture database has no parameter metadata, so report the same
+        // deterministic shape as the mock: VARCHAR(10 * n), nullable.
+        return ResponseFactory.describeParamMetadata(12, 10L * parameterNumber, 0, 1);
     }
 
     @Override
@@ -264,6 +284,21 @@ public final class CsvBackend implements SidecarBackend {
             case 18 -> ResponseFactory.infoText("0.1.0");
             default -> ResponseFactory.infoFailure("HYC00", "unsupported information type");
         };
+    }
+
+    /** Count {@code ?} parameter markers outside single-quoted text. */
+    private static int parameterMarkerCount(String query) {
+        int markers = 0;
+        boolean inString = false;
+        for (int index = 0; index < query.length(); index++) {
+            char character = query.charAt(index);
+            if (character == '\'') {
+                inString = !inString;
+            } else if (character == '?' && !inString) {
+                markers++;
+            }
+        }
+        return markers;
     }
 
     private void dropCursors(long connectionId) {

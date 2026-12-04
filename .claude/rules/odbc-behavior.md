@@ -240,9 +240,10 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   SQL type, negative decimal digits, unrepresentable size, or an invalid
   nullability) is `HY000`, an unexpected response is `HY000`, and a transport
   failure is `08S01` with the sidecar shut down. Null output pointers are
-  guarded. The mock sidecar parses markers so the SDK and ABI tiers exercise
-  the channel; the three samples answer `HYC00` until they parse markers. The
-  wide entrypoint does not exist (no wide form is needed for this function).
+  guarded. The mock and the three CSV samples parse the markers and report one
+  `VARCHAR(10 * n)` nullable record each, so the SDK, ABI, and
+  cross-implementation tiers all exercise the channel. The wide entrypoint does
+  not exist (no wide form is needed for this function).
 - `SQLGetInfo` is connection-scoped. `SQL_DRIVER_NAME` (`"flex_odbc.dll"`),
   `SQL_DRIVER_VER` (the crate version in `##.##.####` form),
   `SQL_DRIVER_ODBC_VER` (`"03.52"`), `SQL_MAX_CONCURRENT_ACTIVITIES` and its

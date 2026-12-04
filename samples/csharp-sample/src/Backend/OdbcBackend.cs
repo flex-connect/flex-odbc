@@ -121,6 +121,22 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             return ResponseFactory.Success(connectionId);
         }
 
+        public DescribeParamResponse DescribeParam(
+            ulong connectionId,
+            ulong statementId,
+            uint parameterNumber)
+        {
+            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+                || connection is null)
+            {
+                return ResponseFactory.DescribeParamFailure("08003", "connection not open");
+            }
+            // System.Data.Odbc exposes no parameter metadata before execution.
+            return ResponseFactory.DescribeParamFailure(
+                "HYC00",
+                "parameter metadata is not available from the ODBC backend");
+        }
+
         public OperationResponse ExecDirect(
             ulong connectionId,
             ulong statementId,

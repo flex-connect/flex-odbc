@@ -1,4 +1,4 @@
-use flex_odbc_proto::OperationResponse;
+use flex_odbc_proto::{DescribeParamResponse, OperationResponse};
 
 use crate::backend::Backend;
 use crate::model::{ColumnFilters, TableFilters};
@@ -14,6 +14,15 @@ impl StatementHandler {
         query: &str,
     ) -> OperationResponse {
         backend.prepare(connection_id, statement_id, query)
+    }
+
+    pub fn describe_param<B: Backend>(
+        backend: &mut B,
+        connection_id: u64,
+        statement_id: u64,
+        parameter_number: u32,
+    ) -> DescribeParamResponse {
+        backend.describe_param(connection_id, statement_id, parameter_number)
     }
 
     pub fn exec_direct<B: Backend>(

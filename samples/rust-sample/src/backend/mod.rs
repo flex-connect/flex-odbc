@@ -3,7 +3,7 @@
 
 mod csv_backend;
 
-use flex_odbc_proto::{GetInfoResponse, OperationResponse};
+use flex_odbc_proto::{DescribeParamResponse, GetInfoResponse, OperationResponse};
 
 use crate::model::{ColumnFilters, TableFilters};
 use crate::view::ResponseFactory;
@@ -38,6 +38,14 @@ pub trait Backend {
     /// Prepare SQL text on a statement, returning its result metadata when the
     /// catalog knows the query.
     fn prepare(&mut self, connection_id: u64, statement_id: u64, query: &str) -> OperationResponse;
+
+    /// Return one parameter marker's SQL metadata for the prepared statement.
+    fn describe_param(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        parameter_number: u32,
+    ) -> DescribeParamResponse;
 
     /// Execute SQL text directly on a statement.
     fn exec_direct(

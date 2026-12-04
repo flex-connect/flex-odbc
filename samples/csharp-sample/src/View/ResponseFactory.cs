@@ -111,8 +111,9 @@ namespace FlexOdbc.Sidecar.CSharp.View
         }
 
         /// <summary>
-        /// The samples are CSV-backed and do not parse parameter markers, so
-        /// SQLDescribeParam always fails with HYC00.
+        /// A failed <c>describe_param</c> reply: no prepared statement (HY010),
+        /// an out-of-range parameter (07009), or a backend that cannot describe
+        /// parameters (HYC00).
         /// </summary>
         public static DescribeParamResponse DescribeParamFailure(string sqlState, string message)
         {
@@ -121,6 +122,26 @@ namespace FlexOdbc.Sidecar.CSharp.View
                 Success = false,
                 SqlState = sqlState,
                 ErrorMessage = message,
+            };
+        }
+
+        /// <summary>A successful <c>describe_param</c> reply for one marker.</summary>
+        public static DescribeParamResponse DescribeParamMetadata(
+            int dataType,
+            ulong columnSize,
+            int decimalDigits,
+            int nullable)
+        {
+            return new DescribeParamResponse
+            {
+                Success = true,
+                Parameter = new ParameterMetadata
+                {
+                    DataType = dataType,
+                    ColumnSize = columnSize,
+                    DecimalDigits = decimalDigits,
+                    Nullable = nullable,
+                },
             };
         }
 
