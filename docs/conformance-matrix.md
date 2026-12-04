@@ -1,4 +1,4 @@
-# Conformance matrix: the 48 exports
+# Conformance matrix: the 52 exports
 
 Compiled from `.claude/rules/odbc-behavior.md`, the per-function specs in
 `docs/test-specs/`, the captured baselines in `test-data/expected/`, and the
@@ -67,6 +67,10 @@ dedicated argument test. A Replay wildcard can include a scenario recorded in
 | `SQLGetStmtAttr` | Reads back the stored or substituted value; `SQL_ATTR_ROW_NUMBER` read-only and 0 before a row is positioned (reference `24000`, deferred); null output guarded | SDK `statement_attributes`; ABI `attributes_through_the_dll` |
 | `SQLSetConnectAttr` | Host-local; access mode/timeouts/quiet mode recorded; packet size only before connect (`HY011`); catalog pending `24000`; fixed-value attributes reject other values `HYC00`; unknown `HY092`; illegal `HY024` | SDK `connection_attributes`; ABI `attributes_through_the_dll` |
 | `SQLGetConnectAttr` | Reads back; unset catalog `SQL_NO_DATA`; connection-dead reflects open/closed; auto IPD reports 0; null output guarded | SDK `connection_attributes`; ABI `attributes_through_the_dll` |
+| `SQLSetConnectAttrW` | Wide form of `SQLSetConnectAttr`: only `SQL_ATTR_CURRENT_CATALOG` is character-valued; its `ValuePtr` is UTF-16LE and `StringLength` counts **bytes** (`SQL_NTS` scans, a negative non-NTS length or an odd non-negative byte count is `HY090`; the odd rule is a documented reference gap), a null pointer is `HY009`, pending-result `24000` and packet-size `HY011` run before the value check; integer attributes keep the ANSI behavior and width. Reference-derived; no capture exists | ABI `wide_attributes_through_the_dll` |
+| `SQLGetConnectAttrW` | Wide form of `SQLGetConnectAttr`: the catalog is UTF-16LE with **byte-counted even** `BufferLength` and byte `StringLengthPtr`, negative or odd buffer `HY090`, pair-safe truncation `SQL_SUCCESS_WITH_INFO`/`01004`, unset catalog `SQL_NO_DATA` before the buffer checks, and a null `ValuePtr` writing no text but still reporting the byte count; integer attributes ignore `BufferLength`. Reference-derived; no capture exists | ABI `wide_attributes_through_the_dll` |
+| `SQLSetStmtAttrW` | Behaviorally identical to `SQLSetStmtAttr`: every accepted statement attribute is integer or pointer, so `StringLength` is ignored and the same `24000`/`HY011` gates, `01S02` substitution, and `HY024`/`HYC00`/`HY092` map apply. Reference-derived; no capture exists | ABI `wide_attributes_through_the_dll` |
+| `SQLGetStmtAttrW` | Behaviorally identical to `SQLGetStmtAttr`: integer output at the ANSI width, `BufferLength`/`StringLengthPtr` unused, `SQL_ATTR_ROW_NUMBER` live and read-only, and the same `HY092`/`HYC00` map. Reference-derived; no capture exists | ABI `wide_attributes_through_the_dll` |
 
 ## Reference cross-check
 
@@ -96,16 +100,20 @@ differ from a strict reading or are not exercised by a capture; each is in
 - Catalog replies that are malformed but successful are not yet hardened to
   `HY000`.
 - The remaining wide (`SQL...W`) entrypoints and `SQL_C_WCHAR` in `SQLBindCol`
-  are Phase 5; twelve wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
+  are Phase 5; sixteen wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
   `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`,
   `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`,
-  `SQLColumnsW`, and `SQLGetTypeInfoW` —
-  have landed without a capture. `SQLColAttributeW`, `SQLGetDiagFieldW`, and
-  `SQLGetInfoW` count `BufferLength`/`StringLengthPtr` in bytes, not
-  `SQLWCHAR` units as `SQLDescribeColW`, `SQLGetDiagRecW`, `SQLTablesW`, and
-  `SQLColumnsW` do.
+  `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`,
+  `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, and `SQLGetStmtAttrW` —
+  have landed without a capture. `SQLColAttributeW`, `SQLGetDiagFieldW`,
+  `SQLGetInfoW`, and `SQLGetConnectAttrW` count
+  `BufferLength`/`StringLengthPtr` in bytes, not `SQLWCHAR` units as
+  `SQLDescribeColW`, `SQLGetDiagRecW`, `SQLTablesW`, and `SQLColumnsW` do;
+  `SQLSetConnectAttrW.StringLength` is likewise a byte count.
   `SQLGetTypeInfoW` has no `SQLWCHAR` argument and installs the identical
   `SQL_VARCHAR` result set; Unicode access is a `SQL_C_WCHAR` target.
+  `SQLSetStmtAttrW`/`SQLGetStmtAttrW` are behaviorally ANSI because no accepted
+  statement attribute is character-valued.
 
 ## Adding a row
 

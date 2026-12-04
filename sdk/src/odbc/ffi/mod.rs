@@ -25,14 +25,15 @@ mod strings;
 pub use allocation::{SQLAllocHandle, SQLFreeHandle};
 pub use connection::{
     SQLAllocConnect, SQLConnect, SQLConnectW, SQLDisconnect, SQLDriverConnect, SQLDriverConnectW,
-    SQLFreeConnect, SQLGetConnectAttr, SQLGetFunctions, SQLGetInfo, SQLGetInfoW, SQLSetConnectAttr,
+    SQLFreeConnect, SQLGetConnectAttr, SQLGetConnectAttrW, SQLGetFunctions, SQLGetInfo,
+    SQLGetInfoW, SQLSetConnectAttr, SQLSetConnectAttrW,
 };
 pub use diagnostics::{SQLGetDiagField, SQLGetDiagFieldW, SQLGetDiagRec, SQLGetDiagRecW};
 pub use env::{SQLAllocEnv, SQLFreeEnv, SQLSetEnvAttr};
 pub use statement::{
     SQLBindCol, SQLBindParameter, SQLCloseCursor, SQLColAttribute, SQLColAttributeW, SQLColumns,
     SQLColumnsW, SQLDescribeCol, SQLDescribeColW, SQLDescribeParam, SQLExecDirect, SQLExecDirectW,
-    SQLExecute, SQLFetch, SQLFreeStmt, SQLGetData, SQLGetStmtAttr, SQLGetTypeInfo, SQLGetTypeInfoW,
-    SQLNumParams, SQLNumResultCols, SQLPrepare, SQLPrepareW, SQLRowCount, SQLSetStmtAttr,
-    SQLTables, SQLTablesW,
+    SQLExecute, SQLFetch, SQLFreeStmt, SQLGetData, SQLGetStmtAttr, SQLGetStmtAttrW, SQLGetTypeInfo,
+    SQLGetTypeInfoW, SQLNumParams, SQLNumResultCols, SQLPrepare, SQLPrepareW, SQLRowCount,
+    SQLSetStmtAttr, SQLSetStmtAttrW, SQLTables, SQLTablesW,
 };
