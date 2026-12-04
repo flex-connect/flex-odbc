@@ -118,7 +118,9 @@ End-to-end ABI test: allocate an environment in `cancel-hang` mode, call
 `SQLDriverConnect` on one thread, call `SQLCancelHandle(SQL_HANDLE_DBC, dbc)` on
 another, and assert the connect returns `SQL_ERROR`/`HY008` while the cancel
 returns `SQL_SUCCESS`; also assert an idle cancel is `SQL_SUCCESS` with no frame
-(report file) and that `SQLCancel` on the statement delegates.
+(report file). `SQLCancel`'s statement delegation is covered by the existing
+exports test (idle success and wrong-type handling); `cancel-hang` cannot
+allocate a statement after a cancelled connect, so it is not repeated there.
 
 C#/Java remain `supports_cancel=false` and are untouched.
 
