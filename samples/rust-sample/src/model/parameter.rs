@@ -23,37 +23,110 @@ impl ParameterError {
     }
 }
 
+/// Byte offsets of `?` markers outside SQL literals, quoted or bracketed
+/// identifiers, and `--`/`/* */` comments. This mirrors the host's
+/// `SQLNumParams` scan so a quoted or commented `?` is not a parameter.
+pub fn marker_positions(query: &str) -> Vec<usize> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum State {
+        Plain,
+        Single,
+        Double,
+        Bracket,
+        LineComment,
+        BlockComment,
+    }
+
+    let bytes = query.as_bytes();
+    let mut state = State::Plain;
+    let mut positions = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match state {
+            State::Plain => match byte {
+                b'\'' => state = State::Single,
+                b'"' => state = State::Double,
+                b'[' => state = State::Bracket,
+                b'-' if bytes.get(index + 1) == Some(&b'-') => {
+                    state = State::LineComment;
+                    index += 1;
+                }
+                b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                    state = State::BlockComment;
+                    index += 1;
+                }
+                b'?' => positions.push(index),
+                _ => {}
+            },
+            State::Single => {
+                if byte == b'\'' {
+                    if bytes.get(index + 1) == Some(&b'\'') {
+                        index += 1;
+                    } else {
+                        state = State::Plain;
+                    }
+                }
+            }
+            State::Double => {
+                if byte == b'"' {
+                    if bytes.get(index + 1) == Some(&b'"') {
+                        index += 1;
+                    } else {
+                        state = State::Plain;
+                    }
+                }
+            }
+            State::Bracket => {
+                if byte == b']' {
+                    state = State::Plain;
+                }
+            }
+            State::LineComment => {
+                if byte == b'\n' {
+                    state = State::Plain;
+                }
+            }
+            State::BlockComment => {
+                if byte == b'*' && bytes.get(index + 1) == Some(&b'/') {
+                    state = State::Plain;
+                    index += 1;
+                }
+            }
+        }
+        index += 1;
+    }
+    positions
+}
+
 /// Replace each `?` marker with the corresponding parameter's SQL literal.
 ///
 /// Markers are consumed in parameter-number order; every marker must have a
 /// binding and the numbers must be contiguous from 1, otherwise the request is
-/// `07001` (wrong number of parameters).
+/// `07002` (COUNT field incorrect).
 pub fn substitute_parameters(
     query: &str,
     parameters: &[Parameter],
 ) -> Result<String, ParameterError> {
-    let markers = query.matches('?').count();
-    if markers != parameters.len() {
+    let markers = marker_positions(query);
+    if markers.len() != parameters.len() {
         return Err(ParameterError::new(
-            "07001",
+            "07002",
             format!(
-                "wrong number of parameters: {markers} markers, {} bound",
+                "wrong number of parameters: {} markers, {} bound",
+                markers.len(),
                 parameters.len()
             ),
         ));
     }
 
     let mut substituted = String::with_capacity(query.len());
-    let mut next = 0usize;
-    for character in query.chars() {
-        if character != '?' {
-            substituted.push(character);
-            continue;
-        }
+    let mut start = 0usize;
+    for (next, position) in markers.iter().enumerate() {
         let parameter = &parameters[next];
         if parameter.number != (next + 1) as u32 {
             return Err(ParameterError::new(
-                "07001",
+                "07002",
                 format!(
                     "parameter {} is out of order; expected {}",
                     parameter.number,
@@ -61,9 +134,11 @@ pub fn substitute_parameters(
                 ),
             ));
         }
+        substituted.push_str(&query[start..*position]);
         substituted.push_str(&parameter_literal(parameter)?);
-        next += 1;
+        start = position + 1;
     }
+    substituted.push_str(&query[start..]);
     Ok(substituted)
 }
 
@@ -223,16 +298,27 @@ mod tests {
     }
 
     #[test]
-    fn a_count_or_number_mismatch_is_07001() {
+    fn a_count_or_number_mismatch_is_07002() {
         let parameters = [integer_parameter(1, 1)];
         let error = substitute_parameters("select ?, ?", &parameters).expect_err("count");
-        assert_eq!(error.sql_state, "07001");
+        assert_eq!(error.sql_state, "07002");
 
         let error =
             substitute_parameters("select ?", &[integer_parameter(2, 1)]).expect_err("number");
         assert_eq!(
             error,
-            ParameterError::new("07001", "parameter 2 is out of order; expected 1")
+            ParameterError::new("07002", "parameter 2 is out of order; expected 1")
         );
+    }
+
+    #[test]
+    fn quoted_and_commented_markers_are_literals() {
+        let parameters = [integer_parameter(1, 3)];
+        let query = substitute_parameters(
+            "select ?, '?', \"?\", [?], 1 -- ?\n, /* ? */ 2",
+            &parameters,
+        )
+        .expect("substitute");
+        assert_eq!(query, "select 3, '?', \"?\", [?], 1 -- ?\n, /* ? */ 2");
     }
 }

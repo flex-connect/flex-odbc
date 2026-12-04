@@ -139,8 +139,8 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 182 | One module, including private items |
-| Unit | `samples/rust-sample/src/**` | 67 | CSV backend, data parsing, envelope handling, parameter substitution |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 184 | One module, including private items |
+| Unit | `samples/rust-sample/src/**` | 68 | CSV backend, data parsing, envelope handling, parameter substitution |
 | Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 19 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
@@ -169,13 +169,13 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
 | Client simulator | `tools/client-simulator/src/**` | 26 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
-| C# sample | `samples/csharp-sample/test` | 71 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 90 | Envelope routing, `CsvBackend`, and parameter substitution |
+| C# sample | `samples/csharp-sample/test` | 72 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 91 | Envelope routing, `CsvBackend`, and parameter substitution |
 
 `docs/conformance-matrix.md` maps each of the 32 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
-Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (58),
+Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (60),
 `odbc/attributes.rs` (9), `odbc/descriptor.rs` (16), `odbc/diag.rs` (3),
 `odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/parameters.rs` (6),
 `odbc/type_info.rs` (6), `odbc/ffi/` (16: common 2, diagnostics 2, env 2,
@@ -305,9 +305,11 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   the APD and sends `repeated Parameter` with `SQLExecDirect`/`SQLExecute`, a
   rebound value is sent by the next execute, a NULL binding arrives as a NULL
   cell, character text converts to the bound integer type, `SQL_C_WCHAR`
-  follows the same path, and the deferred or unconvertible cases are
-  `HYC00`/`07006`/`22018`/`22003` with no frame reaching the sidecar. Marker
-  parsing in the samples remains deferred; see `docs/deferred.md`.
+  follows the same path, an approximate value truncates to an integer, and the
+  deferred or unconvertible cases are `HYC00`/`07002`/`22018`/`22001` with no
+  frame reaching the sidecar. The SDK unit tests cover the remaining
+  `ColumnSize` truncation and `SQL_DEFAULT_PARAM`. The mock and all three
+  samples parse and substitute markers; see `docs/deferred.md`.
 - `statement_num_result_cols` covers the host-local `SQLNumResultCols` contract:
   the IRD count after a successful select, 0 after a successful non-query,
   `HY010` before execute and after `SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)`,

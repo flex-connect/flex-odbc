@@ -309,19 +309,9 @@ public final class CsvBackend implements SidecarBackend {
         };
     }
 
-    /** Count {@code ?} parameter markers outside single-quoted text. */
+    /** Count {@code ?} markers with the substitution scan. */
     private static int parameterMarkerCount(String query) {
-        int markers = 0;
-        boolean inString = false;
-        for (int index = 0; index < query.length(); index++) {
-            char character = query.charAt(index);
-            if (character == '\'') {
-                inString = !inString;
-            } else if (character == '?' && !inString) {
-                markers++;
-            }
-        }
-        return markers;
+        return ParameterSubstitution.markerPositions(query).size();
     }
 
     private void dropCursors(long connectionId) {

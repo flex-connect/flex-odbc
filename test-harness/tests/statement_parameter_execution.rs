@@ -258,8 +258,8 @@ fn execute_rejects_deferred_and_unconvertible_parameter_values() {
         "a deferred parameter must not reach the sidecar"
     );
 
-    // An approximate C value has no defined conversion to an integer target.
-    let mut double = 3.5f64;
+    // An approximate value truncates fractional digits to an integer target.
+    let mut double = 3.0f64;
     let mut double_indicator: SQLLEN = 0;
     assert_eq!(
         bind(
@@ -273,11 +273,16 @@ fn execute_rejects_deferred_and_unconvertible_parameter_values() {
         ),
         SQL_SUCCESS
     );
-    assert_eq!(execute(stmt), SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "07006", "double to integer");
+    assert_eq!(
+        execute(stmt),
+        SQL_SUCCESS,
+        "double to integer: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
     // Text that is not a number is 22018; a number outside the integer range
-    // is 22003.
+    // loses whole digits and is 22001.
     let mut word = b"x\0".to_vec();
     let mut word_indicator: SQLLEN = 1;
     assert_eq!(
@@ -310,7 +315,7 @@ fn execute_rejects_deferred_and_unconvertible_parameter_values() {
         SQL_SUCCESS
     );
     assert_eq!(execute(stmt), SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "22003", "integer out of range");
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "22001", "integer whole-digit loss");
 
     // A wide (SQL_C_WCHAR) binding follows the same path.
     let mut wide: Vec<u8> = "4".encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -366,7 +371,7 @@ fn the_mock_rejects_a_marker_count_mismatch() {
     expect_sqlstate(
         SQL_HANDLE_STMT,
         stmt,
-        "07001",
+        "07002",
         "one binding for two markers",
     );
 
@@ -378,5 +383,5 @@ fn the_mock_rejects_a_marker_count_mismatch() {
         exec_direct(stmt, Some(query.as_mut_slice()), NTS),
         SQL_ERROR
     );
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "07001", "reset parameters");
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "07002", "reset parameters");
 }

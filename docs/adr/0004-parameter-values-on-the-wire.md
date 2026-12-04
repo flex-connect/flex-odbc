@@ -58,8 +58,9 @@ sends the type the application assigned, so a backend binds
 type from the value's variant.
 
 The host does **not** send a parameter for an unbound number. A sidecar that
-counts markers may reject a count mismatch with `07001` (wrong number of
-parameters); the host forwards that SQLSTATE like any other sidecar rejection.
+counts markers may reject a count mismatch with `07002` (COUNT field incorrect,
+the SQLExecDirect/SQLExecute diagnostics table entry for this condition); the
+host forwards that SQLSTATE like any other sidecar rejection.
 
 ### 3. The host converts C to SQL at execute time
 

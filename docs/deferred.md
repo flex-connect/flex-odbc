@@ -357,7 +357,7 @@ behavior to resolve an item silently.
   literal and replaces the `?` markers in `exec_direct`/`execute` before query
   normalization, mirroring the mock. `OdbcBackend` substitutes literals too so
   both C# backends share one rule. A marker/count or number mismatch is
-  `07001`; binary values are `HYC00`.
+  `07002`; binary values are `HYC00`.
 - Needed: none. The per-sample unit tests cover direct execution, per-execute
   rebinding, and the mismatch state; a cross-implementation harness scenario is
   tracked below.
@@ -375,11 +375,12 @@ behavior to resolve an item silently.
 
 ### 2026-12-03 — Parameter conversion covers a subset of the reference matrix — open
 - Found by: architect, while implementing ADR 0004
-- Observed: the host converts character, fixed integer, approximate, bit, and
-  timestamp C values to character, integer, approximate, bit, decimal (fixed
-  integer C values only), and timestamp SQL targets. Text-to-decimal,
-  text-to-timestamp, date/time SQL targets, and binary values are
-  `07006`/`HYC00`; data-at-execution is `HYC00`.
+- Observed: the host converts character, fixed integer (including the full
+  unsigned 64-bit range), approximate, bit, and timestamp C values to character,
+  integer, approximate, bit, decimal (fixed and bit C values), and timestamp SQL
+  targets, with the reference's truncation states. Text-to-decimal,
+  text-to-timestamp, date/time SQL targets, and binary values are `HYC00`;
+  data-at-execution is `HYC00`.
 - Expected: the [SQLBindParameter
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17)
   defines the full C-to-SQL conversion table, including character-to-decimal

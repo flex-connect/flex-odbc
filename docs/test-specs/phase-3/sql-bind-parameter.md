@@ -151,8 +151,8 @@ literal selects the row):
 | `exec_direct_sends_a_text_binding_converted_to_the_sql_type` | mock sidecar | `SQL_C_CHAR` `"3"` bound as `SQL_INTEGER` is converted, sent, and substituted; the row is `Carol`. |
 | `execute_sends_the_current_apd_snapshot_each_time` | mock sidecar | A prepared statement executes with `1` (`Alice`), then a rebind to `2` is sent by the next `SQLExecute` (`Bob`). |
 | `a_null_parameter_is_sent_as_a_null_cell` | mock sidecar | A NULL binding arrives as a NULL cell; the substituted `= NULL` matches no row (empty page, row count 0). |
-| `execute_rejects_deferred_and_unconvertible_parameter_values` | mock sidecar / host-local | Data-at-execution is `HYC00` with no frame sent; `SQL_C_DOUBLE` to `SQL_INTEGER` is `07006`; non-numeric text is `22018`; out-of-range text is `22003`; `SQL_C_WCHAR` converts like `SQL_C_CHAR`. |
-| `the_mock_rejects_a_marker_count_mismatch` | mock sidecar | One binding for two markers, and no bindings after `SQL_RESET_PARAMS`, are the mock's `07001`. |
+| `execute_rejects_deferred_and_unconvertible_parameter_values` | mock sidecar / host-local | Data-at-execution is `HYC00` with no frame sent; `SQL_C_DOUBLE` to `SQL_INTEGER` truncates to a whole number and succeeds; non-numeric text is `22018`; text losing whole digits is `22001`; `SQL_C_WCHAR` converts like `SQL_C_CHAR`. The SDK unit tests also pin the `ColumnSize` truncation `22001`, the fractional `22001`, and `SQL_DEFAULT_PARAM` `07S01`. |
+| `the_mock_rejects_a_marker_count_mismatch` | mock sidecar | One binding for two markers, and no bindings after `SQL_RESET_PARAMS`, are the mock's `07002`. |
 
 ## Expected outcomes
 
@@ -177,6 +177,14 @@ literal selects the row):
 | `SQLDescribeParam(stmt, 1)` on `select ... where name = ? and id = ?` | `SQL_SUCCESS`, VARCHAR/10/0/`SQL_NULLABLE` | — | prepared (mock record) |
 | `SQLDescribeParam(stmt, 1)` with malformed metadata | `SQL_ERROR` | `HY000` | prepared (mock reply) |
 | `SQLDescribeParam(stmt, 1)` after the sidecar exits | `SQL_ERROR` | `08S01` | prepared |
+| `SQLExecDirect`/`SQLExecute` with fewer bindings than markers | `SQL_ERROR` | `07002` | before the round trip |
+| `SQL_C_CHAR` `"3.5"` bound as `SQL_INTEGER` | `SQL_ERROR` | `22001` | fractional truncation (reference character table) |
+| `SQL_C_CHAR` `"9999999999"` bound as `SQL_INTEGER` | `SQL_ERROR` | `22001` | whole-digit truncation (reference character table) |
+| `SQL_C_CHAR` `"x"` bound as `SQL_INTEGER` | `SQL_ERROR` | `22018` | not a numeric literal |
+| `SQL_C_DOUBLE` `3.5` bound as `SQL_INTEGER` | `SQL_SUCCESS` | — | approximate to exact truncates fractional digits |
+| character data longer than the bound `ColumnSize` | `SQL_ERROR` | `22001` | before the round trip |
+| `*StrLen_or_IndPtr = SQL_DEFAULT_PARAM` at execute | `SQL_ERROR` | `07S01` | no procedure default |
+| data-at-execution at execute | `SQL_ERROR` | `HYC00` | before the round trip |
 
 ## Replay plan
 

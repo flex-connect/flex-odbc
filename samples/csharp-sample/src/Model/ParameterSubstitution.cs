@@ -29,56 +29,116 @@ namespace FlexOdbc.Sidecar.CSharp.Model
     public static class ParameterSubstitution
     {
         /// <summary>
+        /// Indexes of <c>?</c> markers outside SQL literals, quoted or bracketed
+        /// identifiers, and <c>--</c>/<c>/* */</c> comments. The host's
+        /// <c>SQLNumParams</c> uses the same scan.
+        /// </summary>
+        public static IReadOnlyList<int> MarkerPositions(string query)
+        {
+            var positions = new List<int>();
+            int index = 0;
+            while (index < query.Length)
+            {
+                char character = query[index];
+                if (character == '\'' || character == '"')
+                {
+                    char quote = character;
+                    index++;
+                    while (index < query.Length)
+                    {
+                        if (query[index] == quote)
+                        {
+                            if (index + 1 < query.Length && query[index + 1] == quote)
+                            {
+                                index += 2;
+                                continue;
+                            }
+                            index++;
+                            break;
+                        }
+                        index++;
+                    }
+                    continue;
+                }
+                if (character == '[')
+                {
+                    index++;
+                    while (index < query.Length && query[index] != ']')
+                    {
+                        index++;
+                    }
+                    index++;
+                    continue;
+                }
+                if (character == '-' && index + 1 < query.Length && query[index + 1] == '-')
+                {
+                    index += 2;
+                    while (index < query.Length && query[index] != '\n')
+                    {
+                        index++;
+                    }
+                    continue;
+                }
+                if (character == '/' && index + 1 < query.Length && query[index + 1] == '*')
+                {
+                    index += 2;
+                    while (index + 1 < query.Length && !(query[index] == '*' && query[index + 1] == '/'))
+                    {
+                        index++;
+                    }
+                    index = Math.Min(index + 2, query.Length);
+                    continue;
+                }
+                if (character == '?')
+                {
+                    positions.Add(index);
+                }
+                index++;
+            }
+            return positions;
+        }
+
+        /// <summary>
         /// Replace each `?` marker with the corresponding parameter's SQL
         /// literal. Markers are consumed in parameter-number order; every marker
         /// must have a binding and the numbers must be contiguous from 1,
-        /// otherwise the request is `07001` (wrong number of parameters).
+        /// otherwise the request is `07002` (COUNT field incorrect).
         /// </summary>
         public static string Substitute(string query, IReadOnlyList<Parameter>? parameters)
         {
             parameters ??= Array.Empty<Parameter>();
-            int markers = 0;
-            foreach (char character in query)
-            {
-                if (character == '?')
-                {
-                    markers++;
-                }
-            }
-            if (markers != parameters.Count)
+            IReadOnlyList<int> markers = MarkerPositions(query);
+            if (markers.Count != parameters.Count)
             {
                 throw new ParameterSubstitutionException(
-                    "07001",
+                    "07002",
                     string.Format(
                         CultureInfo.InvariantCulture,
                         "wrong number of parameters: {0} markers, {1} bound",
-                        markers,
+                        markers.Count,
                         parameters.Count));
             }
 
             var substituted = new StringBuilder(query.Length);
-            int next = 0;
-            foreach (char character in query)
+            int start = 0;
+            for (int next = 0; next < markers.Count; next++)
             {
-                if (character != '?')
-                {
-                    substituted.Append(character);
-                    continue;
-                }
                 Parameter parameter = parameters[next];
                 if (parameter.Number != (uint)(next + 1))
                 {
                     throw new ParameterSubstitutionException(
-                        "07001",
+                        "07002",
                         string.Format(
                             CultureInfo.InvariantCulture,
                             "parameter {0} is out of order; expected {1}",
                             parameter.Number,
                             next + 1));
                 }
+                substituted.Append(query, start, markers[next] - start);
                 substituted.Append(Literal(parameter));
-                next++;
+                start = markers[next] + 1;
             }
+            substituted.Append(query, start, query.Length - start);
             return substituted.ToString();
         }
 

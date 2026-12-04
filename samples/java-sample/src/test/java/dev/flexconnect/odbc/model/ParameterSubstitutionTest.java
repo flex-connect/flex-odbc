@@ -85,18 +85,27 @@ class ParameterSubstitutionTest {
     }
 
     @Test
-    void countOrNumberMismatchIs07001() {
+    void countOrNumberMismatchIs07002() {
         ParameterSubstitutionException count = assertThrows(
             ParameterSubstitutionException.class,
             () -> ParameterSubstitution.substitute(
                 "select ?, ?", List.of(integerParameter(1, 1))));
-        assertEquals("07001", count.getSqlState());
+        assertEquals("07002", count.getSqlState());
 
         ParameterSubstitutionException number = assertThrows(
             ParameterSubstitutionException.class,
             () -> ParameterSubstitution.substitute(
                 "select ?", List.of(integerParameter(2, 1))));
-        assertEquals("07001", number.getSqlState());
+        assertEquals("07002", number.getSqlState());
         assertEquals("parameter 2 is out of order; expected 1", number.getMessage());
+    }
+
+    @Test
+    void quotedAndCommentedMarkersAreLiterals() {
+        assertEquals(
+            "select 3, '?', \"?\", [?], 1 -- ?\n, /* ? */ 2",
+            ParameterSubstitution.substitute(
+                "select ?, '?', \"?\", [?], 1 -- ?\n, /* ? */ 2",
+                List.of(integerParameter(1, 3))));
     }
 }

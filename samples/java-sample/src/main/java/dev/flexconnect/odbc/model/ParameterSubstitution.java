@@ -16,50 +16,101 @@ public final class ParameterSubstitution {
     }
 
     /**
+     * Indexes of {@code ?} markers outside SQL literals, quoted or bracketed
+     * identifiers, and {@code --}/{@code /* *}{@code /} comments. The host's
+     * {@code SQLNumParams} uses the same scan.
+     */
+    public static List<Integer> markerPositions(String query) {
+        List<Integer> positions = new java.util.ArrayList<>();
+        int index = 0;
+        while (index < query.length()) {
+            char character = query.charAt(index);
+            if (character == '\'' || character == '"') {
+                char quote = character;
+                index++;
+                while (index < query.length()) {
+                    if (query.charAt(index) == quote) {
+                        if (index + 1 < query.length() && query.charAt(index + 1) == quote) {
+                            index += 2;
+                            continue;
+                        }
+                        index++;
+                        break;
+                    }
+                    index++;
+                }
+                continue;
+            }
+            if (character == '[') {
+                index++;
+                while (index < query.length() && query.charAt(index) != ']') {
+                    index++;
+                }
+                index++;
+                continue;
+            }
+            if (character == '-' && index + 1 < query.length() && query.charAt(index + 1) == '-') {
+                index += 2;
+                while (index < query.length() && query.charAt(index) != '\n') {
+                    index++;
+                }
+                continue;
+            }
+            if (character == '/' && index + 1 < query.length() && query.charAt(index + 1) == '*') {
+                index += 2;
+                while (index + 1 < query.length()
+                        && !(query.charAt(index) == '*' && query.charAt(index + 1) == '/')) {
+                    index++;
+                }
+                index = Math.min(index + 2, query.length());
+                continue;
+            }
+            if (character == '?') {
+                positions.add(index);
+            }
+            index++;
+        }
+        return positions;
+    }
+
+    /**
      * Replace each {@code ?} marker with the corresponding parameter's SQL
      * literal. Markers are consumed in parameter-number order; every marker
      * must have a binding and the numbers must be contiguous from 1, otherwise
-     * the request is {@code 07001} (wrong number of parameters).
+     * the request is {@code 07002} (COUNT field incorrect).
      */
     public static String substitute(String query, List<Parameter> parameters) {
         List<Parameter> bound = parameters == null ? List.of() : parameters;
-        int markers = 0;
-        for (int i = 0; i < query.length(); i++) {
-            if (query.charAt(i) == '?') {
-                markers++;
-            }
-        }
-        if (markers != bound.size()) {
+        List<Integer> markers = markerPositions(query);
+        if (markers.size() != bound.size()) {
             throw new ParameterSubstitutionException(
-                "07001",
+                "07002",
                 String.format(
                     Locale.ROOT,
                     "wrong number of parameters: %d markers, %d bound",
-                    markers,
+                    markers.size(),
                     bound.size()));
         }
 
         StringBuilder substituted = new StringBuilder(query.length());
-        int next = 0;
-        for (int i = 0; i < query.length(); i++) {
-            char character = query.charAt(i);
-            if (character != '?') {
-                substituted.append(character);
-                continue;
-            }
+        int start = 0;
+        for (int next = 0; next < markers.size(); next++) {
             Parameter parameter = bound.get(next);
             if (parameter.getNumber() != next + 1) {
                 throw new ParameterSubstitutionException(
-                    "07001",
+                    "07002",
                     String.format(
                         Locale.ROOT,
                         "parameter %d is out of order; expected %d",
                         parameter.getNumber(),
                         next + 1));
             }
+            int position = markers.get(next);
+            substituted.append(query, start, position);
             substituted.append(literal(parameter));
-            next++;
+            start = position + 1;
         }
+        substituted.append(query, start, query.length());
         return substituted.toString();
     }
 

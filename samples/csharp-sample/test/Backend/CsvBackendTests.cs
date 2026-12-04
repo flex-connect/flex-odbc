@@ -478,7 +478,7 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
-        public void AMarkerCountMismatchIs07001()
+        public void AMarkerCountMismatchIs07002()
         {
             (CsvBackend backend, ulong connectionId) = Connected();
 
@@ -489,7 +489,7 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
                 0);
 
             Assert.False(response.Success);
-            Assert.Equal("07001", response.SqlState);
+            Assert.Equal("07002", response.SqlState);
         }
 
         [Fact]

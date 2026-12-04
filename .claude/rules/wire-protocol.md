@@ -41,7 +41,7 @@ paths:
   `value` a `Cell` whose variant must belong to that SQL type's family
   (ADR 0004). The host snapshots the APD at execution and omits unbound
   numbers; a sidecar that counts markers may reject a count mismatch with
-  `07001`. The response
+  `07002`. The response
   carries `hello = 10`, `operation = 11`, `get_info = 12`, and
   `describe_param = 13`.
   `OperationResponse.result` carries `Result`/`Column`

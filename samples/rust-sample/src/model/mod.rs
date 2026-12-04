@@ -27,7 +27,7 @@ pub use decimal::Decimal;
 pub use money::Money;
 pub use order::Order;
 pub use page_policy::PagePolicy;
-pub use parameter::substitute_parameters;
+pub use parameter::{marker_positions, substitute_parameters};
 pub use query_catalog::{QueryCatalog, QueryKind, QuerySpec};
 pub use query_evaluator::QueryEvaluator;
 pub use query_normalizer::QueryNormalizer;

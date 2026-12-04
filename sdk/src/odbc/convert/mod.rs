@@ -87,10 +87,26 @@ impl ConvertError {
         }
     }
 
+    /// Character data that the target cannot hold: `22001`.
+    pub fn right_truncation(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: "22001",
+            message: message.into(),
+        }
+    }
+
     /// A datetime component outside its calendar range: `22007`.
     pub fn invalid_datetime(message: impl Into<String>) -> Self {
         Self {
             sql_state: "22007",
+            message: message.into(),
+        }
+    }
+
+    /// A `SQL_DEFAULT_PARAM` value with no procedure default: `07S01`.
+    pub fn invalid_default(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: "07S01",
             message: message.into(),
         }
     }

@@ -113,18 +113,30 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
-        public void ACountOrNumberMismatchIs07001()
+        public void ACountOrNumberMismatchIs07002()
         {
             Parameter[] parameters = { IntegerParameter(1, 1) };
 
             ParameterSubstitutionException count = Assert.Throws<ParameterSubstitutionException>(
                 () => ParameterSubstitution.Substitute("select ?, ?", parameters));
-            Assert.Equal("07001", count.SqlState);
+            Assert.Equal("07002", count.SqlState);
 
             ParameterSubstitutionException number = Assert.Throws<ParameterSubstitutionException>(
                 () => ParameterSubstitution.Substitute("select ?", new[] { IntegerParameter(2, 1) }));
-            Assert.Equal("07001", number.SqlState);
+            Assert.Equal("07002", number.SqlState);
             Assert.Equal("parameter 2 is out of order; expected 1", number.Message);
+        }
+
+        [Fact]
+        public void QuotedAndCommentedMarkersAreLiterals()
+        {
+            Parameter[] parameters = { IntegerParameter(1, 3) };
+
+            Assert.Equal(
+                "select 3, '?', \"?\", [?], 1 -- ?\n, /* ? */ 2",
+                ParameterSubstitution.Substitute(
+                    "select ?, '?', \"?\", [?], 1 -- ?\n, /* ? */ 2",
+                    parameters));
         }
     }
 }

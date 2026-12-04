@@ -601,12 +601,13 @@ pub unsafe extern "system" fn SQLBindParameter(
             let indicator = unsafe { *str_len_or_ind_ptr };
             if indicator != SQL_NULL_DATA
                 && indicator != SQL_DATA_AT_EXEC
+                && indicator != SQL_DEFAULT_PARAM
                 && indicator > SQL_LEN_DATA_AT_EXEC_OFFSET
             {
                 stmt.diags.set(
                     "HY009",
                     0,
-                    "Invalid argument value: ParameterValuePtr is null but the indicator is neither SQL_NULL_DATA nor a data-at-execution marker",
+                    "Invalid argument value: ParameterValuePtr is null but the indicator is not SQL_NULL_DATA, SQL_DEFAULT_PARAM, or a data-at-execution marker",
                 );
                 return SQL_ERROR;
             }

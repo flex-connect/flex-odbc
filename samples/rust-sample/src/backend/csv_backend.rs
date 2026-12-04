@@ -309,18 +309,10 @@ impl Backend for CsvBackend {
     }
 }
 
-/// Count `?` parameter markers outside single-quoted SQL strings.
+/// Count `?` parameter markers with the same literal/comment scan the
+/// substitution uses ([`crate::model::marker_positions`]).
 fn parameter_marker_count(query: &str) -> usize {
-    let mut in_string = false;
-    let mut markers = 0;
-    for character in query.chars() {
-        match character {
-            '\'' => in_string = !in_string,
-            '?' if !in_string => markers += 1,
-            _ => {}
-        }
-    }
-    markers
+    crate::model::marker_positions(query).len()
 }
 
 #[cfg(test)]
@@ -415,7 +407,7 @@ mod tests {
     }
 
     #[test]
-    fn a_marker_count_mismatch_is_07001() {
+    fn a_marker_count_mismatch_is_07002() {
         let (mut backend, id) = connected();
         let response = backend.exec_direct(
             id,
@@ -424,7 +416,7 @@ mod tests {
             &[integer_parameter(1)],
             0,
         );
-        assert_eq!(response.sql_state, "07001");
+        assert_eq!(response.sql_state, "07002");
     }
 
     #[test]

@@ -20,7 +20,8 @@ use super::types::{
 use super::value::{integer_in_range, valid_timestamp};
 use crate::odbc::descriptor::ParameterBinding;
 use crate::odbc::{
-    SQL_DATA_AT_EXEC, SQL_LEN_DATA_AT_EXEC_OFFSET, SQL_NTS, SQL_NULL_DATA, SQLLEN, SQLSMALLINT,
+    SQL_DATA_AT_EXEC, SQL_DEFAULT_PARAM, SQL_LEN_DATA_AT_EXEC_OFFSET, SQL_NTS, SQL_NULL_DATA,
+    SQLLEN, SQLSMALLINT,
 };
 use crate::platform::decode_ansi;
 
@@ -44,6 +45,7 @@ struct TimestampStruct {
 /// One C buffer read from the application, before SQL-type conversion.
 enum InputValue {
     Integer(i64),
+    Unsigned(u64),
     Double(f64),
     Bit(bool),
     Text(String),
@@ -90,6 +92,11 @@ unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, C
     if indicator == SQL_DATA_AT_EXEC || indicator <= SQL_LEN_DATA_AT_EXEC_OFFSET {
         return Err(ConvertError::unsupported(
             "data-at-execution parameters are not implemented",
+        ));
+    }
+    if indicator == SQL_DEFAULT_PARAM {
+        return Err(ConvertError::invalid_default(
+            "a default parameter has no procedure default value",
         ));
     }
 
@@ -147,12 +154,7 @@ unsafe fn read_input(binding: &ParameterBinding) -> Result<Option<InputValue>, C
         }
         SQL_C_UBIGINT => {
             // SAFETY: a fixed-size C target has its type's size.
-            let value = unsafe { read_unaligned::<u64>(pointer) };
-            InputValue::Integer(i64::try_from(value).map_err(|_| {
-                ConvertError::out_of_range(
-                    "an unsigned 64-bit parameter does not fit the wire integer",
-                )
-            })?)
+            InputValue::Unsigned(unsafe { read_unaligned::<u64>(pointer) })
         }
         SQL_C_FLOAT => {
             // SAFETY: a fixed-size C target has its type's size.
@@ -268,7 +270,7 @@ fn convert(input: Option<InputValue>, binding: &ParameterBinding) -> Result<Cell
 
     let kind = match binding.parameter_type {
         SQL_CHAR | SQL_VARCHAR | SQL_LONGVARCHAR | SQL_WCHAR | SQL_WVARCHAR | SQL_WLONGVARCHAR
-        | SQL_GUID => value::Kind::Text(text_form(&input)?),
+        | SQL_GUID => text_target(&input, binding)?,
         SQL_TINYINT | SQL_SMALLINT | SQL_INTEGER | SQL_BIGINT => {
             value::Kind::Integer(integer_target(input, binding.parameter_type)?)
         }
@@ -279,6 +281,11 @@ fn convert(input: Option<InputValue>, binding: &ParameterBinding) -> Result<Cell
         SQL_NUMERIC | SQL_DECIMAL => value::Kind::DecimalValue(decimal_target(input, binding)?),
         SQL_TIMESTAMP | SQL_TYPE_TIMESTAMP => match input {
             InputValue::Timestamp(timestamp) => value::Kind::Timestamp(timestamp),
+            InputValue::Text(_) => {
+                return Err(ConvertError::unsupported(
+                    "character-to-timestamp parameter conversion is not implemented",
+                ));
+            }
             _ => {
                 return Err(ConvertError::restricted(
                     "only a timestamp C value can bind to a timestamp parameter",
@@ -303,14 +310,42 @@ fn convert(input: Option<InputValue>, binding: &ParameterBinding) -> Result<Cell
     })
 }
 
+fn text_target(
+    input: &InputValue,
+    binding: &ParameterBinding,
+) -> Result<value::Kind, ConvertError> {
+    let text = text_form(input)?;
+    let limit = binding.column_size;
+    if limit > 0 {
+        let wide = matches!(
+            binding.parameter_type,
+            SQL_WCHAR | SQL_WVARCHAR | SQL_WLONGVARCHAR
+        );
+        let length = if wide {
+            text.chars().count()
+        } else {
+            text.len()
+        };
+        // The reference's character table: data longer than the column length
+        // is `22001` and is not sent.
+        if length > limit as usize {
+            return Err(ConvertError::right_truncation(format!(
+                "parameter text is {length} characters but the column holds {limit}"
+            )));
+        }
+    }
+    Ok(value::Kind::Text(text))
+}
+
 fn text_form(input: &InputValue) -> Result<String, ConvertError> {
     Ok(match input {
         InputValue::Text(text) => text.clone(),
         InputValue::Integer(integer) => integer.to_string(),
+        InputValue::Unsigned(integer) => integer.to_string(),
         InputValue::Double(double) => {
             if !double.is_finite() {
-                return Err(ConvertError::restricted(
-                    "a non-finite approximate value has no text form",
+                return Err(ConvertError::invalid_character(
+                    "a non-finite approximate value is not a numeric literal",
                 ));
             }
             double.to_string()
@@ -338,26 +373,94 @@ fn render_timestamp(timestamp: &TimestampValue) -> String {
 }
 
 fn integer_target(input: InputValue, sql_type: SQLSMALLINT) -> Result<i64, ConvertError> {
-    let value = match input {
-        InputValue::Integer(value) => value,
-        InputValue::Bit(bit) => i64::from(bit),
-        InputValue::Text(text) => text.trim().parse::<i64>().map_err(|_| {
-            ConvertError::invalid_character(format!("parameter text {text:?} is not an integer"))
-        })?,
-        InputValue::Double(_) => {
-            return Err(ConvertError::restricted(
-                "an approximate value cannot bind to an integer parameter",
-            ));
+    match input {
+        InputValue::Integer(value) => integer_in_target(value, sql_type),
+        InputValue::Unsigned(value) => {
+            let value = i64::try_from(value).map_err(|_| {
+                ConvertError::out_of_range(
+                    "an unsigned 64-bit parameter does not fit the SQL integer",
+                )
+            })?;
+            integer_in_target(value, sql_type)
         }
-        InputValue::Timestamp(_) => {
-            return Err(ConvertError::restricted(
-                "a timestamp cannot bind to an integer parameter",
-            ));
-        }
-    };
-    if !integer_in_range(sql_type, value) {
-        return Err(ConvertError::out_of_range(format!(
+        InputValue::Bit(bit) => Ok(i64::from(bit)),
+        // Approximate to exact numeric truncates fractional digits without a
+        // diagnostic; only a whole-digit loss is `22003`.
+        InputValue::Double(double) => double_in_target(double, sql_type),
+        // Character to exact numeric is `22001` for either fractional
+        // truncation or a whole-digit loss, and `22018` for a non-literal.
+        InputValue::Text(text) => text_in_target(&text, sql_type),
+        InputValue::Timestamp(_) => Err(ConvertError::restricted(
+            "a timestamp cannot bind to an integer parameter",
+        )),
+    }
+}
+
+fn integer_in_target(value: i64, sql_type: SQLSMALLINT) -> Result<i64, ConvertError> {
+    if integer_in_range(sql_type, value) {
+        Ok(value)
+    } else {
+        Err(ConvertError::out_of_range(format!(
             "parameter value {value} is out of range for SQL type {sql_type}"
+        )))
+    }
+}
+
+fn double_in_target(double: f64, sql_type: SQLSMALLINT) -> Result<i64, ConvertError> {
+    let truncated = double.trunc();
+    if !double.is_finite() || truncated < i64::MIN as f64 || truncated >= i64::MAX as f64 {
+        return Err(ConvertError::out_of_range(format!(
+            "parameter value {double} is out of range for SQL type {sql_type}"
+        )));
+    }
+    let value = truncated as i64;
+    integer_in_target(value, sql_type).map_err(|_| {
+        ConvertError::out_of_range(format!(
+            "parameter value {double} is out of range for SQL type {sql_type}"
+        ))
+    })
+}
+
+fn text_in_target(text: &str, sql_type: SQLSMALLINT) -> Result<i64, ConvertError> {
+    let trimmed = text.trim();
+    if let Ok(value) = trimmed.parse::<i64>() {
+        return integer_in_target(value, sql_type).map_err(|_| {
+            ConvertError::right_truncation(format!(
+                "parameter text {text:?} loses whole digits for SQL type {sql_type}"
+            ))
+        });
+    }
+    let value = parse_numeric_literal(text)?;
+    let truncated = value.trunc();
+    if !value.is_finite() || truncated < i64::MIN as f64 || truncated >= i64::MAX as f64 {
+        return Err(ConvertError::right_truncation(format!(
+            "parameter text {text:?} loses whole digits for SQL type {sql_type}"
+        )));
+    }
+    if truncated != value {
+        return Err(ConvertError::right_truncation(format!(
+            "parameter text {text:?} truncates fractional digits for SQL type {sql_type}"
+        )));
+    }
+    integer_in_target(truncated as i64, sql_type).map_err(|_| {
+        ConvertError::right_truncation(format!(
+            "parameter text {text:?} loses whole digits for SQL type {sql_type}"
+        ))
+    })
+}
+
+/// Parse character data as a SQL numeric literal. `inf`, `infinity`, and `NaN`
+/// parse as floating point but are not numeric literals; an overflowing
+/// exponent does, and each caller reports it as the target's range state.
+fn parse_numeric_literal(text: &str) -> Result<f64, ConvertError> {
+    let trimmed = text.trim();
+    let value = trimmed.parse::<f64>().map_err(|_| {
+        ConvertError::invalid_character(format!("parameter text {text:?} is not a numeric literal"))
+    })?;
+    let has_exponent = trimmed.bytes().any(|byte| byte == b'e' || byte == b'E');
+    if !value.is_finite() && !has_exponent {
+        return Err(ConvertError::invalid_character(format!(
+            "parameter text {text:?} is not a numeric literal"
         )));
     }
     Ok(value)
@@ -367,6 +470,7 @@ fn double_target(input: InputValue, sql_type: SQLSMALLINT) -> Result<f64, Conver
     let value = match input {
         InputValue::Double(value) => value,
         InputValue::Integer(value) => value as f64,
+        InputValue::Unsigned(value) => value as f64,
         InputValue::Bit(bit) => {
             if bit {
                 1.0
@@ -374,9 +478,7 @@ fn double_target(input: InputValue, sql_type: SQLSMALLINT) -> Result<f64, Conver
                 0.0
             }
         }
-        InputValue::Text(text) => text.trim().parse::<f64>().map_err(|_| {
-            ConvertError::invalid_character(format!("parameter text {text:?} is not a number"))
-        })?,
+        InputValue::Text(text) => parse_numeric_literal(&text)?,
         InputValue::Timestamp(_) => {
             return Err(ConvertError::restricted(
                 "a timestamp cannot bind to an approximate parameter",
@@ -384,8 +486,8 @@ fn double_target(input: InputValue, sql_type: SQLSMALLINT) -> Result<f64, Conver
         }
     };
     if !value.is_finite() {
-        return Err(ConvertError::invalid_character(
-            "an approximate parameter is not finite",
+        return Err(ConvertError::out_of_range(
+            "an approximate parameter is outside the SQL type's range",
         ));
     }
     if sql_type == SQL_REAL && value.abs() > f64::from(f32::MAX) {
@@ -399,20 +501,31 @@ fn double_target(input: InputValue, sql_type: SQLSMALLINT) -> Result<f64, Conver
 fn bit_target(input: InputValue) -> Result<bool, ConvertError> {
     match input {
         InputValue::Bit(bit) => Ok(bit),
-        InputValue::Integer(value) => Ok(value != 0),
-        InputValue::Text(text) => match text.trim().to_ascii_lowercase().as_str() {
-            "0" | "false" => Ok(false),
-            "1" | "true" => Ok(true),
-            _ => Err(ConvertError::invalid_character(format!(
-                "parameter text {text:?} is not a bit"
-            ))),
-        },
-        InputValue::Double(_) => Err(ConvertError::restricted(
-            "an approximate value cannot bind to a bit parameter",
-        )),
+        InputValue::Integer(value) => numeric_bit(value as f64),
+        InputValue::Unsigned(value) => numeric_bit(value as f64),
+        InputValue::Double(value) => numeric_bit(value),
+        InputValue::Text(text) => numeric_bit(parse_numeric_literal(&text)?),
         InputValue::Timestamp(_) => Err(ConvertError::restricted(
             "a timestamp cannot bind to a bit parameter",
         )),
+    }
+}
+
+/// The reference's numeric-to-bit rule: 0 and 1 convert, a value between them
+/// is a fractional truncation (`22001`), and anything else is out of range.
+fn numeric_bit(value: f64) -> Result<bool, ConvertError> {
+    if value == 0.0 {
+        Ok(false)
+    } else if value == 1.0 {
+        Ok(true)
+    } else if value > 0.0 && value < 2.0 {
+        Err(ConvertError::right_truncation(format!(
+            "parameter value {value} truncates fractional digits for SQL_BIT"
+        )))
+    } else {
+        Err(ConvertError::out_of_range(format!(
+            "parameter value {value} is out of range for SQL_BIT"
+        )))
     }
 }
 
@@ -429,14 +542,22 @@ fn decimal_target(
     }
     let integer = match input {
         InputValue::Integer(value) => value,
+        InputValue::Unsigned(value) => i64::try_from(value)
+            .map_err(|_| ConvertError::out_of_range("decimal parameter value is out of range"))?,
+        InputValue::Bit(bit) => i64::from(bit),
         InputValue::Text(_) => {
-            return Err(ConvertError::restricted(
+            return Err(ConvertError::unsupported(
                 "character-to-decimal parameter conversion is not implemented",
             ));
         }
-        InputValue::Double(_) | InputValue::Bit(_) | InputValue::Timestamp(_) => {
+        InputValue::Double(_) => {
+            return Err(ConvertError::unsupported(
+                "approximate-to-decimal parameter conversion is not implemented",
+            ));
+        }
+        InputValue::Timestamp(_) => {
             return Err(ConvertError::restricted(
-                "only an integer C value can bind to a decimal parameter",
+                "a timestamp cannot bind to a decimal parameter",
             ));
         }
     };
@@ -501,15 +622,89 @@ mod tests {
         assert_eq!(parameters[0].sql_type, i32::from(SQL_INTEGER));
         assert_eq!(kind_of(&parameters[0]), &value::Kind::Integer(42));
 
-        let mut truth = b"true\0".to_vec();
-        let mut bit_indicator: SQLLEN = 4;
+        let mut one = b"1\0".to_vec();
+        let mut bit_indicator: SQLLEN = 1;
         let mut bit = binding(SQL_C_CHAR, SQL_BIT);
-        bit.value = truth.as_mut_ptr() as usize;
-        bit.buffer_length = truth.len() as SQLLEN;
+        bit.value = one.as_mut_ptr() as usize;
+        bit.buffer_length = one.len() as SQLLEN;
         bit.indicator = (&mut bit_indicator as *mut SQLLEN) as usize;
         // SAFETY: the buffers above outlive the call.
         let parameters = unsafe { parameter_values(&[(1, bit)]) }.expect("materialize");
         assert_eq!(kind_of(&parameters[0]), &value::Kind::Bit(true));
+    }
+
+    #[test]
+    fn conversion_states_follow_the_reference_tables() {
+        fn integer_error(text: &[u8], sql_type: SQLSMALLINT) -> &'static str {
+            let mut buffer = text.to_vec();
+            let mut indicator: SQLLEN = (buffer.len() - 1) as SQLLEN;
+            let mut apd = binding(SQL_C_CHAR, sql_type);
+            apd.value = buffer.as_mut_ptr() as usize;
+            apd.buffer_length = buffer.len() as SQLLEN;
+            apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+            // SAFETY: the buffers above outlive the call.
+            unsafe { parameter_values(&[(1, apd)]) }
+                .expect_err("rejected text")
+                .sql_state
+        }
+
+        // Character to exact numeric: fractional or whole-digit truncation is
+        // 22001; a non-literal is 22018.
+        assert_eq!(integer_error(b"3.5\0", SQL_INTEGER), "22001");
+        assert_eq!(integer_error(b"9999999999\0", SQL_INTEGER), "22001");
+        assert_eq!(integer_error(b"x\0", SQL_INTEGER), "22018");
+
+        // Approximate to exact numeric truncates fractional digits silently;
+        // only a whole-digit loss is 22003.
+        let mut double = 3.5f64;
+        let mut indicator: SQLLEN = 0;
+        let mut apd = binding(SQL_C_DOUBLE, SQL_INTEGER);
+        apd.value = (&mut double as *mut f64) as usize;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // SAFETY: the buffers above outlive the call.
+        let parameters = unsafe { parameter_values(&[(1, apd)]) }.expect("materialize");
+        assert_eq!(kind_of(&parameters[0]), &value::Kind::Integer(3));
+
+        // Character to bit follows the numeric-literal rule.
+        assert_eq!(integer_error(b"1.5\0", SQL_BIT), "22001");
+        assert_eq!(integer_error(b"2\0", SQL_BIT), "22003");
+        assert_eq!(integer_error(b"true\0", SQL_BIT), "22018");
+
+        // Defined-but-deferred conversions are HYC00, not 07006.
+        assert_eq!(
+            integer_error(b"2024-01-01 10:00:00\0", SQL_TIMESTAMP),
+            "HYC00"
+        );
+        let mut decimal = b"1.5\0".to_vec();
+        let mut decimal_indicator: SQLLEN = 3;
+        let mut apd = binding(SQL_C_CHAR, SQL_DECIMAL);
+        apd.value = decimal.as_mut_ptr() as usize;
+        apd.buffer_length = decimal.len() as SQLLEN;
+        apd.indicator = (&mut decimal_indicator as *mut SQLLEN) as usize;
+        // SAFETY: the buffers above outlive the call.
+        let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("deferred decimal");
+        assert_eq!(error.sql_state, "HYC00");
+
+        // Character data longer than the bound column size is 22001.
+        let mut wide_text = b"abcdef\0".to_vec();
+        let mut wide_indicator: SQLLEN = 6;
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.value = wide_text.as_mut_ptr() as usize;
+        apd.buffer_length = wide_text.len() as SQLLEN;
+        apd.indicator = (&mut wide_indicator as *mut SQLLEN) as usize;
+        apd.column_size = 3;
+        // SAFETY: the buffers above outlive the call.
+        let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("column length");
+        assert_eq!(error.sql_state, "22001");
+
+        // A default parameter has no procedure default here.
+        let mut default: SQLLEN = SQL_DEFAULT_PARAM;
+        let mut apd = binding(SQL_C_CHAR, SQL_INTEGER);
+        apd.indicator = (&mut default as *mut SQLLEN) as usize;
+        // SAFETY: the indicator above outlives the call; the value arguments
+        // are ignored for SQL_DEFAULT_PARAM.
+        let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("default parameter");
+        assert_eq!(error.sql_state, "07S01");
     }
 
     #[test]
@@ -534,6 +729,28 @@ mod tests {
         apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
         // SAFETY: the buffers above outlive the call.
         let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("out of range");
+        assert_eq!(error.sql_state, "22003");
+    }
+
+    #[test]
+    fn unsigned_bindings_use_the_full_range() {
+        let mut value: u64 = u64::MAX;
+        let mut indicator: SQLLEN = 0;
+        let mut approximate = binding(SQL_C_UBIGINT, SQL_DOUBLE);
+        approximate.value = (&mut value as *mut u64) as usize;
+        approximate.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // SAFETY: the buffers above outlive the call.
+        let parameters = unsafe { parameter_values(&[(1, approximate)]) }.expect("materialize");
+        assert!(matches!(
+            kind_of(&parameters[0]),
+            value::Kind::DoubleValue(_)
+        ));
+
+        let mut apd = binding(SQL_C_UBIGINT, SQL_BIGINT);
+        apd.value = (&mut value as *mut u64) as usize;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        // SAFETY: the buffers above outlive the call.
+        let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("signed overflow");
         assert_eq!(error.sql_state, "22003");
     }
 

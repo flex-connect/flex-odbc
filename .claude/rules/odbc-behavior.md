@@ -49,11 +49,15 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   other than `SQL_NTS` is `HY090` (the length is `SQLINTEGER`, so lengths above
   `i16::MAX` are valid). The request carries the query, `max_rows =
   PAGE_SIZE`, and the current APD bindings as `repeated Parameter`; a bound C
-  value that cannot be converted to its SQL type fails before the round trip
-  (`HYC00` for a deferred C type or data-at-execution, `07006` for a pair with
-  no defined conversion, `22018` for invalid numeric text, `22003` for an
-  out-of-range value, and `HY090` for an invalid length). A successful reply
-  stores its `Result` and first `Page` on the
+  value that cannot be converted to its SQL type fails before the round trip:
+  `HYC00` for a conversion this driver does not implement yet (data-at-execution,
+  character-to-timestamp, character- or approximate-to-decimal), `07006` for a
+  pair with no defined conversion, `22018` for a non-numeric literal, `22001` for
+  fractional or whole-digit truncation of character data (including data longer
+  than the bound `ColumnSize`), `22003` for an out-of-range numeric value, `07S01`
+  for `SQL_DEFAULT_PARAM`, and `HY090` for an invalid length. An approximate
+  value converts to an exact numeric target by truncating fractional digits.
+  A successful reply stores its `Result` and first `Page` on the
   statement, and a transport failure is `08S01` with the sidecar shut down.
 - `SQLPrepare` validates the text pointer and length like `SQLExecDirect`
   (null `StatementText` → `HY009`; zero or negative `TextLength` other than
@@ -230,7 +234,7 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   unchanged. Each `SQLExecDirect`/`SQLExecute` snapshots the bindings and sends
   them as `repeated Parameter { number, sql_type, value }`, converting the C
   value to the bound SQL type (ADR 0004); bindings persist across executes until
-  `SQL_RESET_PARAMS` or `SQL_UNBIND`.
+  `SQL_RESET_PARAMS` clears the APD (`SQL_UNBIND` resets the ARD instead).
 - `SQLSetStmtAttr` and `SQLGetStmtAttr` are host-local and send nothing to the
   sidecar (`sdk/src/odbc/attributes.rs`). `SQL_ATTR_MAX_ROWS` is stored and
   honored: 0 is unlimited and a positive value caps the rows a result set

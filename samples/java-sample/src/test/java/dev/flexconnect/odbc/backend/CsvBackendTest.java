@@ -144,7 +144,7 @@ class CsvBackendTest {
     }
 
     @Test
-    void markerCountMismatchIs07001() {
+    void markerCountMismatchIs07002() {
         Connected fixture = connected();
 
         OperationResponse response = fixture.backend().execDirect(
@@ -154,7 +154,7 @@ class CsvBackendTest {
             0);
 
         assertFalse(response.getSuccess());
-        assertEquals("07001", response.getSqlState());
+        assertEquals("07002", response.getSqlState());
     }
 
     @Test

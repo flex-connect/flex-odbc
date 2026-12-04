@@ -335,23 +335,10 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             };
         }
 
-        /// <summary>Count <c>?</c> parameter markers outside single-quoted text.</summary>
+        /// <summary>Count <c>?</c> parameter markers with the substitution scan.</summary>
         private static int ParameterMarkerCount(string query)
         {
-            int markers = 0;
-            bool inString = false;
-            foreach (char character in query)
-            {
-                if (character == '\'')
-                {
-                    inString = !inString;
-                }
-                else if (character == '?' && !inString)
-                {
-                    markers++;
-                }
-            }
-            return markers;
+            return ParameterSubstitution.MarkerPositions(query).Count;
         }
 
         private void DropCursors(ulong connectionId)
