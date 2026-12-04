@@ -131,8 +131,7 @@ behavior to resolve an item silently.
   defines the parameter SQLSTATEs.
 - Needed: choose the parameter surface (`SQLBindParameter` and the descriptor
   work) and capture a prepared statement with markers before implementing it.
-  `SQLPrepare` stores the marker-bearing text and `SQLNumParams` counts its
-  markers; sending bound values to the sidecar is the remaining work.
+  The first `SQLPrepare` slice accepts text only and does not parse markers.
 
 ### 2026-12-02 — Server-side prepare validation is deferred to SQLExecute — open
 - Found by: tester, while capturing `prepare_invalid_sql` and
@@ -352,7 +351,7 @@ behavior to resolve an item silently.
   against SQL Server when credentials are available; reconcile any expectation
   that differs.
 
-### 2026-12-03 — SQLNumParams reports 0 until marker parsing lands — resolved
+### 2026-12-03 — SQLNumParams reports 0 until marker parsing lands — open
 - Found by: architect, on the user's direction (placeholder until sidecar
   parsing)
 - Observed: after a successful prepare the host reports 0 whether or not
@@ -361,11 +360,10 @@ behavior to resolve an item silently.
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnumparams-function?view=sql-server-ver17)
   defines the answer as the IPD `SQL_DESC_COUNT`, i.e. the markers in the
   statement. Bindings do not define it.
-- Resolution (2026-12-03): the host counts the markers in the prepared text it
-  already stores (`sdk/src/odbc/parameters.rs`), skipping string literals,
-  quoted and bracketed identifiers, and comments, so no wire change was needed.
-  Bindings do not change the count; a directly executed statement stays
-  `HY010`.
+- Needed: report the sidecar's marker count once the wire answers it; the
+  `describe_param` request already proves the sidecar can parse markers, and
+  the mock and all three samples now do, so the count can ride on the same
+  parsing or a dedicated reply.
 
 ### 2026-12-03 — The samples answer SQLDescribeParam with HYC00 — resolved
 - Found by: architect, on the user's direction (sidecar-backed, mock only)
