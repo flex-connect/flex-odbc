@@ -73,7 +73,7 @@ mid-operation.
 Cancel frames, `SQLCancel`/`SQLCancelHandle`, `supports_cancel`, the sidecar
 worker, and idle shutdown. Do not add them here.
 
-## Slice 2 — cancellation (ADR 0002 decisions 4 and 5)
+## Slice 2a — cancellation protocol, capability, and exports (no interruption yet)
 
 Protocol: `HelloRequest.supports_cancel`, `HelloResponse.supports_cancel`,
 `CancelRequest { target_request_id }`, `CancelResponse`; `Request.body` gains
@@ -81,20 +81,33 @@ Protocol: `HelloRequest.supports_cancel`, `HelloResponse.supports_cancel`,
 frame only when the sidecar advertised `supports_cancel`.
 
 Exports `SQLCancel(SQLHSTMT)` and `SQLCancelHandle(SQLSMALLINT, SQLHANDLE)`,
-with the ADR's semantics table. The testable path first is
-`SQLCancelHandle(SQL_HANDLE_DBC, ...)` during a hung connect/disconnect; a
-statement cancel is a no-op success until statement operations can run
-concurrently in a sidecar.
+with the ADR's semantics table. In this slice no sidecar advertises support, so:
+- idle handle or no operation in flight -> `SQL_SUCCESS`, no frame written;
+- operation in flight and the sidecar lacks support -> `SQL_ERROR`/`HYC00`;
+- invalid handle or `SQL_HANDLE_ENV` -> `SQL_INVALID_HANDLE`;
+- a statement cancel is a no-op success (the ADR's interim rule).
 
-Note two function-table facts this slice changes: `SQL_API_SQLCANCEL` is **5**
-and `SQL_API_SQLCANCELHANDLE` is **1550**, both currently `false`.
-`set_bits` goes 38 -> 40, and `test-harness/tests/connection_get_functions.rs`
-currently asserts the 1550 bit **must be clear** — that assertion flips. The
-export count goes 52 -> 54 and the wide count is unchanged.
+The host gains an in-flight record (`request_id`, target connection) readable
+without the round-trip slot, and a `Sidecar::cancel` that writes a
+`CancelRequest` and waits for its `CancelResponse` under the same deadline.
+Because nothing advertises support, those paths are unit-tested rather than
+exercised end to end.
 
-Mock + Rust sample implement the worker and cancel hook first; C#/Java advertise
-`supports_cancel=false` until theirs land, so the host never sends them a cancel
-frame.
+Two function-table facts this slice changes: `SQL_API_SQLCANCEL` is **5** and
+`SQL_API_SQLCANCELHANDLE` is **1550**, both currently `false`. `set_bits` goes
+38 -> 40, and `test-harness/tests/connection_get_functions.rs` currently asserts
+the 1550 bit **must be clear** — that assertion flips. The export count goes
+52 -> 54; the wide count is unchanged.
+
+## Slice 2b — sidecar workers and real cancellation
+
+Mock + Rust sample: a worker so the read loop stays free while an operation
+runs, the cancel hook, and `supports_cancel=true`. On a matching
+`CancelRequest` the worker replies `CancelResponse { accepted: true, success:
+true }` and lets the original operation finish with
+`OperationResponse { success: false, sql_state: "HY008" }`. C#/Java advertise
+`supports_cancel=false` until their hooks land, so the host never sends them a
+cancel frame.
 
 ## Slice 3 — idle shutdown and Job Object (#22)
 
