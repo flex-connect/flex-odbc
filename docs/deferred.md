@@ -241,6 +241,16 @@ behavior to resolve an item silently.
   select catalog threads and mapping Power BI's catalog queries onto the sample
   catalog is option B, a bounded follow-up only if the metadata path should be
   exercised for real.
+- Option B outline (if taken): (1) let `extract` take the catalog-thread ids
+  `164c-8b08`, `763c-3604`, `b14-7548`, `58e0-7334`, `6434-42b0`, `4e34-2f38`,
+  `7f44-7100`, `818c-4128` (they are all `Microsoft.Mashu`); (2) add catalog
+  filter fields to `StepArgs` (`column` currently means a column *number*) and
+  extract them in `trace.rs`; (3) add `tables`/`columns`/`get_type_info` to the
+  simulator `Backend` trait over `DriverApi` (already present) for both
+  `DirectBackend` and `DmBackend`; (4) map each captured catalog query to a
+  sample `sampleSql`, as the two data sessions already do. Do not half-dispatch
+  a catalog call: a PENDING that names the missing function is more honest than
+  a PASS that did not execute it.
 
 ### 2026-12-02 — DirectQuery trace and fixture are not captured yet — open
 - Found by: coder, while implementing the client simulator
