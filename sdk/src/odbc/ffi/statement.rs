@@ -2080,6 +2080,9 @@ pub unsafe extern "system" fn SQLTablesW(
 
 /// Return the columns in the data source that match the four catalog filters.
 ///
+/// Shared by `SQLColumns` (ANSI) and `SQLColumnsW`: `wide` selects the
+/// `SQLWCHAR`-unit reader, while the rest of the behavior is identical.
+///
 /// This is sidecar-backed: the host forwards the filters verbatim in a
 /// `get_columns` request and installs the returned `Result`/first `Page` like a
 /// query execution, so `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/
@@ -2091,6 +2094,130 @@ pub unsafe extern "system" fn SQLTablesW(
 /// handle or disconnected connection is `SQL_INVALID_HANDLE`; a sidecar
 /// rejection is mapped from the operation reply; an unexpected response is
 /// `HY000`; and a transport failure is `08S01` with the sidecar shut down.
+///
+/// # Safety
+///
+/// Each non-null filter pointer must be readable for its length (ANSI bytes or
+/// wide units), or NUL-terminated when its length is `SQL_NTS`.
+unsafe fn columns(
+    statement_handle: SQLHSTMT,
+    filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
+    wide: bool,
+) -> SQLRETURN {
+    let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(stmt) = handles::get_stmt(stmt_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        return SQL_INVALID_HANDLE;
+    };
+    // A disconnected connection has no live statement handles; the same
+    // condition SQLDisconnect leaves behind after invalidating them.
+    if !dbc.connected.load(Ordering::Acquire) {
+        return SQL_INVALID_HANDLE;
+    }
+    stmt.diags.clear();
+
+    // The reference does not permit opening a catalog cursor over an open
+    // one; the check comes before any state change.
+    if handles::lock(&stmt.result).is_some() {
+        stmt.diags.set(
+            "24000",
+            0,
+            "Invalid cursor state: the statement has an open cursor",
+        );
+        return SQL_ERROR;
+    }
+
+    let [
+        (catalog_name, name_length1),
+        (schema_name, name_length2),
+        (table_name, name_length3),
+        (column_name, name_length4),
+    ] = filters;
+
+    // SAFETY: the caller guarantees each non-null buffer is readable for
+    // its length, or NUL-terminated for SQL_NTS.
+    let read = if wide {
+        unsafe {
+            (
+                read_wide_filter(catalog_name.cast::<SQLWCHAR>(), name_length1),
+                read_wide_filter(schema_name.cast::<SQLWCHAR>(), name_length2),
+                read_wide_filter(table_name.cast::<SQLWCHAR>(), name_length3),
+                read_wide_filter(column_name.cast::<SQLWCHAR>(), name_length4),
+            )
+        }
+    } else {
+        unsafe {
+            (
+                read_filter(catalog_name.cast::<SQLCHAR>(), name_length1),
+                read_filter(schema_name.cast::<SQLCHAR>(), name_length2),
+                read_filter(table_name.cast::<SQLCHAR>(), name_length3),
+                read_filter(column_name.cast::<SQLCHAR>(), name_length4),
+            )
+        }
+    };
+    let filters = match read {
+        (Ok(catalog), Ok(schema), Ok(table), Ok(column)) => handles::ColumnFilters {
+            catalog,
+            schema,
+            table,
+            column,
+        },
+        _ => {
+            stmt.diags
+                .set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+    };
+
+    let Some(env) = handles::get_env(dbc.env) else {
+        stmt.diags
+            .set("08001", 0, "The environment is not available");
+        return SQL_ERROR;
+    };
+
+    // A catalog call replaces the statement's query and result state. A
+    // request failure leaves the statement idle; a validation failure
+    // leaves the previous state unchanged.
+    stmt.begin_catalog_call();
+
+    let request =
+        request::Body::GetColumns(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
+    match env.request(request) {
+        Ok(response::Body::Operation(operation)) if operation.success => {
+            let result = operation.result.unwrap_or_default();
+            // A successful catalog reply always opens a cursor, even when
+            // the filtered column list is empty.
+            let page = operation.page.unwrap_or_default();
+            stmt.install_catalog_result(result, page);
+            SQL_SUCCESS
+        }
+        Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+        Ok(_) => {
+            stmt.diags.set(
+                "HY000",
+                0,
+                "The sidecar returned an unexpected response to get_columns",
+            );
+            SQL_ERROR
+        }
+        Err(error) => {
+            stmt.diags
+                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
+            env.shutdown();
+            SQL_ERROR
+        }
+    }
+}
+
+/// Return the columns in the data source that match the four ANSI filters.
+///
+/// The four name pointers are `SQLCHAR *` and `NameLength1..4` count bytes in
+/// the active code page. `CatalogName` is a literal value; the other three are
+/// string search patterns. See [`columns`] for the shared behavior.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLColumns(
     statement_handle: SQLHSTMT,
@@ -2104,96 +2231,53 @@ pub unsafe extern "system" fn SQLColumns(
     name_length4: SQLSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
-            return SQL_INVALID_HANDLE;
-        }
-        stmt.diags.clear();
-
-        // The reference does not permit opening a catalog cursor over an open
-        // one; the check comes before any state change.
-        if handles::lock(&stmt.result).is_some() {
-            stmt.diags.set(
-                "24000",
-                0,
-                "Invalid cursor state: the statement has an open cursor",
-            );
-            return SQL_ERROR;
-        }
-
-        // SAFETY: the caller guarantees each non-null buffer is readable for
-        // its length, or NUL-terminated for SQL_NTS.
-        let filters = match unsafe {
-            (
-                read_filter(catalog_name, name_length1),
-                read_filter(schema_name, name_length2),
-                read_filter(table_name, name_length3),
-                read_filter(column_name, name_length4),
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            columns(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                    (column_name.cast(), name_length4),
+                ],
+                false,
             )
-        } {
-            (Ok(catalog), Ok(schema), Ok(table), Ok(column)) => handles::ColumnFilters {
-                catalog,
-                schema,
-                table,
-                column,
-            },
-            _ => {
-                stmt.diags
-                    .set("HY090", 0, "Invalid string or buffer length");
-                return SQL_ERROR;
-            }
-        };
+        }
+    })
+}
 
-        let Some(env) = handles::get_env(dbc.env) else {
-            stmt.diags
-                .set("08001", 0, "The environment is not available");
-            return SQL_ERROR;
-        };
-
-        // A catalog call replaces the statement's query and result state. A
-        // request failure leaves the statement idle; a validation failure
-        // leaves the previous state unchanged.
-        stmt.begin_catalog_call();
-
-        let request = request::Body::GetColumns(filters.request(
-            dbc.connection_id,
-            stmt_id as u64,
-            PAGE_SIZE,
-        ));
-        match env.request(request) {
-            Ok(response::Body::Operation(operation)) if operation.success => {
-                let result = operation.result.unwrap_or_default();
-                // A successful catalog reply always opens a cursor, even when
-                // the filtered column list is empty.
-                let page = operation.page.unwrap_or_default();
-                stmt.install_catalog_result(result, page);
-                SQL_SUCCESS
-            }
-            Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
-            Ok(_) => {
-                stmt.diags.set(
-                    "HY000",
-                    0,
-                    "The sidecar returned an unexpected response to get_columns",
-                );
-                SQL_ERROR
-            }
-            Err(error) => {
-                stmt.diags
-                    .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-                env.shutdown();
-                SQL_ERROR
-            }
+/// Return the columns in the data source that match the four wide filters.
+///
+/// The four name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..4`
+/// count `SQLWCHAR` units, not bytes. `CatalogName` is a literal value; the
+/// other three are string search patterns. See [`columns`] for the shared
+/// behavior.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLColumnsW(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+    column_name: *mut SQLWCHAR,
+    name_length4: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            columns(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                    (column_name.cast(), name_length4),
+                ],
+                true,
+            )
         }
     })
 }

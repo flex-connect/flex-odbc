@@ -128,6 +128,7 @@ try {
                 'SQLTables',
                 'SQLTablesW',
                 'SQLColumns',
+                'SQLColumnsW',
                 'SQLGetDiagRec', 'SQLGetDiagRecW', 'SQLGetDiagField', 'SQLGetDiagFieldW',
                 'SQLSetStmtAttr', 'SQLGetStmtAttr',
                 'SQLSetConnectAttr', 'SQLGetConnectAttr'
