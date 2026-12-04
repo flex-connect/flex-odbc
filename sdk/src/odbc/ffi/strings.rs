@@ -571,15 +571,16 @@ mod tests {
     #[test]
     fn wide_byte_counted_truncation_does_not_split_a_surrogate_pair() {
         let source = "a😀b";
-        // Four units (eight bytes); a two-byte buffer holds only the NUL.
-        let mut buffer = [0xFFFFu16; 2];
+        // Four units (eight bytes); a two-byte buffer holds only the NUL. The
+        // allocation is sized for the largest buffer length used below.
+        let mut buffer = [0xFFFFu16; 3];
         let mut length: SQLSMALLINT = 0;
         assert_eq!(
             unsafe { write_wide_output_string_bytes(buffer.as_mut_ptr(), 2, source, &mut length) },
             SQL_SUCCESS_WITH_INFO
         );
         assert_eq!(length, 8);
-        assert_eq!(buffer, [0, 0xFFFF]);
+        assert_eq!(&buffer[..2], &[0, 0xFFFF]);
 
         // Six bytes leave room for two units: `a` plus the high surrogate is
         // split, so only `a` survives.
@@ -587,7 +588,7 @@ mod tests {
             unsafe { write_wide_output_string_bytes(buffer.as_mut_ptr(), 6, source, &mut length) },
             SQL_SUCCESS_WITH_INFO
         );
-        assert_eq!(buffer, [b'a' as SQLWCHAR, 0]);
+        assert_eq!(&buffer[..3], &[b'a' as SQLWCHAR, 0, 0xFFFF]);
     }
 
     #[test]
