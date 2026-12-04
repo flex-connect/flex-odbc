@@ -19,6 +19,8 @@
 # ⚡ C# / .NET
 # ==========================================
 **/bin/
+# The harness's mock sidecar is Rust source under src/bin, not .NET output.
+!test-harness/src/bin/
 **/obj/
 **/*.publishsettings
 **/*.user.json

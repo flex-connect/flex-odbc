@@ -131,15 +131,31 @@ The Rust sample implements the same worker and cancel hook, advertises
 cancel scenario. The sample's `server::serve` grows a per-request worker; the
 read loop remains free to take a `CancelRequest`.
 
-## Slice 3 — idle shutdown and Job Object (#22)
+## Slice 3a — Job Object (landed)
 
-- Idle timer on the environment; stop the sidecar after `ipc.idle.timeout.ms`
-  (name TBD) and respawn on the next request, or leave the process up and only
-  reap on free — decide from the ADR/issue before implementing.
-- Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so an orphaned
-  sidecar cannot outlive the host (`platform.rs`).
-- Preserve: spawn at environment allocation, `free_env` + reap at environment
-  free. Idle reuse must not change `SQLDisconnect` (leaves the process up).
+`sdk/src/platform.rs::keep_child_on_host_exit` assigns every spawned sidecar to
+one process-wide Windows Job Object created with
+`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. The job handle lives for the host process,
+so a crashed host no longer leaves an orphan. Assignment is best-effort: a
+failure is logged and allocation continues, because a host already inside a job
+that refuses nesting must still work. Unit test: a spawned child joins the job.
+The kill-on-close guarantee itself is the documented Job Object behaviour and is
+not exercised by the suite (it needs a host that exits abruptly).
+
+## Slice 3b — reuse and idle shutdown (needs a decision)
+
+Reuse requires `free_env` to be a guaranteed full reset of connection,
+statement, and session state, and every sample to honor it. The issue itself
+says "if a sidecar cannot guarantee reset, prefer a fresh process," so this is
+gated on an explicit decision: reuse (with a documented reset contract) or keep
+one process per environment and defer the idle-timeout criterion.
+
+If reuse is chosen: add `ipc.idle.timeout.ms` (default TBD; `0` = never
+self-exit) owned by a host supervisor, reset on every request, close stdin on
+expiry, and kill after a grace period. Preserve spawn-at-allocation and
+`free_env`; `SQLDisconnect` keeps leaving the process up. A reused sidecar must
+not expose the previous environment's connections, statements, credentials, or
+session state.
 
 ## Notes for the coder
 

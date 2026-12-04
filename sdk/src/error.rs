@@ -33,6 +33,9 @@ pub enum PlatformError {
 
     #[error("sidecar program not found; tried: {tried:?}")]
     ProgramNotFound { tried: Vec<PathBuf> },
+
+    #[error("could not keep the sidecar alive with the host: {0}")]
+    JobObject(String),
 }
 
 #[derive(Debug, thiserror::Error)]

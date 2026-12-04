@@ -302,9 +302,99 @@ pub fn encode_ansi(text: &str) -> Vec<u8> {
     text.as_bytes().to_vec()
 }
 
+/// Keep a spawned sidecar from outliving the host (ADR 0001 follow-up, #22).
+///
+/// Windows: assign the child to one process-wide Job Object created with
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. The job handle is held for the life of
+/// the host, so when the host exits — normally or by crashing — Windows
+/// terminates every process in the job. A failure is reported, not fatal: an
+/// environment must still allocate if the host itself is already inside a job
+/// that refuses nesting.
+#[cfg(windows)]
+pub fn keep_child_on_host_exit(child: &std::process::Child) -> Result<(), PlatformError> {
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::OnceLock;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+
+    // `HANDLE` is a raw pointer and is not `Sync`; store it as `usize`. Zero
+    // means creation failed.
+    static JOB: OnceLock<usize> = OnceLock::new();
+    let job = *JOB.get_or_init(|| {
+        // SAFETY: both arguments may be null; the call creates an unnamed job
+        // owned by this process.
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if job.is_null() {
+            return 0;
+        }
+        // SAFETY: a zeroed extended-limit structure is valid before the flag
+        // and sizes are set.
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: `info` is a valid job-information structure for this class.
+        let set = unsafe {
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                std::ptr::addr_of!(info).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if set == 0 {
+            // SAFETY: `job` was created above and is owned here.
+            unsafe { CloseHandle(job) };
+            return 0;
+        }
+        job as usize
+    });
+    if job == 0 {
+        return Err(PlatformError::JobObject(
+            "could not create the host Job Object".to_owned(),
+        ));
+    }
+
+    // SAFETY: `process` is the live child handle and `job` is the job created
+    // above.
+    let assigned =
+        unsafe { AssignProcessToJobObject(job as HANDLE, child.as_raw_handle() as HANDLE) };
+    if assigned == 0 {
+        return Err(PlatformError::JobObject(
+            std::io::Error::last_os_error().to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// No process supervisor on Unix yet; see issue #4.
+#[cfg(not(windows))]
+pub fn keep_child_on_host_exit(_child: &std::process::Child) -> Result<(), PlatformError> {
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_spawned_child_joins_the_host_job() {
+        // A long-lived child so the assignment happens while it is alive.
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "ping", "-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn a long-lived child");
+        let result = keep_child_on_host_exit(&child);
+        let _ = child.kill();
+        let _ = child.wait();
+        result.expect("the child should join the host job");
+    }
 
     #[test]
     fn splits_quoted_paths_and_arguments() {

@@ -223,6 +223,12 @@ impl Sidecar {
             .stderr(Stdio::inherit());
 
         let mut child = command.spawn().map_err(SidecarError::Spawn)?;
+        // Keep the child from outliving a crashed host (#22). Best-effort: an
+        // environment must still allocate when the host is already inside a
+        // job that refuses nesting.
+        if let Err(error) = crate::platform::keep_child_on_host_exit(&child) {
+            eprintln!("flex-odbc: could not bind the sidecar to the host job: {error}");
+        }
         // Both stdio streams are requested as pipes, so a missing one is
         // unexpected; reap the child rather than leaking an orphan.
         let Some(stdin) = child.stdin.take() else {
