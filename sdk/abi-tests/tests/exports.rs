@@ -355,8 +355,10 @@ fn dll_path() -> PathBuf {
         }
     }
 
-    // Most recently written wins; ties keep the earlier (release) candidate's
-    // position, so the choice is deterministic.
+    // Most recently written wins, so the tested binary matches the latest
+    // build. `max_by_key` returns the last maximum on ties, and candidates are
+    // pushed release-then-debug, so an exact tie selects the debug DLL; the
+    // result is deterministic either way.
     let chosen = candidates
         .into_iter()
         .filter_map(|path| {
@@ -6065,7 +6067,21 @@ fn get_type_info_w_through_the_dll() {
         assert_eq!((get_type_info_w)(stmt, 4), SQL_SUCCESS);
         assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
         assert_eq!(count, 19);
-        assert_eq!(read_data_types(stmt), vec![4]);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        let mut type_name = [0u8; 32];
+        let mut type_name_length: isize = 0;
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                type_name.as_mut_ptr() as *mut c_void,
+                type_name.len() as isize,
+                &mut type_name_length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((type_name_length, &type_name[..8]), (7, &b"integer\0"[..]));
         assert_eq!(fetch(stmt), SQL_NO_DATA);
         assert_eq!(row_count(stmt, &mut rows), SQL_SUCCESS);
         assert_eq!(rows, -1);
