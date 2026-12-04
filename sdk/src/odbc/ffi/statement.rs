@@ -246,6 +246,67 @@ pub unsafe extern "system" fn SQLExecDirectW(
     })
 }
 
+/// Shared prepare path behind `SQLPrepare` and `SQLPrepareW`.
+///
+/// The caller has already validated the handle, the connection state, the text
+/// pointer, the length, and the open-cursor gate, and decoded the text to
+/// `query`. This resolves the environment, resets the execution and prepared
+/// state, sends the `prepare` request, and installs or maps the reply.
+fn prepare(
+    dbc: &handles::Connection,
+    stmt: &handles::Statement,
+    statement_id: usize,
+    query: String,
+) -> SQLRETURN {
+    let Some(env) = handles::get_env(dbc.env) else {
+        stmt.diags
+            .set("08001", 0, "The environment is not available");
+        return SQL_ERROR;
+    };
+
+    // A new prepare replaces the previous prepared query and any result
+    // state. A request failure leaves the statement idle; a validation
+    // failure leaves the previous state unchanged.
+    stmt.reset_execution();
+    stmt.clear_prepared();
+    *handles::lock(&stmt.result) = None;
+    stmt.ird.clear_records();
+
+    let request = request::Body::Prepare(PrepareRequest {
+        connection_id: dbc.connection_id,
+        statement_id: statement_id as u64,
+        query: query.clone(),
+    });
+    match env.request(request) {
+        Ok(response::Body::Operation(operation)) if operation.success => {
+            let result = operation.result.unwrap_or_default();
+            // The IRD is the host's column-metadata source; a non-query or
+            // an unknown statement returns no result and therefore no
+            // columns. Server-side validation stays deferred to execute.
+            // The columns are retained so a later cursor close restores
+            // the prepared IRD.
+            stmt.ird.materialize(&result.columns);
+            stmt.mark_prepared(query, result.columns);
+            SQL_SUCCESS
+        }
+        Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+        Ok(_) => {
+            stmt.diags.set(
+                "HY000",
+                0,
+                "The sidecar returned an unexpected response to prepare",
+            );
+            SQL_ERROR
+        }
+        Err(error) => {
+            stmt.diags
+                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
+            env.shutdown();
+            SQL_ERROR
+        }
+    }
+}
+
 /// Prepare a statement for later execution, installing the result metadata the
 /// sidecar returns.
 ///
@@ -317,53 +378,79 @@ pub unsafe extern "system" fn SQLPrepare(
             return SQL_ERROR;
         }
 
-        let Some(env) = handles::get_env(dbc.env) else {
-            stmt.diags
-                .set("08001", 0, "The environment is not available");
+        prepare(&dbc, &stmt, stmt_id, query)
+    })
+}
+
+/// `SQLPrepareW`: the wide form of `SQLPrepare`.
+///
+/// `StatementText` arrives as UTF-16LE and `TextLength` counts `SQLWCHAR`
+/// (16-bit) units; the decoded `String` goes through the same validation and
+/// prepare path as the ANSI entrypoint. A null text pointer is `HY009` before
+/// the length check, and a length that is zero or negative other than
+/// `SQL_NTS` is `HY090`. An open cursor is `24000` before any request, and a
+/// successful prepare installs the IRD without opening a cursor or caching a
+/// row count. There are no output arguments.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLPrepareW(
+    statement_handle: SQLHSTMT,
+    statement_text: *mut SQLWCHAR,
+    text_length: SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        if statement_text.is_null() {
+            stmt.diags.set("HY009", 0, "Invalid use of null pointer");
             return SQL_ERROR;
+        }
+
+        if text_length <= 0 && text_length != SQL_NTS as SQLINTEGER {
+            stmt.diags
+                .set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+
+        // SAFETY: the caller guarantees the buffer is readable for
+        // `text_length` units, or NUL-terminated for SQL_NTS.
+        let query = match unsafe { read_wide_string(statement_text, text_length) } {
+            Ok(query) => query,
+            Err(error) => {
+                stmt.diags.set(
+                    "HY090",
+                    0,
+                    format!("Invalid string or buffer length: {error}"),
+                );
+                return SQL_ERROR;
+            }
         };
 
-        // A new prepare replaces the previous prepared query and any result
-        // state. A request failure leaves the statement idle; a validation
-        // failure leaves the previous state unchanged.
-        stmt.reset_execution();
-        stmt.clear_prepared();
-        *handles::lock(&stmt.result) = None;
-        stmt.ird.clear_records();
-
-        let request = request::Body::Prepare(PrepareRequest {
-            connection_id: dbc.connection_id,
-            statement_id: stmt_id as u64,
-            query: query.clone(),
-        });
-        match env.request(request) {
-            Ok(response::Body::Operation(operation)) if operation.success => {
-                let result = operation.result.unwrap_or_default();
-                // The IRD is the host's column-metadata source; a non-query or
-                // an unknown statement returns no result and therefore no
-                // columns. Server-side validation stays deferred to execute.
-                // The columns are retained so a later cursor close restores
-                // the prepared IRD.
-                stmt.ird.materialize(&result.columns);
-                stmt.mark_prepared(query, result.columns);
-                SQL_SUCCESS
-            }
-            Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
-            Ok(_) => {
-                stmt.diags.set(
-                    "HY000",
-                    0,
-                    "The sidecar returned an unexpected response to prepare",
-                );
-                SQL_ERROR
-            }
-            Err(error) => {
-                stmt.diags
-                    .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-                env.shutdown();
-                SQL_ERROR
-            }
+        // The reference does not permit preparing over an open cursor, whether
+        // it was fetched or not; close it first.
+        if handles::lock(&stmt.result).is_some() {
+            stmt.diags.set(
+                "24000",
+                0,
+                "Invalid cursor state: the statement has an open cursor",
+            );
+            return SQL_ERROR;
         }
+
+        prepare(&dbc, &stmt, stmt_id, query)
     })
 }
 

@@ -710,7 +710,7 @@ not change the ledger.
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 3 | done (bind, marker counting, sidecar-backed describe, parameter execution against the mock, and marker parsing plus substitution in the samples) | `main` | `docs/deferred.md` (no capture, HY009 deviation, output parameters, conversion subset, cross-implementation parameter scenario) |
 | 4 | done | `main` (all five catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and `SQLColumns`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
-| 5 | in progress | `main` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; the wide `SQLDriverConnectW`, `SQLConnectW`, and `SQLExecDirectW` landed; the remaining wide entrypoints remain) | `docs/deferred.md` (row-wise/array binding, descriptor field API, remaining wide entrypoints) |
+| 5 | in progress | `main` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, and `SQLPrepareW` landed; the remaining wide entrypoints remain) | `docs/deferred.md` (row-wise/array binding, descriptor field API, remaining wide entrypoints) |
 
 The Phase 3 entry keeps its three functions in one branch and PR. That is a
 delivery-boundary exception to D18: `SQLBindParameter`, `SQLNumParams`, and

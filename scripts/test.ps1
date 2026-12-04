@@ -104,7 +104,7 @@ try {
                 'SQLAllocConnect', 'SQLFreeConnect',
                 'SQLSetEnvAttr',
                 'SQLConnect', 'SQLConnectW', 'SQLDriverConnect', 'SQLDriverConnectW', 'SQLDisconnect',
-                'SQLPrepare',
+                'SQLPrepare', 'SQLPrepareW',
                 'SQLExecDirect', 'SQLExecDirectW',
                 'SQLExecute',
                 'SQLFreeStmt',
