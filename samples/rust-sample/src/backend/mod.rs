@@ -3,9 +3,7 @@
 
 mod csv_backend;
 
-use flex_odbc_proto::{
-    DescribeParamResponse, GetInfoResponse, OperationResponse, Parameter,
-};
+use flex_odbc_proto::{DescribeParamResponse, GetInfoResponse, OperationResponse, Parameter};
 
 use crate::model::{ColumnFilters, TableFilters};
 use crate::view::ResponseFactory;

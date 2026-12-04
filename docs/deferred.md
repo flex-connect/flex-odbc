@@ -398,19 +398,20 @@ behavior to resolve an item silently.
   against SQL Server when credentials are available; reconcile any expectation
   that differs.
 
-### 2026-12-03 — SQLNumParams reports 0 until marker parsing lands — open
+### 2026-12-03 — SQLNumParams reports the prepared text's marker count — resolved
 - Found by: architect, on the user's direction (placeholder until sidecar
   parsing)
-- Observed: after a successful prepare the host reports 0 whether or not
-  anything is bound; it is a placeholder, not the marker count.
+- Observed: after a successful prepare the host reported 0 whether or not
+  anything was bound; it was a placeholder, not the marker count.
 - Expected: the [SQLNumParams
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnumparams-function?view=sql-server-ver17)
   defines the answer as the IPD `SQL_DESC_COUNT`, i.e. the markers in the
   statement. Bindings do not define it.
-- Needed: report the sidecar's marker count once the wire answers it; the
-  `describe_param` request already proves the sidecar can parse markers, and
-  the mock and all three samples now do, so the count can ride on the same
-  parsing or a dedicated reply.
+- Resolution: the host counts the markers in the text a successful prepare
+  stored (`sdk/src/odbc/parameters.rs`), skipping string literals, quoted and
+  bracketed identifiers, and `--`/`/* */` comments; bindings do not change the
+  count, and `HY010` precedes it. `statement_bind_parameter` and the ABI tier
+  cover the count.
 
 ### 2026-12-03 — The samples answer SQLDescribeParam with HYC00 — resolved
 - Found by: architect, on the user's direction (sidecar-backed, mock only)
@@ -429,7 +430,7 @@ behavior to resolve an item silently.
   markers `07009`. Each sample has unit tests and the router dispatch is
   covered. The C# `OdbcBackend` still answers `HYC00` because
   `System.Data.Odbc` exposes no parameter metadata before execution. Value
-  substitution at execute remains part of the parameter-execution work.
+  substitution at execute now matches the mock (see the resolved entry above).
 
 ### 2026-12-03 — SQLDescribeParam after SQLExecDirect is HY010 — open
 - Found by: architect, while wiring the sidecar-backed describe
