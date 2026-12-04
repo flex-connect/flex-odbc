@@ -31,7 +31,7 @@ pub use diagnostics::{SQLGetDiagField, SQLGetDiagRec};
 pub use env::{SQLAllocEnv, SQLFreeEnv, SQLSetEnvAttr};
 pub use statement::{
     SQLBindCol, SQLBindParameter, SQLCloseCursor, SQLColAttribute, SQLColumns, SQLDescribeCol,
-    SQLDescribeParam, SQLExecDirect, SQLExecute, SQLFetch, SQLFreeStmt, SQLGetData, SQLGetStmtAttr,
-    SQLGetTypeInfo, SQLNumParams, SQLNumResultCols, SQLPrepare, SQLRowCount, SQLSetStmtAttr,
-    SQLTables,
+    SQLDescribeParam, SQLExecDirect, SQLExecDirectW, SQLExecute, SQLFetch, SQLFreeStmt, SQLGetData,
+    SQLGetStmtAttr, SQLGetTypeInfo, SQLNumParams, SQLNumResultCols, SQLPrepare, SQLRowCount,
+    SQLSetStmtAttr, SQLTables,
 };
