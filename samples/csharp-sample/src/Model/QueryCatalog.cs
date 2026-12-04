@@ -7,6 +7,7 @@ namespace FlexOdbc.Sidecar.CSharp.Model
         NonQuery,
         CustomerIds,
         CustomerNames,
+        CustomerNameById,
         CustomerIdAndName,
         NullableValue,
         NoRows,
@@ -23,13 +24,29 @@ namespace FlexOdbc.Sidecar.CSharp.Model
     }
 
     /// <summary>A matched query's kind and result descriptor.</summary>
-    public sealed record QuerySpec(QueryKind Kind, ResultSchema Schema);
+    public sealed record QuerySpec(QueryKind Kind, ResultSchema Schema, long? CustomerId = null);
 
     /// <summary>Maps a normalized SQL string to its query kind and result descriptor.</summary>
     public static class QueryCatalog
     {
         public static QuerySpec? Lookup(string query)
         {
+            // The parameterized lookup shape after `?` substitution (ADR 0004).
+            // A NULL or non-integer literal selects no row.
+            const string byIdPrefix = "select name from customers where customer_id = ";
+            if (query.StartsWith(byIdPrefix, System.StringComparison.Ordinal))
+            {
+                string literal = query.Substring(byIdPrefix.Length);
+                long? customerId = long.TryParse(
+                    literal,
+                    System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out long parsed)
+                    ? parsed
+                    : null;
+                return new QuerySpec(QueryKind.CustomerNameById, NameResult(), customerId);
+            }
+
             switch (query)
             {
                 case "":

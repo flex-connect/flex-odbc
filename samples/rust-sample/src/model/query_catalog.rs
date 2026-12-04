@@ -7,6 +7,7 @@ pub enum QueryKind {
     NonQuery,
     CustomerIds,
     CustomerNames,
+    CustomerNameById(Option<i64>),
     CustomerIdAndName,
     NullableValue,
     NoRows,
@@ -34,6 +35,16 @@ pub struct QueryCatalog;
 
 impl QueryCatalog {
     pub fn lookup(query: &str) -> Option<QuerySpec> {
+        // The parameterized lookup shape after `?` substitution (ADR 0004).
+        // A NULL or non-integer literal selects no row.
+        if let Some(literal) = query.strip_prefix("select name from customers where customer_id = ")
+        {
+            return Some(QuerySpec {
+                kind: QueryKind::CustomerNameById(literal.parse::<i64>().ok()),
+                schema: name_result(),
+            });
+        }
+
         let spec = match query {
             "" | "select 1" => QuerySpec {
                 kind: QueryKind::Empty,

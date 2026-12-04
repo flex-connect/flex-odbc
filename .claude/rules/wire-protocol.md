@@ -34,7 +34,14 @@ paths:
   `success`/`sql_state`/`error_message` and, on success, one
   `ParameterMetadata { data_type, column_size, decimal_digits, nullable }`. The
   sidecar that parses markers reports the record; a sidecar that does not
-  answers `HYC00`. The response
+  answers `HYC00`. `ExecDirectRequest.parameters` and
+  `ExecuteRequest.parameters` carry the current APD bindings as
+  `repeated Parameter { number, sql_type, value }`: `number` is the 1-based
+  `SQLBindParameter` number, `sql_type` the application's `ParameterType`, and
+  `value` a `Cell` whose variant must belong to that SQL type's family
+  (ADR 0004). The host snapshots the APD at execution and omits unbound
+  numbers; a sidecar that counts markers may reject a count mismatch with
+  `07002`. The response
   carries `hello = 10`, `operation = 11`, `get_info = 12`, and
   `describe_param = 13`.
   `OperationResponse.result` carries `Result`/`Column`

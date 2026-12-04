@@ -165,7 +165,7 @@ impl SqlValue {
     }
 }
 
-fn integer_in_range(type_code: i16, value: i64) -> bool {
+pub(super) fn integer_in_range(type_code: i16, value: i64) -> bool {
     match type_code {
         SQL_TINYINT => (0..=255).contains(&value),
         SQL_SMALLINT => i16::try_from(value).is_ok(),
@@ -175,7 +175,7 @@ fn integer_in_range(type_code: i16, value: i64) -> bool {
     }
 }
 
-fn valid_timestamp(timestamp: &TimestampValue) -> bool {
+pub(super) fn valid_timestamp(timestamp: &TimestampValue) -> bool {
     (1..=9999).contains(&timestamp.year)
         && (1..=12).contains(&timestamp.month)
         && timestamp.day >= 1

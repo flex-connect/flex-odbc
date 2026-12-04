@@ -75,12 +75,18 @@ same commit that completes a phase.
   implemented.
 - `SQLBindParameter` is host-local APD state: it validates the reference's
   argument rules (`07009`, `HY105`, `HY003`, `HY004`, `HY009`, `HY090`,
-  `HY104`, and `HYC00` for output/streamed parameters) and stores the binding
-  for the execution path, which does not yet send bound values. A null value
-  pointer binds a NULL or data-at-execution parameter (it does not unbind);
-  `SQL_RESET_PARAMS` clears the bindings. `SQLNumParams` reports 0 after a
-  successful prepare (`HY010` before it) as a placeholder until sidecar-side
-  marker parsing lands. `SQLDescribeParam` is sidecar-backed: it sends a
+  `HY104`, and `HYC00` for output/streamed parameters) and stores the binding.
+  `SQLExecDirect` and `SQLExecute` snapshot the bindings, convert each C value
+  to the bound SQL type, and send them as `repeated Parameter` (ADR 0004); the
+  mock and the three samples substitute each marker with the value's SQL
+  literal. The conversion matrix is a subset of the reference —
+  text-to-decimal, text-to-timestamp, date/time targets, and data-at-execution
+  are deferred. A null value pointer binds a NULL parameter (or a
+  data-at-execution one, which execution rejects with `HYC00`; it does not
+  unbind);
+  `SQL_RESET_PARAMS` clears the bindings. `SQLNumParams` counts the prepared
+  text's `?` markers (`HY010` before a successful prepare). `SQLDescribeParam`
+  is sidecar-backed: it sends a
   `describe_param` request and reports the sidecar's per-parameter SQL type,
   size, digits, and nullability; the mock and the samples parse markers;
   `07009` covers numbers below 1 and numbers past the markers. There is no SQL
@@ -702,7 +708,7 @@ not change the ledger.
 | 0 | done | `feature/sql-execute` (`SQLPrepare` and `SQLExecute` landed; the statement spine is complete) | `docs/deferred.md` |
 | 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
-| 3 | done (bind, a 0 placeholder count, sidecar-backed describe, and marker parsing in the mock and the samples; parameter execution deferred) | `feature/sql-bind-parameter-2` | `docs/deferred.md` (no capture, placeholder count, HY009 deviation, output parameters, sending bound values) |
+| 3 | done (bind, marker counting, sidecar-backed describe, parameter execution against the mock, and marker parsing plus substitution in the samples) | `feature/sql-bind-parameter-2` | `docs/deferred.md` (no capture, HY009 deviation, output parameters, conversion subset, cross-implementation parameter scenario) |
 | 4 | done | `feature/sql-columns` (all five catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and `SQLColumns`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 5 | in progress | `feat/statement-connect-attributes` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; wide entrypoints remain) | `docs/deferred.md` (row-wise/array binding, descriptor field API, wide entrypoints) |
 

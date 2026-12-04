@@ -20,6 +20,7 @@ namespace FlexOdbc.Sidecar.CSharp.Model
                 QueryKind.Empty or QueryKind.NonQuery or QueryKind.NoRows => new List<DataRow>(),
                 QueryKind.CustomerIds => CustomerIdRows(),
                 QueryKind.CustomerNames => NameRows(),
+                QueryKind.CustomerNameById => CustomerNameByIdRows(spec.CustomerId),
                 QueryKind.CustomerIdAndName => CustomerIdNameRows(),
                 QueryKind.NullableValue => new List<DataRow> { DataRow.Of(DataCell.Null) },
                 QueryKind.CustomerTypes => CustomerTypeRows(),
@@ -67,6 +68,19 @@ namespace FlexOdbc.Sidecar.CSharp.Model
         private List<DataRow> NameRows()
         {
             return data.Customers
+                .OrderBy(customer => customer.CustomerId)
+                .Select(customer => Row(DataCell.FromText(customer.Name)))
+                .ToList();
+        }
+
+        private List<DataRow> CustomerNameByIdRows(long? id)
+        {
+            if (id is null)
+            {
+                return new List<DataRow>();
+            }
+            return data.Customers
+                .Where(customer => customer.CustomerId == id.Value)
                 .OrderBy(customer => customer.CustomerId)
                 .Select(customer => Row(DataCell.FromText(customer.Name)))
                 .ToList();

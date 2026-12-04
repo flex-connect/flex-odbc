@@ -8,6 +8,7 @@ use flex_odbc_proto::{
 };
 
 use crate::odbc::attributes::{AttributeSet, AttributeValue};
+use crate::odbc::convert::parameter;
 use crate::odbc::convert::types::{is_known_c_type, is_known_sql_type};
 use crate::odbc::descriptor::{ColumnBinding, ParameterBinding, ParameterMetadata};
 use crate::odbc::handles;
@@ -94,6 +95,19 @@ pub unsafe extern "system" fn SQLExecDirect(
             return SQL_ERROR;
         };
 
+        // Snapshot the APD before resetting execution state: a conversion
+        // failure is a validation failure and leaves the previous state alone.
+        // SAFETY: SQLBindParameter requires the application buffers to remain
+        // valid until the statement is executed.
+        let parameters = match unsafe { parameter::parameter_values(&stmt.apd.bound_parameters()) }
+        {
+            Ok(parameters) => parameters,
+            Err(error) => {
+                stmt.diags.set(error.sql_state, 0, error.message);
+                return SQL_ERROR;
+            }
+        };
+
         // A new execution replaces the previous result and prepared state. A
         // request failure leaves the statement idle; a validation failure
         // leaves the previous state unchanged.
@@ -108,6 +122,7 @@ pub unsafe extern "system" fn SQLExecDirect(
             query,
             // The host drives bulk reads with a bounded page size.
             max_rows: PAGE_SIZE,
+            parameters,
         });
         match env.request(request) {
             Ok(response::Body::Operation(operation)) if operation.success => {
@@ -370,6 +385,19 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
             return SQL_ERROR;
         };
 
+        // Snapshot the APD before resetting execution state: a conversion
+        // failure is a validation failure and leaves the previous state alone.
+        // SAFETY: SQLBindParameter requires the application buffers to remain
+        // valid until the statement is executed.
+        let parameters = match unsafe { parameter::parameter_values(&stmt.apd.bound_parameters()) }
+        {
+            Ok(parameters) => parameters,
+            Err(error) => {
+                stmt.diags.set(error.sql_state, 0, error.message);
+                return SQL_ERROR;
+            }
+        };
+
         // A new execution clears the previous execution state but keeps the
         // prepared query and its IRD, so the statement stays re-executable.
         stmt.reset_execution();
@@ -380,6 +408,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
             statement_id: stmt_id as u64,
             // The host drives bulk reads with a bounded page size.
             max_rows: PAGE_SIZE,
+            parameters,
         });
         match env.request(request) {
             Ok(response::Body::Operation(operation)) if operation.success => {
@@ -572,12 +601,13 @@ pub unsafe extern "system" fn SQLBindParameter(
             let indicator = unsafe { *str_len_or_ind_ptr };
             if indicator != SQL_NULL_DATA
                 && indicator != SQL_DATA_AT_EXEC
+                && indicator != SQL_DEFAULT_PARAM
                 && indicator > SQL_LEN_DATA_AT_EXEC_OFFSET
             {
                 stmt.diags.set(
                     "HY009",
                     0,
-                    "Invalid argument value: ParameterValuePtr is null but the indicator is neither SQL_NULL_DATA nor a data-at-execution marker",
+                    "Invalid argument value: ParameterValuePtr is null but the indicator is not SQL_NULL_DATA, SQL_DEFAULT_PARAM, or a data-at-execution marker",
                 );
                 return SQL_ERROR;
             }

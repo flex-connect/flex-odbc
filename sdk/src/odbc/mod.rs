@@ -207,6 +207,9 @@ pub const SQL_DESC_NAME: SQLUSMALLINT = 1011;
 pub const SQL_NULL_DATA: SQLLEN = -1;
 /// `StrLen_or_IndPtr` value for a data-at-execution parameter (ODBC 1.0 form).
 pub const SQL_DATA_AT_EXEC: SQLLEN = -2;
+/// `StrLen_or_IndPtr` value asking a procedure to use the parameter's default.
+/// The driver has no procedure defaults, so execution is `07S01`.
+pub const SQL_DEFAULT_PARAM: SQLLEN = -5;
 /// `SQL_LEN_DATA_AT_EXEC(length)` is `SQL_LEN_DATA_AT_EXEC_OFFSET - length`; any
 /// indicator at or below this offset is a data-at-execution marker.
 pub const SQL_LEN_DATA_AT_EXEC_OFFSET: SQLLEN = -100;

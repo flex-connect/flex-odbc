@@ -1,4 +1,4 @@
-use flex_odbc_proto::{DescribeParamResponse, OperationResponse};
+use flex_odbc_proto::{DescribeParamResponse, OperationResponse, Parameter};
 
 use crate::backend::Backend;
 use crate::model::{ColumnFilters, TableFilters};
@@ -30,18 +30,20 @@ impl StatementHandler {
         connection_id: u64,
         statement_id: u64,
         query: &str,
+        parameters: &[Parameter],
         max_rows: u32,
     ) -> OperationResponse {
-        backend.exec_direct(connection_id, statement_id, query, max_rows)
+        backend.exec_direct(connection_id, statement_id, query, parameters, max_rows)
     }
 
     pub fn execute<B: Backend>(
         backend: &mut B,
         connection_id: u64,
         statement_id: u64,
+        parameters: &[Parameter],
         max_rows: u32,
     ) -> OperationResponse {
-        backend.execute(connection_id, statement_id, max_rows)
+        backend.execute(connection_id, statement_id, parameters, max_rows)
     }
 
     pub fn fetch<B: Backend>(

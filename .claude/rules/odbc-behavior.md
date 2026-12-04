@@ -47,8 +47,17 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
 - `SQLExecDirect` validates the text pointer and length before the round trip:
   a null `StatementText` is `HY009`, and a `TextLength` that is zero or negative
   other than `SQL_NTS` is `HY090` (the length is `SQLINTEGER`, so lengths above
-  `i16::MAX` are valid). The request carries the query and `max_rows =
-  PAGE_SIZE`; a successful reply stores its `Result` and first `Page` on the
+  `i16::MAX` are valid). The request carries the query, `max_rows =
+  PAGE_SIZE`, and the current APD bindings as `repeated Parameter`; a bound C
+  value that cannot be converted to its SQL type fails before the round trip:
+  `HYC00` for a conversion this driver does not implement yet (data-at-execution,
+  character-to-timestamp, character- or approximate-to-decimal), `07006` for a
+  pair with no defined conversion, `22018` for a non-numeric literal, `22001` for
+  fractional or whole-digit truncation of character data (including data longer
+  than the bound `ColumnSize`), `22003` for an out-of-range numeric value, `07S01`
+  for `SQL_DEFAULT_PARAM`, and `HY090` for an invalid length. An approximate
+  value converts to an exact numeric target by truncating fractional digits.
+  A successful reply stores its `Result` and first `Page` on the
   statement, and a transport failure is `08S01` with the sidecar shut down.
 - `SQLPrepare` validates the text pointer and length like `SQLExecDirect`
   (null `StatementText` → `HY009`; zero or negative `TextLength` other than
@@ -68,7 +77,10 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   was not prepared (an `SQLExecDirect` handle or a failed prepare) is
   `SQL_ERROR`/`HY010`, and an open cursor is `SQL_ERROR`/`24000`, both checked
   before any request. The `ExecuteRequest { connection_id, statement_id,
-  max_rows: PAGE_SIZE }` re-runs the prepared query; a successful reply installs
+  max_rows: PAGE_SIZE, parameters }` re-runs the prepared query with the
+  current APD bindings (empty when nothing is bound); the host conversion
+  errors are the same SQLSTATEs as `SQLExecDirect` and leave the statement
+  unchanged. A successful reply installs
   the `Result` and first `Page` like `SQLExecDirect` while keeping the prepared
   state, so the statement is re-executable after its cursor is closed. The
   execute-time row count is `-1` for a non-empty page, `0` for an empty initial
@@ -202,8 +214,8 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   converted length in the indicator; a NULL cell leaves the data buffer
   untouched and sets `SQL_NULL_DATA`. Row-wise/array binding and
   `SQL_ATTR_ROW_BIND_*` are deferred.
-- `SQLBindParameter` is host-local APD state and sends nothing to the sidecar;
-  the execution path does not yet send bound values. A `ParameterNumber` below
+- `SQLBindParameter` is host-local APD state and sends nothing to the sidecar
+  at bind time. A `ParameterNumber` below
   1 is `07009`. `SQL_PARAM_INPUT` is the only implemented kind:
   `SQL_PARAM_OUTPUT`, `SQL_PARAM_INPUT_OUTPUT`, and the ODBC 3.8 streamed kinds
   (the Windows SDK values are 1/2/4/8/16) are defined but unsupported
@@ -219,7 +231,10 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   number, grows the APD `SQL_DESC_COUNT` to the highest bound number, and
   records the C and SQL types, kind, value/indicator pointers, buffer length,
   `ColumnSize`, and `DecimalDigits`; a failed bind leaves the earlier binding
-  unchanged. Input execution values are not converted or sent yet.
+  unchanged. Each `SQLExecDirect`/`SQLExecute` snapshots the bindings and sends
+  them as `repeated Parameter { number, sql_type, value }`, converting the C
+  value to the bound SQL type (ADR 0004); bindings persist across executes until
+  `SQL_RESET_PARAMS` clears the APD (`SQL_UNBIND` resets the ARD instead).
 - `SQLSetStmtAttr` and `SQLGetStmtAttr` are host-local and send nothing to the
   sidecar (`sdk/src/odbc/attributes.rs`). `SQL_ATTR_MAX_ROWS` is stored and
   honored: 0 is unlimited and a positive value caps the rows a result set

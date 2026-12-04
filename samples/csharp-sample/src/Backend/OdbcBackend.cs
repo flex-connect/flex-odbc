@@ -141,14 +141,25 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             ulong connectionId,
             ulong statementId,
             string query,
-            uint maxRows)
+            uint maxRows,
+            IReadOnlyList<Parameter>? parameters = null)
         {
             if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
                 || connection is null)
             {
                 return ResponseFactory.Failure("08003", "connection not open");
             }
-            if (string.IsNullOrEmpty(query))
+
+            string substituted;
+            try
+            {
+                substituted = ParameterSubstitution.Substitute(query, parameters);
+            }
+            catch (ParameterSubstitutionException error)
+            {
+                return ResponseFactory.Failure(error.SqlState, error.Message);
+            }
+            if (string.IsNullOrEmpty(substituted))
             {
                 return ResponseFactory.Success(
                     connectionId,
@@ -159,7 +170,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             try
             {
                 using OdbcCommand command = connection.CreateCommand();
-                command.CommandText = query;
+                command.CommandText = substituted;
                 using OdbcDataReader reader = command.ExecuteReader();
 
                 var columns = new List<ColumnSpec>();
@@ -208,7 +219,11 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             }
         }
 
-        public OperationResponse Execute(ulong connectionId, ulong statementId, uint maxRows)
+        public OperationResponse Execute(
+            ulong connectionId,
+            ulong statementId,
+            uint maxRows,
+            IReadOnlyList<Parameter>? parameters = null)
         {
             if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
                 || connection is null)
@@ -220,8 +235,8 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 return ResponseFactory.Failure("HY010", "statement is not prepared");
             }
             // The ODBC backend re-runs the stored SQL through the same path as
-            // a direct execution.
-            return ExecDirect(connectionId, statementId, query, maxRows);
+            // a direct execution; substitution happens once inside ExecDirect.
+            return ExecDirect(connectionId, statementId, query, maxRows, parameters);
         }
 
         public OperationResponse Fetch(ulong connectionId, ulong statementId, uint maxRows)

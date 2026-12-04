@@ -166,14 +166,24 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             ulong connectionId,
             ulong statementId,
             string query,
-            uint maxRows)
+            uint maxRows,
+            IReadOnlyList<Parameter>? parameters = null)
         {
             if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
             {
                 return ResponseFactory.Failure("08003", "connection not open");
             }
 
-            QuerySpec? selected = QueryCatalog.Lookup(QueryNormalizer.Normalize(query));
+            string substituted;
+            try
+            {
+                substituted = ParameterSubstitution.Substitute(query, parameters);
+            }
+            catch (ParameterSubstitutionException error)
+            {
+                return ResponseFactory.Failure(error.SqlState, error.Message);
+            }
+            QuerySpec? selected = QueryCatalog.Lookup(QueryNormalizer.Normalize(substituted));
             if (selected is null)
             {
                 return ResponseFactory.Failure("HY000", "unknown query");
@@ -196,7 +206,11 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 ResultProjection.ToPage(page));
         }
 
-        public OperationResponse Execute(ulong connectionId, ulong statementId, uint maxRows)
+        public OperationResponse Execute(
+            ulong connectionId,
+            ulong statementId,
+            uint maxRows,
+            IReadOnlyList<Parameter>? parameters = null)
         {
             if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
             {
@@ -207,10 +221,19 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 return ResponseFactory.Failure("HY010", "statement is not prepared");
             }
 
+            string substituted;
+            try
+            {
+                substituted = ParameterSubstitution.Substitute(query, parameters);
+            }
+            catch (ParameterSubstitutionException error)
+            {
+                return ResponseFactory.Failure(error.SqlState, error.Message);
+            }
             // Executing the prepared statement replaces the statement's catalog
             // cursor, including when the statement is a non-query.
             cursors.Remove((connectionId, statementId));
-            QuerySpec? spec = QueryCatalog.Lookup(QueryNormalizer.Normalize(query));
+            QuerySpec? spec = QueryCatalog.Lookup(QueryNormalizer.Normalize(substituted));
             if (spec is null)
             {
                 return ResponseFactory.Failure("HY000", "unknown query");
@@ -312,23 +335,10 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             };
         }
 
-        /// <summary>Count <c>?</c> parameter markers outside single-quoted text.</summary>
+        /// <summary>Count <c>?</c> parameter markers with the substitution scan.</summary>
         private static int ParameterMarkerCount(string query)
         {
-            int markers = 0;
-            bool inString = false;
-            foreach (char character in query)
-            {
-                if (character == '\'')
-                {
-                    inString = !inString;
-                }
-                else if (character == '?' && !inString)
-                {
-                    markers++;
-                }
-            }
-            return markers;
+            return ParameterSubstitution.MarkerPositions(query).Count;
         }
 
         private void DropCursors(ulong connectionId)

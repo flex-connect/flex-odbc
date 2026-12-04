@@ -45,9 +45,9 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 
 use flex_odbc_proto::{
-    Cell, Column, DecimalValue, DescribeParamResponse, GetInfoResponse, HelloResponse,
-    OperationResponse, Page, ParameterMetadata, Request, Response, Result as ResultMeta, Row,
-    TimestampValue, Value, get_info_response, request, response, value,
+    Cell, Column, DecimalValue, DescribeParamResponse, ExecDirectRequest, GetInfoResponse,
+    HelloResponse, OperationResponse, Page, Parameter, ParameterMetadata, Request, Response,
+    Result as ResultMeta, Row, TimestampValue, Value, get_info_response, request, response, value,
 };
 use prost::Message;
 
@@ -660,6 +660,14 @@ fn golden_case(query: &str) -> Option<&'static GoldenCase> {
         .find(|case| normalize_sql(case.sql) == query)
 }
 
+/// The literal after `where customer_id = ` in the mock's parameterized
+/// lookup shape (`select name from customers where customer_id = ?`).
+fn customer_id_literal(query: &str) -> Option<String> {
+    let normalized = normalize_sql(query);
+    let (_, literal) = normalized.rsplit_once("where customer_id = ")?;
+    Some(literal.trim().to_owned())
+}
+
 fn env_var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
@@ -1098,7 +1106,9 @@ fn demo_result(query: &str) -> ResultMeta {
     let (name, type_code, column_size, nullable) =
         if query.contains("select cast(null as int) as nullable_value") {
             ("nullable_value", 4, 10, true)
-        } else if query.contains("select name from customers order by customer_id") {
+        } else if query.contains("select name from customers where customer_id = ")
+            || query.contains("select name from customers order by customer_id")
+        {
             ("name", -9, 64, false)
         } else {
             ("customer_id", 4, 10, false)
@@ -1139,6 +1149,17 @@ fn demo_page(query: &str) -> Page {
             SQL_WVARCHAR,
             0,
         );
+    }
+    if let Some(id) = customer_id_literal(query) {
+        // The substituted literal is what a parameterized lookup filters on; a
+        // NULL or non-integer literal matches no row.
+        let names = ["Alice", "Bob", "Carol", "Dan", "Eve", "Frank"];
+        return match id.parse::<usize>() {
+            Ok(id) if (1..=names.len()).contains(&id) => {
+                page_from_typed(&[names[id - 1]], SQL_WVARCHAR, 0)
+            }
+            _ => Page::default(),
+        };
     }
     if query.contains("select customer_id from customers order by customer_id") {
         return page_from_typed(&["1", "2", "3", "4", "5", "6"], SQL_INTEGER, 0);
@@ -1353,6 +1374,256 @@ fn modeled_query(query: &str) -> bool {
         || normalized.contains("select cast(null as int) as nullable_value")
         || normalized.contains("select name from customers order by customer_id")
         || normalized.contains("select customer_id from customers order by customer_id")
+        || normalized.contains("select name from customers where customer_id = ")
+}
+
+/// Answer an `exec_direct` request after parameter substitution. Kept beside
+/// the execute path so both routes see the same substituted SQL.
+fn exec_direct_response(
+    session: &mut Session,
+    request_id: u64,
+    exec: &ExecDirectRequest,
+    query: &str,
+    mode: &str,
+) -> Response {
+    if query.contains("FAIL") {
+        let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+        let message =
+            env_var("MOCK_SIDECAR_MESSAGE").unwrap_or_else(|| "mock execute failure".to_owned());
+        operation(
+            request_id,
+            false,
+            &state,
+            &message,
+            exec.connection_id,
+            None,
+        )
+    } else if mode == "exec-fail" {
+        let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+        let message =
+            env_var("MOCK_SIDECAR_MESSAGE").unwrap_or_else(|| "mock execute failure".to_owned());
+        operation(
+            request_id,
+            false,
+            &state,
+            &message,
+            exec.connection_id,
+            None,
+        )
+    } else if normalize_sql(query) == "set nocount on" {
+        // A successful non-query has no result set and no page, so the host
+        // reports a column count of 0.
+        session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
+        operation(request_id, true, "", "", exec.connection_id, None)
+    } else if mode == "exec-malformed-cell" {
+        session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
+        let mut page = demo_page(query);
+        // Replace the first cell with a value from the wrong type family; the
+        // fetch succeeds and the host rejects the read.
+        if let Some(cell) = page.rows.first_mut().and_then(|row| row.cells.first_mut()) {
+            *cell = text_cell("not-an-integer");
+        }
+        result_operation(request_id, exec.connection_id, demo_result(query), page)
+    } else if mode == "fetch-batches" && !query.contains("where 1 = 0") {
+        session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
+        let mut full = demo_page(query);
+        let first = if full.rows.is_empty() {
+            Page::default()
+        } else {
+            let first_row = full.rows.remove(0);
+            session
+                .pending_fetch
+                .insert((exec.connection_id, exec.statement_id), full);
+            Page {
+                rows: vec![first_row],
+                has_more: true,
+            }
+        };
+        result_operation(request_id, exec.connection_id, demo_result(query), first)
+    } else {
+        session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
+        result_operation(
+            request_id,
+            exec.connection_id,
+            demo_result(query),
+            demo_page(query),
+        )
+    }
+}
+
+/// Byte offsets of `?` markers outside SQL literals, quoted or bracketed
+/// identifiers, and `--`/`/* */` comments, matching the host's scan.
+fn marker_positions(query: &str) -> Vec<usize> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum State {
+        Plain,
+        Single,
+        Double,
+        Bracket,
+        LineComment,
+        BlockComment,
+    }
+
+    let bytes = query.as_bytes();
+    let mut state = State::Plain;
+    let mut positions = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match state {
+            State::Plain => match byte {
+                b'\'' => state = State::Single,
+                b'"' => state = State::Double,
+                b'[' => state = State::Bracket,
+                b'-' if bytes.get(index + 1) == Some(&b'-') => {
+                    state = State::LineComment;
+                    index += 1;
+                }
+                b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                    state = State::BlockComment;
+                    index += 1;
+                }
+                b'?' => positions.push(index),
+                _ => {}
+            },
+            State::Single => {
+                if byte == b'\'' {
+                    if bytes.get(index + 1) == Some(&b'\'') {
+                        index += 1;
+                    } else {
+                        state = State::Plain;
+                    }
+                }
+            }
+            State::Double => {
+                if byte == b'"' {
+                    if bytes.get(index + 1) == Some(&b'"') {
+                        index += 1;
+                    } else {
+                        state = State::Plain;
+                    }
+                }
+            }
+            State::Bracket => {
+                if byte == b']' {
+                    state = State::Plain;
+                }
+            }
+            State::LineComment => {
+                if byte == b'\n' {
+                    state = State::Plain;
+                }
+            }
+            State::BlockComment => {
+                if byte == b'*' && bytes.get(index + 1) == Some(&b'/') {
+                    state = State::Plain;
+                    index += 1;
+                }
+            }
+        }
+        index += 1;
+    }
+    positions
+}
+
+/// Replace each `?` marker with the corresponding parameter's SQL literal.
+///
+/// The mock models the simple convention the samples use: markers appear in
+/// parameter-number order, every marker is bound, and the substituted text is
+/// what the query router matches. A count or number mismatch is `07002`.
+fn substitute_parameters(
+    query: &str,
+    parameters: &[Parameter],
+) -> Result<String, (&'static str, String)> {
+    let markers = marker_positions(query);
+    if markers.len() != parameters.len() {
+        return Err((
+            "07002",
+            format!(
+                "wrong number of parameters: {} markers, {} bound",
+                markers.len(),
+                parameters.len()
+            ),
+        ));
+    }
+
+    let mut substituted = String::with_capacity(query.len());
+    let mut start = 0usize;
+    for (next, position) in markers.iter().enumerate() {
+        let parameter = &parameters[next];
+        if parameter.number != (next + 1) as u32 {
+            return Err((
+                "07002",
+                format!(
+                    "parameter {} is out of order; expected {}",
+                    parameter.number,
+                    next + 1
+                ),
+            ));
+        }
+        substituted.push_str(&query[start..*position]);
+        substituted.push_str(&parameter_literal(parameter)?);
+        start = position + 1;
+    }
+    substituted.push_str(&query[start..]);
+    Ok(substituted)
+}
+
+/// One parameter's SQL literal for substitution.
+fn parameter_literal(parameter: &Parameter) -> Result<String, (&'static str, String)> {
+    let Some(cell) = parameter.value.as_ref() else {
+        return Err(("HY000", "a parameter has no value".to_owned()));
+    };
+    if cell.null {
+        return Ok("NULL".to_owned());
+    }
+    let Some(value) = cell.value.as_ref() else {
+        return Err(("HY000", "a non-NULL parameter has no value".to_owned()));
+    };
+    match value.kind.as_ref() {
+        Some(value::Kind::Integer(integer)) => Ok(integer.to_string()),
+        Some(value::Kind::DecimalValue(decimal)) => Ok(decimal_literal(decimal)),
+        Some(value::Kind::DoubleValue(double)) => Ok(double.to_string()),
+        Some(value::Kind::Bit(bit)) => Ok(if *bit { "1" } else { "0" }.to_owned()),
+        Some(value::Kind::Text(text)) => Ok(format!("'{}'", text.replace('\'', "''"))),
+        Some(value::Kind::Timestamp(timestamp)) => {
+            let fraction = if timestamp.nanosecond == 0 {
+                String::new()
+            } else {
+                format!(".{:09}", timestamp.nanosecond)
+            };
+            Ok(format!(
+                "'{:04}-{:02}-{:02} {:02}:{:02}:{:02}{fraction}'",
+                timestamp.year,
+                timestamp.month,
+                timestamp.day,
+                timestamp.hour,
+                timestamp.minute,
+                timestamp.second
+            ))
+        }
+        Some(value::Kind::Binary(_)) => Err((
+            "HYC00",
+            "binary parameter literals are not modeled".to_owned(),
+        )),
+        None => Err(("HY000", "a non-NULL parameter has no value kind".to_owned())),
+    }
+}
+
+fn decimal_literal(decimal: &DecimalValue) -> String {
+    let scale = usize::try_from(decimal.scale).unwrap_or(0);
+    let sign = if decimal.unscaled < 0 { "-" } else { "" };
+    let digits = decimal.unscaled.unsigned_abs().to_string();
+    if scale == 0 {
+        return format!("{sign}{digits}");
+    }
+    let digits = if digits.len() <= scale {
+        format!("{}{}", "0".repeat(scale + 1 - digits.len()), digits)
+    } else {
+        digits
+    };
+    let split = digits.len() - scale;
+    format!("{sign}{}.{}", &digits[..split], &digits[split..])
 }
 
 /// Answer an `execute` request with the query a successful `prepare` stored.
@@ -1398,19 +1669,10 @@ fn prepared_operation(request_id: u64, connection_id: u64, result: Option<Result
     )
 }
 
-/// Count `?` parameter markers outside single-quoted SQL strings, matching the
-/// samples' marker scan.
+/// Count `?` parameter markers with the same literal/comment scan the
+/// substitution uses.
 fn parameter_marker_count(query: &str) -> usize {
-    let mut in_string = false;
-    let mut markers = 0;
-    for character in query.chars() {
-        match character {
-            '\'' => in_string = !in_string,
-            '?' if !in_string => markers += 1,
-            _ => {}
-        }
-    }
-    markers
+    marker_positions(query).len()
 }
 
 /// A successful `describe_param` reply carrying one parameter's metadata. The
@@ -1855,87 +2117,14 @@ fn main() {
                     exec.connection_id,
                     None,
                 ),
-                Some(true) if exec.query.contains("FAIL") => {
-                    let state =
-                        env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                    let message = env_var("MOCK_SIDECAR_MESSAGE")
-                        .unwrap_or_else(|| "mock execute failure".to_owned());
-                    operation(
-                        request_id,
-                        false,
-                        &state,
-                        &message,
-                        exec.connection_id,
-                        None,
-                    )
-                }
-                Some(true) if mode == "exec-fail" => {
-                    let state =
-                        env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                    let message = env_var("MOCK_SIDECAR_MESSAGE")
-                        .unwrap_or_else(|| "mock execute failure".to_owned());
-                    operation(
-                        request_id,
-                        false,
-                        &state,
-                        &message,
-                        exec.connection_id,
-                        None,
-                    )
-                }
-                // A successful non-query has no result set and no page, so
-                // the host reports a column count of 0.
-                Some(true) if normalize_sql(&exec.query) == "set nocount on" => {
-                    session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
-                    operation(request_id, true, "", "", exec.connection_id, None)
-                }
-                Some(true) if mode == "fetch-batches" && !exec.query.contains("where 1 = 0") => {
-                    session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
-                    let mut full = demo_page(&exec.query);
-                    let first = if full.rows.is_empty() {
-                        Page::default()
-                    } else {
-                        let first_row = full.rows.remove(0);
-                        session
-                            .pending_fetch
-                            .insert((exec.connection_id, exec.statement_id), full);
-                        Page {
-                            rows: vec![first_row],
-                            has_more: true,
-                        }
-                    };
-                    result_operation(
-                        request_id,
-                        exec.connection_id,
-                        demo_result(&exec.query),
-                        first,
-                    )
-                }
-                Some(true) if mode == "exec-malformed-cell" => {
-                    session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
-                    let mut page = demo_page(&exec.query);
-                    // Replace the first cell with a value from the wrong type
-                    // family; the fetch succeeds and the host rejects the read.
-                    if let Some(cell) = page.rows.first_mut().and_then(|row| row.cells.first_mut())
-                    {
-                        *cell = text_cell("not-an-integer");
+                Some(true) => match substitute_parameters(&exec.query, &exec.parameters) {
+                    Err((state, message)) => {
+                        operation(request_id, false, state, &message, exec.connection_id, None)
                     }
-                    result_operation(
-                        request_id,
-                        exec.connection_id,
-                        demo_result(&exec.query),
-                        page,
-                    )
-                }
-                Some(true) => {
-                    session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
-                    result_operation(
-                        request_id,
-                        exec.connection_id,
-                        demo_result(&exec.query),
-                        demo_page(&exec.query),
-                    )
-                }
+                    Ok(query) => {
+                        exec_direct_response(&mut session, request_id, &exec, &query, &mode)
+                    }
+                },
             },
             request::Body::Prepare(prepare) => {
                 match session.connections.get(&prepare.connection_id) {
@@ -2019,13 +2208,24 @@ fn main() {
                         match query {
                             // The prepared query is kept, so the statement can be
                             // executed again after its cursor is closed.
-                            Some(query) => {
-                                session.clear_catalog_cursor(
+                            Some(query) => match substitute_parameters(&query, &execute.parameters)
+                            {
+                                Err((state, message)) => operation(
+                                    request_id,
+                                    false,
+                                    state,
+                                    &message,
                                     execute.connection_id,
-                                    execute.statement_id,
-                                );
-                                execute_prepared(request_id, execute.connection_id, &query)
-                            }
+                                    None,
+                                ),
+                                Ok(query) => {
+                                    session.clear_catalog_cursor(
+                                        execute.connection_id,
+                                        execute.statement_id,
+                                    );
+                                    execute_prepared(request_id, execute.connection_id, &query)
+                                }
+                            },
                             None => operation(
                                 request_id,
                                 false,
