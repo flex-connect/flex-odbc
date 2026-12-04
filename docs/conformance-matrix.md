@@ -15,10 +15,9 @@ Legend:
 - **Sample** — `samples/*` unit tests and the cross-implementation harness.
 
 A row that names only Replay relies on captured scenarios rather than a
-dedicated argument test. A Replay wildcard can include the scenarios recorded
-in `PENDING_REPLAY` (`set_env_attr_invalid_attribute`,
-`connect_empty_connection_string`, `diag_rec_iteration`); the row does not
-claim those as verified.
+dedicated argument test. A Replay wildcard can include a scenario recorded in
+`PENDING_REPLAY` (`set_env_attr_invalid_attribute`, `connect_empty_connection_string`,
+`diag_rec_iteration`); the row does not claim those as verified.
 
 | Export | Host-verified behavior | Test of record |
 |---|---|---|
@@ -28,7 +27,7 @@ claim those as verified.
 | `SQLFreeEnv` / `SQLFreeConnect` | ODBC 2.x wrappers mapped to `SQLFreeHandle` | SDK `process_lifecycle` |
 | `SQLSetEnvAttr` | Unknown attribute `HY092`; bad value `HY024`; set too late `HY010` | ABI `allocates_...`; unit `env.rs`; Replay `set_env_attr_*` |
 | `SQLConnect` | Empty DSN `IM002` | SDK `process_lifecycle`, `run_ok_path` |
-| `SQLDriverConnect` | Empty connection string `08001`; reconnect while open `08002`; ANSI/UTF-8 round trip; truncation `01004`; transport failure `08001` | SDK `process_lifecycle`; ABI `allocates_...`; Replay `driver_connect_*` |
+| `SQLDriverConnect` | Empty connection string `08001`; reconnect while open `08002`; ANSI/UTF-8 round trip; truncation `01004`; transport failure `08001` | SDK `process_lifecycle`; ABI `allocates_...`; Replay `connect_*` |
 | `SQLDisconnect` | Closed `08003`; invalidates live statements and explicit descriptors (D1) | SDK `process_lifecycle`, `descriptor_handles`; ABI `row_count_through_the_dll`, `close_cursor_...`; Replay `disconnect_*` |
 | `SQLPrepare` | Null text `HY009`; bad length `HY090`; open cursor `24000`; transport `08S01`; installs the IRD, keeps ARD | SDK `statement_prepare`; ABI `prepare_through_the_dll`; Replay `prepare_*` |
 | `SQLExecDirect` | Null text `HY009`; bad length `HY090`; sidecar rejection mapped; transport `08S01` | SDK `statement_exec_direct`; ABI path via `execute`; Replay `exec_direct_*` |
@@ -37,9 +36,9 @@ claim those as verified.
 | `SQLCloseCursor` | No cursor `24000`; prepared state preserved; host-local | ABI `close_cursor_follows_the_captured_states`; Replay `close_cursor_*` |
 | `SQLFetch` | No cursor `HY010`; end `SQL_NO_DATA`; bound NULL without indicator `22002`; truncation `01004`; lazy page fetch; transport `08S01` | SDK `statement_fetch`, `statement_bind_col`; ABI `row_count_through_the_dll`; Replay `fetch_*` |
 | `SQLBindCol` | Column `07009`; unknown C type `HY003`; negative length `HY090`; deferred targets `HYC00`; count/rebind rules | SDK `statement_bind_col`; ABI `bind_col_through_the_dll`; Replay `bind_col_*` |
-| `SQLBindParameter` | Number below 1 `07009`; output/streamed kinds `HYC00`; bad kind `HY105`; C type `HY003`; SQL type `HY004`; null indicator `HY009`; negative length `HY090`; size/digits `HY104`; execution snapshots the APD and converts to the bound SQL type (deferred `HYC00`, no defined pair `07006`, non-literal `22018`, truncation `22001`, range `22003`, default `07S01`) | SDK `statement_bind_parameter`, `statement_parameter_execution`; ABI `bind_parameter_through_the_dll`; Replay `bind_parameter_*` |
+| `SQLBindParameter` | Number below 1 `07009`; output/streamed kinds `HYC00`; bad kind `HY105`; C type `HY003`; SQL type `HY004`; null indicator `HY009`; negative length `HY090`; size/digits `HY104`; execution snapshots the APD and converts to the bound SQL type (deferred `HYC00`, no defined pair `07006`, non-literal `22018`, truncation `22001`, range `22003`, default `07S01`) | SDK `statement_bind_parameter`, `statement_parameter_execution`; ABI `bind_parameter_through_the_dll` |
 | `SQLGetData` | State `24000`/`HY010`; column `07009`; target `HY003`/`HYC00`/`07006`; range `22003`/`01S07`; truncation `01004`; buffer `HY090`, null target `HY009`; per-(column, type) read state; a NULL cell consumes the read | SDK `statement_get_data`; ABI `get_data_c_targets_through_the_dll`; Replay `get_data_*` |
-| `SQLNumParams` | `HY010` before a successful prepare; reports the prepared text's `?` marker count (literals, identifiers, and comments skipped) | SDK `statement_bind_parameter`; ABI `bind_parameter_through_the_dll`; Replay `num_params_*` |
+| `SQLNumParams` | `HY010` before a successful prepare; reports the prepared text's `?` marker count (literals, identifiers, and comments skipped) | SDK `statement_bind_parameter`; ABI `bind_parameter_through_the_dll` |
 | `SQLDescribeParam` | `HY010` before prepare; `07009` below 1 and past the markers; sidecar states; malformed record `HY000`; transport `08S01` | SDK `statement_bind_parameter::describe_param_*`; ABI `bind_parameter_through_the_dll`; SDK `run_ok_path` against the mock and the CSV samples |
 | `SQLNumResultCols` | `HY010` when neither prepared nor executed; prepared IRD restored after cursor close; null pointer guarded | SDK `statement_num_result_cols`; ABI `num_result_cols_through_the_dll`; Replay `num_result_cols_*` |
 | `SQLDescribeCol` | `HY010`; non-query `07005`; column `07009`; negative length `HY090`; truncation `01004`; null name guarded | SDK `statement_describe_col`; ABI `describe_col_through_the_dll`; Replay `describe_col_*` |
@@ -48,12 +47,12 @@ claim those as verified.
 | `SQLGetInfo` | Host-local values plus sidecar `DBMS_NAME`/`DBMS_VER`; other types `HYC00`; `08003`; `HY090`; `01004`; `08S01`; malformed `HY000` | SDK `connection_get_info`; ABI `get_info_through_the_dll`; Replay `get_info_*` |
 | `SQLGetFunctions` | Undefined id `HY095`; unconnected `HY010`; both bitmap shapes; null pointer guarded | SDK `connection_get_functions`; ABI `get_functions_through_the_dll`; Replay `get_functions_*` |
 | `SQLGetTypeInfo` | Invalid type `HY004`; open cursor `24000`; seven basic types and the 19 reference columns | SDK `statement_get_type_info`; ABI `get_type_info_through_the_dll`; Replay `get_type_info_*` |
-| `SQLTables` | Negative filter length `HY090`; open cursor `24000`; verbatim filters; sidecar mapping; `08S01` | SDK `statement_tables`; ABI `tables_through_the_dll`; Replay `tables_*` |
-| `SQLColumns` | Same argument rules as `SQLTables`; eighteen reference columns | SDK `statement_columns`; ABI `columns_through_the_dll`; Replay `columns_*` |
-| `SQLGetDiagRec` | Record below 1 `SQL_ERROR`; `SQL_NO_DATA` past the end; truncation `01004`; negative length `SQL_ERROR` | Unit `diagnostics.rs::diag_rec_rejects_record_zero`; SDK `process_lifecycle`, every `expect_sqlstate` helper; ABI `diagnostic_state` |
+| `SQLTables` | Negative filter length `HY090`; open cursor `24000`; verbatim filters; sidecar mapping; `08S01` | SDK `statement_tables`; ABI `tables_through_the_dll`; Replay `sql_tables_*` |
+| `SQLColumns` | Same argument rules as `SQLTables`; eighteen reference columns | SDK `statement_columns`; ABI `columns_through_the_dll`; Replay `sql_columns_*` |
+| `SQLGetDiagRec` | Record below 1 `SQL_ERROR`; `SQL_NO_DATA` past the end; truncation `01004`; negative length `SQL_ERROR` | Unit `diagnostics.rs::diag_rec_rejects_record_zero`; SDK `process_lifecycle`, every `expect_sqlstate` helper; ABI `diagnostic_state`; Replay `diag_rec_*` |
 | `SQLGetDiagField` | Record count (`SQL_DIAG_NUMBER`); state/message fields; truncation `01004`; invalid buffer length `SQL_ERROR` | Unit `diagnostics.rs::diag_field_reads_number_state_and_message`; ABI `row_count_through_the_dll` |
 | `SQLSetStmtAttr` | Host-local; `SQL_ATTR_MAX_ROWS` honored; unimplemented values substituted (`01S02`) or rejected `HYC00`; cursor-open gates `24000`/`HY011`; unknown `HY092`; illegal `HY024`; null output guarded | SDK `statement_attributes`; ABI `attributes_through_the_dll` |
-| `SQLGetStmtAttr` | Reads back the stored or substituted value; `SQL_ATTR_ROW_NUMBER` read-only; null output guarded | SDK `statement_attributes`; ABI `attributes_through_the_dll` |
+| `SQLGetStmtAttr` | Reads back the stored or substituted value; `SQL_ATTR_ROW_NUMBER` read-only and 0 before a row is positioned (reference `24000`, deferred); null output guarded | SDK `statement_attributes`; ABI `attributes_through_the_dll` |
 | `SQLSetConnectAttr` | Host-local; access mode/timeouts/quiet mode recorded; packet size only before connect (`HY011`); catalog pending `24000`; fixed-value attributes reject other values `HYC00`; unknown `HY092`; illegal `HY024` | SDK `connection_attributes`; ABI `attributes_through_the_dll` |
 | `SQLGetConnectAttr` | Reads back; unset catalog `SQL_NO_DATA`; connection-dead reflects open/closed; auto IPD reports 0; null output guarded | SDK `connection_attributes`; ABI `attributes_through_the_dll` |
 
@@ -73,6 +72,12 @@ differ from a strict reading or are not exercised by a capture; each is in
 - `SQLDriverConnect` with an empty connection string returns `08001`; one
   capture recorded `IM002`.
 - `SQLDescribeParam` after `SQLExecDirect` is `HY010`; the reference permits it.
+- `SQLFetch` returns `HY010` for a successfully executed statement with no
+  result set; the reference returns `24000` for that state (no capture yet, see
+  `docs/deferred.md`).
+- `SQLGetStmtAttr` reports `SQL_ATTR_ROW_NUMBER` as `SQL_SUCCESS` with 0 before
+  a row is positioned; the reference returns `24000` when the cursor is not
+  open or is positioned outside the result set (see `docs/deferred.md`).
 - Parameter conversions outside the implemented matrix (character-to-timestamp
   or character-to-decimal, approximate-to-decimal, date/time targets,
   data-at-execution) are `HYC00`.

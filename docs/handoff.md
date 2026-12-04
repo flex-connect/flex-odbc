@@ -33,8 +33,8 @@ ledger/docs updates, the first DM compatibility findings (#57), the
 `SQLDescribeParam`, `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`,
 `SQLTables`, `SQLColumns`, `SQLCloseCursor`, `SQLFreeStmt`, `SQLSetStmtAttr`,
 `SQLGetStmtAttr`, `SQLSetConnectAttr`, `SQLGetConnectAttr`, diagnostics. ANSI
-entrypoints only; `SQL_C_WCHAR` is a supported C target. Phases 0, 1, 2, and 4
-are **done** in the roadmap ledger; the ANSI attributes landed; Phase 5 wide
+entrypoints only; `SQL_C_WCHAR` is a supported C target. Phases 0–4 are
+**done** in the roadmap ledger; the ANSI attributes landed; Phase 5 wide
 entrypoints remain. Bound input parameters execute end to end: the host
 snapshots the APD, converts each value to its bound SQL type, and sends
 `repeated Parameter` with `SQLExecDirect`/`SQLExecute` (ADR 0004); the mock and
@@ -52,7 +52,7 @@ mock is **213 passed, 3 pending, 0 failed**; the pending entries are
   scrollable/positioned fetch, bookmarks, `SQLDriverConnect` prompting.
   `SQLSetStmtAttr` records and reads back these attributes but rejects the
   behavior with `HYC00`.
-- Cancellation/timeouts and idle shutdown (#1, ADR 0002).
+- Cancellation/timeouts (#1, ADR 0002) and idle shutdown (#22).
 
 ## Read first
 
@@ -140,8 +140,12 @@ DM compatibility findings (details in `docs/deferred.md`, traces in
 
 ## Recommended next steps
 
-1. **Phase 5 wide entrypoints** are the next block. The ANSI surface is
-   complete: the driver reports `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`,
+1. **Capture Power BI DirectQuery** with the ODBC connector and replay it with
+   `client-simulator`; it probes the attribute surface the Import fixture
+   already models and shows which `SQL...W` entrypoints a real client calls
+   first.
+2. **Phase 5 wide entrypoints** are the next implementation block. The ANSI
+   surface is complete: the driver reports `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`,
    `SQL_DRIVER_ODBC_VER`, `SQL_DBMS_NAME`/`SQL_DBMS_VER` (forwarded to the
    sidecar), the single activity limit, `SQL_GETDATA_EXTENSIONS`, and its
    supported-function surface; `SQLGetTypeInfo` builds a host-local basic-type
@@ -149,24 +153,19 @@ DM compatibility findings (details in `docs/deferred.md`, traces in
    result; the statement and connection attributes land host-local acceptance,
    defaults, substitution (`01S02`), and `SQL_ATTR_MAX_ROWS` enforcement; and
    bound input parameters execute end to end (ADR 0004). The next functions are
-   `SQL...W` forms of the character-bearing exports with UTF-16 conversion and
-   `SQL_C_WCHAR` truncation, plus `SQLMoreResults` returning `SQL_NO_DATA`.
-   The DM's 2.x classification is **not** yet fixed: the pre-connect probe and
-   the 3.x-path `SQLExecDirect` crash are **deferred** in `docs/deferred.md`
-   (user decision), so the DM tier stays diagnostic and flex-odbc remains
-   classified 2.x until the wider Phase 5 surface lands.
-2. **Cancellation and timeouts** (#1, ADR 0002) need the ADR decision and the
+   the `SQL...W` forms of the character-bearing exports with UTF-16 conversion
+   and `SQL_C_WCHAR` truncation, one function per branch, plus `SQLMoreResults`
+   returning `SQL_NO_DATA`.
+3. **Cancellation and timeouts** (#1, ADR 0002) need the ADR decision and the
    issue scope agreed: cancel frames behind `supports_cancel`, `SQLCancel` plus
    the DM-required `SQLCancelHandle` decision, and a reader dispatcher so a hung
    sidecar does not block every caller.
-3. **Capture Power BI DirectQuery** with the ODBC connector and replay it with
-   `client-simulator`; this exercises the wide entrypoints and attribute probes
-   that the Import fixture already models.
-4. **DM tier** (`scripts/test-dm.ps1`, provisioned CI) after the remaining
-   Phase 5 surface; re-run the Power BI fixtures with
-   `--dm --dsn flex-odbc-trace`.
-5. **Wide `SQL...W` entrypoints** (Phase 5) only after the DM/Power BI path is
-   green and the user approves.
+4. **DM tier** (`scripts/test-dm.ps1`, provisioned CI) after the wide surface;
+   re-run the Power BI fixtures with `--dm --dsn flex-odbc-trace`. The DM's 2.x
+   classification is **not** yet fixed: the pre-connect probe and the 3.x-path
+   `SQLExecDirect` crash are **deferred** in `docs/deferred.md` (user decision),
+   so the DM tier stays diagnostic and flex-odbc remains classified 2.x until
+   the wider Phase 5 surface lands.
 
 ## Guardrails / process
 
