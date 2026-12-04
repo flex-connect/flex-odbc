@@ -6,7 +6,7 @@ use crate::odbc::*;
 use crate::platform::encode_ansi;
 
 use super::common::guard_with_handle;
-use super::strings::{write_bytes, write_wide_output_string};
+use super::strings::{write_bytes, write_wide_output_string, write_wide_output_string_bytes};
 
 const SQL_DIAG_RETURNCODE: SQLSMALLINT = 1;
 const SQL_DIAG_NUMBER: SQLSMALLINT = 2;
@@ -200,6 +200,91 @@ pub unsafe extern "system" fn SQLGetDiagField(
                                     string_length,
                                 )
                             }
+                            _ => SQL_ERROR,
+                        }
+                    }
+                }
+            }
+        }) else {
+            return SQL_INVALID_HANDLE;
+        };
+        return_code
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLGetDiagFieldW(
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+    rec_number: SQLSMALLINT,
+    diag_identifier: SQLSMALLINT,
+    diag_info: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(handle_type, handle, || {
+        let Some(return_code) = with_diags(handle_type, handle, |diags| {
+            let records = diags.records();
+
+            // SAFETY: `diag_info` is interpreted according to the requested
+            // diagnostic field; the Driver Manager guarantees a matching type
+            // and buffer size.
+            unsafe {
+                match diag_identifier {
+                    SQL_DIAG_NUMBER => {
+                        let Some(count) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                            return SQL_ERROR;
+                        };
+                        *count = i32::try_from(records.len()).unwrap_or(i32::MAX);
+                        SQL_SUCCESS
+                    }
+                    SQL_DIAG_RETURNCODE => {
+                        let Some(return_code) = diag_info.cast::<SQLRETURN>().as_mut() else {
+                            return SQL_ERROR;
+                        };
+                        *return_code = if records.is_empty() {
+                            SQL_SUCCESS
+                        } else {
+                            SQL_ERROR
+                        };
+                        SQL_SUCCESS
+                    }
+                    _ => {
+                        if rec_number < 1 {
+                            return SQL_ERROR;
+                        }
+                        let Some(record) = records.get((rec_number - 1) as usize) else {
+                            return SQL_NO_DATA;
+                        };
+                        match diag_identifier {
+                            SQL_DIAG_SQLSTATE => {
+                                // Widen the five stored bytes verbatim; a NUL
+                                // pad byte becomes a NUL unit.
+                                let state: String = record
+                                    .sql_state
+                                    .iter()
+                                    .map(|&byte| char::from(byte))
+                                    .collect();
+                                write_wide_output_string_bytes(
+                                    diag_info.cast::<SQLWCHAR>(),
+                                    buffer_length,
+                                    &state,
+                                    string_length,
+                                )
+                            }
+                            SQL_DIAG_NATIVE => {
+                                let Some(native) = diag_info.cast::<SQLINTEGER>().as_mut() else {
+                                    return SQL_ERROR;
+                                };
+                                *native = record.native_error;
+                                SQL_SUCCESS
+                            }
+                            SQL_DIAG_MESSAGE_TEXT => write_wide_output_string_bytes(
+                                diag_info.cast::<SQLWCHAR>(),
+                                buffer_length,
+                                &record.message,
+                                string_length,
+                            ),
                             _ => SQL_ERROR,
                         }
                     }

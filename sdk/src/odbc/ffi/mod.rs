@@ -27,7 +27,7 @@ pub use connection::{
     SQLAllocConnect, SQLConnect, SQLConnectW, SQLDisconnect, SQLDriverConnect, SQLDriverConnectW,
     SQLFreeConnect, SQLGetConnectAttr, SQLGetFunctions, SQLGetInfo, SQLSetConnectAttr,
 };
-pub use diagnostics::{SQLGetDiagField, SQLGetDiagRec, SQLGetDiagRecW};
+pub use diagnostics::{SQLGetDiagField, SQLGetDiagFieldW, SQLGetDiagRec, SQLGetDiagRecW};
 pub use env::{SQLAllocEnv, SQLFreeEnv, SQLSetEnvAttr};
 pub use statement::{
     SQLBindCol, SQLBindParameter, SQLCloseCursor, SQLColAttribute, SQLColAttributeW, SQLColumns,

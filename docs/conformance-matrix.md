@@ -1,4 +1,4 @@
-# Conformance matrix: the 43 exports
+# Conformance matrix: the 44 exports
 
 Compiled from `.claude/rules/odbc-behavior.md`, the per-function specs in
 `docs/test-specs/`, the captured baselines in `test-data/expected/`, and the
@@ -57,7 +57,8 @@ dedicated argument test. A Replay wildcard can include a scenario recorded in
 | `SQLColumns` | Same argument rules as `SQLTables`; eighteen reference columns | SDK `statement_columns`; ABI `columns_through_the_dll`; Replay `sql_columns_*` |
 | `SQLGetDiagRec` | Record below 1 `SQL_ERROR`; `SQL_NO_DATA` past the end; truncation returns `SQL_SUCCESS_WITH_INFO` with no diagnostic record; negative length `SQL_ERROR` | Unit `diagnostics.rs::diag_rec_rejects_record_zero`; SDK `process_lifecycle`, every `expect_sqlstate` helper; ABI `diagnostic_state`; Replay `diag_rec_*` |
 | `SQLGetDiagRecW` | Wide form of `SQLGetDiagRec`: UTF-16LE `SqlState`/`MessageText`, `SQLWCHAR`-counted `BufferLength`/`TextLengthPtr`, a fixed 6-unit state buffer, pair-safe truncation with `SQL_SUCCESS_WITH_INFO` and **no posted `01004`** (the function does not post for itself), `SQL_ERROR` for record below 1 and negative `BufferLength`, `SQL_NO_DATA` past the end, and `SQL_INVALID_HANDLE`; null output pointers are independently tolerated. Reference-derived; no capture exists | ABI `get_diag_rec_w_through_the_dll`; unit `strings.rs::wide_*` |
-| `SQLGetDiagField` | Record count (`SQL_DIAG_NUMBER`); state/message fields; truncation `01004`; invalid buffer length `SQL_ERROR` | Unit `diagnostics.rs::diag_field_reads_number_state_and_message`; ABI `row_count_through_the_dll` |
+| `SQLGetDiagField` | Record count (`SQL_DIAG_NUMBER`); state/message fields; truncation returns `SQL_SUCCESS_WITH_INFO` with no diagnostic record; invalid buffer length `SQL_ERROR` | Unit `diagnostics.rs::diag_field_reads_number_state_and_message`; ABI `row_count_through_the_dll` |
+| `SQLGetDiagFieldW` | Wide form of `SQLGetDiagField`: UTF-16LE `SQLSTATE`/`MESSAGE_TEXT`, **byte-counted even** `BufferLength` and byte `StringLengthPtr` (10 for `SQLSTATE`, 2 x units for a message; unlike `SQLGetDiagRecW`'s unit rule), header fields (`NUMBER`/`RETURNCODE`) ignoring `RecNumber` and `BufferLength`, pair-safe truncation with `SQL_SUCCESS_WITH_INFO` and **no posted `01004`**, `SQL_ERROR` for record below 1, negative/odd character length, and an unknown identifier, `SQL_NO_DATA` past the end, and `SQL_INVALID_HANDLE`; null character pointers tolerated, null integer pointers `SQL_ERROR`. Reference-derived; no capture exists | ABI `get_diag_field_w_through_the_dll`; unit `strings.rs::wide_byte_counted_*` |
 | `SQLSetStmtAttr` | Host-local; `SQL_ATTR_MAX_ROWS` honored; unimplemented values substituted (`01S02`) or rejected `HYC00`; cursor-open gates `24000`/`HY011`; unknown `HY092`; illegal `HY024`; null output guarded | SDK `statement_attributes`; ABI `attributes_through_the_dll` |
 | `SQLGetStmtAttr` | Reads back the stored or substituted value; `SQL_ATTR_ROW_NUMBER` read-only and 0 before a row is positioned (reference `24000`, deferred); null output guarded | SDK `statement_attributes`; ABI `attributes_through_the_dll` |
 | `SQLSetConnectAttr` | Host-local; access mode/timeouts/quiet mode recorded; packet size only before connect (`HY011`); catalog pending `24000`; fixed-value attributes reject other values `HYC00`; unknown `HY092`; illegal `HY024` | SDK `connection_attributes`; ABI `attributes_through_the_dll` |
@@ -91,11 +92,12 @@ differ from a strict reading or are not exercised by a capture; each is in
 - Catalog replies that are malformed but successful are not yet hardened to
   `HY000`.
 - The remaining wide (`SQL...W`) entrypoints and `SQL_C_WCHAR` in `SQLBindCol`
-  are Phase 5; seven wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
-  `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, and
-  `SQLColAttributeW` — have landed without a capture. `SQLColAttributeW`
-  counts `BufferLength`/`StringLengthPtr` in bytes, not `SQLWCHAR` units as
-  `SQLDescribeColW` does.
+  are Phase 5; eight wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
+  `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`,
+  `SQLColAttributeW`, and `SQLGetDiagFieldW` — have landed without a capture.
+  `SQLColAttributeW` and `SQLGetDiagFieldW` count `BufferLength`/
+  `StringLengthPtr` in bytes, not `SQLWCHAR` units as `SQLDescribeColW` and
+  `SQLGetDiagRecW` do.
 
 ## Adding a row
 

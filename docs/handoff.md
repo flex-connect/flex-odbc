@@ -26,18 +26,20 @@ ledger/docs updates, the first DM compatibility findings (#57), the
 `client-simulator` tool and Power BI Import fixture (#58), and the rename to
 `client-simulator` (#59).
 
-**Implemented surface:** 43 exports — lifecycle, connect/disconnect (including
+**Implemented surface:** 44 exports — lifecycle, connect/disconnect (including
 the wide `SQLDriverConnectW` and `SQLConnectW`), `SQLSetEnvAttr`, `SQLPrepare`, `SQLPrepareW`, `SQLExecDirect`, `SQLExecDirectW`, `SQLExecute`, `SQLFetch`,
 `SQLBindCol`, `SQLBindParameter`, `SQLGetData`, `SQLNumResultCols`,
 `SQLDescribeCol`, `SQLDescribeColW`, `SQLColAttribute`, `SQLColAttributeW`, `SQLRowCount`, `SQLNumParams`,
 `SQLDescribeParam`, `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`,
 `SQLTables`, `SQLColumns`, `SQLCloseCursor`, `SQLFreeStmt`, `SQLSetStmtAttr`,
-`SQLGetStmtAttr`, `SQLSetConnectAttr`, `SQLGetConnectAttr`, diagnostics. ANSI
-entrypoints plus the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, and `SQLColAttributeW`; `SQL_C_WCHAR` is a supported C
+`SQLGetStmtAttr`, `SQLSetConnectAttr`, `SQLGetConnectAttr`, `SQLGetDiagField`,
+`SQLGetDiagFieldW`, diagnostics. ANSI
+entrypoints plus the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, and `SQLGetDiagFieldW`; `SQL_C_WCHAR` is a supported C
 target. Phases 0–4 are **done** in the roadmap ledger; the ANSI attributes
-landed and seven Phase 5 wide entrypoints (`SQLDriverConnectW`, `SQLConnectW`,
-`SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, and
-`SQLColAttributeW`) are in place; the remaining wide entrypoints remain. Bound input parameters execute end to end: the host
+landed and eight Phase 5 wide entrypoints (`SQLDriverConnectW`, `SQLConnectW`,
+`SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`,
+`SQLColAttributeW`, and `SQLGetDiagFieldW`) are in place; the remaining wide
+entrypoints remain. Bound input parameters execute end to end: the host
 snapshots the APD, converts each value to its bound SQL type, and sends
 `repeated Parameter` with `SQLExecDirect`/`SQLExecute` (ADR 0004); the mock and
 all three CSV samples substitute each marker. The function replay against the
