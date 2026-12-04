@@ -139,9 +139,9 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 184 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 196 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 68 | CSV backend, data parsing, envelope handling, parameter substitution |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 19 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 20 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
 | SDK conformance | `test-harness/tests/connection_attributes.rs` | 1 | Host-local connection attributes, live-value gates, and invalidation |
@@ -172,14 +172,14 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 72 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 68 | Envelope routing, `CsvBackend`, and parameter substitution |
 
-`docs/conformance-matrix.md` maps each of the 36 exports to the SQLSTATEs and
+`docs/conformance-matrix.md` maps each of the 37 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (60),
 `odbc/attributes.rs` (9), `odbc/descriptor.rs` (16), `odbc/diag.rs` (3),
 `odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/parameters.rs` (6),
-`odbc/type_info.rs` (6), `odbc/ffi/` (16: common 2, diagnostics 2, env 2,
-strings 10), `odbc/handles/` (19: registry 12, statement 7),
+`odbc/type_info.rs` (6), `odbc/ffi/` (28: common 2, diagnostics 2, env 2,
+strings 22), `odbc/handles/` (19: registry 12, statement 7),
 `odbc/result_set.rs` (15), `platform.rs` (7).
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`
@@ -190,7 +190,9 @@ environment (which spawns the sidecar and runs the handshake), sets the ODBC
 version, allocates two connections that share the process, and covers connect,
 reconnect (08002), disconnect (and 08003 on a second call), truncation (01004),
 non-ASCII values, `SQLConnect` (including an empty DSN), empty connection
-strings, and freeing the environment while connections remain (HY010).
+strings, and freeing the environment while connections remain (HY010). The
+direct-FFI ABI tier covers the same connect path through `SQLDriverConnectW`
+with UTF-16LE input, echo, `SQLWCHAR`-counted lengths, and pair-safe truncation.
 
 The harness also replays the captured function baselines
 (`test-harness/src/function_baseline_replay.rs`): flex/portable scenarios run against the driver

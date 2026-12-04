@@ -1,4 +1,4 @@
-# Conformance matrix: the 36 exports
+# Conformance matrix: the 37 exports
 
 Compiled from `.claude/rules/odbc-behavior.md`, the per-function specs in
 `docs/test-specs/`, the captured baselines in `test-data/expected/`, and the
@@ -28,6 +28,7 @@ dedicated argument test. A Replay wildcard can include a scenario recorded in
 | `SQLSetEnvAttr` | Unknown attribute `HY092`; bad value `HY024`; set too late `HY010` | ABI `allocates_...`; unit `env.rs`; Replay `set_env_attr_*` |
 | `SQLConnect` | Empty DSN `IM002` | SDK `process_lifecycle`, `run_ok_path` |
 | `SQLDriverConnect` | Empty connection string `08001`; reconnect while open `08002`; ANSI/UTF-8 round trip; truncation `01004`; transport failure `08001` | SDK `process_lifecycle`; ABI `allocates_...`; Replay `connect_*` |
+| `SQLDriverConnectW` | Wide form of `SQLDriverConnect`: UTF-16LE input and echo, `SQLWCHAR`-counted `StringLength1`/`BufferLength`/`StringLength2Ptr`, pair-safe truncation `01004`; shares `08001`/`08002`/`HY090`/`08S01`/`SQL_INVALID_HANDLE`; a negative output length is `SQL_ERROR` with no diagnostic (ANSI parity). Reference-derived; no capture exists | ABI `driver_connect_w_through_the_dll`; unit `strings.rs::wide_*` |
 | `SQLDisconnect` | Closed `08003`; invalidates live statements and explicit descriptors (D1) | SDK `process_lifecycle`, `descriptor_handles`; ABI `row_count_through_the_dll`, `close_cursor_...`; Replay `disconnect_*` |
 | `SQLPrepare` | Null text `HY009`; bad length `HY090`; open cursor `24000`; transport `08S01`; installs the IRD, keeps ARD | SDK `statement_prepare`; ABI `prepare_through_the_dll`; Replay `prepare_*` |
 | `SQLExecDirect` | Null text `HY009`; bad length `HY090`; sidecar rejection mapped; transport `08S01` | SDK `statement_exec_direct`; ABI path via `execute`; Replay `exec_direct_*` |
@@ -83,7 +84,8 @@ differ from a strict reading or are not exercised by a capture; each is in
   data-at-execution) are `HYC00`.
 - Catalog replies that are malformed but successful are not yet hardened to
   `HY000`.
-- Wide (`SQL...W`) entrypoints and `SQL_C_WCHAR` in `SQLBindCol` are Phase 5.
+- The remaining wide (`SQL...W`) entrypoints and `SQL_C_WCHAR` in `SQLBindCol`
+  are Phase 5; `SQLDriverConnectW` has landed without a capture.
 
 ## Adding a row
 

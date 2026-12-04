@@ -25,8 +25,9 @@ through `CP_ACP` (lossy), differs by DM version, does not exist for direct-FFI
 callers (the ABI tests and the harness call the DLL directly), and never
 converts `SQL_C_CHAR`/`SQL_C_WCHAR` result buffers. `SQLWCHAR` is 16-bit on
 Windows and 32-bit on unixODBC. The ANSI `SQLGetData` and `SQLBindCol` accept
-`SQL_C_WCHAR` as a C target; the wide entrypoints (`SQL...W`) are not
-implemented yet (Phase 5 in `docs/roadmap.md`).
+`SQL_C_WCHAR` as a C target; the first wide entrypoint, `SQLDriverConnectW`, is
+implemented, and the remaining `SQL...W` entrypoints are Phase 5 in
+`docs/roadmap.md`.
 
 - **Synchronization is a host choice, not a Driver Manager rule.** The DM
   enforces per-handle function-sequence rules (`HY010`) but explicitly permits
@@ -39,6 +40,12 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   configuration or handshake fails (details on stderr, since there is no handle
   yet); empty connection string → `08001`; reconnect while open → `08002`;
   disconnect when closed → `08003`; empty `SQLConnect` DSN → `IM002`.
+  `SQLDriverConnectW` mirrors `SQLDriverConnect` at the boundary: the input and
+  echoed connection strings are UTF-16LE, `StringLength1`/`BufferLength`/
+  `StringLength2Ptr` are `SQLWCHAR` (16-bit unit) counts, a null input is
+  `08001`, a negative input length is `HY090`, a negative `BufferLength` is
+  `SQL_ERROR` with no diagnostic (ANSI parity; the reference's `HY090` is (DM)),
+  and truncation is pair-safe with `01004`.
   `SQLAllocHandle(SQL_HANDLE_STMT)` and `SQLAllocHandle(SQL_HANDLE_DESC)`
   require an open connection (`SQL_ERROR`/`08003` otherwise).
 - `SQLDisconnect` invalidates a connection's live statement and explicit
@@ -328,8 +335,9 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   sidecar down; a malformed reply is `HY000`. The wide entrypoint is Phase 5.
 - `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
   domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
-  ids; the supported column is the DLL's 36 exported entrypoints plus the
-  Driver Manager's always-supported `SQLDataSources` and `SQLDrivers`. An individual `FunctionId` returns `SQL_SUCCESS` with
+  ids; the supported column is the DLL's 36 supported ids (37 exported symbols,
+  since `SQLDriverConnectW` shares id 41) plus the Driver Manager's
+  always-supported `SQLDataSources` and `SQLDrivers`. An individual `FunctionId` returns `SQL_SUCCESS` with
   `SQL_TRUE`/`SQL_FALSE` (a defined but unimplemented function is `SQL_FALSE`);
   an undefined id is `SQL_ERROR`/`HY095`. `SQL_API_ODBC3_ALL_FUNCTIONS` (999)
   fills the 250-word, 4,000-bit bitmap (`SQL_FUNC_EXISTS` reads word `id >> 4`,
