@@ -276,9 +276,13 @@ fn statement_get_data() {
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "07006", "timestamp to integer");
 
     // NULL: the indicator is SQL_NULL_DATA for fixed and character targets.
+    // The first read consumes the column, so reading the same column and
+    // target again is SQL_NO_DATA.
     positioned(stmt, NULL_QUERY);
     let (return_code, indicator, _) = get_data_bytes(stmt, 1, SQL_C_SLONG, 0);
     assert_eq!((return_code, indicator), (SQL_SUCCESS, SQL_NULL_DATA));
+    let (return_code, _, _) = get_data_bytes(stmt, 1, SQL_C_SLONG, 0);
+    assert_eq!(return_code, SQL_NO_DATA);
     positioned(stmt, NULL_QUERY);
     let (return_code, indicator, _) = get_data_bytes(stmt, 1, SQL_C_WCHAR, 64);
     assert_eq!((return_code, indicator), (SQL_SUCCESS, SQL_NULL_DATA));

@@ -144,10 +144,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "diag_rec_iteration",
         "known capture/host deviation: HY011 vs HY092 on the invalid attribute step (docs/deferred.md)",
     ),
-    (
-        "get_data_null_repeated",
-        "known host deviation: SQLGetData does not consume a NULL column, so the second read returns SQL_NULL_DATA instead of SQL_NO_DATA (docs/deferred.md)",
-    ),
 ];
 
 /// Whether the replay policy admits a scenario.
@@ -1874,6 +1870,7 @@ mod tests {
                 "get_data_integer_targets",
                 "get_data_invalid_column",
                 "get_data_no_data_after_read",
+                "get_data_null_repeated",
                 "get_data_null_targets",
                 "get_data_null_value",
                 "get_data_timestamp_targets",

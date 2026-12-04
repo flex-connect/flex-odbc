@@ -334,7 +334,8 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   converted byte length available before this call's truncation (the remaining
   length on a continuation). `SQL_C_WCHAR` is UTF-16LE and both its
   `BufferLength` and indicator are bytes. A NULL cell sets `SQL_NULL_DATA` and
-  returns `SQL_SUCCESS` (it does not consume the column yet). Character text is
+  returns `SQL_SUCCESS`; the read consumes the column, so any later read of
+  that column is `SQL_NO_DATA`, whatever the C target. Character text is
   canonical ODBC: bit `0`/`1`, decimals at their exact scale, doubles in
   shortest round-trip form, and timestamps `YYYY-MM-DD HH:MM:SS[.f...]` using
   the column's fractional digits. Error precedence: an unknown C identifier is
@@ -345,7 +346,8 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   truncation is `01004`. A negative buffer length is `HY090` and a null target
   is `HY009`. Read state is keyed by `(column, target type)`: fixed targets are
   consumed after one successful read, character part reads continue, and
-  fetch/execute/page replacement reset the read. `SQLGetData` still reads a
+  fetch/execute/page replacement reset the read. A consumed column — including
+  a NULL cell — answers `SQL_NO_DATA` for every target. `SQLGetData` still reads a
   cell for a column that is also bound (the captured bound-column `07009` is
   Driver-Manager-only). The wide entrypoints are still pending.
 - `SQLSetEnvAttr`: only `SQL_ATTR_ODBC_VERSION` (ODBC 2/3), set before

@@ -213,12 +213,30 @@ impl ResultSet {
             }
         };
 
+        // A consumed column answers SQL_NO_DATA for any later read, including
+        // one with a different C target: once all data for a column has been
+        // returned, the reference says SQL_NO_DATA for all calls after the
+        // first. A NULL cell consumes the column on its first read.
+        let read_state = self.cursor.read_state.as_ref();
+        let same_column = read_state.is_some_and(|state| state.column == column - 1);
+        if same_column && read_state.is_some_and(|state| state.consumed) {
+            return SQL_NO_DATA;
+        }
+        let fresh =
+            !same_column || !read_state.is_some_and(|state| state.target_type == target_type);
+
         if value == SqlValue::Null {
             if !length_or_indicator.is_null() {
                 // SAFETY: the caller supplies a writable SQLLEN when the pointer
                 // is non-null.
                 unsafe { *length_or_indicator = SQL_NULL_DATA };
             }
+            self.cursor.read_state = Some(ReadState {
+                column: column - 1,
+                target_type,
+                offset: 0,
+                consumed: true,
+            });
             return SQL_SUCCESS;
         }
 
@@ -230,10 +248,6 @@ impl ResultSet {
             }
         };
 
-        let fresh =
-            !self.cursor.read_state.as_ref().is_some_and(|state| {
-                state.column == column - 1 && state.target_type == target_type
-            });
         if fresh {
             self.cursor.read_state = Some(ReadState {
                 column: column - 1,
@@ -241,13 +255,6 @@ impl ResultSet {
                 offset: 0,
                 consumed: false,
             });
-        } else if self
-            .cursor
-            .read_state
-            .as_ref()
-            .is_some_and(|state| state.consumed)
-        {
-            return SQL_NO_DATA;
         }
 
         match conversion.data {
@@ -594,7 +601,10 @@ mod tests {
     use crate::odbc::convert::types::{SQL_C_CHAR, SQL_C_SLONG};
     use crate::odbc::descriptor::ColumnBinding;
     use crate::odbc::diag::DiagSink;
-    use crate::odbc::{SQL_ERROR, SQL_NULL_DATA, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLLEN};
+    use crate::odbc::{
+        SQL_ERROR, SQL_NO_DATA, SQL_NULL_DATA, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLLEN,
+        SQLPOINTER,
+    };
 
     fn result() -> ResultMeta {
         ResultMeta {
@@ -859,5 +869,69 @@ mod tests {
         let return_code = unsafe { result_set.write_bound_columns(&diags, &without_indicator) };
         assert_eq!(return_code, SQL_ERROR);
         assert_eq!(diags.records()[0].state_str(), "22002");
+    }
+
+    #[test]
+    fn reading_a_null_column_consumes_it_and_the_next_read_is_no_data() {
+        let diags = DiagSink::new();
+        let mut result_set = positioned(
+            text_result(4),
+            Page {
+                rows: vec![Row {
+                    cells: vec![Cell {
+                        null: true,
+                        ..Default::default()
+                    }],
+                }],
+                has_more: false,
+            },
+        );
+        let mut data = [0xAAu8; 4];
+        let mut indicator: SQLLEN = 0;
+
+        // SAFETY: the fixed target is writable for its C type's size and the
+        // indicator is a live SQLLEN.
+        let return_code = unsafe {
+            result_set.get_data(
+                &diags,
+                1,
+                SQL_C_SLONG,
+                data.as_mut_ptr() as SQLPOINTER,
+                0,
+                &mut indicator,
+            )
+        };
+        assert_eq!((return_code, indicator), (SQL_SUCCESS, SQL_NULL_DATA));
+        assert_eq!(data, [0xAA; 4], "a NULL cell leaves the data buffer alone");
+
+        // SAFETY: as above; the repeated read returns before writing.
+        let return_code = unsafe {
+            result_set.get_data(
+                &diags,
+                1,
+                SQL_C_SLONG,
+                data.as_mut_ptr() as SQLPOINTER,
+                0,
+                &mut indicator,
+            )
+        };
+        assert_eq!(return_code, SQL_NO_DATA);
+        assert_eq!(indicator, SQL_NULL_DATA);
+
+        // A different target type does not restart a consumed column.
+        let mut text = [0xFFu8; 8];
+        // SAFETY: the character target holds 8 bytes and the indicator is live.
+        let return_code = unsafe {
+            result_set.get_data(
+                &diags,
+                1,
+                SQL_C_CHAR,
+                text.as_mut_ptr() as SQLPOINTER,
+                8,
+                &mut indicator,
+            )
+        };
+        assert_eq!(return_code, SQL_NO_DATA);
+        assert_eq!(text, [0xFF; 8], "a consumed column writes nothing");
     }
 }
