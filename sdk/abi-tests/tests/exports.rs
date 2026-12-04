@@ -191,6 +191,33 @@ const SQL_INVALID_HANDLE: i16 = -2;
 const SQL_DESC_CONCISE_TYPE: u16 = 2;
 const SQL_DESC_COUNT: u16 = 1001;
 const SQL_DESC_NAME: u16 = 1011;
+const SQL_DESC_TYPE: u16 = 1002;
+const SQL_DESC_TABLE_NAME: u16 = 15;
+const SQL_DESC_SCHEMA_NAME: u16 = 16;
+const SQL_DESC_CATALOG_NAME: u16 = 17;
+const SQL_DESC_LABEL: u16 = 18;
+const SQL_DESC_TYPE_NAME: u16 = 14;
+const SQL_DESC_BASE_COLUMN_NAME: u16 = 22;
+const SQL_DESC_BASE_TABLE_NAME: u16 = 23;
+const SQL_DESC_LITERAL_PREFIX: u16 = 27;
+const SQL_DESC_LITERAL_SUFFIX: u16 = 28;
+const SQL_DESC_PRECISION: u16 = 1005;
+const SQL_COLUMN_PRECISION: u16 = 4;
+const SQL_DESC_SCALE: u16 = 1006;
+const SQL_COLUMN_SCALE: u16 = 5;
+const SQL_DESC_LENGTH: u16 = 1003;
+const SQL_COLUMN_LENGTH: u16 = 3;
+const SQL_DESC_OCTET_LENGTH: u16 = 1013;
+const SQL_DESC_DISPLAY_SIZE: u16 = 6;
+const SQL_DESC_UNSIGNED: u16 = 8;
+const SQL_DESC_UPDATABLE: u16 = 10;
+const SQL_DESC_SEARCHABLE: u16 = 13;
+const SQL_DESC_CASE_SENSITIVE: u16 = 12;
+const SQL_DESC_AUTO_UNIQUE_VALUE: u16 = 11;
+const SQL_DESC_NUM_PREC_RADIX: u16 = 32;
+const SQL_DESC_FIXED_PREC_SCALE: u16 = 9;
+const SQL_DESC_UNNAMED: u16 = 1012;
+const SQL_DESC_NULLABLE: u16 = 1008;
 
 // SQLGetFunctions selectors and answers (`um/sql.h`, `um/sqlext.h`).
 const SQL_API_ALL_FUNCTIONS: u16 = 0;
@@ -204,7 +231,7 @@ const SQL_API_SQLDRIVERS: u16 = 71;
 const SQL_TRUE: u16 = 1;
 const SQL_FALSE: u16 = 0;
 
-const EXPORTED: [&str; 42] = [
+const EXPORTED: [&str; 43] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -234,6 +261,7 @@ const EXPORTED: [&str; 42] = [
     "SQLDescribeCol",
     "SQLDescribeColW",
     "SQLColAttribute",
+    "SQLColAttributeW",
     "SQLRowCount",
     "SQLGetInfo",
     "SQLGetFunctions",
@@ -3178,6 +3206,671 @@ fn col_attribute_through_the_dll() {
         assert_eq!(string_length, 11);
 
         assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // SAFETY: cleanup matches the set above.
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+}
+
+#[test]
+fn col_attribute_w_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let prepare: Symbol<'_, PrepareFn> =
+        unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+    let close_cursor: Symbol<'_, CloseCursorFn> =
+        unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+    let free_stmt: Symbol<'_, FreeStmtFn> =
+        unsafe { library.get(b"SQLFreeStmt\0") }.expect("SQLFreeStmt");
+    let col_attribute: Symbol<'_, ColAttributeFn> =
+        unsafe { library.get(b"SQLColAttribute\0") }.expect("SQLColAttribute");
+    let col_attribute_w: Symbol<'_, ColAttributeFn> =
+        unsafe { library.get(b"SQLColAttributeW\0") }.expect("SQLColAttributeW");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let sentinel: i16 = -12345;
+
+    // Width-agnostic convenience wrappers around the wide entrypoint.
+    let attribute = |statement: SqlHandle,
+                     column: u16,
+                     field: u16,
+                     character: *mut u16,
+                     buffer_length: i16,
+                     string_length: *mut i16,
+                     numeric: *mut isize| {
+        // SAFETY: forwarded from the caller; the driver guards null pointers.
+        unsafe {
+            col_attribute_w(
+                statement,
+                column,
+                field,
+                character.cast(),
+                buffer_length,
+                string_length,
+                numeric,
+            )
+        }
+    };
+    let numeric = |statement: SqlHandle, column: u16, field: u16| -> isize {
+        let mut value: isize = isize::MIN;
+        assert_eq!(
+            attribute(
+                statement,
+                column,
+                field,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut value,
+            ),
+            SQL_SUCCESS
+        );
+        value
+    };
+    let character = |statement: SqlHandle,
+                     column: u16,
+                     field: u16,
+                     buffer_length: i16|
+     -> (i16, [u16; 64], i16) {
+        let mut buffer = [0xABCDu16; 64];
+        let mut length: i16 = sentinel;
+        let return_code = attribute(
+            statement,
+            column,
+            field,
+            buffer.as_mut_ptr(),
+            buffer_length,
+            &mut length,
+            std::ptr::null_mut(),
+        );
+        (return_code, buffer, length)
+    };
+    let no_diagnostic = |statement: SqlHandle| {
+        let mut state = [0u8; 6];
+        let mut native_error: i32 = 0;
+        let mut message = [0u8; 64];
+        let mut message_length: i16 = 0;
+        // SAFETY: buffers are sized for the call.
+        assert_eq!(
+            unsafe {
+                get_diag_rec(
+                    SQL_HANDLE_STMT,
+                    statement,
+                    1,
+                    state.as_mut_ptr(),
+                    &mut native_error,
+                    message.as_mut_ptr(),
+                    message.len() as i16,
+                    &mut message_length,
+                )
+            },
+            SQL_NO_DATA
+        );
+    };
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        // 1. Before any execution the call is a function-sequence error, even
+        // for the count.
+        assert_eq!(
+            attribute(
+                stmt,
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                std::ptr::null_mut(),
+                64,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY010"
+        );
+        assert_eq!(
+            attribute(
+                stmt,
+                99,
+                SQL_DESC_COUNT,
+                std::ptr::null_mut(),
+                -1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY010"
+        );
+
+        // 2. The INTEGER and WVARCHAR columns expose the captured numeric core
+        // and informational fields.
+        let mut select = b"select customer_id, name from customers order by customer_id\0".to_vec();
+        assert_eq!(exec_direct(stmt, select.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_CONCISE_TYPE), 4);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_TYPE), 4);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_NULLABLE), 0);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_PRECISION), 10);
+        assert_eq!(numeric(stmt, 1, SQL_COLUMN_PRECISION), 10);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_SCALE), 0);
+        assert_eq!(numeric(stmt, 1, SQL_COLUMN_SCALE), 0);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_LENGTH), 10);
+        assert_eq!(numeric(stmt, 1, SQL_COLUMN_LENGTH), 4);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_OCTET_LENGTH), 4);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_DISPLAY_SIZE), 11);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_UNSIGNED), 0);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_UPDATABLE), 2);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_SEARCHABLE), 2);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_CASE_SENSITIVE), 0);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_AUTO_UNIQUE_VALUE), 0);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_NUM_PREC_RADIX), 10);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_FIXED_PREC_SCALE), 0);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_UNNAMED), 0);
+        assert_eq!(numeric(stmt, 2, SQL_DESC_CONCISE_TYPE), -9);
+        assert_eq!(numeric(stmt, 2, SQL_DESC_PRECISION), 64);
+        assert_eq!(numeric(stmt, 2, SQL_DESC_LENGTH), 64);
+        assert_eq!(numeric(stmt, 2, SQL_COLUMN_LENGTH), 128);
+        assert_eq!(numeric(stmt, 2, SQL_DESC_OCTET_LENGTH), 128);
+        assert_eq!(numeric(stmt, 2, SQL_DESC_DISPLAY_SIZE), 64);
+        assert_eq!(numeric(stmt, 2, SQL_DESC_UNSIGNED), 1);
+        assert_eq!(numeric(stmt, 2, SQL_DESC_SEARCHABLE), 3);
+        assert_eq!(numeric(stmt, 2, SQL_DESC_NUM_PREC_RADIX), 0);
+
+        // 3. COUNT ignores the column, the buffer length, and the character
+        // pointer; a null numeric output is tolerated.
+        let mut count: isize = 0;
+        assert_eq!(
+            attribute(
+                stmt,
+                99,
+                SQL_DESC_COUNT,
+                std::ptr::null_mut(),
+                -1,
+                std::ptr::null_mut(),
+                &mut count,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(count, 2);
+        assert_eq!(
+            attribute(
+                stmt,
+                99,
+                SQL_DESC_COUNT,
+                std::ptr::null_mut(),
+                -1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+
+        // 4. NAME reports bytes in the wide form and bytes in the ANSI form.
+        let (code, buffer, length) = character(stmt, 1, SQL_DESC_NAME, 64);
+        assert_eq!(code, SQL_SUCCESS);
+        assert_eq!(length, 22);
+        assert_eq!(&buffer[..12], wide("customer_id").as_slice());
+        let mut ansi_name = [0u8; 64];
+        let mut ansi_length: i16 = sentinel;
+        assert_eq!(
+            col_attribute(
+                stmt,
+                1,
+                SQL_DESC_NAME,
+                ansi_name.as_mut_ptr().cast(),
+                ansi_name.len() as i16,
+                &mut ansi_length,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(ansi_length, 11);
+        assert_eq!(&ansi_name[..12], b"customer_id\0");
+
+        // 5. Character fields report byte lengths; the source names are empty.
+        let (code, buffer, length) = character(stmt, 1, SQL_DESC_TYPE_NAME, 64);
+        assert_eq!(code, SQL_SUCCESS);
+        assert_eq!(length, 6);
+        assert_eq!(&buffer[..4], wide("int").as_slice());
+        let (code, buffer, length) = character(stmt, 2, SQL_DESC_TYPE_NAME, 64);
+        assert_eq!(code, SQL_SUCCESS);
+        assert_eq!(length, 16);
+        assert_eq!(&buffer[..9], wide("nvarchar").as_slice());
+        let (code, buffer, length) = character(stmt, 2, SQL_DESC_LITERAL_PREFIX, 64);
+        assert_eq!(code, SQL_SUCCESS);
+        assert_eq!(length, 4);
+        assert_eq!(&buffer[..3], wide("N'").as_slice());
+        let (code, buffer, length) = character(stmt, 2, SQL_DESC_LITERAL_SUFFIX, 64);
+        assert_eq!(code, SQL_SUCCESS);
+        assert_eq!(length, 2);
+        assert_eq!(&buffer[..2], wide("'").as_slice());
+        let (code, buffer, length) = character(stmt, 1, SQL_DESC_LABEL, 64);
+        assert_eq!(code, SQL_SUCCESS);
+        assert_eq!(length, 22);
+        assert_eq!(&buffer[..12], wide("customer_id").as_slice());
+        for field in [
+            SQL_DESC_TABLE_NAME,
+            SQL_DESC_BASE_COLUMN_NAME,
+            SQL_DESC_BASE_TABLE_NAME,
+            SQL_DESC_SCHEMA_NAME,
+            SQL_DESC_CATALOG_NAME,
+        ] {
+            let (code, buffer, length) = character(stmt, 1, field, 64);
+            assert_eq!(code, SQL_SUCCESS, "field {field}");
+            assert_eq!(length, 0, "field {field}");
+            assert_eq!(buffer[0], 0, "field {field}");
+        }
+
+        // 6. A prepared DECIMAL IRD reports its numeric fields and count 1.
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut prepared = b"select credit_limit from customers order by customer_id\0".to_vec();
+        assert_eq!(prepare(stmt, prepared.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_CONCISE_TYPE), 3);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_TYPE), 3);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_PRECISION), 10);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_SCALE), 2);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_LENGTH), 10);
+        assert_eq!(numeric(stmt, 1, SQL_DESC_OCTET_LENGTH), 12);
+        assert_eq!(
+            attribute(
+                stmt,
+                99,
+                SQL_DESC_COUNT,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut count,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(count, 1);
+        let (code, buffer, length) = character(stmt, 1, SQL_DESC_NAME, 64);
+        assert_eq!(code, SQL_SUCCESS);
+        assert_eq!(length, 24);
+        assert_eq!(&buffer[..13], wide("credit_limit").as_slice());
+
+        // 7. Six bytes keeps `cu` + NUL and warns with the full byte count.
+        assert_eq!(exec_direct(stmt, select.as_mut_ptr(), -3), SQL_SUCCESS);
+        let (code, buffer, length) = character(stmt, 1, SQL_DESC_NAME, 6);
+        assert_eq!(code, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(length, 22);
+        assert_eq!(&buffer[..3], &[b'c' as u16, b'u' as u16, 0]);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"01004"
+        );
+
+        // 8. Twenty-two bytes truncates to ten units; 24 fits and clears the
+        // prior warning.
+        let (code, buffer, length) = character(stmt, 1, SQL_DESC_NAME, 22);
+        assert_eq!(code, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(length, 22);
+        assert_eq!(&buffer[..11], wide("customer_i").as_slice());
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"01004"
+        );
+        let (code, buffer, length) = character(stmt, 1, SQL_DESC_NAME, 24);
+        assert_eq!(code, SQL_SUCCESS);
+        assert_eq!(length, 22);
+        assert_eq!(&buffer[..12], wide("customer_id").as_slice());
+        no_diagnostic(stmt);
+
+        // 9. A zero length leaves the buffer untouched and succeeds.
+        let (code, buffer, length) = character(stmt, 1, SQL_DESC_NAME, 0);
+        assert_eq!(code, SQL_SUCCESS);
+        assert_eq!(length, 22);
+        assert!(buffer.iter().all(|&unit| unit == 0xABCD));
+        no_diagnostic(stmt);
+
+        // 10. A negative character buffer length is HY090 with nothing written.
+        let (code, buffer, length) = character(stmt, 1, SQL_DESC_NAME, -2);
+        assert_eq!(code, SQL_ERROR);
+        assert_eq!(length, sentinel);
+        assert!(buffer.iter().all(|&unit| unit == 0xABCD));
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY090"
+        );
+
+        // 11. An odd byte length is HY090 with nothing written.
+        let (code, buffer, length) = character(stmt, 1, SQL_DESC_NAME, 7);
+        assert_eq!(code, SQL_ERROR);
+        assert_eq!(length, sentinel);
+        assert!(buffer.iter().all(|&unit| unit == 0xABCD));
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY090"
+        );
+
+        // 12. A numeric field ignores the character arguments entirely.
+        let mut value: isize = 0;
+        assert_eq!(
+            attribute(
+                stmt,
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                std::ptr::null_mut(),
+                -2,
+                std::ptr::null_mut(),
+                &mut value,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(value, 4);
+
+        // 13. The field check precedes the buffer length.
+        assert_eq!(
+            attribute(
+                stmt,
+                1,
+                9999,
+                std::ptr::null_mut(),
+                -2,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY091"
+        );
+
+        // 14. The column index precedes both the field and the buffer length.
+        assert_eq!(
+            attribute(
+                stmt,
+                3,
+                9999,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"07009"
+        );
+        assert_eq!(
+            attribute(
+                stmt,
+                3,
+                SQL_DESC_NAME,
+                std::ptr::null_mut(),
+                -2,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"07009"
+        );
+        assert_eq!(
+            attribute(
+                stmt,
+                0,
+                SQL_DESC_NAME,
+                std::ptr::null_mut(),
+                64,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"07009"
+        );
+
+        // 15. A non-query reports count 0 and 07005 before the index check.
+        let mut non_query = b"set nocount on\0".to_vec();
+        assert_eq!(exec_direct(stmt, non_query.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(
+            attribute(
+                stmt,
+                99,
+                SQL_DESC_COUNT,
+                std::ptr::null_mut(),
+                -1,
+                std::ptr::null_mut(),
+                &mut count,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(count, 0);
+        for column in [1, 3] {
+            assert_eq!(
+                attribute(
+                    stmt,
+                    column,
+                    SQL_DESC_CONCISE_TYPE,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                *b"07005"
+            );
+        }
+
+        // 16. Null output pointers are independently tolerated.
+        assert_eq!(exec_direct(stmt, select.as_mut_ptr(), -3), SQL_SUCCESS);
+        let mut text = [0xABCDu16; 64];
+        assert_eq!(
+            attribute(
+                stmt,
+                1,
+                SQL_DESC_NAME,
+                text.as_mut_ptr(),
+                64,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&text[..12], wide("customer_id").as_slice());
+        let mut length: i16 = sentinel;
+        assert_eq!(
+            attribute(
+                stmt,
+                1,
+                SQL_DESC_NAME,
+                std::ptr::null_mut(),
+                64,
+                &mut length,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 22);
+        assert_eq!(
+            attribute(
+                stmt,
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+
+        // 17. A closed cursor discards the IRD for both close paths.
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(
+            attribute(
+                stmt,
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY010"
+        );
+        assert_eq!(exec_direct(stmt, select.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(free_stmt(stmt, SQL_CLOSE), SQL_SUCCESS);
+        assert_eq!(
+            attribute(
+                stmt,
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY010"
+        );
+
+        // 18. Null, wrong-type, freed, and post-disconnect handles are invalid.
+        assert_eq!(
+            attribute(
+                std::ptr::null_mut(),
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            attribute(
+                dbc,
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            SQL_INVALID_HANDLE
+        );
+        let mut freed_stmt: SqlHandle = std::ptr::null_mut();
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut freed_stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_STMT, freed_stmt), SQL_SUCCESS);
+        assert_eq!(
+            attribute(
+                freed_stmt,
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(
+            attribute(
+                stmt,
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            SQL_INVALID_HANDLE
+        );
+
+        // SQLDisconnect invalidated the live statement handles, so only the
+        // connection and environment remain to free.
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }

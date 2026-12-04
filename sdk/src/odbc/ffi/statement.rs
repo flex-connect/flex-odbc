@@ -21,6 +21,7 @@ use super::common::{
 };
 use super::strings::{
     read_string, read_wide_string, write_output_string, write_wide_output_string,
+    write_wide_output_string_bytes,
 };
 
 /// Best-effort `free_stmt` notification for a statement that is being dropped.
@@ -1503,109 +1504,204 @@ pub unsafe extern "system" fn SQLColAttribute(
     numeric_attribute_ptr: *mut SQLLEN,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
-            return SQL_INVALID_HANDLE;
+        // SAFETY: the caller guarantees `character_attribute` is writable for
+        // `buffer_length` bytes (or null) and each non-null output pointer is
+        // writable.
+        unsafe {
+            col_attribute(
+                statement_handle,
+                column_number,
+                field_identifier,
+                character_attribute,
+                buffer_length,
+                string_length_ptr,
+                numeric_attribute_ptr,
+                false,
+            )
         }
-        stmt.diags.clear();
+    })
+}
 
-        let Some(count) = stmt.num_result_cols() else {
-            stmt.diags.set(
-                "HY010",
-                0,
-                "Function sequence error: the statement has not been executed",
-            );
-            return SQL_ERROR;
-        };
-
-        // SQL_DESC_COUNT is the IRD header field. It ignores ColumnNumber, and
-        // a successful non-query reports 0 rather than `07005`.
-        if field_identifier == SQL_DESC_COUNT {
-            if !numeric_attribute_ptr.is_null() {
-                // SAFETY: checked non-null above.
-                unsafe { *numeric_attribute_ptr = SQLLEN::from(count) };
-            }
-            return SQL_SUCCESS;
+/// The wide form of [`SQLColAttribute`]: `CharacterAttributePtr` is UTF-16LE
+/// and `BufferLength`/`StringLengthPtr` count **bytes**, not `SQLWCHAR` units.
+///
+/// `BufferLength` is the byte size of the character buffer and must be even;
+/// an odd or negative value on a character field is `SQL_ERROR`/`HY090`. A
+/// numeric field (including `SQL_DESC_COUNT`) ignores the character arguments
+/// entirely. The validation order and the remaining behavior are the ANSI
+/// entrypoint's; truncation is pair-safe and returns
+/// `SQL_SUCCESS_WITH_INFO`/`01004`. `"customer_id"` reports a 22-byte length.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLColAttributeW(
+    statement_handle: SQLHSTMT,
+    column_number: SQLUSMALLINT,
+    field_identifier: SQLUSMALLINT,
+    character_attribute: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length_ptr: *mut SQLSMALLINT,
+    numeric_attribute_ptr: *mut SQLLEN,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: the caller guarantees `character_attribute` is writable for
+        // `buffer_length` bytes (or null) and each non-null output pointer is
+        // writable.
+        unsafe {
+            col_attribute(
+                statement_handle,
+                column_number,
+                field_identifier,
+                character_attribute,
+                buffer_length,
+                string_length_ptr,
+                numeric_attribute_ptr,
+                true,
+            )
         }
+    })
+}
 
-        // A successful non-query execute has no result set; report that before
-        // the descriptor-index check so `set nocount on` is `07005`.
-        if count == 0 {
-            stmt.diags.set(
-                "07005",
-                0,
-                "Prepared statement is not a cursor-specification",
-            );
-            return SQL_ERROR;
+/// Shared implementation of the ANSI and wide `SQLColAttribute` entrypoints.
+///
+/// Validates in the reference's order: handle and connection state
+/// (`SQL_INVALID_HANDLE`), cleared diagnostics, prepared-or-executed state
+/// (`HY010`), the `SQL_DESC_COUNT` header field, non-query (`07005`) before the
+/// column index, column 0 or past the count (`07009`), an unknown field
+/// (`HY091`), then the buffer length (`HY090`) and the output. The ANSI form
+/// counts character bytes and rejects every negative `BufferLength`; the wide
+/// form writes UTF-16LE, counts bytes, and rejects a negative or odd
+/// `BufferLength` only for a character field, ignoring the character arguments
+/// for a numeric field. A `SQL_SUCCESS_WITH_INFO` output posts `01004`.
+#[allow(clippy::too_many_arguments)]
+unsafe fn col_attribute(
+    statement_handle: SQLHSTMT,
+    column_number: SQLUSMALLINT,
+    field_identifier: SQLUSMALLINT,
+    character_attribute: SQLPOINTER,
+    buffer_length: SQLSMALLINT,
+    string_length_ptr: *mut SQLSMALLINT,
+    numeric_attribute_ptr: *mut SQLLEN,
+    wide: bool,
+) -> SQLRETURN {
+    let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(stmt) = handles::get_stmt(stmt_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        return SQL_INVALID_HANDLE;
+    };
+    // A disconnected connection has no live statement handles; the same
+    // condition SQLDisconnect leaves behind after invalidating them.
+    if !dbc.connected.load(Ordering::Acquire) {
+        return SQL_INVALID_HANDLE;
+    }
+    stmt.diags.clear();
+
+    let Some(count) = stmt.num_result_cols() else {
+        stmt.diags.set(
+            "HY010",
+            0,
+            "Function sequence error: the statement has not been executed",
+        );
+        return SQL_ERROR;
+    };
+
+    // SQL_DESC_COUNT is the IRD header field. It ignores ColumnNumber, and
+    // a successful non-query reports 0 rather than `07005`.
+    if field_identifier == SQL_DESC_COUNT {
+        if !numeric_attribute_ptr.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe { *numeric_attribute_ptr = SQLLEN::from(count) };
         }
+        return SQL_SUCCESS;
+    }
 
-        let count = SQLUSMALLINT::try_from(count).unwrap_or(SQLUSMALLINT::MAX);
-        if column_number == 0 || column_number > count {
-            stmt.diags.set("07009", 0, "Invalid descriptor index");
-            return SQL_ERROR;
-        }
+    // A successful non-query execute has no result set; report that before
+    // the descriptor-index check so `set nocount on` is `07005`.
+    if count == 0 {
+        stmt.diags.set(
+            "07005",
+            0,
+            "Prepared statement is not a cursor-specification",
+        );
+        return SQL_ERROR;
+    }
 
-        let Some(record) = stmt.ird.record(column_number) else {
-            stmt.diags.set("07009", 0, "Invalid descriptor index");
-            return SQL_ERROR;
-        };
+    let count = SQLUSMALLINT::try_from(count).unwrap_or(SQLUSMALLINT::MAX);
+    if column_number == 0 || column_number > count {
+        stmt.diags.set("07009", 0, "Invalid descriptor index");
+        return SQL_ERROR;
+    }
 
-        let numeric = record.numeric_attribute(field_identifier);
-        let character = if numeric.is_none() {
-            record.character_attribute(field_identifier)
-        } else {
-            None
-        };
-        if numeric.is_none() && character.is_none() {
-            stmt.diags
-                .set("HY091", 0, "Invalid descriptor field identifier");
-            return SQL_ERROR;
-        }
+    let Some(record) = stmt.ird.record(column_number) else {
+        stmt.diags.set("07009", 0, "Invalid descriptor index");
+        return SQL_ERROR;
+    };
 
-        if buffer_length < 0 {
+    let numeric = record.numeric_attribute(field_identifier);
+    let character = if numeric.is_none() {
+        record.character_attribute(field_identifier)
+    } else {
+        None
+    };
+    if numeric.is_none() && character.is_none() {
+        stmt.diags
+            .set("HY091", 0, "Invalid descriptor field identifier");
+        return SQL_ERROR;
+    }
+
+    if wide {
+        // A numeric field ignores the character arguments, including an odd
+        // or negative BufferLength. A character field's byte length must be
+        // non-negative and even.
+        if numeric.is_none() && (buffer_length < 0 || buffer_length % 2 != 0) {
             stmt.diags
                 .set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
+    } else if buffer_length < 0 {
+        stmt.diags
+            .set("HY090", 0, "Invalid string or buffer length");
+        return SQL_ERROR;
+    }
 
-        // Numeric fields use NumericAttributePtr and ignore the character
-        // output; character fields use CharacterAttributePtr/BufferLength and
-        // ignore the numeric output.
-        if let Some(value) = numeric {
-            if !numeric_attribute_ptr.is_null() {
-                // SAFETY: checked non-null above.
-                unsafe { *numeric_attribute_ptr = value };
-            }
-            return SQL_SUCCESS;
+    // Numeric fields use NumericAttributePtr and ignore the character
+    // output; character fields use CharacterAttributePtr/BufferLength and
+    // ignore the numeric output.
+    if let Some(value) = numeric {
+        if !numeric_attribute_ptr.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe { *numeric_attribute_ptr = value };
         }
+        return SQL_SUCCESS;
+    }
 
-        // SAFETY: the caller guarantees `character_attribute` is writable for
-        // `buffer_length` bytes (or null) and `string_length_ptr` is null or
-        // writable. A null `CharacterAttributePtr` writes no text but still
-        // receives the full length.
-        let return_code = unsafe {
+    // SAFETY: the caller guarantees `character_attribute` is writable for
+    // `buffer_length` bytes (or null) and `string_length_ptr` is null or
+    // writable. A null `CharacterAttributePtr` writes no text but still
+    // receives the full length.
+    let return_code = unsafe {
+        if wide {
+            write_wide_output_string_bytes(
+                character_attribute.cast::<SQLWCHAR>(),
+                buffer_length,
+                character.as_deref().unwrap_or_default(),
+                string_length_ptr,
+            )
+        } else {
             write_output_string(
                 character_attribute.cast::<SQLCHAR>(),
                 buffer_length,
                 character.as_deref().unwrap_or_default(),
                 string_length_ptr,
             )
-        };
-        if return_code == SQL_SUCCESS_WITH_INFO {
-            stmt.diags.set("01004", 0, "String data, right truncated");
         }
-        return_code
-    })
+    };
+    if return_code == SQL_SUCCESS_WITH_INFO {
+        stmt.diags.set("01004", 0, "String data, right truncated");
+    }
+    return_code
 }
 
 /// Report the row count cached by the last successful execute.

@@ -15,7 +15,9 @@ paths:
 **ANSI and wide (Unicode) are both requirements, in two independent places.**
 Entrypoint width: every character-bearing export needs an ANSI (`SQL...`) and a
 wide (`SQL...W`) form; wide arguments and `BufferLength`/`TextLength` count
-`SQLWCHAR` units, ANSI counts bytes in the active code page, and functions that
+`SQLWCHAR` units (`SQLColAttributeW`'s `BufferLength` and `StringLengthPtr` are
+the reference's byte-counted exception), ANSI counts bytes in the active code
+page, and functions that
 take only handles or numerics (`SQLAllocHandle`, `SQLFreeHandle`, `SQLFetch`,
 `SQLRowCount`, `SQLNumResultCols`, `SQLSetEnvAttr`) have no wide form. C target
 type: `SQLGetData` and `SQLBindCol` (and later `SQLBindParameter`) must accept
@@ -25,10 +27,10 @@ through `CP_ACP` (lossy), differs by DM version, does not exist for direct-FFI
 callers (the ABI tests and the harness call the DLL directly), and never
 converts `SQL_C_CHAR`/`SQL_C_WCHAR` result buffers. `SQLWCHAR` is 16-bit on
 Windows and 32-bit on unixODBC. The ANSI `SQLGetData` and `SQLBindCol` accept
-`SQL_C_WCHAR` as a C target; six wide entrypoints are implemented
+`SQL_C_WCHAR` as a C target; seven wide entrypoints are implemented
 (`SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`,
-`SQLGetDiagRecW`, and `SQLDescribeColW`), and the remaining `SQL...W`
-entrypoints are Phase 5 in `docs/roadmap.md`.
+`SQLGetDiagRecW`, `SQLDescribeColW`, and `SQLColAttributeW`), and the remaining
+`SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
 
 - **Synchronization is a host choice, not a Driver Manager rule.** The DM
   enforces per-handle function-sequence rules (`HY010`) but explicitly permits
@@ -192,7 +194,16 @@ entrypoints are Phase 5 in `docs/roadmap.md`.
   fields (`TYPE_NAME`, `DISPLAY_SIZE`, `OCTET_LENGTH`, the `SQL_COLUMN_*`
   aliases, and the informational fields) follow the captured table in
   `docs/test-specs/phase-1/sql-col-attribute.md`; BIT is treated as exact
-  numeric. Null output pointers are guarded. The wide entrypoint is Phase 5.
+  numeric. Null output pointers are guarded. The wide form, `SQLColAttributeW`,
+  writes `CharacterAttributePtr` as UTF-16LE and counts `BufferLength` and
+  `StringLengthPtr` in **bytes** (not `SQLWCHAR` units, unlike
+  `SQLDescribeColW`); `BufferLength` must be even, and a negative or odd value
+  on a character field is `HY090` with nothing written. Numeric fields,
+  including `SQL_DESC_COUNT`, ignore the character arguments entirely, so a
+  negative or odd `BufferLength` there succeeds. Truncation keeps
+  `BufferLength - 2` bytes of whole units, is pair-safe, and warns `01004`; a
+  null `CharacterAttributePtr` or a zero `BufferLength` writes no text but still
+  reports the byte count.
 - `SQLRowCount` is host-local and reads the count cached by the last successful
   execute; it sends nothing to the sidecar. The count is fixed when the result is
   installed: `0` when the initial result page is empty (a zero-row SELECT),
@@ -339,8 +350,8 @@ entrypoints are Phase 5 in `docs/roadmap.md`.
   sidecar down; a malformed reply is `HY000`. The wide entrypoint is Phase 5.
 - `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
   domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
-  ids; the supported column is the DLL's 36 supported ids (42 exported symbols,
-  since the six wide symbols share ids 7, 8, 11, 19, 41, and 1011) plus the Driver Manager's
+  ids; the supported column is the DLL's 36 supported ids (43 exported symbols,
+  since the seven wide symbols share ids 6, 7, 8, 11, 19, 41, and 1011) plus the Driver Manager's
   always-supported `SQLDataSources` and `SQLDrivers`. An individual `FunctionId` returns `SQL_SUCCESS` with
   `SQL_TRUE`/`SQL_FALSE` (a defined but unimplemented function is `SQL_FALSE`);
   an undefined id is `SQL_ERROR`/`HY095`. `SQL_API_ODBC3_ALL_FUNCTIONS` (999)
