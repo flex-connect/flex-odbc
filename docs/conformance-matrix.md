@@ -1,4 +1,4 @@
-# Conformance matrix: the 32 exports
+# Conformance matrix: the 36 exports
 
 Compiled from `.claude/rules/odbc-behavior.md`, the per-function specs in
 `docs/test-specs/`, the captured baselines in `test-data/expected/`, and the
@@ -17,7 +17,8 @@ Legend:
 A row that names only Replay relies on captured scenarios rather than a
 dedicated argument test. A Replay wildcard can include the scenarios recorded
 in `PENDING_REPLAY` (`set_env_attr_invalid_attribute`,
-`get_data_null_repeated`); the row does not claim those as verified.
+`connect_empty_connection_string`, `diag_rec_iteration`); the row does not
+claim those as verified.
 
 | Export | Host-verified behavior | Test of record |
 |---|---|---|
@@ -36,9 +37,9 @@ in `PENDING_REPLAY` (`set_env_attr_invalid_attribute`,
 | `SQLCloseCursor` | No cursor `24000`; prepared state preserved; host-local | ABI `close_cursor_follows_the_captured_states`; Replay `close_cursor_*` |
 | `SQLFetch` | No cursor `HY010`; end `SQL_NO_DATA`; bound NULL without indicator `22002`; truncation `01004`; lazy page fetch; transport `08S01` | SDK `statement_fetch`, `statement_bind_col`; ABI `row_count_through_the_dll`; Replay `fetch_*` |
 | `SQLBindCol` | Column `07009`; unknown C type `HY003`; negative length `HY090`; deferred targets `HYC00`; count/rebind rules | SDK `statement_bind_col`; ABI `bind_col_through_the_dll`; Replay `bind_col_*` |
-| `SQLBindParameter` | Number below 1 `07009`; output/streamed kinds `HYC00`; bad kind `HY105`; C type `HY003`; SQL type `HY004`; null indicator `HY009`; negative length `HY090`; size/digits `HY104` | SDK `statement_bind_parameter`; ABI `bind_parameter_through_the_dll`; Replay `bind_parameter_*` |
-| `SQLGetData` | State `24000`/`HY010`; column `07009`; target `HY003`/`HYC00`/`07006`; range `22003`/`01S07`; truncation `01004`; buffer `HY090`, null target `HY009`; per-(column, type) read state | SDK `statement_get_data`; ABI `get_data_c_targets_through_the_dll`; Replay `get_data_*` (see deferred for NULL repeat) |
-| `SQLNumParams` | `HY010` before a successful prepare; reports 0 as a placeholder | SDK `statement_bind_parameter::num_params_is_a_zero_placeholder_after_prepare`; ABI `bind_parameter_through_the_dll`; Replay `num_params_*` |
+| `SQLBindParameter` | Number below 1 `07009`; output/streamed kinds `HYC00`; bad kind `HY105`; C type `HY003`; SQL type `HY004`; null indicator `HY009`; negative length `HY090`; size/digits `HY104`; execution snapshots the APD and converts to the bound SQL type (deferred `HYC00`, no defined pair `07006`, non-literal `22018`, truncation `22001`, range `22003`, default `07S01`) | SDK `statement_bind_parameter`, `statement_parameter_execution`; ABI `bind_parameter_through_the_dll`; Replay `bind_parameter_*` |
+| `SQLGetData` | State `24000`/`HY010`; column `07009`; target `HY003`/`HYC00`/`07006`; range `22003`/`01S07`; truncation `01004`; buffer `HY090`, null target `HY009`; per-(column, type) read state; a NULL cell consumes the read | SDK `statement_get_data`; ABI `get_data_c_targets_through_the_dll`; Replay `get_data_*` |
+| `SQLNumParams` | `HY010` before a successful prepare; reports the prepared text's `?` marker count (literals, identifiers, and comments skipped) | SDK `statement_bind_parameter`; ABI `bind_parameter_through_the_dll`; Replay `num_params_*` |
 | `SQLDescribeParam` | `HY010` before prepare; `07009` below 1 and past the markers; sidecar states; malformed record `HY000`; transport `08S01` | SDK `statement_bind_parameter::describe_param_*`; ABI `bind_parameter_through_the_dll`; SDK `run_ok_path` against the mock and the CSV samples |
 | `SQLNumResultCols` | `HY010` when neither prepared nor executed; prepared IRD restored after cursor close; null pointer guarded | SDK `statement_num_result_cols`; ABI `num_result_cols_through_the_dll`; Replay `num_result_cols_*` |
 | `SQLDescribeCol` | `HY010`; non-query `07005`; column `07009`; negative length `HY090`; truncation `01004`; null name guarded | SDK `statement_describe_col`; ABI `describe_col_through_the_dll`; Replay `describe_col_*` |
@@ -51,6 +52,10 @@ in `PENDING_REPLAY` (`set_env_attr_invalid_attribute`,
 | `SQLColumns` | Same argument rules as `SQLTables`; eighteen reference columns | SDK `statement_columns`; ABI `columns_through_the_dll`; Replay `columns_*` |
 | `SQLGetDiagRec` | Record below 1 `SQL_ERROR`; `SQL_NO_DATA` past the end; truncation `01004`; negative length `SQL_ERROR` | Unit `diagnostics.rs::diag_rec_rejects_record_zero`; SDK `process_lifecycle`, every `expect_sqlstate` helper; ABI `diagnostic_state` |
 | `SQLGetDiagField` | Record count (`SQL_DIAG_NUMBER`); state/message fields; truncation `01004`; invalid buffer length `SQL_ERROR` | Unit `diagnostics.rs::diag_field_reads_number_state_and_message`; ABI `row_count_through_the_dll` |
+| `SQLSetStmtAttr` | Host-local; `SQL_ATTR_MAX_ROWS` honored; unimplemented values substituted (`01S02`) or rejected `HYC00`; cursor-open gates `24000`/`HY011`; unknown `HY092`; illegal `HY024`; null output guarded | SDK `statement_attributes`; ABI `attributes_through_the_dll` |
+| `SQLGetStmtAttr` | Reads back the stored or substituted value; `SQL_ATTR_ROW_NUMBER` read-only; null output guarded | SDK `statement_attributes`; ABI `attributes_through_the_dll` |
+| `SQLSetConnectAttr` | Host-local; access mode/timeouts/quiet mode recorded; packet size only before connect (`HY011`); catalog pending `24000`; fixed-value attributes reject other values `HYC00`; unknown `HY092`; illegal `HY024` | SDK `connection_attributes`; ABI `attributes_through_the_dll` |
+| `SQLGetConnectAttr` | Reads back; unset catalog `SQL_NO_DATA`; connection-dead reflects open/closed; auto IPD reports 0; null output guarded | SDK `connection_attributes`; ABI `attributes_through_the_dll` |
 
 ## Reference cross-check
 
@@ -67,11 +72,10 @@ differ from a strict reading or are not exercised by a capture; each is in
   reserves `08S01` for a link failure that occurs before completion.
 - `SQLDriverConnect` with an empty connection string returns `08001`; one
   capture recorded `IM002`.
-- `SQLGetData` on a NULL cell leaves the read unconsumed (fixed on a separate
-  branch); `SQLFetch` still reports `HY010` where a capture recorded `24000` in
-  one path.
 - `SQLDescribeParam` after `SQLExecDirect` is `HY010`; the reference permits it.
-- `SQLNumParams` reports 0 until a wire marker count lands.
+- Parameter conversions outside the implemented matrix (character-to-timestamp
+  or character-to-decimal, approximate-to-decimal, date/time targets,
+  data-at-execution) are `HYC00`.
 - Catalog replies that are malformed but successful are not yet hardened to
   `HY000`.
 - Wide (`SQL...W`) entrypoints and `SQL_C_WCHAR` in `SQLBindCol` are Phase 5.

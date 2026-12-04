@@ -172,7 +172,7 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 72 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 91 | Envelope routing, `CsvBackend`, and parameter substitution |
 
-`docs/conformance-matrix.md` maps each of the 32 exports to the SQLSTATEs and
+`docs/conformance-matrix.md` maps each of the 36 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (60),
