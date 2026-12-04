@@ -6,7 +6,7 @@ use crate::odbc::*;
 use crate::platform::encode_ansi;
 
 use super::common::guard_with_handle;
-use super::strings::write_bytes;
+use super::strings::{write_bytes, write_wide_output_string};
 
 const SQL_DIAG_RETURNCODE: SQLSMALLINT = 1;
 const SQL_DIAG_NUMBER: SQLSMALLINT = 2;
@@ -55,6 +55,52 @@ pub unsafe extern "system" fn SQLGetDiagRec(
             unsafe {
                 let message = encode_ansi(&record.message);
                 write_bytes(message_text, buffer_length, &message, text_length)
+            }
+        }) else {
+            return SQL_INVALID_HANDLE;
+        };
+        return_code
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLGetDiagRecW(
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+    rec_number: SQLSMALLINT,
+    sql_state: *mut SQLWCHAR,
+    native_error: *mut SQLINTEGER,
+    message_text: *mut SQLWCHAR,
+    buffer_length: SQLSMALLINT,
+    text_length: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(handle_type, handle, || {
+        let Some(return_code) = with_diags(handle_type, handle, |diags| {
+            let records = diags.records();
+            if rec_number < 1 {
+                return SQL_ERROR;
+            }
+            let Some(record) = records.get((rec_number - 1) as usize) else {
+                return SQL_NO_DATA;
+            };
+
+            if !sql_state.is_null() {
+                // SAFETY: ODBC requires a 6-unit buffer here: five SQLSTATE
+                // characters plus a NUL terminator.
+                unsafe {
+                    for (index, byte) in record.sql_state.iter().enumerate() {
+                        *sql_state.add(index) = SQLWCHAR::from(*byte);
+                    }
+                    *sql_state.add(SQL_STATE_LEN) = 0;
+                }
+            }
+            if !native_error.is_null() {
+                // SAFETY: checked non-null above.
+                unsafe { *native_error = record.native_error };
+            }
+            // SAFETY: the caller owns the message buffer.
+            unsafe {
+                write_wide_output_string(message_text, buffer_length, &record.message, text_length)
             }
         }) else {
             return SQL_INVALID_HANDLE;
