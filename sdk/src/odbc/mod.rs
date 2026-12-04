@@ -14,6 +14,7 @@ pub mod ffi;
 pub mod functions;
 pub mod handles;
 pub mod info;
+pub mod parameters;
 pub mod result_set;
 pub mod type_info;
 

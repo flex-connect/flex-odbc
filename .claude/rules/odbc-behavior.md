@@ -268,11 +268,12 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   An unknown attribute is `HY092`, an illegal value `HY024`, and a null handle
   `SQL_INVALID_HANDLE`.
 - `SQLNumParams` is host-local and sends nothing to the sidecar. It is
-  `SQL_ERROR`/`HY010` before a successful prepare; afterwards it reports 0 as a
-  placeholder, because the real count is the number of parameter markers in the
-  prepared text and the host does not parse markers. A sidecar-side marker count
-  has not landed. Bindings do not change the reported count. A null
-  `ParameterCountPtr` is guarded. The wide entrypoint does not
+  `SQL_ERROR`/`HY010` before a successful prepare; afterwards it reports the
+  number of `?` markers in the prepared text, counted by
+  `sdk/src/odbc/parameters.rs` with string literals, quoted and bracketed
+  identifiers, and `--`/`/* */` comments skipped (an unterminated construct
+  swallows the rest of the text). Bindings do not change the reported count. A
+  null `ParameterCountPtr` is guarded. The wide entrypoint does not
   exist (no wide form is needed for this function).
 - `SQLDescribeParam` is sidecar-backed. It is `SQL_ERROR`/`HY010` before a
   successful prepare (a directly executed statement is also `HY010`; describing
