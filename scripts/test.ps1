@@ -117,6 +117,7 @@ try {
                 'SQLDescribeParam',
                 'SQLNumResultCols',
                 'SQLDescribeCol',
+                'SQLDescribeColW',
                 'SQLColAttribute',
                 'SQLRowCount',
                 'SQLGetInfo',

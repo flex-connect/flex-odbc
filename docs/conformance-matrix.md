@@ -1,4 +1,4 @@
-# Conformance matrix: the 41 exports
+# Conformance matrix: the 42 exports
 
 Compiled from `.claude/rules/odbc-behavior.md`, the per-function specs in
 `docs/test-specs/`, the captured baselines in `test-data/expected/`, and the
@@ -46,6 +46,7 @@ dedicated argument test. A Replay wildcard can include a scenario recorded in
 | `SQLDescribeParam` | `HY010` before prepare; `07009` below 1 and past the markers; sidecar states; malformed record `HY000`; transport `08S01` | SDK `statement_bind_parameter::describe_param_*`; ABI `bind_parameter_through_the_dll`; SDK `run_ok_path` against the mock and the CSV samples |
 | `SQLNumResultCols` | `HY010` when neither prepared nor executed; prepared IRD restored after cursor close; null pointer guarded | SDK `statement_num_result_cols`; ABI `num_result_cols_through_the_dll`; Replay `num_result_cols_*` |
 | `SQLDescribeCol` | `HY010`; non-query `07005`; column `07009`; negative length `HY090`; truncation `01004`; null name guarded | SDK `statement_describe_col`; ABI `describe_col_through_the_dll`; Replay `describe_col_*` |
+| `SQLDescribeColW` | Wide form of `SQLDescribeCol`: UTF-16LE `ColumnName`, `SQLWCHAR`-counted `BufferLength`/`NameLengthPtr` (the full untruncated unit count), `ColumnSizePtr` staying a character count, pair-safe truncation with `SQL_SUCCESS_WITH_INFO`/`01004`, the same `HY010`/`07005`/`07009`/`HY090` order, and null name/null output-pointer guards. Reference-derived; no capture exists | ABI `describe_col_w_through_the_dll`; unit `strings.rs::wide_*` |
 | `SQLColAttribute` | `HY010`; non-query `07005`; column `07009`; unknown field `HY091`; negative length `HY090`; truncation `01004` | SDK `statement_col_attribute`; ABI `col_attribute_through_the_dll`; Replay `col_attribute_*` |
 | `SQLRowCount` | `HY010` without a successful execute; cached count rules; null pointer guarded | SDK `statement_row_count`; ABI `row_count_through_the_dll`; Replay `row_count_*` |
 | `SQLGetInfo` | Host-local values plus sidecar `DBMS_NAME`/`DBMS_VER`; other types `HYC00`; `08003`; `HY090`; `01004`; `08S01`; malformed `HY000` | SDK `connection_get_info`; ABI `get_info_through_the_dll`; Replay `get_info_*` |
@@ -89,9 +90,9 @@ differ from a strict reading or are not exercised by a capture; each is in
 - Catalog replies that are malformed but successful are not yet hardened to
   `HY000`.
 - The remaining wide (`SQL...W`) entrypoints and `SQL_C_WCHAR` in `SQLBindCol`
-  are Phase 5; five wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
-  `SQLExecDirectW`, `SQLPrepareW`, and `SQLGetDiagRecW` — have landed without a
-  capture.
+  are Phase 5; six wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
+  `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, and `SQLDescribeColW` — have
+  landed without a capture.
 
 ## Adding a row
 

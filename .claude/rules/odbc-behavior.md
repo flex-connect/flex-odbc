@@ -25,10 +25,10 @@ through `CP_ACP` (lossy), differs by DM version, does not exist for direct-FFI
 callers (the ABI tests and the harness call the DLL directly), and never
 converts `SQL_C_CHAR`/`SQL_C_WCHAR` result buffers. `SQLWCHAR` is 16-bit on
 Windows and 32-bit on unixODBC. The ANSI `SQLGetData` and `SQLBindCol` accept
-`SQL_C_WCHAR` as a C target; five wide entrypoints are implemented
-(`SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, and
-`SQLGetDiagRecW`), and the remaining `SQL...W` entrypoints are Phase 5 in
-`docs/roadmap.md`.
+`SQL_C_WCHAR` as a C target; six wide entrypoints are implemented
+(`SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`,
+`SQLGetDiagRecW`, and `SQLDescribeColW`), and the remaining `SQL...W`
+entrypoints are Phase 5 in `docs/roadmap.md`.
 
 - **Synchronization is a host choice, not a Driver Manager rule.** The DM
   enforces per-handle function-sequence rules (`HY010`) but explicitly permits
@@ -169,7 +169,10 @@ Windows and 32-bit on unixODBC. The ANSI `SQLGetData` and `SQLBindCol` accept
   most `BufferLength` bytes including the NUL, and `NameLengthPtr` is the
   untruncated byte length; truncation is `SQL_SUCCESS_WITH_INFO`/`01004`. A null
   `ColumnName` writes no name but still sets `NameLengthPtr`. Null output
-  pointers are guarded, never dereferenced. The wide entrypoint is Phase 5.
+  pointers are guarded, never dereferenced. The wide form, `SQLDescribeColW`,
+  encodes `ColumnName` as UTF-16LE, counts `BufferLength`/`NameLengthPtr` in
+  `SQLWCHAR` units, and truncates pair-safely with the same `01004` warning;
+  `ColumnSizePtr` stays a character count.
 - `SQLColAttribute` is host-local and reads the statement's IRD field; it sends
   nothing to the sidecar. `SQL_DESC_COUNT` reports the IRD record count and
   ignores `ColumnNumber`; a prepared or executed non-query reports 0 for the
@@ -336,8 +339,8 @@ Windows and 32-bit on unixODBC. The ANSI `SQLGetData` and `SQLBindCol` accept
   sidecar down; a malformed reply is `HY000`. The wide entrypoint is Phase 5.
 - `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
   domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
-  ids; the supported column is the DLL's 36 supported ids (41 exported symbols,
-  since the five wide symbols share ids 7, 11, 19, 41, and 1011) plus the Driver Manager's
+  ids; the supported column is the DLL's 36 supported ids (42 exported symbols,
+  since the six wide symbols share ids 7, 8, 11, 19, 41, and 1011) plus the Driver Manager's
   always-supported `SQLDataSources` and `SQLDrivers`. An individual `FunctionId` returns `SQL_SUCCESS` with
   `SQL_TRUE`/`SQL_FALSE` (a defined but unimplemented function is `SQL_FALSE`);
   an undefined id is `SQL_ERROR`/`HY095`. `SQL_API_ODBC3_ALL_FUNCTIONS` (999)
