@@ -317,6 +317,14 @@ const EXPORTED: [&str; 48] = [
 /// temporary configuration.
 static CONFIG_ENV_LOCK: Mutex<()> = Mutex::new(());
 
+/// The built `flex_odbc.dll` to load.
+///
+/// `FLEX_ODBC_DLL` overrides everything. Otherwise both profiles are searched
+/// and the **most recently modified** candidate wins, so a plain
+/// `cargo build -p flex-odbc` is tested instead of a stale `--release` build.
+/// Loading the older of two existing DLLs silently tests the wrong binary; if
+/// that is what the search settles on, it prints which file won so the cause is
+/// visible rather than a confusing missing export.
 fn dll_path() -> PathBuf {
     if let Some(path) = std::env::var_os("FLEX_ODBC_DLL") {
         return PathBuf::from(path);
@@ -327,10 +335,12 @@ fn dll_path() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| manifest.join("../../target"));
 
+    let mut candidates: Vec<PathBuf> = Vec::new();
     for profile in ["release", "debug"] {
         let candidate = target_dir.join(profile).join("flex_odbc.dll");
         if candidate.is_file() {
-            return candidate;
+            candidates.push(candidate);
+            continue;
         }
 
         // Some toolchains place final artifacts in the build-script output dir.
@@ -339,13 +349,32 @@ fn dll_path() -> PathBuf {
             for entry in entries.flatten() {
                 let candidate = entry.path().join("out").join("flex_odbc.dll");
                 if candidate.is_file() {
-                    return candidate;
+                    candidates.push(candidate);
                 }
             }
         }
     }
 
-    panic!("flex_odbc.dll not found; run `cargo build -p flex-odbc` or set FLEX_ODBC_DLL");
+    // Most recently written wins; ties keep the earlier (release) candidate's
+    // position, so the choice is deterministic.
+    let chosen = candidates
+        .into_iter()
+        .filter_map(|path| {
+            let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+            Some((path, modified))
+        })
+        .max_by_key(|(_, modified)| *modified)
+        .map(|(path, _)| path);
+
+    match chosen {
+        Some(path) => {
+            eprintln!("abi tests: loading {}", path.display());
+            path
+        }
+        None => {
+            panic!("flex_odbc.dll not found; run `cargo build -p flex-odbc` or set FLEX_ODBC_DLL")
+        }
+    }
 }
 
 fn mock_sidecar_path() -> PathBuf {

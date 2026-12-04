@@ -445,7 +445,10 @@ The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data` for every
 sidecar it spawns, so the CSV-backed samples need no manual environment.
 `cargo test -p flex-odbc-test-harness` builds the mock sidecar for its own
 tests; the ABI tests need that binary and `flex_odbc.dll` from a prior
-`cargo build`. `scripts/test.ps1` builds the Rust, C#, and Java samples, runs
+`cargo build`. `dll_path()` loads the most recently built of the release and
+debug DLLs (override with `FLEX_ODBC_DLL`), so build the profile you mean to
+test; `scripts/test.ps1` builds `--release` first and is the reliable entry
+point. `scripts/test.ps1` builds the Rust, C#, and Java samples, runs
 the lifecycle in library and DLL modes against the Rust sample, and runs
 `--replay --queries` against all three.
 
