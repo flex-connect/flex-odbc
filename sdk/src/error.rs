@@ -19,6 +19,11 @@ pub enum ConfigError {
 
     #[error("missing required property '{0}'")]
     MissingProperty(&'static str),
+
+    #[error(
+        "invalid ipc.timeout.ms value '{0}': expected a non-negative integer of milliseconds, where 0 disables the deadline"
+    )]
+    InvalidIpcTimeout(String),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -58,6 +63,9 @@ pub enum IpcError {
 
     #[error("the sidecar transport is closed")]
     Closed,
+
+    #[error("the sidecar did not respond within {deadline_ms} ms")]
+    Timeout { deadline_ms: u64 },
 }
 
 #[derive(Debug, thiserror::Error)]

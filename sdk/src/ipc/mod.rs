@@ -24,8 +24,10 @@
 //! | `SQLFreeHandle(STMT)` / `SQLFreeStmt(SQL_DROP)` | `FreeStmtRequest` | `OperationResponse` |
 //! | `SQLFreeEnv` | `FreeEnvRequest` | `OperationResponse` |
 //!
-//! Dispatch is positional and ordered: one request is outstanding per
-//! environment at a time, and the sidecar answers in order.
+//! Dispatch is by `request_id`: a sidecar reader thread routes each response to
+//! the waiter registered for that id. One data request is outstanding per
+//! environment at a time, and a request that misses its `ipc.timeout.ms`
+//! deadline kills the sidecar (ADR 0002).
 //!
 //! Trial-parsing is not a valid dispatch strategy: in proto3 an all-default
 //! message parses successfully as almost anything.

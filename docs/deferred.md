@@ -1123,10 +1123,13 @@ behavior to resolve an item silently.
 
 ## IPC and concurrency (cross-cutting)
 
-- **No request has a deadline.** `Environment::request` holds the environment's
-  sidecar mutex across the whole send/receive round trip, so a hung sidecar also
-  blocks `free_stmt` and teardown. Timeouts, out-of-band cancellation, and the
-  reader/dispatcher design are tracked in #1 and ADR 0002.
+- **The request deadline covers the response, not the write.** `ipc.timeout.ms`
+  bounds the wait for a response; `Sidecar` now dispatches by `request_id` from a
+  reader thread and releases the environment lock before the round trip, so a
+  hung sidecar no longer blocks the registry. A blocked `write_frame` (a frame
+  larger than the pipe buffer against a sidecar that stopped reading) has no
+  deadline of its own; `shutdown` kills the child first, which unblocks it.
+  Out-of-band cancellation is tracked in #1 and ADR 0002 (slice 2).
 - **General multiplexing and per-connection parallelism are not implemented.**
   The host serializes data requests per environment by choice; the Driver Manager
   permits out-of-band `SQLCancel` and does not require the host mutex. The first

@@ -74,10 +74,19 @@ Add `ipc.timeout.ms` to `driver.properties`:
 - applies to every cross-process request, including `free_env` and future
   `free_stmt`.
 
-On expiry: record `08001` on the calling handle, kill and reap the sidecar, mark
-the environment transport dead, and return `SQL_ERROR`. Later calls fail
-`08001` without blocking. `SQLFreeHandle(ENV)` remains idempotent and does not
-block on a dead child.
+On expiry: record the transport-failure SQLSTATE on the calling handle, kill and
+reap the sidecar, mark the environment transport dead, and return `SQL_ERROR`.
+Later calls fail without blocking. `SQLFreeHandle(ENV)` remains idempotent and
+does not block on a dead child.
+
+The SQLSTATE follows the phase, matching the host's existing transport rule:
+`08001` when the timed-out request was establishing the environment or a
+connection (`SQLAllocHandle(ENV)`, `SQLConnect`/`SQLDriverConnect`), and
+`08S01` when it interrupted an operation on an already-established connection
+(the reference's "communication link failure … before the function completed
+processing"). A timeout is a transport failure, not a special case: a hard pipe
+break and a missed deadline on the same operation report the same state. The
+diagnostic message names the deadline.
 
 ### 3. Reader/dispatcher and writer separation
 
@@ -148,7 +157,7 @@ Semantics:
 | Idle or wrong handle | unchanged | `SQL_SUCCESS`, no frame written |
 | Sidecar lacks support, operation in flight | unchanged until deadline | `SQL_ERROR`/`HYC00` |
 | Cancel ack timeout or transport failure | `08001` after kill | `SQL_ERROR`/`08001` |
-| Request timeout | `SQL_ERROR`/`08001` | n/a |
+| Request timeout | `SQL_ERROR`/`08001` (establishing) or `08S01` (mid-operation) | n/a |
 | Invalid handle or `SQL_HANDLE_ENV` | n/a | `SQL_INVALID_HANDLE` |
 
 `SQLCancelHandle(DBC)` targets the in-flight request for that connection.
@@ -252,7 +261,8 @@ in #22. ADR 0001's Windows Job Object follow-up
   configurable and `0` disables it.
 - Timeout kills lose session state and mark the environment transport dead.
 - Diagnostics can race between the original call and `SQLCancel`; the original
-  call owns `HY008`/`08001`, and cancel reports only its own outcome.
+  call owns `HY008`/`08001`/`08S01` (by phase, as above), and cancel reports
+  only its own outcome.
 - Idle reuse makes orphan prevention more important; the Job Object follow-up
   in #22 remains open.
 

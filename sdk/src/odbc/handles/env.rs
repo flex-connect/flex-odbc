@@ -1,8 +1,8 @@
 //! Environment handle.
 
 use std::collections::HashSet;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use flex_odbc_proto::{request, response};
 
@@ -18,7 +18,10 @@ pub struct Environment {
     /// Connections allocated under this environment.
     pub connections: Mutex<HashSet<usize>>,
     /// The sidecar process for this environment, spawned at allocation.
-    pub sidecar: Mutex<Option<Sidecar>>,
+    ///
+    /// Cloned out of the mutex before a round trip so the lock is never held
+    /// across the wait (ADR 0002 decision 3).
+    pub sidecar: Mutex<Option<Arc<Sidecar>>>,
     pub diags: DiagSink,
     next_request_id: AtomicU64,
 }
@@ -41,19 +44,22 @@ impl Environment {
 
     /// Send one request to this environment's sidecar.
     ///
-    /// The sidecar is shared by every connection under the environment, so the
-    /// guard is held for the whole round-trip and calls serialize.
+    /// The sidecar handle is cloned and the environment lock released before
+    /// the round trip; the sidecar's own round-trip slot preserves one data
+    /// request at a time.
     pub fn request(&self, body: request::Body) -> Result<response::Body, IpcError> {
-        let mut guard = lock(&self.sidecar);
-        let sidecar = guard.as_mut().ok_or(IpcError::Closed)?;
-        // Allocate the id under the lock so wire order matches id order.
+        let sidecar = lock(&self.sidecar)
+            .as_ref()
+            .cloned()
+            .ok_or(IpcError::Closed)?;
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         sidecar.request(request_id, body)
     }
 
     /// Terminate the sidecar, if present. Idempotent.
     pub fn shutdown(&self) {
-        if let Some(mut sidecar) = lock(&self.sidecar).take() {
+        let sidecar = lock(&self.sidecar).take();
+        if let Some(sidecar) = sidecar {
             sidecar.shutdown();
         }
     }
