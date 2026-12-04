@@ -1,4 +1,4 @@
-# Conformance matrix: the 40 exports
+# Conformance matrix: the 41 exports
 
 Compiled from `.claude/rules/odbc-behavior.md`, the per-function specs in
 `docs/test-specs/`, the captured baselines in `test-data/expected/`, and the
@@ -53,7 +53,8 @@ dedicated argument test. A Replay wildcard can include a scenario recorded in
 | `SQLGetTypeInfo` | Invalid type `HY004`; open cursor `24000`; seven basic types and the 19 reference columns | SDK `statement_get_type_info`; ABI `get_type_info_through_the_dll`; Replay `get_type_info_*` |
 | `SQLTables` | Negative filter length `HY090`; open cursor `24000`; verbatim filters; sidecar mapping; `08S01` | SDK `statement_tables`; ABI `tables_through_the_dll`; Replay `sql_tables_*` |
 | `SQLColumns` | Same argument rules as `SQLTables`; eighteen reference columns | SDK `statement_columns`; ABI `columns_through_the_dll`; Replay `sql_columns_*` |
-| `SQLGetDiagRec` | Record below 1 `SQL_ERROR`; `SQL_NO_DATA` past the end; truncation `01004`; negative length `SQL_ERROR` | Unit `diagnostics.rs::diag_rec_rejects_record_zero`; SDK `process_lifecycle`, every `expect_sqlstate` helper; ABI `diagnostic_state`; Replay `diag_rec_*` |
+| `SQLGetDiagRec` | Record below 1 `SQL_ERROR`; `SQL_NO_DATA` past the end; truncation returns `SQL_SUCCESS_WITH_INFO` with no diagnostic record; negative length `SQL_ERROR` | Unit `diagnostics.rs::diag_rec_rejects_record_zero`; SDK `process_lifecycle`, every `expect_sqlstate` helper; ABI `diagnostic_state`; Replay `diag_rec_*` |
+| `SQLGetDiagRecW` | Wide form of `SQLGetDiagRec`: UTF-16LE `SqlState`/`MessageText`, `SQLWCHAR`-counted `BufferLength`/`TextLengthPtr`, a fixed 6-unit state buffer, pair-safe truncation with `SQL_SUCCESS_WITH_INFO` and **no posted `01004`** (the function does not post for itself), `SQL_ERROR` for record below 1 and negative `BufferLength`, `SQL_NO_DATA` past the end, and `SQL_INVALID_HANDLE`; null output pointers are independently tolerated. Reference-derived; no capture exists | ABI `get_diag_rec_w_through_the_dll`; unit `strings.rs::wide_*` |
 | `SQLGetDiagField` | Record count (`SQL_DIAG_NUMBER`); state/message fields; truncation `01004`; invalid buffer length `SQL_ERROR` | Unit `diagnostics.rs::diag_field_reads_number_state_and_message`; ABI `row_count_through_the_dll` |
 | `SQLSetStmtAttr` | Host-local; `SQL_ATTR_MAX_ROWS` honored; unimplemented values substituted (`01S02`) or rejected `HYC00`; cursor-open gates `24000`/`HY011`; unknown `HY092`; illegal `HY024`; null output guarded | SDK `statement_attributes`; ABI `attributes_through_the_dll` |
 | `SQLGetStmtAttr` | Reads back the stored or substituted value; `SQL_ATTR_ROW_NUMBER` read-only and 0 before a row is positioned (reference `24000`, deferred); null output guarded | SDK `statement_attributes`; ABI `attributes_through_the_dll` |
@@ -88,8 +89,9 @@ differ from a strict reading or are not exercised by a capture; each is in
 - Catalog replies that are malformed but successful are not yet hardened to
   `HY000`.
 - The remaining wide (`SQL...W`) entrypoints and `SQL_C_WCHAR` in `SQLBindCol`
-  are Phase 5; `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, and
-  `SQLPrepareW` have landed without a capture.
+  are Phase 5; five wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
+  `SQLExecDirectW`, `SQLPrepareW`, and `SQLGetDiagRecW` — have landed without a
+  capture.
 
 ## Adding a row
 

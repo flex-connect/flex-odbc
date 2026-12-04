@@ -28,6 +28,16 @@ type GetDiagRecFn = unsafe extern "system" fn(
     i16,
     *mut i16,
 ) -> SqlReturn;
+type GetDiagRecWFn = unsafe extern "system" fn(
+    i16,
+    SqlHandle,
+    i16,
+    *mut u16,
+    *mut i32,
+    *mut u16,
+    i16,
+    *mut i16,
+) -> SqlReturn;
 type DriverConnectFn = unsafe extern "system" fn(
     SqlHandle,
     SqlHandle,
@@ -183,7 +193,7 @@ const SQL_API_SQLDRIVERS: u16 = 71;
 const SQL_TRUE: u16 = 1;
 const SQL_FALSE: u16 = 0;
 
-const EXPORTED: [&str; 40] = [
+const EXPORTED: [&str; 41] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -219,6 +229,7 @@ const EXPORTED: [&str; 40] = [
     "SQLTables",
     "SQLColumns",
     "SQLGetDiagRec",
+    "SQLGetDiagRecW",
     "SQLGetDiagField",
     "SQLSetStmtAttr",
     "SQLGetStmtAttr",
@@ -4781,6 +4792,695 @@ fn attributes_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
+}
+
+/// `SQLGetDiagRecW` through the real DLL: UTF-16LE state and message, `SQLWCHAR`
+/// unit counts, pair-safe truncation, and ANSI parity. No record is posted by
+/// the wide read itself.
+#[test]
+fn get_diag_rec_w_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    // The sidecar reads these at spawn, before SQLAllocHandle(ENV).
+    unsafe { std::env::set_var("MOCK_SIDECAR_SQLSTATE", "42S02") };
+    unsafe { std::env::set_var("MOCK_SIDECAR_MESSAGE", "ab😀cd") };
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let get_diag_rec_w: Symbol<'_, GetDiagRecWFn> =
+        unsafe { library.get(b"SQLGetDiagRecW\0") }.expect("SQLGetDiagRecW");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let exec_direct_w: Symbol<'_, ExecDirectWFn> =
+        unsafe { library.get(b"SQLExecDirectW\0") }.expect("SQLExecDirectW");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        // Setup: the ENV becomes usable, then a bad ODBC version records HY024
+        // before any DBC exists, so the set-too-late HY010 rule cannot interfere.
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 99usize as *mut c_void, 0),
+            SQL_ERROR
+        );
+
+        // Step 12a: the ENV HY024 record is readable through the wide form.
+        let mut state = [0xFFFFu16; 6];
+        let mut native_error: i32 = -1;
+        let mut message = [0u16; 64];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_ENV,
+                env,
+                1,
+                state.as_mut_ptr(),
+                &mut native_error,
+                message.as_mut_ptr(),
+                message.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            state,
+            [
+                b'H' as u16,
+                b'Y' as u16,
+                b'0' as u16,
+                b'2' as u16,
+                b'4' as u16,
+                0
+            ]
+        );
+
+        // Setup: failure to allocate a STMT before connect records 08003 on the
+        // DBC, read through the wide form (step 12b).
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_ERROR);
+        assert!(stmt.is_null());
+        let mut dbc_state = [0xFFFFu16; 6];
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_DBC,
+                dbc,
+                1,
+                dbc_state.as_mut_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            dbc_state,
+            [
+                b'0' as u16,
+                b'8' as u16,
+                b'0' as u16,
+                b'0' as u16,
+                b'3' as u16,
+                0
+            ]
+        );
+
+        // Connect and allocate the statement for the remaining assertions.
+        let mut connect_text = b"DSN=mock;\0".to_vec();
+        let mut connect_output = [0u8; 128];
+        let mut connect_output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                connect_text.as_mut_ptr(),
+                -3,
+                connect_output.as_mut_ptr(),
+                connect_output.len() as i16,
+                &mut connect_output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        // Step 1: an unknown statement attribute records HY092; the wide read
+        // returns five units plus NUL, the UTF-16 host message, native 0, and
+        // the full unit count.
+        assert_eq!(
+            set_stmt_attr(stmt, 1234, std::ptr::null_mut(), 0),
+            SQL_ERROR
+        );
+        let hy092 = "Invalid attribute/option identifier: 1234";
+        let hy092_units: Vec<u16> = hy092.encode_utf16().collect();
+        let mut state = [0xFFFFu16; 6];
+        let mut native_error: i32 = -1;
+        let mut message = [0u16; 64];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                1,
+                state.as_mut_ptr(),
+                &mut native_error,
+                message.as_mut_ptr(),
+                message.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            state,
+            [
+                b'H' as u16,
+                b'Y' as u16,
+                b'0' as u16,
+                b'9' as u16,
+                b'2' as u16,
+                0
+            ]
+        );
+        assert_eq!(native_error, 0);
+        assert_eq!(&message[..hy092_units.len()], hy092_units.as_slice());
+        assert_eq!(message[hy092_units.len()], 0);
+        assert_eq!(length, hy092_units.len() as i16);
+
+        // Step 2: BufferLength 8 keeps 7 units plus NUL and warns with the full
+        // count. The truncation adds no record: RecNumber 2 is SQL_NO_DATA, and
+        // record 1 is still readable.
+        let mut truncated = [0xFFFFu16; 8];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                truncated.as_mut_ptr(),
+                truncated.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(&truncated[..7], &hy092_units[..7]);
+        assert_eq!(truncated[7], 0);
+        assert_eq!(length, hy092_units.len() as i16);
+
+        let mut missing_state = [0xFFFFu16; 6];
+        let mut missing_native: i32 = -1;
+        let mut missing_message = [0xFFFFu16; 8];
+        let mut missing_length: i16 = -7;
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                2,
+                missing_state.as_mut_ptr(),
+                &mut missing_native,
+                missing_message.as_mut_ptr(),
+                missing_message.len() as i16,
+                &mut missing_length,
+            ),
+            SQL_NO_DATA
+        );
+        assert_eq!(missing_state, [0xFFFFu16; 6]);
+        assert_eq!(missing_native, -1);
+        assert_eq!(missing_message, [0xFFFFu16; 8]);
+        assert_eq!(missing_length, -7);
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                message.as_mut_ptr(),
+                message.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+
+        // Step 6: a negative BufferLength is SQL_ERROR after the state and
+        // native error are written; TextLengthPtr keeps its sentinel.
+        let mut state = [0xFFFFu16; 6];
+        let mut native_error: i32 = -1;
+        let mut untouched = [0xFFFFu16; 8];
+        let mut sentinel_length: i16 = -7;
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                1,
+                state.as_mut_ptr(),
+                &mut native_error,
+                untouched.as_mut_ptr(),
+                -1,
+                &mut sentinel_length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            state,
+            [
+                b'H' as u16,
+                b'Y' as u16,
+                b'0' as u16,
+                b'9' as u16,
+                b'2' as u16,
+                0
+            ]
+        );
+        assert_eq!(native_error, 0);
+        assert_eq!(untouched, [0xFFFFu16; 8]);
+        assert_eq!(sentinel_length, -7);
+
+        // Step 13: the HY092 record read through ANSI and wide has the same
+        // state and (ASCII) message text.
+        let mut ansi_state = [0u8; 6];
+        let mut ansi_native: i32 = -1;
+        let mut ansi_message = [0u8; 64];
+        let mut ansi_length: i16 = -1;
+        assert_eq!(
+            get_diag_rec(
+                SQL_HANDLE_STMT,
+                stmt,
+                1,
+                ansi_state.as_mut_ptr(),
+                &mut ansi_native,
+                ansi_message.as_mut_ptr(),
+                ansi_message.len() as i16,
+                &mut ansi_length,
+            ),
+            SQL_SUCCESS
+        );
+        let mut wide_state = [0xFFFFu16; 6];
+        let mut wide_native: i32 = -1;
+        let mut wide_message = [0u16; 64];
+        let mut wide_length: i16 = -1;
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                1,
+                wide_state.as_mut_ptr(),
+                &mut wide_native,
+                wide_message.as_mut_ptr(),
+                wide_message.len() as i16,
+                &mut wide_length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(wide_native, ansi_native);
+        assert_eq!(wide_length, ansi_length);
+        for index in 0..6 {
+            assert_eq!(wide_state[index], u16::from(ansi_state[index]));
+        }
+        let ansi_units: Vec<u16> = ansi_message[..ansi_length as usize]
+            .iter()
+            .map(|byte| u16::from(*byte))
+            .collect();
+        assert_eq!(&wide_message[..wide_length as usize], ansi_units.as_slice());
+
+        // Step 7: a null SQLExecDirect text records HY009.
+        assert_eq!(exec_direct(stmt, std::ptr::null_mut(), -5), SQL_ERROR);
+        let hy009 = "Invalid use of null pointer";
+        let hy009_units: Vec<u16> = hy009.encode_utf16().collect();
+        let mut state = [0xFFFFu16; 6];
+        let mut native_error: i32 = -1;
+        let mut message = [0u16; 64];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                1,
+                state.as_mut_ptr(),
+                &mut native_error,
+                message.as_mut_ptr(),
+                message.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            state,
+            [
+                b'H' as u16,
+                b'Y' as u16,
+                b'0' as u16,
+                b'0' as u16,
+                b'9' as u16,
+                0
+            ]
+        );
+        assert_eq!(native_error, 0);
+        assert_eq!(&message[..hy009_units.len()], hy009_units.as_slice());
+        assert_eq!(message[hy009_units.len()], 0);
+        assert_eq!(length, hy009_units.len() as i16);
+
+        // Step 8: a FAIL query records 42S02 with the exact UTF-16 sidecar
+        // message (`ab😀cd` is six units).
+        let mut fail = wide("select 1 FAIL");
+        assert_eq!(exec_direct_w(stmt, fail.as_mut_ptr(), -3), SQL_ERROR);
+        let emoji_units: Vec<u16> = "ab😀cd".encode_utf16().collect();
+        assert_eq!(emoji_units.len(), 6);
+        let mut state = [0xFFFFu16; 6];
+        let mut native_error: i32 = -1;
+        let mut message = [0u16; 64];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                1,
+                state.as_mut_ptr(),
+                &mut native_error,
+                message.as_mut_ptr(),
+                message.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            state,
+            [
+                b'4' as u16,
+                b'2' as u16,
+                b'S' as u16,
+                b'0' as u16,
+                b'2' as u16,
+                0
+            ]
+        );
+        assert_eq!(native_error, 0);
+        assert_eq!(&message[..6], emoji_units.as_slice());
+        assert_eq!(message[6], 0);
+        assert_eq!(length, 6);
+
+        // Step 3: BufferLength 4 would split the surrogate pair after `ab`; the
+        // helper backs off to two units plus NUL and reports the full count.
+        let mut pair = [0xFFFFu16; 4];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                pair.as_mut_ptr(),
+                pair.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(&pair[..3], &[b'a' as u16, b'b' as u16, 0]);
+        assert_eq!(pair[3], 0xFFFF);
+        assert_eq!(length, 6);
+
+        // Step 4: BufferLength 1 writes only the NUL and warns.
+        let mut tiny = [0xFFFFu16; 1];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                tiny.as_mut_ptr(),
+                1,
+                &mut length,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(tiny, [0]);
+        assert_eq!(length, 6);
+
+        // Step 5: BufferLength 0 leaves the buffer untouched, reports the full
+        // count, and succeeds.
+        let mut untouched = [0xFFFFu16; 4];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                untouched.as_mut_ptr(),
+                0,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(untouched, [0xFFFFu16; 4]);
+        assert_eq!(length, 6);
+
+        // Step 9: each null output is independently tolerated.
+        let mut message = [0u16; 64];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                message.as_mut_ptr(),
+                message.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&message[..6], emoji_units.as_slice());
+        assert_eq!(length, 6);
+
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                64,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 6);
+
+        let mut message = [0u16; 64];
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                1,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                message.as_mut_ptr(),
+                message.len() as i16,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&message[..6], emoji_units.as_slice());
+        assert_eq!(message[6], 0);
+
+        let mut state = [0xFFFFu16; 6];
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                1,
+                state.as_mut_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            state,
+            [
+                b'4' as u16,
+                b'2' as u16,
+                b'S' as u16,
+                b'0' as u16,
+                b'2' as u16,
+                0
+            ]
+        );
+
+        // Step 10: RecNumber 0 and -1 are SQL_ERROR with nothing written.
+        for rec_number in [0i16, -1i16] {
+            let mut state = [0xFFFFu16; 6];
+            let mut native_error: i32 = -1;
+            let mut message = [0xFFFFu16; 4];
+            let mut length: i16 = -7;
+            assert_eq!(
+                get_diag_rec_w(
+                    SQL_HANDLE_STMT,
+                    stmt,
+                    rec_number,
+                    state.as_mut_ptr(),
+                    &mut native_error,
+                    message.as_mut_ptr(),
+                    message.len() as i16,
+                    &mut length,
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(state, [0xFFFFu16; 6]);
+            assert_eq!(native_error, -1);
+            assert_eq!(message, [0xFFFFu16; 4]);
+            assert_eq!(length, -7);
+        }
+
+        // Step 11: RecNumber 2 is SQL_NO_DATA with nothing written; record 1 is
+        // still readable.
+        let mut state = [0xFFFFu16; 6];
+        let mut native_error: i32 = -1;
+        let mut message = [0xFFFFu16; 4];
+        let mut length: i16 = -7;
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                2,
+                state.as_mut_ptr(),
+                &mut native_error,
+                message.as_mut_ptr(),
+                message.len() as i16,
+                &mut length,
+            ),
+            SQL_NO_DATA
+        );
+        assert_eq!(state, [0xFFFFu16; 6]);
+        assert_eq!(native_error, -1);
+        assert_eq!(message, [0xFFFFu16; 4]);
+        assert_eq!(length, -7);
+        let mut readable = [0xFFFFu16; 64];
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                1,
+                state.as_mut_ptr(),
+                &mut native_error,
+                readable.as_mut_ptr(),
+                readable.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            state,
+            [
+                b'4' as u16,
+                b'2' as u16,
+                b'S' as u16,
+                b'0' as u16,
+                b'2' as u16,
+                0
+            ]
+        );
+        assert_eq!(length, 6);
+
+        // Step 14: the handle check precedes RecNumber; freed and mismatched
+        // handles are SQL_INVALID_HANDLE with nothing written.
+        let mut state = [0xFFFFu16; 6];
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                std::ptr::null_mut(),
+                0,
+                state.as_mut_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(state, [0xFFFFu16; 6]);
+
+        let mut freed_stmt: SqlHandle = std::ptr::null_mut();
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut freed_stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_STMT, freed_stmt), SQL_SUCCESS);
+        let mut state = [0xFFFFu16; 6];
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_STMT,
+                freed_stmt,
+                1,
+                state.as_mut_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(state, [0xFFFFu16; 6]);
+
+        // An ENV token with the DBC handle type is a type mismatch.
+        let mut state = [0xFFFFu16; 6];
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_DBC,
+                env,
+                1,
+                state.as_mut_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(state, [0xFFFFu16; 6]);
+
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // SAFETY: cleanup matches the sets above, still under CONFIG_ENV_LOCK.
+    unsafe { std::env::remove_var("MOCK_SIDECAR_SQLSTATE") };
+    unsafe { std::env::remove_var("MOCK_SIDECAR_MESSAGE") };
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
 }
 
 /// Encode a `&str` as UTF-16LE and append the terminating NUL unit.
