@@ -62,6 +62,9 @@ jobs:
       - name: Harness and SDK conformance tests (mock sidecar)
         run: cargo test -p flex-odbc-test-harness -- --test-threads=1
 
+      - name: Client simulator tests
+        run: cargo test -p client-simulator -- --test-threads=1
+
   rust-sample:
     runs-on: windows-latest
     steps:
