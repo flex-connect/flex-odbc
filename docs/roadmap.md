@@ -704,12 +704,12 @@ not change the ledger.
 
 | Phase | Status | Branch / PR | Deferred items |
 |---|---|---|---|
-| 0a | done | `feature/function-baselines` | replay in 0; deviations in `docs/deferred.md` |
-| 0 | done | `feature/sql-execute` (`SQLPrepare` and `SQLExecute` landed; the statement spine is complete) | `docs/deferred.md` |
+| 0a | done | `main` | replay in 0; deviations in `docs/deferred.md` |
+| 0 | done | `main` (`SQLPrepare` and `SQLExecute` landed; the statement spine is complete) | `docs/deferred.md` |
 | 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 3 | done (bind, marker counting, sidecar-backed describe, parameter execution against the mock, and marker parsing plus substitution in the samples) | `main` | `docs/deferred.md` (no capture, HY009 deviation, output parameters, conversion subset, cross-implementation parameter scenario) |
-| 4 | done | `feature/sql-columns` (all five catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and `SQLColumns`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
+| 4 | done | `main` (all five catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and `SQLColumns`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 5 | in progress | `main` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; wide entrypoints remain) | `docs/deferred.md` (row-wise/array binding, descriptor field API, wide entrypoints) |
 
 The Phase 3 entry keeps its three functions in one branch and PR. That is a

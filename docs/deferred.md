@@ -1030,6 +1030,22 @@ behavior to resolve an item silently.
   neutrality), so this PR adds no close-cursor wire message; the retention is
   the deliberate decision recorded here.
 
+## Statement and connection attributes (Phase 5)
+
+### 2026-12-03 — SQLGetStmtAttr SQL_ATTR_ROW_NUMBER returns 0 where the reference returns 24000 — open
+- Found by: reviewer, while reviewing the docs refresh (#86)
+- Observed: `SQLGetStmtAttr(SQL_ATTR_ROW_NUMBER)` returns `SQL_SUCCESS` with 0
+  when no row is positioned (no cursor open, or the cursor is before the start
+  or past the end of the result set); `test-harness/tests/statement_attributes.rs`
+  asserts it, and there is no capture for the state.
+- Expected: the
+  [SQLGetStmtAttr reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetstmtattr-function?view=sql-server-ver17)
+  returns `SQL_ERROR`/`24000` for `SQL_ATTR_ROW_NUMBER` when the cursor is not
+  open or is positioned before the start or after the end of the result set.
+- Needed: confirm against a SQL Server capture, then return `24000` in those
+  states and keep `SQL_SUCCESS` with the row number only while a row is
+  positioned. No behavior change until the capture or a decision.
+
 ## Function baselines (Phase 0a)
 
 - **Replay the captured scenarios against flex-odbc.** The JSON and matcher live

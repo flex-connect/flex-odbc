@@ -170,7 +170,7 @@ The test tiers are:
 | Client simulator | `tools/client-simulator/src/**` | 26 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
 | C# sample | `samples/csharp-sample/test` | 72 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 91 | Envelope routing, `CsvBackend`, and parameter substitution |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 68 | Envelope routing, `CsvBackend`, and parameter substitution |
 
 `docs/conformance-matrix.md` maps each of the 36 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
