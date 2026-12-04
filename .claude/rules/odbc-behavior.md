@@ -27,11 +27,11 @@ through `CP_ACP` (lossy), differs by DM version, does not exist for direct-FFI
 callers (the ABI tests and the harness call the DLL directly), and never
 converts `SQL_C_CHAR`/`SQL_C_WCHAR` result buffers. `SQLWCHAR` is 16-bit on
 Windows and 32-bit on unixODBC. The ANSI `SQLGetData` and `SQLBindCol` accept
-`SQL_C_WCHAR` as a C target; nine wide entrypoints are implemented
+`SQL_C_WCHAR` as a C target; ten wide entrypoints are implemented
 (`SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`,
 `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`,
-and `SQLGetInfoW`), and the remaining `SQL...W` entrypoints are Phase 5 in
-`docs/roadmap.md`.
+`SQLGetInfoW`, and `SQLTablesW`), and the remaining `SQL...W` entrypoints are
+Phase 5 in `docs/roadmap.md`.
 
 - **Synchronization is a host choice, not a Driver Manager rule.** The DM
   enforces per-handle function-sequence rules (`HY010`) but explicitly permits
@@ -360,8 +360,9 @@ and `SQLGetInfoW`), and the remaining `SQL...W` entrypoints are Phase 5 in
   text and succeeds.
 - `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
   domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
-  ids; the supported column is the DLL's 36 supported ids (45 exported symbols,
-  since the nine wide symbols share ids 6, 7, 8, 11, 19, 41, 45, 1010, and 1011) plus the Driver Manager's
+  ids; the supported column is the DLL's 36 supported ids (46 exported symbols,
+  since the ten wide symbols share ids 6, 7, 8, 11, 19, 41, 45, 54, 1010, and
+  1011) plus the Driver Manager's
   always-supported `SQLDataSources` and `SQLDrivers`. An individual `FunctionId` returns `SQL_SUCCESS` with
   `SQL_TRUE`/`SQL_FALSE` (a defined but unimplemented function is `SQL_FALSE`);
   an undefined id is `SQL_ERROR`/`HY095`. `SQL_API_ODBC3_ALL_FUNCTIONS` (999)
@@ -401,8 +402,12 @@ and `SQLGetInfoW`), and the remaining `SQL...W` entrypoints are Phase 5 in
   through the existing `fetch` request keyed by
   `(connection_id, statement_id)`. A sidecar rejection is mapped from the
   operation reply, an unexpected response is `HY000`, and a transport failure
-  is `08S01` with the sidecar shut down. The ANSI entrypoint only; the wide
-  form is Phase 5, and `SQLPrimaryKeys`/`SQLForeignKeys` remain.
+  is `08S01` with the sidecar shut down. `SQLTablesW` mirrors it at the
+  boundary: the four name pointers are UTF-16LE and `NameLength1..4` count
+  `SQLWCHAR` units, a null pointer is unconstrained (its length is ignored),
+  `""` matches only the empty name, and a negative length other than `SQL_NTS`
+  is `HY090`; the open-cursor `24000` gate precedes the filter reads. Only
+  `SQLPrimaryKeys`/`SQLForeignKeys` remain.
 - `SQLColumns` is sidecar-backed like `SQLTables`: the host forwards the four
   filters (a literal `CatalogName` and pattern `SchemaName`/`TableName`/
   `ColumnName`) verbatim in a `get_columns` request and the backend owns the
