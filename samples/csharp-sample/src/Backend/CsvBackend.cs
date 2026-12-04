@@ -141,14 +141,24 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             ulong connectionId,
             ulong statementId,
             string query,
-            uint maxRows)
+            uint maxRows,
+            IReadOnlyList<Parameter>? parameters = null)
         {
             if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
             {
                 return ResponseFactory.Failure("08003", "connection not open");
             }
 
-            QuerySpec? selected = QueryCatalog.Lookup(QueryNormalizer.Normalize(query));
+            string substituted;
+            try
+            {
+                substituted = ParameterSubstitution.Substitute(query, parameters);
+            }
+            catch (ParameterSubstitutionException error)
+            {
+                return ResponseFactory.Failure(error.SqlState, error.Message);
+            }
+            QuerySpec? selected = QueryCatalog.Lookup(QueryNormalizer.Normalize(substituted));
             if (selected is null)
             {
                 return ResponseFactory.Failure("HY000", "unknown query");
@@ -169,7 +179,11 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 ResultProjection.ToPage(page));
         }
 
-        public OperationResponse Execute(ulong connectionId, ulong statementId, uint maxRows)
+        public OperationResponse Execute(
+            ulong connectionId,
+            ulong statementId,
+            uint maxRows,
+            IReadOnlyList<Parameter>? parameters = null)
         {
             if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
             {
@@ -180,7 +194,16 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 return ResponseFactory.Failure("HY010", "statement is not prepared");
             }
 
-            QuerySpec? spec = QueryCatalog.Lookup(QueryNormalizer.Normalize(query));
+            string substituted;
+            try
+            {
+                substituted = ParameterSubstitution.Substitute(query, parameters);
+            }
+            catch (ParameterSubstitutionException error)
+            {
+                return ResponseFactory.Failure(error.SqlState, error.Message);
+            }
+            QuerySpec? spec = QueryCatalog.Lookup(QueryNormalizer.Normalize(substituted));
             if (spec is null)
             {
                 return ResponseFactory.Failure("HY000", "unknown query");

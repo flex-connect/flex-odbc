@@ -140,7 +140,7 @@ The test tiers are:
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 163 | One module, including private items |
-| Unit | `samples/rust-sample/src/**` | 54 | CSV backend, data parsing, and envelope handling |
+| Unit | `samples/rust-sample/src/**` | 61 | CSV backend, data parsing, envelope handling, parameter substitution |
 | Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 17 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
@@ -167,8 +167,8 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
 | Client simulator | `tools/client-simulator/src/**` | 26 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
-| C# sample | `samples/csharp-sample/test` | 55 | Envelope routing, `OdbcBackend`, and `CsvBackend` |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 51 | Envelope routing and `CsvBackend` |
+| C# sample | `samples/csharp-sample/test` | 65 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 61 | Envelope routing, `CsvBackend`, and parameter substitution |
 
 Unit tests by file: `config.rs` (8), `ipc/frame.rs` (8), `odbc/convert/` (58),
 `odbc/descriptor.rs` (16), `odbc/diag.rs` (3), `odbc/functions.rs` (8),

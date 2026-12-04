@@ -106,6 +106,7 @@ impl RequestRouter {
                 exec.connection_id,
                 exec.statement_id,
                 &exec.query,
+                &exec.parameters,
                 exec.max_rows,
             ),
             request::Body::Fetch(fetch) => StatementHandler::fetch(
@@ -124,6 +125,7 @@ impl RequestRouter {
                 backend,
                 execute.connection_id,
                 execute.statement_id,
+                &execute.parameters,
                 execute.max_rows,
             ),
             request::Body::GetTables(tables) => StatementHandler::get_tables(

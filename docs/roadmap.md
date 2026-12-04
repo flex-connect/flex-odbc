@@ -76,7 +76,8 @@ same commit that completes a phase.
   `HY104`, and `HYC00` for output/streamed parameters) and stores the binding.
   `SQLExecDirect` and `SQLExecute` snapshot the bindings, convert each C value
   to the bound SQL type, and send them as `repeated Parameter` (ADR 0004); the
-  mock substitutes each marker with the value's SQL literal. The conversion
+  mock and the three samples substitute each marker with the value's SQL
+  literal. The conversion
   matrix is a subset of the reference — text-to-decimal, text-to-timestamp,
   date/time targets, and data-at-execution are deferred. A null value
   pointer binds a NULL parameter (or a data-at-execution one, which execution
@@ -704,7 +705,7 @@ not change the ledger.
 | 0 | done | `feature/sql-execute` (`SQLPrepare` and `SQLExecute` landed; the statement spine is complete) | `docs/deferred.md` |
 | 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
-| 3 | done (bind, a 0 placeholder count, sidecar-backed describe, and parameter execution against the mock; sample substitution deferred) | `feature/sql-bind-parameter-2` | `docs/deferred.md` (no capture, placeholder count, samples answer HYC00, HY009 deviation, output parameters, conversion subset) |
+| 3 | done (bind, a 0 placeholder count, sidecar-backed describe, parameter execution against the mock, and substitution in all three samples) | `feature/sql-bind-parameter-2` | `docs/deferred.md` (no capture, placeholder count, samples answer HYC00, HY009 deviation, output parameters, conversion subset, cross-implementation parameter scenario) |
 | 4 | done | `feature/sql-columns` (all five catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and `SQLColumns`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 5 | planned | — | — |
 

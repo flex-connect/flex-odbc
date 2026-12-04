@@ -28,6 +28,9 @@ public final class QueryEvaluator {
             case CUSTOMER_NAMES:
                 rows = nameRows();
                 break;
+            case CUSTOMER_NAME_BY_ID:
+                rows = customerNameByIdRows(spec.customerId());
+                break;
             case CUSTOMER_ID_AND_NAME:
                 rows = customerIdNameRows();
                 break;
@@ -109,6 +112,19 @@ public final class QueryEvaluator {
         List<DataRow> rows = new ArrayList<>();
         for (Customer customer : sortedCustomers()) {
             rows.add(DataRow.of(DataCell.text(customer.name())));
+        }
+        return rows;
+    }
+
+    private List<DataRow> customerNameByIdRows(Long customerId) {
+        List<DataRow> rows = new ArrayList<>();
+        if (customerId == null) {
+            return rows;
+        }
+        for (Customer customer : sortedCustomers()) {
+            if (customer.customerId() == customerId) {
+                rows.add(DataRow.of(DataCell.text(customer.name())));
+            }
         }
         return rows;
     }

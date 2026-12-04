@@ -20,6 +20,7 @@ impl QueryEvaluator {
             QueryKind::Empty | QueryKind::NonQuery | QueryKind::NoRows => Vec::new(),
             QueryKind::CustomerIds => self.customer_id_rows(),
             QueryKind::CustomerNames => self.name_rows(),
+            QueryKind::CustomerNameById(id) => self.customer_name_by_id(id),
             QueryKind::CustomerIdAndName => self.customer_id_name_rows(),
             QueryKind::NullableValue => vec![DataRow::new(vec![DataCell::Null])],
             QueryKind::CustomerTypes => self.customer_type_rows(),
@@ -85,6 +86,17 @@ impl QueryEvaluator {
     fn name_rows(&self) -> Vec<DataRow> {
         self.sorted_customers()
             .into_iter()
+            .map(|customer| typed_row(vec![DataCell::text(customer.name.clone())]))
+            .collect()
+    }
+
+    fn customer_name_by_id(&self, id: Option<i64>) -> Vec<DataRow> {
+        let Some(id) = id else {
+            return Vec::new();
+        };
+        self.sorted_customers()
+            .into_iter()
+            .filter(|customer| customer.customer_id == id)
             .map(|customer| typed_row(vec![DataCell::text(customer.name.clone())]))
             .collect()
     }

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using FlexConnect.Odbc.Proto;
 
 namespace FlexOdbc.Sidecar.CSharp.Backend
@@ -14,8 +15,17 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
         OperationResponse FreeConnect(ulong connectionId);
         OperationResponse FreeStmt(ulong connectionId, ulong statementId);
         OperationResponse Prepare(ulong connectionId, ulong statementId, string query);
-        OperationResponse ExecDirect(ulong connectionId, ulong statementId, string query, uint maxRows);
-        OperationResponse Execute(ulong connectionId, ulong statementId, uint maxRows);
+        OperationResponse ExecDirect(
+            ulong connectionId,
+            ulong statementId,
+            string query,
+            uint maxRows,
+            IReadOnlyList<Parameter>? parameters = null);
+        OperationResponse Execute(
+            ulong connectionId,
+            ulong statementId,
+            uint maxRows,
+            IReadOnlyList<Parameter>? parameters = null);
         OperationResponse Fetch(ulong connectionId, ulong statementId, uint maxRows);
         OperationResponse GetTables(
             ulong connectionId,

@@ -126,6 +126,7 @@ public final class RequestRouter {
                         request.getExecDirect().getConnectionId(),
                         request.getExecDirect().getStatementId(),
                         request.getExecDirect().getQuery(),
+                        request.getExecDirect().getParametersList(),
                         request.getExecDirect().getMaxRows()));
                 break;
             case FETCH:
@@ -153,6 +154,7 @@ public final class RequestRouter {
                         backend,
                         request.getExecute().getConnectionId(),
                         request.getExecute().getStatementId(),
+                        request.getExecute().getParametersList(),
                         request.getExecute().getMaxRows()));
                 break;
             case DESCRIBE_PARAM:

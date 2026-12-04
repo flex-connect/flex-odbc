@@ -108,7 +108,8 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                             request.ExecDirect.ConnectionId,
                             request.ExecDirect.StatementId,
                             request.ExecDirect.Query,
-                            request.ExecDirect.MaxRows));
+                            request.ExecDirect.MaxRows,
+                            request.ExecDirect.Parameters));
                 case Request.BodyOneofCase.Fetch:
                     return Operation(
                         request.RequestId,
@@ -132,7 +133,8 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                             backend,
                             request.Execute.ConnectionId,
                             request.Execute.StatementId,
-                            request.Execute.MaxRows));
+                            request.Execute.MaxRows,
+                            request.Execute.Parameters));
                 case Request.BodyOneofCase.DescribeParam:
                     return new RoutingResult(
                         ResponseFactory.DescribeParam(

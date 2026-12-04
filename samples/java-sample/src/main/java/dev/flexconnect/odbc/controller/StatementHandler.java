@@ -2,6 +2,8 @@ package dev.flexconnect.odbc.controller;
 
 import dev.flexconnect.odbc.backend.SidecarBackend;
 import dev.flexconnect.odbc.proto.OperationResponse;
+import dev.flexconnect.odbc.proto.Parameter;
+import java.util.List;
 
 /** Statement-level operations. */
 public final class StatementHandler {
@@ -21,13 +23,18 @@ public final class StatementHandler {
             long connectionId,
             long statementId,
             String query,
+            List<Parameter> parameters,
             int maxRows) {
-        return backend.execDirect(connectionId, statementId, query, maxRows);
+        return backend.execDirect(connectionId, statementId, query, parameters, maxRows);
     }
 
     public static OperationResponse execute(
-            SidecarBackend backend, long connectionId, long statementId, int maxRows) {
-        return backend.execute(connectionId, statementId, maxRows);
+            SidecarBackend backend,
+            long connectionId,
+            long statementId,
+            List<Parameter> parameters,
+            int maxRows) {
+        return backend.execute(connectionId, statementId, parameters, maxRows);
     }
 
     public static OperationResponse fetch(

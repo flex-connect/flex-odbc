@@ -2,6 +2,8 @@ package dev.flexconnect.odbc.backend;
 
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
+import dev.flexconnect.odbc.proto.Parameter;
+import java.util.List;
 
 /** The implementer surface for the versioned sidecar protocol. */
 public interface SidecarBackend {
@@ -23,9 +25,24 @@ public interface SidecarBackend {
 
     OperationResponse prepare(long connectionId, long statementId, String query);
 
-    OperationResponse execDirect(long connectionId, long statementId, String query, int maxRows);
+    default OperationResponse execDirect(
+            long connectionId, long statementId, String query, int maxRows) {
+        return execDirect(connectionId, statementId, query, List.of(), maxRows);
+    }
 
-    OperationResponse execute(long connectionId, long statementId, int maxRows);
+    OperationResponse execDirect(
+            long connectionId,
+            long statementId,
+            String query,
+            List<Parameter> parameters,
+            int maxRows);
+
+    default OperationResponse execute(long connectionId, long statementId, int maxRows) {
+        return execute(connectionId, statementId, List.of(), maxRows);
+    }
+
+    OperationResponse execute(
+            long connectionId, long statementId, List<Parameter> parameters, int maxRows);
 
     OperationResponse fetch(long connectionId, long statementId, int maxRows);
 
