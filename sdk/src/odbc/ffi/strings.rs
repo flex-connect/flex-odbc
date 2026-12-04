@@ -7,6 +7,10 @@ use crate::platform::{decode_ansi, encode_ansi};
 /// Upper bound for any single string taken from the application.
 pub(super) const MAX_STRING_BYTES: usize = 1 << 20;
 
+/// Upper bound for any wide string taken from the application, in `SQLWCHAR`
+/// (16-bit unit) counts. A host limit, not an ODBC rule.
+pub(super) const MAX_STRING_UNITS: usize = MAX_STRING_BYTES / 2;
+
 /// Read a length/pointer pair from the application.
 ///
 /// `SQL_NTS` is the only accepted negative length; it means the string is
@@ -54,6 +58,47 @@ pub(super) unsafe fn read_string(
     // ANSI entrypoints receive characters in the active code page, while the
     // sidecar protocol is UTF-8.
     Ok(decode_ansi(&bytes))
+}
+
+/// Read a wide length/pointer pair from the application.
+///
+/// The length is a `SQLWCHAR` (16-bit unit) count, per the Unicode entrypoint
+/// convention. `SQL_NTS` scans to the first NUL unit, bounded; any other
+/// negative length is `DriverError::InvalidLength`. A null pointer is an empty
+/// string. The units are decoded as UTF-16LE; lone surrogates follow the host's
+/// lossy convention.
+pub(super) unsafe fn read_wide_string(
+    pointer: *const SQLWCHAR,
+    length: SQLINTEGER,
+) -> Result<String, DriverError> {
+    if pointer.is_null() {
+        return Ok(String::new());
+    }
+
+    if length < 0 {
+        if length != SQL_NTS as SQLINTEGER {
+            return Err(DriverError::InvalidLength(length));
+        }
+        let mut len = 0usize;
+        while len < MAX_STRING_UNITS {
+            // SAFETY: the caller guarantees a readable NUL-terminated buffer.
+            if unsafe { *pointer.add(len) } == 0 {
+                // SAFETY: `len` units precede the NUL.
+                let units = unsafe { std::slice::from_raw_parts(pointer, len) };
+                return Ok(String::from_utf16_lossy(units));
+            }
+            len += 1;
+        }
+        return Err(DriverError::StringTooLong);
+    }
+
+    let len = length as usize;
+    if len > MAX_STRING_UNITS {
+        return Err(DriverError::StringTooLong);
+    }
+    // SAFETY: the caller guarantees `length` readable units.
+    let units = unsafe { std::slice::from_raw_parts(pointer, len) };
+    Ok(String::from_utf16_lossy(units))
 }
 
 /// Quote a connection-string value when ODBC's grammar requires it.
@@ -110,6 +155,58 @@ pub(super) unsafe fn write_output_string(
     let encoded = encode_ansi(source);
     // SAFETY: forwarded from the caller.
     unsafe { write_bytes(destination, buffer_length, &encoded, length_pointer) }
+}
+
+/// Copy a wide string into an ODBC output buffer, NUL-terminating it.
+///
+/// `buffer_length` is a `SQLWCHAR` (16-bit unit) count. The full unit count is
+/// written to `length_pointer` before any truncation decision. A null
+/// destination or a zero length writes no text. Truncation is pair-safe: a cut
+/// between a high and low surrogate backs off one unit rather than splitting
+/// the pair, and still reports `SQL_SUCCESS_WITH_INFO`.
+pub(super) unsafe fn write_wide_output_string(
+    destination: *mut SQLWCHAR,
+    buffer_length: SQLSMALLINT,
+    source: &str,
+    length_pointer: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    if buffer_length < 0 {
+        return SQL_ERROR;
+    }
+
+    let encoded: Vec<SQLWCHAR> = source.encode_utf16().collect();
+    let full_length = encoded.len().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT;
+    if !length_pointer.is_null() {
+        // SAFETY: checked non-null above.
+        unsafe { *length_pointer = full_length };
+    }
+
+    if destination.is_null() || buffer_length == 0 {
+        return SQL_SUCCESS;
+    }
+
+    let capacity = (buffer_length as usize).saturating_sub(1);
+    let mut copied = encoded.len().min(capacity);
+    // Do not split a UTF-16 surrogate pair: if the copy would end on the high
+    // half of a pair, drop that unit too.
+    if copied < encoded.len()
+        && copied > 0
+        && (0xD800..=0xDBFF).contains(&encoded[copied - 1])
+        && (0xDC00..=0xDFFF).contains(&encoded[copied])
+    {
+        copied -= 1;
+    }
+    // SAFETY: the caller guarantees `buffer_length` writable units.
+    unsafe {
+        std::ptr::copy_nonoverlapping(encoded.as_ptr(), destination, copied);
+        *destination.add(copied) = 0;
+    }
+
+    if copied < encoded.len() {
+        SQL_SUCCESS_WITH_INFO
+    } else {
+        SQL_SUCCESS
+    }
 }
 
 #[cfg(test)]
@@ -202,5 +299,152 @@ mod tests {
             unsafe { write_output_string(buffer.as_mut_ptr(), -1, "abc", &mut length) },
             SQL_ERROR
         );
+    }
+
+    #[test]
+    fn wide_nts_reads_up_to_the_nul() {
+        let text: Vec<SQLWCHAR> = "DSN=mock;UID=user\0".encode_utf16().collect();
+        let value =
+            unsafe { read_wide_string(text.as_ptr(), SQL_NTS as SQLINTEGER) }.expect("read");
+        assert_eq!(value, "DSN=mock;UID=user");
+    }
+
+    #[test]
+    fn wide_explicit_length_is_honoured() {
+        let text: Vec<SQLWCHAR> = "abcdef\0".encode_utf16().collect();
+        let value = unsafe { read_wide_string(text.as_ptr(), 3) }.expect("read");
+        assert_eq!(value, "abc");
+    }
+
+    #[test]
+    fn wide_null_pointer_is_an_empty_string() {
+        let value =
+            unsafe { read_wide_string(std::ptr::null(), SQL_NTS as SQLINTEGER) }.expect("read");
+        assert!(value.is_empty());
+    }
+
+    #[test]
+    fn wide_explicit_lengths_above_i16_max_are_accepted() {
+        let text = vec![b'a' as SQLWCHAR; 40_000];
+        let value = unsafe { read_wide_string(text.as_ptr(), 40_000) }.expect("read");
+        assert_eq!(value.len(), 40_000);
+        assert!(value.chars().all(|character| character == 'a'));
+    }
+
+    #[test]
+    fn wide_negative_length_other_than_nts_is_rejected() {
+        let text: Vec<SQLWCHAR> = "abc\0".encode_utf16().collect();
+        let result = unsafe { read_wide_string(text.as_ptr(), -5) };
+        assert!(matches!(result, Err(DriverError::InvalidLength(-5))));
+    }
+
+    #[test]
+    fn wide_output_buffer_is_truncated_with_info() {
+        let mut buffer = [0xFFFFu16; 8];
+        let mut length: SQLSMALLINT = 0;
+        let return_code = unsafe {
+            write_wide_output_string(buffer.as_mut_ptr(), 8, "DSN=a;UID=u;PWD=p;", &mut length)
+        };
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(length as usize, "DSN=a;UID=u;PWD=p;".encode_utf16().count());
+        let expected: Vec<SQLWCHAR> = "DSN=a;U".encode_utf16().collect();
+        assert_eq!(&buffer[..7], expected.as_slice());
+        assert_eq!(buffer[7], 0);
+    }
+
+    #[test]
+    fn wide_output_buffer_reports_full_length() {
+        let mut buffer = [0u16; 64];
+        let mut length: SQLSMALLINT = 0;
+        let return_code =
+            unsafe { write_wide_output_string(buffer.as_mut_ptr(), 64, "abc", &mut length) };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(length, 3);
+        assert_eq!(
+            &buffer[..4],
+            &[b'a' as SQLWCHAR, b'b' as SQLWCHAR, b'c' as SQLWCHAR, 0]
+        );
+    }
+
+    #[test]
+    fn wide_null_output_buffer_is_tolerated() {
+        let mut length: SQLSMALLINT = 0;
+        let return_code =
+            unsafe { write_wide_output_string(std::ptr::null_mut(), 0, "abc", &mut length) };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(length, 3);
+    }
+
+    #[test]
+    fn wide_negative_output_buffer_length_is_an_error() {
+        let mut buffer = [0u16; 8];
+        let mut length: SQLSMALLINT = 0;
+        assert_eq!(
+            unsafe { write_wide_output_string(buffer.as_mut_ptr(), -1, "abc", &mut length) },
+            SQL_ERROR
+        );
+    }
+
+    #[test]
+    fn wide_non_ascii_round_trips() {
+        let text: Vec<SQLWCHAR> = "DSN=café;\0".encode_utf16().collect();
+        let value =
+            unsafe { read_wide_string(text.as_ptr(), SQL_NTS as SQLINTEGER) }.expect("read");
+        assert_eq!(value, "DSN=café;");
+
+        let mut buffer = [0u16; 16];
+        let mut length: SQLSMALLINT = 0;
+        let return_code = unsafe {
+            write_wide_output_string(
+                buffer.as_mut_ptr(),
+                buffer.len() as SQLSMALLINT,
+                &value,
+                &mut length,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(length, 9);
+        assert_eq!(&buffer[..9], &text[..9]);
+        assert_eq!(buffer[9], 0);
+    }
+
+    #[test]
+    fn wide_length_is_counted_in_wchar_units_not_bytes() {
+        let text = "DSN=😀;";
+        // UTF-8 is 9 bytes, but the entrypoint counts 7 WCHAR units (the emoji
+        // is a surrogate pair).
+        assert_eq!(text.len(), 9);
+        assert_eq!(text.encode_utf16().count(), 7);
+
+        let units: Vec<SQLWCHAR> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let value = unsafe { read_wide_string(units.as_ptr(), 7) }.expect("read");
+        assert_eq!(value, text);
+    }
+
+    #[test]
+    fn wide_truncation_does_not_split_a_surrogate_pair() {
+        let source = "a😀b";
+        let units: Vec<SQLWCHAR> = source.encode_utf16().collect();
+        assert_eq!(units.len(), 4);
+
+        // A naive two-unit copy would end on the high surrogate; back off to one
+        // unit and still report truncation.
+        let mut buffer = [0xFFFFu16; 3];
+        let mut length: SQLSMALLINT = 0;
+        assert_eq!(
+            unsafe { write_wide_output_string(buffer.as_mut_ptr(), 3, source, &mut length) },
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(length, 4);
+        assert_eq!(buffer, [b'a' as SQLWCHAR, 0, 0xFFFF]);
+
+        // `BufferLength` 1 loses the high surrogate alone; still a warning.
+        let mut tiny = [0xFFFFu16; 1];
+        assert_eq!(
+            unsafe { write_wide_output_string(tiny.as_mut_ptr(), 1, source, &mut length) },
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(tiny, [0]);
+        assert_eq!(length, 4);
     }
 }

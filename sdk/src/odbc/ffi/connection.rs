@@ -12,7 +12,9 @@ use crate::odbc::*;
 use super::common::{
     guard, guard_with_handle, handle_operation, set_attribute_error, write_attribute_output,
 };
-use super::strings::{quote_value, read_string, write_output_string};
+use super::strings::{
+    quote_value, read_string, read_wide_string, write_output_string, write_wide_output_string,
+};
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLConnect(
@@ -123,6 +125,70 @@ pub unsafe extern "system" fn SQLDriverConnect(
         // SAFETY: the caller owns the output buffer; null is tolerated.
         let write_return = unsafe {
             write_output_string(
+                out_connection_string,
+                string_length_2,
+                &connection_string,
+                string_length_2_ptr,
+            )
+        };
+        if write_return == SQL_SUCCESS_WITH_INFO {
+            dbc.diags.push("01004", 0, "String data, right truncated");
+        }
+        write_return
+    })
+}
+
+/// `SQLDriverConnectW`: the wide form of `SQLDriverConnect`.
+///
+/// The connection string arrives as UTF-16LE and is decoded to a Rust `String`
+/// for the shared `connect` path; the echo is re-encoded as UTF-16LE. Length
+/// arguments and `BufferLength` are `SQLWCHAR` (16-bit unit) counts. The
+/// `WindowHandle` and `DriverCompletion` arguments are ignored, as in the ANSI
+/// entrypoint.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLDriverConnectW(
+    connection_handle: SQLHDBC,
+    _window_handle: SQLHWND,
+    in_connection_string: *mut SQLWCHAR,
+    string_length_1: SQLSMALLINT,
+    out_connection_string: *mut SQLWCHAR,
+    string_length_2: SQLSMALLINT,
+    string_length_2_ptr: *mut SQLSMALLINT,
+    _driver_completion: SQLUSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+        let Some(dbc_id) = handles::from_handle(connection_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(dbc_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        dbc.diags.clear();
+
+        // SAFETY: the caller guarantees the pointer/length pair is valid.
+        let connection_string =
+            match unsafe { read_wide_string(in_connection_string, i32::from(string_length_1)) } {
+                Ok(value) => value,
+                Err(error) => {
+                    dbc.diags.set(
+                        "HY090",
+                        0,
+                        format!("Invalid connection string length or buffer: {error}"),
+                    );
+                    return SQL_ERROR;
+                }
+            };
+
+        let return_code = connect(&dbc, &connection_string);
+        if return_code != SQL_SUCCESS {
+            return return_code;
+        }
+
+        // The sidecar does not return a normalised connection string, so echo the
+        // request.
+        // SAFETY: the caller owns the output buffer; null is tolerated.
+        let write_return = unsafe {
+            write_wide_output_string(
                 out_connection_string,
                 string_length_2,
                 &connection_string,
