@@ -7,7 +7,7 @@ use flex_odbc_proto::{
     PrepareRequest, request, response,
 };
 
-use crate::odbc::attributes::AttributeValue;
+use crate::odbc::attributes::{AttributeSet, AttributeValue};
 use crate::odbc::convert::types::{is_known_c_type, is_known_sql_type};
 use crate::odbc::descriptor::{ColumnBinding, ParameterBinding, ParameterMetadata};
 use crate::odbc::handles;
@@ -1877,8 +1877,23 @@ pub unsafe extern "system" fn SQLSetStmtAttr(
 
         // Every statement attribute this host accepts is an integer (or a
         // pointer) passed by value in ValuePtr.
+        let cursor_open = attribute == SQL_ATTR_MAX_ROWS && handles::lock(&stmt.result).is_some();
         match stmt.attributes.set(attribute, value_pointer as isize) {
-            Ok(()) => SQL_SUCCESS,
+            Ok(AttributeSet::Applied) if cursor_open => {
+                // The open cursor keeps the limit it was installed with; the
+                // new value applies to later result sets.
+                stmt.diags.push(
+                    "01S02",
+                    0,
+                    "Option value changed: the new row limit applies to later result sets",
+                );
+                SQL_SUCCESS_WITH_INFO
+            }
+            Ok(AttributeSet::Applied) => SQL_SUCCESS,
+            Ok(AttributeSet::Substituted(message)) => {
+                stmt.diags.push("01S02", 0, message);
+                SQL_SUCCESS_WITH_INFO
+            }
             Err(error) => set_attribute_error(&stmt.diags, error),
         }
     })

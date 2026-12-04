@@ -489,6 +489,14 @@ pub(super) fn release_connection(dbc: &Connection) {
 // Connection attributes
 // -------------------------------------------------------------------------
 
+/// Whether any live statement on the connection has an open cursor.
+fn has_pending_result_set(dbc: &Connection) -> bool {
+    let statements: Vec<usize> = handles::lock(&dbc.statements).iter().copied().collect();
+    statements
+        .into_iter()
+        .any(|id| handles::get_stmt(id).is_some_and(|stmt| handles::lock(&stmt.result).is_some()))
+}
+
 /// `SQLSetConnectAttr`: record one host-local connection attribute.
 ///
 /// These attributes are host-local, so a live connection handle accepts them
@@ -509,6 +517,23 @@ pub unsafe extern "system" fn SQLSetConnectAttr(
             return SQL_INVALID_HANDLE;
         };
         dbc.diags.clear();
+
+        // The reference forbids changing the catalog while a result set is
+        // pending (`24000`), and packet size is a pre-connect attribute
+        // (`HY011` once connected).
+        if attribute == SQL_ATTR_CURRENT_CATALOG && has_pending_result_set(&dbc) {
+            dbc.diags
+                .set("24000", 0, "Invalid cursor state: a result set is pending");
+            return SQL_ERROR;
+        }
+        if attribute == SQL_ATTR_PACKET_SIZE && dbc.connected.load(Ordering::Acquire) {
+            dbc.diags.set(
+                "HY011",
+                0,
+                "Attribute cannot be set now: the connection is open",
+            );
+            return SQL_ERROR;
+        }
 
         let result = if attribute == SQL_ATTR_CURRENT_CATALOG {
             if value_pointer.is_null() {
@@ -563,6 +588,10 @@ pub unsafe extern "system" fn SQLGetConnectAttr(
             } else {
                 SQL_CD_TRUE
             })
+        } else if attribute == SQL_ATTR_CURRENT_CATALOG && dbc.attributes.catalog().is_none() {
+            // The reference: an attribute with no default that was never set
+            // returns SQL_NO_DATA.
+            return SQL_NO_DATA;
         } else {
             match dbc.attributes.get(attribute) {
                 Ok(value) => value,

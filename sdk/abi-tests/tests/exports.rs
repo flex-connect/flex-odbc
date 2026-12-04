@@ -131,7 +131,9 @@ const SQL_ATTR_ACCESS_MODE: i32 = 101;
 const SQL_ATTR_AUTOCOMMIT: i32 = 102;
 const SQL_ATTR_CURRENT_CATALOG: i32 = 109;
 const SQL_ATTR_CONNECTION_DEAD: i32 = 1209;
+const SQL_ATTR_METADATA_ID: i32 = 10014;
 const SQL_MODE_READ_ONLY: usize = 1;
+const SQL_METADATA_ID_ON: usize = 1;
 const SQL_C_CHAR: i16 = 1;
 const SQL_C_WCHAR: i16 = -8;
 const SQL_C_BIT: i16 = -7;
@@ -3179,6 +3181,21 @@ fn attributes_through_the_dll() {
             diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
             *b"HYC00"
         );
+        // SQL_ATTR_METADATA_ID is a defined attribute the driver does not
+        // implement, so it is HYC00 rather than an unknown identifier.
+        assert_eq!(
+            set_connect_attr(
+                dbc,
+                SQL_ATTR_METADATA_ID,
+                SQL_METADATA_ID_ON as *mut c_void,
+                0,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HYC00"
+        );
         // An undefined attribute is HY092.
         assert_eq!(
             get_connect_attr(
@@ -3212,7 +3229,19 @@ fn attributes_through_the_dll() {
             SQL_SUCCESS
         );
 
-        // The current catalog round-trips through the ANSI text path.
+        // The current catalog round-trips through the ANSI text path, and a
+        // catalog that was never set reports SQL_NO_DATA.
+        let mut unset = [0u8; 8];
+        assert_eq!(
+            get_connect_attr(
+                dbc,
+                SQL_ATTR_CURRENT_CATALOG,
+                unset.as_mut_ptr().cast(),
+                8,
+                &mut length,
+            ),
+            SQL_NO_DATA
+        );
         let mut catalog = b"sales\0".to_vec();
         assert_eq!(
             set_connect_attr(

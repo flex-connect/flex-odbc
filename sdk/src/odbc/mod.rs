@@ -109,6 +109,7 @@ pub const SQL_ATTR_ENLIST_IN_DTC: SQLINTEGER = 1207;
 pub const SQL_ATTR_ENLIST_IN_XA: SQLINTEGER = 1208;
 pub const SQL_ATTR_CONNECTION_DEAD: SQLINTEGER = 1209;
 pub const SQL_ATTR_AUTO_IPD: SQLINTEGER = 10001;
+pub const SQL_ATTR_METADATA_ID: SQLINTEGER = 10014;
 
 /// Attribute values shared by the statement and connection attribute calls.
 pub const SQL_NOSCAN_OFF: isize = 0;

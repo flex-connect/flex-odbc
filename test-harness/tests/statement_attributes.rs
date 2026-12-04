@@ -125,8 +125,20 @@ fn statement_attributes() {
     );
     assert_eq!(fetch(stmt), SQL_NO_DATA);
 
+    // The open cursor keeps the limit it was installed with: the new value
+    // applies to later result sets, reported as a substituted option.
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_MAX_ROWS, 5),
+        SQL_SUCCESS_WITH_INFO
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S02", "open-cursor row limit");
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 5));
+
     // Zero restores the unlimited default: all six customer rows come back.
-    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_ROWS, 0), SQL_SUCCESS);
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_MAX_ROWS, 0),
+        SQL_SUCCESS_WITH_INFO
+    );
     assert_eq!(
         exec_direct(stmt, Some(text.as_mut_slice()), SQL_NTS.into()),
         SQL_SUCCESS
@@ -159,7 +171,11 @@ fn statement_attributes() {
     );
     assert_eq!(fetch(stmt), SQL_SUCCESS);
     assert_eq!(fetch(stmt), SQL_NO_DATA);
-    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_ROWS, 0), SQL_SUCCESS);
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_MAX_ROWS, 0),
+        SQL_SUCCESS_WITH_INFO,
+        "the catalog cursor is open"
+    );
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
     // --- Legal sets and read-backs ---
@@ -199,20 +215,48 @@ fn statement_attributes() {
 
     assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 0), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "zero row array size");
-    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 2), SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "block cursor");
+    // Values the driver cannot honor are substituted, not rejected.
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 2),
+        SQL_SUCCESS_WITH_INFO
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S02", "block cursor");
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_ARRAY_SIZE), (SQL_SUCCESS, 1));
 
     assert_eq!(
         set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
-        SQL_ERROR
+        SQL_SUCCESS_WITH_INFO
     );
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "static cursor");
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S02", "static cursor");
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_CURSOR_TYPE),
+        (SQL_SUCCESS, SQL_CURSOR_FORWARD_ONLY as SQLUINTEGER)
+    );
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CONCURRENCY, SQL_CONCUR_LOCK),
+        SQL_SUCCESS_WITH_INFO
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S02", "updatable cursor");
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_CONCURRENCY),
+        (SQL_SUCCESS, SQL_CONCUR_READ_ONLY as SQLUINTEGER)
+    );
 
     assert_eq!(
         set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "bookmarks");
+
+    assert_eq!(set_attribute(stmt, SQL_ATTR_METADATA_ID, 1), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "metadata id");
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_METADATA_ID).0,
+        SQL_ERROR,
+        "SQL_ATTR_METADATA_ID is an error on get too"
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "metadata id on get");
 
     assert_eq!(set_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, 30), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "query timeout");

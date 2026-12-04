@@ -71,6 +71,9 @@ fn connection_attributes() {
         get_uinteger(dbc, SQL_ATTR_ACCESS_MODE),
         (SQL_SUCCESS, SQL_MODE_READ_ONLY as SQLUINTEGER)
     );
+    // SQL_ATTR_PACKET_SIZE is a pre-connect attribute; it is recorded here.
+    assert_eq!(set_attribute(dbc, SQL_ATTR_PACKET_SIZE, 4096), SQL_SUCCESS);
+    assert_eq!(get_uinteger(dbc, SQL_ATTR_PACKET_SIZE), (SQL_SUCCESS, 4096));
 
     let mut input = b"DSN=mock;\0".to_vec();
     let mut out = [0u8; 128];
@@ -88,7 +91,7 @@ fn connection_attributes() {
         (SQL_SUCCESS, SQL_AUTOCOMMIT_ON as SQLUINTEGER)
     );
     assert_eq!(get_uinteger(dbc, SQL_ATTR_LOGIN_TIMEOUT), (SQL_SUCCESS, 0));
-    assert_eq!(get_uinteger(dbc, SQL_ATTR_PACKET_SIZE), (SQL_SUCCESS, 0));
+    assert_eq!(get_uinteger(dbc, SQL_ATTR_PACKET_SIZE), (SQL_SUCCESS, 4096));
     assert_eq!(
         get_uinteger(dbc, SQL_ATTR_TXN_ISOLATION),
         (SQL_SUCCESS, SQL_TXN_READ_COMMITTED as SQLUINTEGER)
@@ -110,7 +113,9 @@ fn connection_attributes() {
     // --- Record-and-read-back attributes ---
     assert_eq!(set_attribute(dbc, SQL_ATTR_LOGIN_TIMEOUT, 30), SQL_SUCCESS);
     assert_eq!(get_uinteger(dbc, SQL_ATTR_LOGIN_TIMEOUT), (SQL_SUCCESS, 30));
-    assert_eq!(set_attribute(dbc, SQL_ATTR_PACKET_SIZE, 4096), SQL_SUCCESS);
+    // Packet size cannot be set once the connection is open.
+    assert_eq!(set_attribute(dbc, SQL_ATTR_PACKET_SIZE, 8192), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY011", "packet size after connect");
     assert_eq!(get_uinteger(dbc, SQL_ATTR_PACKET_SIZE), (SQL_SUCCESS, 4096));
     assert_eq!(set_attribute(dbc, SQL_ATTR_QUIET_MODE, 42), SQL_SUCCESS);
     let mut quiet: SQLPOINTER = std::ptr::null_mut();
@@ -132,6 +137,12 @@ fn connection_attributes() {
     assert_eq!(quiet as isize, 42);
 
     // --- SQL_ATTR_CURRENT_CATALOG is a character attribute ---
+    // It has no default: reading it before it is set is SQL_NO_DATA.
+    let mut unset = [0xFFu8; 8];
+    let (return_code, returned_length) = get_text(dbc, SQL_ATTR_CURRENT_CATALOG, &mut unset);
+    assert_eq!(return_code, SQL_NO_DATA);
+    assert_eq!(returned_length, 0);
+
     let mut catalog = b"sales\0".to_vec();
     // SAFETY: the connection handle is live and the text is NUL-terminated.
     assert_eq!(
@@ -234,6 +245,39 @@ fn connection_attributes() {
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY009", "null catalog");
+
+    // The catalog cannot change while a statement has a result set pending.
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    let mut query = b"select customer_id from customers\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS
+    );
+    let mut other_catalog = b"other\0".to_vec();
+    // SAFETY: the connection and statement handles are live and the text is
+    // NUL-terminated.
+    assert_eq!(
+        unsafe {
+            SQLSetConnectAttr(
+                dbc,
+                SQL_ATTR_CURRENT_CATALOG,
+                other_catalog.as_mut_ptr().cast(),
+                SQL_NTS.into(),
+            )
+        },
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "24000", "pending result set");
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+
+    // SQL_ATTR_METADATA_ID is a defined connection attribute without an
+    // implementation.
+    assert_eq!(set_attribute(dbc, SQL_ATTR_METADATA_ID, 1), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYC00", "metadata id");
+    assert_eq!(get_uinteger(dbc, SQL_ATTR_METADATA_ID).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYC00", "metadata id on get");
 
     // --- Disconnect flips SQL_ATTR_CONNECTION_DEAD ---
     assert_eq!(disconnect(dbc), SQL_SUCCESS);

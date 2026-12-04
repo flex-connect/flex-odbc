@@ -67,6 +67,16 @@ pub enum AttributeValue {
     Text(String),
 }
 
+/// The outcome of recording an attribute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttributeSet {
+    /// The requested value was recorded.
+    Applied,
+    /// The driver cannot honor the requested value, so it substitutes a similar
+    /// one; the call returns `SQL_SUCCESS_WITH_INFO`/`01S02`.
+    Substituted(&'static str),
+}
+
 /// Why an attribute set or get failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttributeError {
@@ -118,7 +128,7 @@ impl StatementAttributes {
 
     /// Record one attribute. `value` is the application's `ValuePtr` cast to an
     /// integer.
-    pub fn set(&self, attribute: SQLINTEGER, value: isize) -> Result<(), AttributeError> {
+    pub fn set(&self, attribute: SQLINTEGER, value: isize) -> Result<AttributeSet, AttributeError> {
         match attribute {
             SQL_ATTR_MAX_ROWS => {
                 if value < 0 {
@@ -127,12 +137,12 @@ impl StatementAttributes {
                     ));
                 }
                 self.max_rows.store(value as usize, Ordering::Release);
-                Ok(())
+                Ok(AttributeSet::Applied)
             }
             SQL_ATTR_NOSCAN => match value {
                 SQL_NOSCAN_OFF | SQL_NOSCAN_ON => {
                     self.noscan.store(value, Ordering::Release);
-                    Ok(())
+                    Ok(AttributeSet::Applied)
                 }
                 _ => Err(AttributeError::InvalidValue(format!(
                     "SQL_ATTR_NOSCAN does not accept {value}"
@@ -141,7 +151,7 @@ impl StatementAttributes {
             SQL_ATTR_RETRIEVE_DATA => match value {
                 SQL_RD_OFF | SQL_RD_ON => {
                     self.retrieve_data.store(value, Ordering::Release);
-                    Ok(())
+                    Ok(AttributeSet::Applied)
                 }
                 _ => Err(AttributeError::InvalidValue(format!(
                     "SQL_ATTR_RETRIEVE_DATA does not accept {value}"
@@ -150,22 +160,22 @@ impl StatementAttributes {
             // The host has no deadline or cancel frame yet (issue #1), so only
             // the default of "no timeout" is honest.
             SQL_ATTR_QUERY_TIMEOUT => match value {
-                0 => Ok(()),
+                0 => Ok(AttributeSet::Applied),
                 _ => Err(AttributeError::Unsupported(
                     "query timeouts are not implemented",
                 )),
             },
             SQL_ATTR_ROW_ARRAY_SIZE => match value {
-                1 => Ok(()),
-                value if value > 1 => Err(AttributeError::Unsupported(
-                    "row-wise binding and block cursors are not implemented",
+                1 => Ok(AttributeSet::Applied),
+                value if value > 1 => Ok(AttributeSet::Substituted(
+                    "row-wise binding and block cursors are not implemented; the array size stays 1",
                 )),
                 _ => Err(AttributeError::InvalidValue(
                     "SQL_ATTR_ROW_ARRAY_SIZE must be at least 1".to_owned(),
                 )),
             },
             SQL_ATTR_ROW_BIND_TYPE => match value {
-                SQL_BIND_BY_COLUMN => Ok(()),
+                SQL_BIND_BY_COLUMN => Ok(AttributeSet::Applied),
                 value if value > 0 => Err(AttributeError::Unsupported(
                     "row-wise binding is not implemented",
                 )),
@@ -174,14 +184,14 @@ impl StatementAttributes {
                 )),
             },
             SQL_ATTR_USE_BOOKMARKS => match value {
-                SQL_UB_OFF => Ok(()),
+                SQL_UB_OFF => Ok(AttributeSet::Applied),
                 SQL_UB_ON => Err(AttributeError::Unsupported("bookmarks are not implemented")),
                 _ => Err(AttributeError::InvalidValue(format!(
                     "SQL_ATTR_USE_BOOKMARKS does not accept {value}"
                 ))),
             },
             SQL_ATTR_ASYNC_ENABLE => match value {
-                SQL_ASYNC_ENABLE_OFF => Ok(()),
+                SQL_ASYNC_ENABLE_OFF => Ok(AttributeSet::Applied),
                 SQL_ASYNC_ENABLE_ON => Err(AttributeError::Unsupported(
                     "asynchronous execution is not implemented",
                 )),
@@ -190,25 +200,29 @@ impl StatementAttributes {
                 ))),
             },
             SQL_ATTR_CURSOR_TYPE => match value {
-                SQL_CURSOR_FORWARD_ONLY => Ok(()),
-                SQL_CURSOR_KEYSET_DRIVEN | SQL_CURSOR_DYNAMIC | SQL_CURSOR_STATIC => Err(
-                    AttributeError::Unsupported("scrollable cursors are not implemented"),
-                ),
+                SQL_CURSOR_FORWARD_ONLY => Ok(AttributeSet::Applied),
+                SQL_CURSOR_KEYSET_DRIVEN | SQL_CURSOR_DYNAMIC | SQL_CURSOR_STATIC => {
+                    Ok(AttributeSet::Substituted(
+                        "scrollable cursors are not implemented; the cursor type stays forward-only",
+                    ))
+                }
                 _ => Err(AttributeError::InvalidValue(format!(
                     "SQL_ATTR_CURSOR_TYPE does not accept {value}"
                 ))),
             },
             SQL_ATTR_CONCURRENCY => match value {
-                SQL_CONCUR_READ_ONLY => Ok(()),
-                SQL_CONCUR_LOCK | SQL_CONCUR_ROWVER | SQL_CONCUR_VALUES => Err(
-                    AttributeError::Unsupported("updatable cursors are not implemented"),
-                ),
+                SQL_CONCUR_READ_ONLY => Ok(AttributeSet::Applied),
+                SQL_CONCUR_LOCK | SQL_CONCUR_ROWVER | SQL_CONCUR_VALUES => {
+                    Ok(AttributeSet::Substituted(
+                        "updatable cursors are not implemented; the concurrency stays read-only",
+                    ))
+                }
                 _ => Err(AttributeError::InvalidValue(format!(
                     "SQL_ATTR_CONCURRENCY does not accept {value}"
                 ))),
             },
             SQL_ATTR_CURSOR_SCROLLABLE => match value {
-                SQL_NONSCROLLABLE => Ok(()),
+                SQL_NONSCROLLABLE => Ok(AttributeSet::Applied),
                 SQL_SCROLLABLE => Err(AttributeError::Unsupported(
                     "scrollable cursors are not implemented",
                 )),
@@ -217,7 +231,7 @@ impl StatementAttributes {
                 ))),
             },
             SQL_ATTR_CURSOR_SENSITIVITY => match value {
-                SQL_SENSITIVITY_UNSPECIFIED => Ok(()),
+                SQL_SENSITIVITY_UNSPECIFIED => Ok(AttributeSet::Applied),
                 SQL_SENSITIVITY_INSENSITIVE | SQL_SENSITIVITY_SENSITIVE => Err(
                     AttributeError::Unsupported("cursor sensitivity is not implemented"),
                 ),
@@ -226,7 +240,7 @@ impl StatementAttributes {
                 ))),
             },
             SQL_ATTR_ENABLE_AUTO_IPD => match value {
-                0 => Ok(()),
+                0 => Ok(AttributeSet::Applied),
                 1 => Err(AttributeError::Unsupported(
                     "automatic IPD population is not implemented",
                 )),
@@ -236,6 +250,9 @@ impl StatementAttributes {
             },
             SQL_ATTR_ROW_NUMBER => Err(AttributeError::ReadOnly(
                 "SQL_ATTR_ROW_NUMBER is a read-only attribute",
+            )),
+            SQL_ATTR_METADATA_ID => Err(AttributeError::Unsupported(
+                "metadata identifiers are not implemented",
             )),
             SQL_ATTR_MAX_LENGTH => Err(AttributeError::Unsupported(
                 "SQL_ATTR_MAX_LENGTH is not implemented",
@@ -284,6 +301,9 @@ impl StatementAttributes {
             SQL_ATTR_CURSOR_SCROLLABLE => integer(SQL_NONSCROLLABLE),
             SQL_ATTR_CURSOR_SENSITIVITY => integer(SQL_SENSITIVITY_UNSPECIFIED),
             SQL_ATTR_ENABLE_AUTO_IPD => integer(0),
+            SQL_ATTR_METADATA_ID => Err(AttributeError::Unsupported(
+                "metadata identifiers are not implemented",
+            )),
             SQL_ATTR_MAX_LENGTH => Err(AttributeError::Unsupported(
                 "SQL_ATTR_MAX_LENGTH is not implemented",
             )),
@@ -327,7 +347,7 @@ pub struct ConnectionAttributes {
     packet_size: AtomicIsize,
     connection_timeout: AtomicIsize,
     quiet_mode: AtomicUsize,
-    current_catalog: Mutex<String>,
+    current_catalog: Mutex<Option<String>>,
 }
 
 impl ConnectionAttributes {
@@ -338,7 +358,7 @@ impl ConnectionAttributes {
             packet_size: AtomicIsize::new(0),
             connection_timeout: AtomicIsize::new(0),
             quiet_mode: AtomicUsize::new(0),
-            current_catalog: Mutex::new(String::new()),
+            current_catalog: Mutex::new(None),
         }
     }
 
@@ -390,6 +410,9 @@ impl ConnectionAttributes {
             }
             SQL_ATTR_CURRENT_CATALOG => Err(AttributeError::Unsupported(
                 "setting the current catalog is not implemented",
+            )),
+            SQL_ATTR_METADATA_ID => Err(AttributeError::Unsupported(
+                "metadata identifiers are not implemented",
             )),
             SQL_ATTR_AUTOCOMMIT => match value {
                 SQL_AUTOCOMMIT_ON => Ok(()),
@@ -446,8 +469,14 @@ impl ConnectionAttributes {
     /// Record the current catalog. The fixture backend exposes no catalog
     /// hierarchy, so this is an informational string.
     pub fn set_catalog(&self, catalog: String) -> Result<(), AttributeError> {
-        *lock(&self.current_catalog) = catalog;
+        *lock(&self.current_catalog) = Some(catalog);
         Ok(())
+    }
+
+    /// The recorded current catalog, or `None` when it was never set. The
+    /// reference returns `SQL_NO_DATA` from `SQLGetConnectAttr` in that case.
+    pub fn catalog(&self) -> Option<String> {
+        lock(&self.current_catalog).clone()
     }
 
     /// Read one attribute. `SQL_ATTR_CONNECTION_DEAD` is answered by the
@@ -461,13 +490,16 @@ impl ConnectionAttributes {
             SQL_ATTR_CONNECTION_TIMEOUT => integer(self.connection_timeout.load(Ordering::Acquire)),
             SQL_ATTR_QUIET_MODE => integer(self.quiet_mode.load(Ordering::Acquire) as isize),
             SQL_ATTR_CURRENT_CATALOG => {
-                Ok(AttributeValue::Text(lock(&self.current_catalog).clone()))
+                Ok(AttributeValue::Text(self.catalog().unwrap_or_default()))
             }
             SQL_ATTR_AUTOCOMMIT => integer(SQL_AUTOCOMMIT_ON),
             SQL_ATTR_TXN_ISOLATION => integer(SQL_TXN_READ_COMMITTED),
             SQL_ATTR_ASYNC_ENABLE => integer(SQL_ASYNC_ENABLE_OFF),
             SQL_ATTR_DISCONNECT_BEHAVIOR => integer(SQL_DRIVER_NOPROMPT as isize),
             SQL_ATTR_AUTO_IPD => integer(0),
+            SQL_ATTR_METADATA_ID => Err(AttributeError::Unsupported(
+                "metadata identifiers are not implemented",
+            )),
             SQL_ATTR_TRACE
             | SQL_ATTR_TRACEFILE
             | SQL_ATTR_TRANSLATE_LIB
@@ -527,7 +559,10 @@ mod tests {
     #[test]
     fn statement_max_rows_is_stored_and_negative_is_rejected() {
         let attributes = StatementAttributes::new();
-        assert_eq!(attributes.set(SQL_ATTR_MAX_ROWS, 5), Ok(()));
+        assert_eq!(
+            attributes.set(SQL_ATTR_MAX_ROWS, 5),
+            Ok(AttributeSet::Applied)
+        );
         assert_eq!(attributes.max_rows(), 5);
         assert_eq!(
             attributes.get(SQL_ATTR_MAX_ROWS),
@@ -541,20 +576,8 @@ mod tests {
     }
 
     #[test]
-    fn statement_fixed_attributes_accept_only_their_value() {
+    fn statement_unimplemented_attributes_are_rejected() {
         let attributes = StatementAttributes::new();
-        assert_eq!(
-            attributes.set(SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
-            Err(AttributeError::Unsupported(
-                "scrollable cursors are not implemented"
-            ))
-        );
-        assert_eq!(
-            attributes.set(SQL_ATTR_ROW_ARRAY_SIZE, 2),
-            Err(AttributeError::Unsupported(
-                "row-wise binding and block cursors are not implemented"
-            ))
-        );
         assert_eq!(
             attributes.set(SQL_ATTR_ROW_ARRAY_SIZE, 0),
             Err(AttributeError::InvalidValue(
@@ -565,11 +588,73 @@ mod tests {
             attributes.set(SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON),
             Err(AttributeError::Unsupported("bookmarks are not implemented"))
         );
-        assert_eq!(attributes.set(SQL_ATTR_USE_BOOKMARKS, SQL_UB_OFF), Ok(()));
         assert!(matches!(
             attributes.set(SQL_ATTR_USE_BOOKMARKS, 99),
             Err(AttributeError::InvalidValue(_))
         ));
+        assert_eq!(
+            attributes.set(SQL_ATTR_METADATA_ID, 1),
+            Err(AttributeError::Unsupported(
+                "metadata identifiers are not implemented"
+            ))
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_METADATA_ID),
+            Err(AttributeError::Unsupported(
+                "metadata identifiers are not implemented"
+            ))
+        );
+    }
+
+    #[test]
+    fn statement_unhonored_values_are_substituted() {
+        let attributes = StatementAttributes::new();
+        assert_eq!(
+            attributes.set(SQL_ATTR_ROW_ARRAY_SIZE, 2),
+            Ok(AttributeSet::Substituted(
+                "row-wise binding and block cursors are not implemented; the array size stays 1"
+            ))
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_ROW_ARRAY_SIZE),
+            Ok(AttributeValue::Integer(1))
+        );
+        for cursor_type in [
+            SQL_CURSOR_KEYSET_DRIVEN,
+            SQL_CURSOR_DYNAMIC,
+            SQL_CURSOR_STATIC,
+        ] {
+            assert_eq!(
+                attributes.set(SQL_ATTR_CURSOR_TYPE, cursor_type),
+                Ok(AttributeSet::Substituted(
+                    "scrollable cursors are not implemented; the cursor type stays forward-only"
+                ))
+            );
+        }
+        assert_eq!(
+            attributes.get(SQL_ATTR_CURSOR_TYPE),
+            Ok(AttributeValue::Integer(SQL_CURSOR_FORWARD_ONLY))
+        );
+        for concurrency in [SQL_CONCUR_LOCK, SQL_CONCUR_ROWVER, SQL_CONCUR_VALUES] {
+            assert_eq!(
+                attributes.set(SQL_ATTR_CONCURRENCY, concurrency),
+                Ok(AttributeSet::Substituted(
+                    "updatable cursors are not implemented; the concurrency stays read-only"
+                ))
+            );
+        }
+        assert_eq!(
+            attributes.get(SQL_ATTR_CONCURRENCY),
+            Ok(AttributeValue::Integer(SQL_CONCUR_READ_ONLY))
+        );
+        assert_eq!(
+            attributes.set(SQL_ATTR_USE_BOOKMARKS, SQL_UB_OFF),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(
+            attributes.set(SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_FORWARD_ONLY),
+            Ok(AttributeSet::Applied)
+        );
     }
 
     #[test]
@@ -618,6 +703,16 @@ mod tests {
     }
 
     #[test]
+    fn connection_catalog_is_unset_until_recorded() {
+        let attributes = ConnectionAttributes::new();
+        assert_eq!(attributes.catalog(), None);
+        assert_eq!(
+            attributes.get(SQL_ATTR_CURRENT_CATALOG),
+            Ok(AttributeValue::Text(String::new()))
+        );
+    }
+
+    #[test]
     fn connection_refuses_unsupported_behavior() {
         let attributes = ConnectionAttributes::new();
         assert_eq!(
@@ -651,6 +746,18 @@ mod tests {
         assert_eq!(
             attributes.set_integer(SQL_ATTR_AUTO_IPD, 0),
             Err(AttributeError::ReadOnly("the attribute is read-only"))
+        );
+        assert_eq!(
+            attributes.set_integer(SQL_ATTR_METADATA_ID, 1),
+            Err(AttributeError::Unsupported(
+                "metadata identifiers are not implemented"
+            ))
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_METADATA_ID),
+            Err(AttributeError::Unsupported(
+                "metadata identifiers are not implemented"
+            ))
         );
         assert_eq!(
             attributes.set_integer(9999, 0),

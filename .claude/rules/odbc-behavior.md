@@ -225,28 +225,37 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   honored: 0 is unlimited and a positive value caps the rows a result set
   returns, trimmed across `Page` boundaries and reported as `SQL_NO_DATA` once
   reached. `SQL_ATTR_NOSCAN` and `SQL_ATTR_RETRIEVE_DATA` accept their defined
-  values and read back; the remaining implemented attributes hold the driver's
-  fixed values and reject any other value with `HYC00` (query timeout other
-  than 0, row array size above 1, row bind type other than
-  `SQL_BIND_BY_COLUMN`, bookmarks on, async on, a scrollable cursor type or
-  scrollable/sensitive settings, automatic IPD population). The parameter-array,
+  values and read back; a row array size above 1, a scrollable cursor type, and
+  a non-read-only concurrency are substituted with
+  `SQL_SUCCESS_WITH_INFO`/`01S02` and read back as 1, forward-only, and
+  read-only. The remaining implemented attributes hold the driver's fixed
+  values and reject any other value with `HYC00` (query timeout other than 0,
+  row bind type other than
+  `SQL_BIND_BY_COLUMN`, bookmarks on, async on, scrollable/sensitive settings,
+  automatic IPD population, `SQL_ATTR_METADATA_ID`). The parameter-array,
   bookmark-pointer, and explicit-descriptor attributes are `HYC00`.
   `SQL_ATTR_ROW_NUMBER` is read-only (`HY092` on set) and reports the current
   row or 0 before a row is positioned. Setting `SQL_ATTR_CONCURRENCY`,
   `SQL_ATTR_CURSOR_TYPE`, `SQL_ATTR_SIMULATE_CURSOR`, or `SQL_ATTR_USE_BOOKMARKS`
   while a cursor is open is `24000`, and on a prepared statement is `HY011`,
-  both before the value check. An unknown attribute is `HY092` and an
-  illegal value is `HY024` on both set and get. Integer output uses `SQLULEN`
+  both before the value check. Setting `SQL_ATTR_MAX_ROWS` while a cursor is
+  open is `SQL_SUCCESS_WITH_INFO`/`01S02`: the open cursor keeps its limit and
+  the new value applies to later result sets. An unknown attribute is `HY092`
+  and an illegal value is `HY024` on both set and get. Integer output uses `SQLULEN`
   for `MAX_ROWS`/`ROW_ARRAY_SIZE`/`ROW_NUMBER` and `SQLUINTEGER` otherwise; a
   null output pointer writes nothing and succeeds. A stale or disconnected
   statement is `SQL_INVALID_HANDLE`.
 - `SQLSetConnectAttr` and `SQLGetConnectAttr` are host-local and send nothing to
   the sidecar; they work before connect and after disconnect except where the
   value is live. `SQL_ATTR_ACCESS_MODE`, `SQL_ATTR_LOGIN_TIMEOUT`,
-  `SQL_ATTR_PACKET_SIZE`, `SQL_ATTR_CONNECTION_TIMEOUT`, and
-  `SQL_ATTR_QUIET_MODE` are recorded and read back; `SQL_ATTR_CURRENT_CATALOG`
-  is a text attribute whose null pointer is `HY009` and whose negative
-  `BufferLength` is `HY090`, with truncation `SQL_SUCCESS_WITH_INFO`/`01004` and
+  `SQL_ATTR_CONNECTION_TIMEOUT`, and
+  `SQL_ATTR_QUIET_MODE` are recorded and read back; `SQL_ATTR_PACKET_SIZE` is
+  recorded only before the connection opens, and a later set is `HY011`.
+  `SQL_ATTR_CURRENT_CATALOG`
+  is a text attribute whose null pointer is `HY009`, whose negative
+  `BufferLength` is `HY090`, whose set while a result set is pending is
+  `24000`, and whose read before it was set is `SQL_NO_DATA`, with truncation
+  `SQL_SUCCESS_WITH_INFO`/`01004` and
   the untruncated byte count in `StringLengthPtr`. `SQL_ATTR_AUTOCOMMIT` accepts
   only `SQL_AUTOCOMMIT_ON`, `SQL_ATTR_TXN_ISOLATION` only
   `SQL_TXN_READ_COMMITTED`, `SQL_ATTR_ASYNC_ENABLE` only the off value, and
@@ -254,7 +263,8 @@ implemented yet (Phase 5 in `docs/roadmap.md`).
   value is `HYC00`. `SQL_ATTR_AUTO_IPD` is read-only and reports 0;
   `SQL_ATTR_CONNECTION_DEAD` is read-only and reports `SQL_CD_FALSE` while the
   connection is open and `SQL_CD_TRUE` after disconnect. The Driver Manager's
-  own attributes (trace, translation, enlistment, cursor library) are `HYC00`.
+  own attributes (trace, translation, enlistment, cursor library) and
+  `SQL_ATTR_METADATA_ID` are `HYC00`.
   An unknown attribute is `HY092`, an illegal value `HY024`, and a null handle
   `SQL_INVALID_HANDLE`.
 - `SQLNumParams` is host-local and sends nothing to the sidecar. It is
