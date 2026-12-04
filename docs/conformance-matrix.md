@@ -15,8 +15,9 @@ Legend:
 - **Sample** — `samples/*` unit tests and the cross-implementation harness.
 
 A row that names only Replay relies on captured scenarios rather than a
-dedicated argument test; every scenario it names is replayable (not in
-`PENDING_REPLAY`).
+dedicated argument test. A Replay wildcard can include the scenarios recorded
+in `PENDING_REPLAY` (`set_env_attr_invalid_attribute`,
+`get_data_null_repeated`); the row does not claim those as verified.
 
 | Export | Host-verified behavior | Test of record |
 |---|---|---|
@@ -26,7 +27,7 @@ dedicated argument test; every scenario it names is replayable (not in
 | `SQLFreeEnv` / `SQLFreeConnect` | ODBC 2.x wrappers mapped to `SQLFreeHandle` | SDK `process_lifecycle` |
 | `SQLSetEnvAttr` | Unknown attribute `HY092`; bad value `HY024`; set too late `HY010` | ABI `allocates_...`; unit `env.rs`; Replay `set_env_attr_*` |
 | `SQLConnect` | Empty DSN `IM002` | SDK `process_lifecycle`, `run_ok_path` |
-| `SQLDriverConnect` | Empty connection string `08001`; reconnect while open `08002`; ANSI/UTF-8 round trip; truncation `01004`; transport failure `08S01` | SDK `process_lifecycle`; ABI `allocates_...`; Replay `driver_connect_*` |
+| `SQLDriverConnect` | Empty connection string `08001`; reconnect while open `08002`; ANSI/UTF-8 round trip; truncation `01004`; transport failure `08001` | SDK `process_lifecycle`; ABI `allocates_...`; Replay `driver_connect_*` |
 | `SQLDisconnect` | Closed `08003`; invalidates live statements and explicit descriptors (D1) | SDK `process_lifecycle`, `descriptor_handles`; ABI `row_count_through_the_dll`, `close_cursor_...`; Replay `disconnect_*` |
 | `SQLPrepare` | Null text `HY009`; bad length `HY090`; open cursor `24000`; transport `08S01`; installs the IRD, keeps ARD | SDK `statement_prepare`; ABI `prepare_through_the_dll`; Replay `prepare_*` |
 | `SQLExecDirect` | Null text `HY009`; bad length `HY090`; sidecar rejection mapped; transport `08S01` | SDK `statement_exec_direct`; ABI path via `execute`; Replay `exec_direct_*` |
@@ -62,6 +63,8 @@ differ from a strict reading or are not exercised by a capture; each is in
   driver-optional table would let some return defaults (`HY096` is unused).
 - `SQLSetEnvAttr` returns `HY092` where two captures recorded `HY011`; the
   difference is recorded, not changed.
+- `SQLDriverConnect` maps a sidecar transport failure to `08001`; the reference
+  reserves `08S01` for a link failure that occurs before completion.
 - `SQLDriverConnect` with an empty connection string returns `08001`; one
   capture recorded `IM002`.
 - `SQLGetData` on a NULL cell leaves the read unconsumed (fixed on a separate
