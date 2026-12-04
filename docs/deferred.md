@@ -210,21 +210,47 @@ behavior to resolve an item silently.
 - Observed: the captured Power BI Desktop Import sessions
   (`test-data/power-bi/import/power-bi-import.json`, threads `7250-48a4` and
   `18f4-66cc`) call the wide entrypoints and `SQLGetInfoW`, `SQLGetFunctions`,
-  `SQLSetConnectAttrW`, `SQLSetStmtAttrW`, and `SQLMoreResults`. Direct replay
-  against the Rust sample/mock passes every supported call (218 PASS, of which
-  53 are unasserted because the trace lost the EXIT record; 0 DIFF, 0 FAIL) and
-  reports 10 PENDING, including the DM-screened
-  `SQLSetEnvAttr(SQL_ATTR_CONNECTION_POOLING)`; the 14 `SQLGetInfoW` calls
-  moved to PASS when Phase 4 added the ANSI entrypoint and the W→ANSI thunk. The trace also probes
-  `SQLTablesW`/`SQLColumnsW`/`SQLPrimaryKeysW`/`SQLForeignKeysW`/
-  `SQLGetTypeInfo` on Power BI's metadata threads; those are recorded in
-  `knownMissingFunctions`, not as data-session steps.
+  `SQLSetConnectAttrW`, `SQLSetStmtAttrW`, and `SQLMoreResults`. As of
+  2026-12-05 direct replay of the checked-in fixture (Rust sample sidecar)
+  reports 220 PASS (53 unasserted: the trace lost the EXIT record), 0 DIFF,
+  8 PENDING, 0 FAIL; the PENDING set is `SQLSetConnectAttrW`,
+  `SQLSetStmtAttrW`, `SQLMoreResults` (two each) and the DM-screened
+  `SQLSetEnvAttr(SQL_ATTR_CONNECTION_POOLING)` (two). `SQLGetInfoW`,
+  `SQLGetFunctions`, and the `SQL_ATTR_LOGIN_TIMEOUT` `SQLSetConnectAttrW`
+  calls are now PASS.
+- The trace also probes `SQLTablesW`/`SQLColumnsW`/`SQLPrimaryKeysW`/
+  `SQLForeignKeysW`/`SQLGetTypeInfo` on Power BI's metadata threads. Those calls
+  **are** in the raw `SQL.LOG` (6/5/4/7/3 occurrences, with full ENTER/EXIT
+  records), but `extract` selects only the last two threads that execute a
+  table SELECT, so they are not among the two data-session steps; they are
+  recorded in `knownMissingFunctions`, which replay filters through
+  `direct::supports_call`.
+- Correction (2026-12-05): the earlier note here said those catalog calls
+  "appear in `knownMissingFunctions`, not as steps" because they were absent
+  from the source. They are present in the trace; the extractor simply does not
+  select their threads. `SQLGetTypeInfo` and `SQLGetDiagRecW` do occur without
+  a surrounding session, so they could not be replayed even if selected.
 - Expected: `docs/test-specs/phase-4/power-bi-import-trace.md`; Phase 4 adds
   `SQLGetInfo`/`SQLGetFunctions`/attributes/`SQLMoreResults`, Phase 5 adds the
   wide forms.
-- Needed: use the fixture as the acceptance input when those phases land, then
-  rerun `replay --direct` and `replay --dm --dsn <name>`; do not implement the
-  missing functions in the simulator.
+- Needed: keep the fixture as a regression input and update the spec's counts
+  when the replay changes. Extracting the catalog threads is a separate,
+  bounded follow-up (see the next item), not required for this fixture's value.
+- Deferred (2026-12-05, user decision): option A — accept the current fixture
+  as the acceptance record and keep its prose accurate. Extending `extract` to
+  select catalog threads and mapping Power BI's catalog queries onto the sample
+  catalog is option B, a bounded follow-up only if the metadata path should be
+  exercised for real.
+- Option B outline (if taken): (1) let `extract` take the catalog-thread ids
+  `164c-8b08`, `763c-3604`, `b14-7548`, `58e0-7334`, `6434-42b0`, `4e34-2f38`,
+  `7f44-7100`, `818c-4128` (they are all `Microsoft.Mashu`); (2) add catalog
+  filter fields to `StepArgs` (`column` currently means a column *number*) and
+  extract them in `trace.rs`; (3) add `tables`/`columns`/`get_type_info` to the
+  simulator `Backend` trait over `DriverApi` (already present) for both
+  `DirectBackend` and `DmBackend`; (4) map each captured catalog query to a
+  sample `sampleSql`, as the two data sessions already do. Do not half-dispatch
+  a catalog call: a PENDING that names the missing function is more honest than
+  a PASS that did not execute it.
 
 ### 2026-12-02 — DirectQuery trace and fixture are not captured yet — open
 - Found by: coder, while implementing the client simulator
