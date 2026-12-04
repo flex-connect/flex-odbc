@@ -15,8 +15,12 @@ paths:
 **ANSI and wide (Unicode) are both requirements, in two independent places.**
 Entrypoint width: every character-bearing export needs an ANSI (`SQL...`) and a
 wide (`SQL...W`) form; wide arguments and `BufferLength`/`TextLength` count
-`SQLWCHAR` units (`SQLColAttributeW`'s and `SQLGetInfoW`'s `BufferLength` and
-`StringLengthPtr` are the reference's byte-counted exceptions), ANSI counts bytes in the active code
+`SQLWCHAR` units except where the reference counts bytes —
+`SQLColAttributeW`, `SQLGetInfoW`, and `SQLGetDiagFieldW`'s
+`BufferLength`/`StringLengthPtr`, and the connection attribute forms'
+`SQLSetConnectAttrW.StringLength` /
+`SQLGetConnectAttrW.BufferLength`/`StringLengthPtr` (see the per-function
+bullets) — ANSI counts bytes in the active code
 page, and functions that
 take only handles or numerics (`SQLAllocHandle`, `SQLFreeHandle`, `SQLFetch`,
 `SQLRowCount`, `SQLNumResultCols`, `SQLSetEnvAttr`) have no wide form. C target
