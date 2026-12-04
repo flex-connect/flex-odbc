@@ -93,6 +93,12 @@ without the round-trip slot, and a `Sidecar::cancel` that writes a
 Because nothing advertises support, those paths are unit-tested rather than
 exercised end to end.
 
+`send_cancel`'s frame exchange is not unit-tested: its transport is the concrete
+`PipeWriter`/`PipeReader` over child stdio, so a meaningful test needs an
+injected transport or a real child. Slice 2b's end-to-end cancel test covers the
+send/acknowledge path, including the ack-timeout-kills-the-sidecar rule; the pure
+`plan_cancel`/`cancel_outcome`/`dispatch_response` logic is unit-tested here.
+
 Two function-table facts this slice changes: `SQL_API_SQLCANCEL` is **5** and
 `SQL_API_SQLCANCELHANDLE` is **1550**, both currently `false`. `set_bits` goes
 38 -> 40, and `test-harness/tests/connection_get_functions.rs` currently asserts
