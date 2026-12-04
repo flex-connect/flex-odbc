@@ -3,7 +3,7 @@
 use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{
-    DescribeParamRequest, ExecDirectRequest, ExecuteRequest, FetchRequest, FreeStmtRequest,
+    Column, DescribeParamRequest, ExecDirectRequest, ExecuteRequest, FetchRequest, FreeStmtRequest,
     PrepareRequest, request, response,
 };
 
@@ -19,7 +19,9 @@ use crate::odbc::*;
 use super::common::{
     guard_with_handle, handle_operation, set_attribute_error, write_attribute_output,
 };
-use super::strings::{read_string, read_wide_string, write_output_string};
+use super::strings::{
+    read_string, read_wide_string, write_output_string, write_wide_output_string,
+};
 
 /// Best-effort `free_stmt` notification for a statement that is being dropped.
 ///
@@ -1296,99 +1298,179 @@ pub unsafe extern "system" fn SQLDescribeCol(
     nullable_ptr: *mut SQLSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
-        let Some(stmt_id) = handles::from_handle(statement_handle) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(stmt) = handles::get_stmt(stmt_id) else {
-            return SQL_INVALID_HANDLE;
-        };
-        let Some(dbc) = handles::get_dbc(stmt.connection) else {
-            return SQL_INVALID_HANDLE;
-        };
-        // A disconnected connection has no live statement handles; the same
-        // condition SQLDisconnect leaves behind after invalidating them.
-        if !dbc.connected.load(Ordering::Acquire) {
-            return SQL_INVALID_HANDLE;
-        }
-        stmt.diags.clear();
-
-        let Some(count) = stmt.num_result_cols() else {
-            stmt.diags.set(
-                "HY010",
-                0,
-                "Function sequence error: the statement has not been executed",
-            );
-            return SQL_ERROR;
-        };
-
-        // A successful non-query execute has no result set; report that before
-        // the descriptor-index check so `set nocount on` is `07005`.
-        if count == 0 {
-            stmt.diags.set(
-                "07005",
-                0,
-                "Prepared statement is not a cursor-specification",
-            );
-            return SQL_ERROR;
-        }
-
-        let count = SQLUSMALLINT::try_from(count).unwrap_or(SQLUSMALLINT::MAX);
-        if column_number == 0 || column_number > count {
-            stmt.diags.set("07009", 0, "Invalid descriptor index");
-            return SQL_ERROR;
-        }
-
-        if buffer_length < 0 {
-            stmt.diags
-                .set("HY090", 0, "Invalid string or buffer length");
-            return SQL_ERROR;
-        }
-
-        let Some(record) = stmt.ird.record(column_number) else {
-            stmt.diags.set("07009", 0, "Invalid descriptor index");
-            return SQL_ERROR;
-        };
-        let column = record.column;
-
-        // The reference does not define null output pointers; guard each one so
-        // a null is never dereferenced. A null `ColumnName` writes no name but
-        // still receives the full `NameLengthPtr`.
         // SAFETY: the caller guarantees `column_name` is writable for
         // `buffer_length` bytes and each non-null output pointer is writable.
-        let return_code = unsafe {
-            write_output_string(column_name, buffer_length, &column.name, name_length_ptr)
-        };
-
-        if !data_type_ptr.is_null() {
-            // SAFETY: checked non-null above.
-            unsafe { *data_type_ptr = narrow(column.type_code) };
+        unsafe {
+            describe_col(
+                statement_handle,
+                column_number,
+                buffer_length,
+                data_type_ptr,
+                column_size_ptr,
+                decimal_digits_ptr,
+                nullable_ptr,
+                // SAFETY: forwarded from the caller and checked above.
+                |column| {
+                    write_output_string(column_name, buffer_length, &column.name, name_length_ptr)
+                },
+            )
         }
-        if !column_size_ptr.is_null() {
-            // SAFETY: checked non-null above.
-            unsafe {
-                *column_size_ptr = SQLULEN::try_from(column.column_size).unwrap_or(SQLULEN::MAX);
-            }
-        }
-        if !decimal_digits_ptr.is_null() {
-            // SAFETY: checked non-null above.
-            unsafe { *decimal_digits_ptr = narrow(column.decimal_digits) };
-        }
-        if !nullable_ptr.is_null() {
-            // SAFETY: checked non-null above.
-            unsafe {
-                *nullable_ptr = if column.nullable {
-                    SQL_NULLABLE
-                } else {
-                    SQL_NO_NULLS
-                };
-            }
-        }
-
-        if return_code == SQL_SUCCESS_WITH_INFO {
-            stmt.diags.set("01004", 0, "String data, right truncated");
-        }
-        return_code
     })
+}
+
+/// The wide form of [`SQLDescribeCol`]: `ColumnName` is UTF-16LE and
+/// `BufferLength`/`NameLengthPtr` count `SQLWCHAR` units.
+///
+/// Every other argument and the validation order are the ANSI entrypoint's;
+/// `ColumnSizePtr` remains a character count. Truncation is pair-safe and
+/// returns `SQL_SUCCESS_WITH_INFO`/`01004`.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLDescribeColW(
+    statement_handle: SQLHSTMT,
+    column_number: SQLUSMALLINT,
+    column_name: *mut SQLWCHAR,
+    buffer_length: SQLSMALLINT,
+    name_length_ptr: *mut SQLSMALLINT,
+    data_type_ptr: *mut SQLSMALLINT,
+    column_size_ptr: *mut SQLULEN,
+    decimal_digits_ptr: *mut SQLSMALLINT,
+    nullable_ptr: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: the caller guarantees `column_name` is writable for
+        // `buffer_length` units and each non-null output pointer is writable.
+        unsafe {
+            describe_col(
+                statement_handle,
+                column_number,
+                buffer_length,
+                data_type_ptr,
+                column_size_ptr,
+                decimal_digits_ptr,
+                nullable_ptr,
+                // SAFETY: forwarded from the caller and checked above.
+                |column| {
+                    write_wide_output_string(
+                        column_name,
+                        buffer_length,
+                        &column.name,
+                        name_length_ptr,
+                    )
+                },
+            )
+        }
+    })
+}
+
+/// Shared implementation of the ANSI and wide `SQLDescribeCol` entrypoints.
+///
+/// Validates in the reference's order: handle and connection state
+/// (`SQL_INVALID_HANDLE`), cleared diagnostics, prepared-or-executed state
+/// (`HY010`), non-query (`07005`) before the column index, column 0 or past the
+/// count (`07009`) before `BufferLength`, a negative `BufferLength` (`HY090`),
+/// then the IRD record. `write_name` writes the name in the entrypoint's
+/// encoding and units; a `SQL_SUCCESS_WITH_INFO` from it posts `01004`.
+#[allow(clippy::too_many_arguments)]
+unsafe fn describe_col(
+    statement_handle: SQLHSTMT,
+    column_number: SQLUSMALLINT,
+    buffer_length: SQLSMALLINT,
+    data_type_ptr: *mut SQLSMALLINT,
+    column_size_ptr: *mut SQLULEN,
+    decimal_digits_ptr: *mut SQLSMALLINT,
+    nullable_ptr: *mut SQLSMALLINT,
+    write_name: impl FnOnce(&Column) -> SQLRETURN,
+) -> SQLRETURN {
+    let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(stmt) = handles::get_stmt(stmt_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        return SQL_INVALID_HANDLE;
+    };
+    // A disconnected connection has no live statement handles; the same
+    // condition SQLDisconnect leaves behind after invalidating them.
+    if !dbc.connected.load(Ordering::Acquire) {
+        return SQL_INVALID_HANDLE;
+    }
+    stmt.diags.clear();
+
+    let Some(count) = stmt.num_result_cols() else {
+        stmt.diags.set(
+            "HY010",
+            0,
+            "Function sequence error: the statement has not been executed",
+        );
+        return SQL_ERROR;
+    };
+
+    // A successful non-query execute has no result set; report that before the
+    // descriptor-index check so `set nocount on` is `07005`.
+    if count == 0 {
+        stmt.diags.set(
+            "07005",
+            0,
+            "Prepared statement is not a cursor-specification",
+        );
+        return SQL_ERROR;
+    }
+
+    let count = SQLUSMALLINT::try_from(count).unwrap_or(SQLUSMALLINT::MAX);
+    if column_number == 0 || column_number > count {
+        stmt.diags.set("07009", 0, "Invalid descriptor index");
+        return SQL_ERROR;
+    }
+
+    if buffer_length < 0 {
+        stmt.diags
+            .set("HY090", 0, "Invalid string or buffer length");
+        return SQL_ERROR;
+    }
+
+    let Some(record) = stmt.ird.record(column_number) else {
+        stmt.diags.set("07009", 0, "Invalid descriptor index");
+        return SQL_ERROR;
+    };
+    let column = record.column;
+
+    // The reference does not define null output pointers; guard each one so a
+    // null is never dereferenced. A null `ColumnName` writes no name but still
+    // receives the full `NameLengthPtr`.
+    // SAFETY: the caller guarantees the name buffer is writable for
+    // `buffer_length` units and each non-null output pointer is writable.
+    let return_code = write_name(&column);
+
+    if !data_type_ptr.is_null() {
+        // SAFETY: checked non-null above.
+        unsafe { *data_type_ptr = narrow(column.type_code) };
+    }
+    if !column_size_ptr.is_null() {
+        // SAFETY: checked non-null above.
+        unsafe {
+            *column_size_ptr = SQLULEN::try_from(column.column_size).unwrap_or(SQLULEN::MAX);
+        }
+    }
+    if !decimal_digits_ptr.is_null() {
+        // SAFETY: checked non-null above.
+        unsafe { *decimal_digits_ptr = narrow(column.decimal_digits) };
+    }
+    if !nullable_ptr.is_null() {
+        // SAFETY: checked non-null above.
+        unsafe {
+            *nullable_ptr = if column.nullable {
+                SQL_NULLABLE
+            } else {
+                SQL_NO_NULLS
+            };
+        }
+    }
+
+    if return_code == SQL_SUCCESS_WITH_INFO {
+        stmt.diags.set("01004", 0, "String data, right truncated");
+    }
+    return_code
 }
 
 /// Narrow a wire `int32` metadata value to `SQLSMALLINT`, clamping rather than
