@@ -78,7 +78,8 @@ Every character-bearing call in the capture is the wide form:
 application never calls the ANSI exports; a DM that thunks would still hand the
 driver wide calls.
 
-flex-odbc has no wide entrypoints yet (Phase 5). The simulator therefore:
+flex-odbc had no wide entrypoints when this trace was captured (Phase 5). The
+simulator therefore:
 
 - normalizes a wide call to its ANSI export **when that export exists and the
   simulator dispatches it** (`SQLDriverConnectW`, `SQLExecDirectW`,
@@ -98,7 +99,7 @@ result buffer and records the byte indicator.
 Direct replay does not implement these functions, so they are PENDING, not
 failures:
 
-- `SQLGetFunctions`.
+- `SQLGetFunctions` — now dispatched; its two calls PASS.
 - `SQLSetConnectAttrW` / `SQLSetStmtAttrW` (no ANSI attribute exports).
 - `SQLMoreResults`.
 - Catalog probes: `SQLTablesW`, `SQLColumnsW`, `SQLPrimaryKeysW`,
@@ -108,6 +109,15 @@ failures:
 - The wide form of `SQLGetDiagRec` (Phase 5). `SQLDriverConnectW`,
   `SQLExecDirectW`, `SQLColAttributeW`, and `SQLGetInfoW` are normalized to
   ANSI and replayed.
+
+The catalog calls are in the raw trace — `SQLTablesW` 6, `SQLColumnsW` 5,
+`SQLPrimaryKeysW` 4, `SQLForeignKeysW` 7, `SQLGetTypeInfo` 3 occurrences — but
+`extract` selects only the last two threads that execute a table SELECT
+(`Trace::select_import_sessions`), which are the data threads, so the metadata
+threads never become sessions. `SQLGetTypeInfo` and `SQLGetDiagRecW` appear
+without a surrounding session (3 and 6 calls), so they could not be replayed
+even if their threads were selected. Extracting the catalog threads is a
+bounded follow-up, not part of this fixture.
 
 `SQLGetInfoW` was in this set when the trace was captured; Phase 4 added the
 ANSI `SQLGetInfo`, so its 14 calls now PASS through the W→ANSI thunk. It stays
@@ -139,7 +149,7 @@ change is part of this work.
 Direct replay of the checked-in fixture against the Rust sample or the mock
 sidecar reports:
 
-- 218 PASS, of which 165 are asserted and 53 are **unasserted**: the captured
+- 220 PASS, of which 53 are **unasserted**: the captured
   alloc/env/connect/exec/num-cols/col-attribute/get-info/fetch/get-data/free/
   disconnect sequence, including the `SQL_C_WCHAR` reads. The unasserted calls
   lost their `ENTER`/`EXIT` record in the interleaved trace (for example 12 of
@@ -147,13 +157,14 @@ sidecar reports:
   2 `SQLGetInfoW`; the rest are the orders connect, two `SQLSetEnvAttr` calls,
   the synthesized customers DBC allocation, and the customers
   `SQLNumResultCols`). They execute but are not compared. The summary prints
-  `PASS 218 (53 unasserted: captured EXIT lost)`.
+  `PASS 220 (53 unasserted: captured EXIT lost)`.
 - 0 DIFF and 0 FAIL.
-- 10 PENDING: 2 `SQLGetFunctions`, 2 `SQLSetConnectAttrW`, 2
-  `SQLSetStmtAttrW`, 2 `SQLMoreResults`, and 2 `SQLSetEnvAttr` (only the
+- 8 PENDING, as of 2026-12-05: 2 `SQLSetConnectAttrW`, 2 `SQLSetStmtAttrW`,
+  2 `SQLMoreResults`, and 2 `SQLSetEnvAttr` (only the
   `SQL_ATTR_CONNECTION_POOLING` step, which the DM screens). The 14
   `SQLGetInfoW` calls moved from PENDING to PASS when Phase 4 added
-  `SQLGetInfo`.
+  `SQLGetInfo`; `SQLGetFunctions` (2) and the `SQL_ATTR_LOGIN_TIMEOUT`
+  `SQLSetConnectAttrW` calls also now PASS.
 
 `--check-data` also passes: the captured row values are the sample fixture
 values. The comparison remains opt-in.
