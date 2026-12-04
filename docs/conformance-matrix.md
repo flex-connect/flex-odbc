@@ -1,4 +1,4 @@
-# Conformance matrix: the 39 exports
+# Conformance matrix: the 40 exports
 
 Compiled from `.claude/rules/odbc-behavior.md`, the per-function specs in
 `docs/test-specs/`, the captured baselines in `test-data/expected/`, and the
@@ -34,6 +34,7 @@ dedicated argument test. A Replay wildcard can include a scenario recorded in
 | `SQLPrepare` | Null text `HY009`; bad length `HY090`; open cursor `24000`; transport `08S01`; installs the IRD, keeps ARD | SDK `statement_prepare`; ABI `prepare_through_the_dll`; Replay `prepare_*` |
 | `SQLExecDirect` | Null text `HY009`; bad length `HY090`; sidecar rejection mapped; transport `08S01` | SDK `statement_exec_direct`; ABI path via `execute`; Replay `exec_direct_*` |
 | `SQLExecDirectW` | Wide form of `SQLExecDirect`: UTF-16LE `StatementText`, `SQLWCHAR`-counted `TextLength`, null text `HY009` (checked before the length), bad length `HY090`, the shared sidecar mapping/`08S01`, an open cursor replaced rather than `24000`, no output arguments. Reference-derived; no capture exists | ABI `exec_direct_w_through_the_dll`; unit `strings.rs::wide_*` |
+| `SQLPrepareW` | Wide form of `SQLPrepare`: UTF-16LE `StatementText`, `SQLWCHAR`-counted `TextLength`, null text `HY009` (checked before the length), bad length `HY090`, an open cursor `24000` before any request (unlike `SQLExecDirect`), the IRD installed with no cursor and no row count while the ARD is kept, the shared sidecar mapping/`08S01`, no output arguments. Reference-derived; no capture exists | ABI `prepare_w_through_the_dll`; unit `strings.rs::wide_*` |
 | `SQLExecute` | Unprepared `HY010`; open cursor `24000`; re-executable after close; transport `08S01` | SDK `statement_execute`; ABI `execute_through_the_dll`; Replay `execute_*`, `double_execute_after_prepare` |
 | `SQLFreeStmt` | Unknown option `HY092`; `SQL_CLOSE` discards the cursor; `SQL_UNBIND`/`SQL_RESET_PARAMS` clear the ARD/APD; `SQL_DROP` frees the handle | SDK `statement_free_stmt`; ABI `allocates_sets_env_attr_and_frees_through_the_dll`; Replay `free_stmt_*` |
 | `SQLCloseCursor` | No cursor `24000`; prepared state preserved; host-local | ABI `close_cursor_follows_the_captured_states`; Replay `close_cursor_*` |
@@ -87,8 +88,8 @@ differ from a strict reading or are not exercised by a capture; each is in
 - Catalog replies that are malformed but successful are not yet hardened to
   `HY000`.
 - The remaining wide (`SQL...W`) entrypoints and `SQL_C_WCHAR` in `SQLBindCol`
-  are Phase 5; `SQLDriverConnectW`, `SQLConnectW`, and `SQLExecDirectW` have
-  landed without a capture.
+  are Phase 5; `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, and
+  `SQLPrepareW` have landed without a capture.
 
 ## Adding a row
 
