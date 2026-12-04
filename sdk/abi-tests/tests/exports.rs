@@ -540,7 +540,7 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
 }
 
 /// `SQLDriverConnectW` through the real DLL: UTF-16 input and echo, WCHAR-counted
-/// lengths, pair-safe truncation, and the shared connect validation.
+/// lengths, truncation, and the shared connect validation.
 #[test]
 fn driver_connect_w_through_the_dll() {
     let mock = mock_sidecar_path();

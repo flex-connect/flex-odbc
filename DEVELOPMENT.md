@@ -192,7 +192,8 @@ reconnect (08002), disconnect (and 08003 on a second call), truncation (01004),
 non-ASCII values, `SQLConnect` (including an empty DSN), empty connection
 strings, and freeing the environment while connections remain (HY010). The
 direct-FFI ABI tier covers the same connect path through `SQLDriverConnectW`
-with UTF-16LE input, echo, `SQLWCHAR`-counted lengths, and pair-safe truncation.
+with UTF-16LE input, echo, `SQLWCHAR`-counted lengths, and truncation (pair-safe
+truncation is asserted by the `strings.rs` unit tests).
 
 The harness also replays the captured function baselines
 (`test-harness/src/function_baseline_replay.rs`): flex/portable scenarios run against the driver
