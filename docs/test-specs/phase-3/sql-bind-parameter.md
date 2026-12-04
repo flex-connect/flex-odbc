@@ -110,8 +110,9 @@ SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVAL
 `SQLBindParameter` is host-local APD state and sends nothing to the sidecar at
 bind time. `SQLExecDirect` and `SQLExecute` snapshot the bindings, convert each
 C value to the bound SQL type, and send `repeated Parameter { number, sql_type,
-value }` with the request (ADR 0004); the mock substitutes each `?` marker with
-the value's SQL literal. The conversion matrix is a subset of the reference
+value }` with the request (ADR 0004); the mock and the three CSV samples
+substitute each `?` marker with the value's SQL literal. The conversion matrix
+is a subset of the reference
 (text-to-decimal, text-to-timestamp, date/time targets, and data-at-execution
 are deferred; see "Conflicts / pending").
 `SQLNumParams` is host-local and reports 0 as a placeholder: the real count is
@@ -120,9 +121,9 @@ parse markers. `SQLDescribeParam` is sidecar-backed: the host forwards a
 `describe_param` request and the sidecar parses the markers. The mock sidecar
 implements that parsing so the SDK and ABI tiers exercise the channel, and the
 three CSV samples parse markers the same way for the cross-implementation tier:
-`?` counts only outside single-quoted text, so a quoted `?` is a literal.
-Sending bound values to the sidecar at `SQLExecute`/`SQLExecDirect` is deferred
-(see "Conflicts / pending").
+`?` counts only outside single-quoted text, so a quoted `?` is a literal. The
+three samples also substitute the bound input values into the text, rendering
+each as a SQL literal (ADR 0004).
 
 ## Scenarios
 
@@ -215,9 +216,8 @@ literal selects the row):
   The reference reads `SQL_DESC_CONCISE_TYPE`/`SQL_DESC_NULLABLE` from the IPD,
   which the driver normally populates from the data source. The host forwards
   `describe_param` and reports the sidecar's record. The mock parses markers; the
-  three CSV samples do not and answer `HYC00`. Marker parsing and value
-  substitution in the samples are deferred (see `docs/deferred.md`); the mock
-  substitutes.
+  three CSV samples answer `HYC00` for `SQLDescribeParam` (sample marker parsing
+  is a follow-up), but they substitute bound values like the mock.
 - **`SQLDescribeParam` after `SQLExecDirect` is `HY010`.**
   The reference permits it (its `HY010` covers calls before either prepare or
   exec-direct), but the statement does not retain the directly executed text, so
