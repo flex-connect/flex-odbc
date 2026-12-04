@@ -220,9 +220,11 @@ prepare/execute, metadata, binding, and cursor-close functions remain.
   ADR 0002 keeps this as a host choice and adds out-of-band cancellation.
 - The wire format changes before any release; there are no released sidecars to
   keep compatible, so the legacy unversioned format is simply replaced.
-- Long-lived per-environment sidecars make orphan prevention more important;
-  a Windows Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` should be added
-  (follow-up).
+- Long-lived per-environment sidecars make orphan prevention more important.
+  Implemented (#22): every spawned sidecar is assigned to a process-wide Windows
+  Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
+  (`platform.rs::keep_child_on_host_exit`), so a crashed host reaps its children.
+  Reuse and idle shutdown remain open under #22.
 - `sdk/abi-tests` allocation tests now need a configuration and mock sidecar, or must
   use the export-table test only.
 

@@ -450,7 +450,7 @@ remote/gRPC sidecars (future ADR).
 |---|---|
 | Read timeouts and `SQLCancel`/`SQLCancelHandle` | #1, ADR 0002 |
 | Sidecar reuse and idle shutdown | #22 |
-| Windows Job Object / Unix reaping | #22, ADR 0001 |
+| Windows Job Object (landed) / Unix reaping (open) | #22, ADR 0001, #4 |
 | ODBC async execution | future ADR; out of scope in #1 |
 | Remote/gRPC transport | future ADR; not an `ipc.mode` |
 | Pull/unary fetch | Phase 2; ADR 0002 |
