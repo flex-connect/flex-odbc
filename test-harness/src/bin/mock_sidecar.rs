@@ -1369,6 +1369,21 @@ fn prepared_operation(request_id: u64, connection_id: u64, result: Option<Result
     )
 }
 
+/// Count `?` parameter markers outside single-quoted SQL strings, matching the
+/// samples' marker scan.
+fn parameter_marker_count(query: &str) -> usize {
+    let mut in_string = false;
+    let mut markers = 0;
+    for character in query.chars() {
+        match character {
+            '\'' => in_string = !in_string,
+            '?' if !in_string => markers += 1,
+            _ => {}
+        }
+    }
+    markers
+}
+
 /// A successful `describe_param` reply carrying one parameter's metadata. The
 /// shape is deterministic so the host's indexing is observable: parameter `n`
 /// is a VARCHAR whose column size is `10 * n`.
@@ -1998,7 +2013,7 @@ fn main() {
                 {
                     // The mock parses markers so the host's SQLDescribeParam
                     // path is exercised without a real data source.
-                    let count = query.matches('?').count() as u32;
+                    let count = parameter_marker_count(query) as u32;
                     if describe.parameter_number == 0 || describe.parameter_number > count {
                         describe_param_failure(request_id, "07009", "invalid parameter number")
                     } else {

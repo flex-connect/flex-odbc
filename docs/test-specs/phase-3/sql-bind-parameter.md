@@ -113,7 +113,8 @@ the number of parameter markers in the prepared text, and the host does not
 parse markers. `SQLDescribeParam` is sidecar-backed: the host forwards a
 `describe_param` request and the sidecar parses the markers. The mock sidecar
 implements that parsing so the SDK and ABI tiers exercise the channel, and the
-three CSV samples parse markers the same way for the cross-implementation tier.
+three CSV samples parse markers the same way for the cross-implementation tier:
+`?` counts only outside single-quoted text, so a quoted `?` is a literal.
 Sending bound values to the sidecar at `SQLExecute`/`SQLExecDirect` is deferred
 (see "Conflicts / pending").
 
@@ -129,6 +130,7 @@ stray frame would be observable.
 | `bind_parameter_argument_rules_match_the_reference` | host-local | `07009` (number < 1), `HY003`, `HY004`, `HY090`, `HY105`, `HY009` (null value with a null or ordinary indicator; null indicator with a value), `HY104`, `HYC00` for output/streamed parameters, and `SQL_SUCCESS` for a null value with a data-at-execution indicator. |
 | `num_params_is_a_zero_placeholder_after_prepare` | mock sidecar | `HY010` before prepare; 0 after prepare; bindings and `SQL_RESET_PARAMS` do not change the reported count. |
 | `describe_param_reports_the_sidecar_parameter_metadata` | mock sidecar | `HY010` before prepare; the mock's per-marker records (VARCHAR, ColumnSize `10 * n`, digits 0, `SQL_NULLABLE`) for parameters 1 and 2; `07009` for 0 and for a number past the markers; a binding does not change the answer; a statement with no markers reports no parameters. |
+| `describe_param_ignores_markers_inside_string_literals` | mock sidecar | A quoted `?` is a literal, not a marker: `select '?' ... where id = ?` has one parameter, so parameter 2 is `07009`. |
 | `describe_param_rejects_malformed_sidecar_metadata` | mock sidecar | A successful reply whose SQL type is not a valid ODBC type is `HY000`. |
 | `describe_param_reports_a_transport_failure` | mock sidecar | A sidecar that exits after prepare makes `SQLDescribeParam` `08S01` and leaves the process exited. |
 
