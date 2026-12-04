@@ -87,7 +87,7 @@ behavior to resolve an item silently.
 
 ## SQLColumns (Phase 4)
 
-### 2026-12-03 — Sample backends keep a prior catalog cursor across prepare/non-query execute — open
+### 2026-12-03 — Sample backends keep a prior catalog cursor across prepare/non-query execute — resolved
 - Found by: reviewer, while reviewing `SQLColumns` (Phase 4)
 - Observed: the mock clears its shared catalog cursor on execute/prepare, but the Rust,
   C#, and Java samples only clear the prepared query and insert a cursor for
@@ -97,9 +97,11 @@ behavior to resolve an item silently.
   non-query execute on the same statement.
 - Expected: a new execute/prepare on a statement replaces its prior result; parity
   with the mock's shared catalog cursor.
-- Needed: remove the statement's catalog cursor in `prepare` and in the
-  non-query/empty branches of `exec_direct`/`execute` in all three samples, with a
-  unit test each.
+- Resolution: the Rust, C#, and Java `CsvBackend`s now remove the statement's
+  catalog cursor at the same points the mock does — on a successful `prepare`,
+  `exec_direct`, and `execute` — so a non-query or empty execution no longer
+  leaves stale catalog rows fetchable. Each sample has a unit test for the
+  prepare, direct-execute, and prepared-execute paths.
 
 ### 2026-12-03 — Catalog reply hardening and fetch-continuation coverage — open
 - Found by: reviewer, while reviewing `SQLColumns` (Phase 4)
@@ -365,18 +367,24 @@ behavior to resolve an item silently.
   Bindings do not change the count; a directly executed statement stays
   `HY010`.
 
-### 2026-12-03 — The samples answer SQLDescribeParam with HYC00 — open
+### 2026-12-03 — The samples answer SQLDescribeParam with HYC00 — resolved
 - Found by: architect, on the user's direction (sidecar-backed, mock only)
 - Observed: `SQLDescribeParam` forwards `describe_param` to the sidecar. The
   mock parses the prepared text's `?` markers and returns a deterministic
-  record per parameter; the three CSV samples do not parse markers and answer
-  `HYC00` "parameter metadata is not implemented".
+  record per parameter; the three CSV samples did not parse markers and
+  answered `HYC00` "parameter metadata is not implemented".
 - Expected: the [SQLDescribeParam
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldescribeparam-function?view=sql-server-ver17)
   reads the IPD fields populated from the data source; a backend that cannot
   describe a parameter may return `HYC00`.
-- Needed: make the samples parse markers (and substitute values) with the
-  parameter-execution work; the host channel and the mock are complete.
+- Resolution: the Rust, C#, and Java `CsvBackend`s scan the stored prepared text
+  for markers outside single-quoted strings and report `VARCHAR(10 * n)`,
+  decimal digits 0, and nullable, matching the mock; an unprepared statement is
+  `HY010`, a disconnected connection `08003`, and a number below 1 or past the
+  markers `07009`. Each sample has unit tests and the router dispatch is
+  covered. The C# `OdbcBackend` still answers `HYC00` because
+  `System.Data.Odbc` exposes no parameter metadata before execution. Value
+  substitution at execute remains part of the parameter-execution work.
 
 ### 2026-12-03 — SQLDescribeParam after SQLExecDirect is HY010 — open
 - Found by: architect, while wiring the sidecar-backed describe
@@ -922,7 +930,7 @@ behavior to resolve an item silently.
 - Needed: none; the host implements the reference semantics and the fixture
   stays unchanged.
 
-### 2026-12-01 — Repeated SQLGetData on a NULL column returns SQL_NULL_DATA again — open
+### 2026-12-01 — Repeated SQLGetData on a NULL column returns SQL_NULL_DATA again — resolved
 - Found by: reviewer, while reviewing `SQLGetData` (Phase 2)
 - Observed: `SQLGetData` in `sdk/src/odbc/ffi/statement.rs` returns
   `SQL_SUCCESS`/`SQL_NULL_DATA` on every call for a NULL cell; the reference says
@@ -932,10 +940,11 @@ behavior to resolve an item silently.
   `SQL_NO_DATA` on the second, agreeing with the reference.
 - Expected: [SQLGetData reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
   "Retrieving Data with SQLGetData", steps 1-2.
-- Needed: consume the column on the NULL path so the second read is
-  `SQL_NO_DATA`. Per D18 this is a separate fix, not part of the C-type
-  conversion PR; `get_data_null_repeated` stays in `PENDING_REPLAY` until it
-  lands.
+- Resolution: the NULL path now installs a consumed read state for the column,
+  so a second read with either the same or a different target type is
+  `SQL_NO_DATA`, matching the reference's "all calls after the first". Per D18
+  this was a separate fix, not part of the C-type conversion PR;
+  `get_data_null_repeated` left `PENDING_REPLAY` and replays green.
 
 ### 2026-12-01 — SQLGetData partial reads use CP_ACP byte offsets — open
 - Found by: reviewer, while reviewing `SQLGetData` (Phase 2)
@@ -983,6 +992,9 @@ behavior to resolve an item silently.
   - `SQLSetEnvAttr` with an unknown attribute: SQL Server returns `HY011`;
     the host returns `HY092`. (The too-late case, after a connection is
     allocated, matches: both return `HY010`.)
+  - A sidecar transport failure during connect: the host returns `08001`
+    (unable to establish). The reference also defines `08S01` for a link
+    failure before completion; the host keeps `08001`.
   Resolve each in the phase that touches it, using the captured scenario; do not
   change behavior in the capture-only change.
 - **Server-specific scenarios are capture-only.** SQL syntax and object errors

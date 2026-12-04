@@ -81,9 +81,9 @@ same commit that completes a phase.
   inside literals, delimited identifiers, and comments are skipped, and
   bindings do not change the count). `SQLDescribeParam` is sidecar-backed: it sends a
   `describe_param` request and reports the sidecar's per-parameter SQL type,
-  size, digits, and nullability; the mock parses markers and the samples answer
-  `HYC00` until they do; `07009` covers numbers below 1 and numbers past the
-  markers. There is no SQL Server
+  size, digits, and nullability; the mock and the samples parse markers;
+  `07009` covers numbers below 1 and numbers past the markers. There is no SQL
+  Server
   capture for these functions; the expectations are reference-derived and
   mock-verified (`docs/test-specs/phase-3/sql-bind-parameter.md`).
 - `SQLGetTypeInfo` is host-local and sends nothing to the sidecar. It installs
@@ -700,7 +700,7 @@ not change the ledger.
 | 0 | done | `feature/sql-execute` (`SQLPrepare` and `SQLExecute` landed; the statement spine is complete) | `docs/deferred.md` |
 | 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
-| 3 | done (bind, a host-side marker count, and sidecar-backed describe; parameter execution and marker parsing in the samples deferred) | `feature/sql-bind-parameter-2` | `docs/deferred.md` (no capture, sending bound values, samples answer HYC00, HY009 deviation, output parameters) |
+| 3 | done (bind, a host-side marker count, sidecar-backed describe, and marker parsing in the mock and the samples; parameter execution deferred) | `feature/sql-bind-parameter-2` | `docs/deferred.md` (no capture, sending bound values, HY009 deviation, output parameters) |
 | 4 | done | `feature/sql-columns` (all five catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and `SQLColumns`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 5 | planned | — | — |
 
