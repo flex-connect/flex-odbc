@@ -1,4 +1,4 @@
-# Conformance matrix: the 47 exports
+# Conformance matrix: the 48 exports
 
 Compiled from `.claude/rules/odbc-behavior.md`, the per-function specs in
 `docs/test-specs/`, the captured baselines in `test-data/expected/`, and the
@@ -54,6 +54,7 @@ dedicated argument test. A Replay wildcard can include a scenario recorded in
 | `SQLGetInfoW` | Wide form of `SQLGetInfo`: UTF-16LE character values, **byte-counted even** `BufferLength` and byte `StringLengthPtr` (26 for `SQL_DRIVER_NAME`, 40 for `SQL_DBMS_NAME`), numeric values (`SQLUSMALLINT` 2 / `SQLUINTEGER` 4) keeping the ANSI ABI and ignoring `BufferLength`, `HY090` for a negative/odd character buffer with a non-null pointer, pair-safe truncation with `SQL_SUCCESS_WITH_INFO` and a posted `01004`, `HYC00`, `08003`, `08S01`, and malformed `HY000`. Reference-derived; no capture exists | ABI `get_info_w_through_the_dll`; unit `strings.rs::wide_byte_counted_*` |
 | `SQLGetFunctions` | Undefined id `HY095`; unconnected `HY010`; both bitmap shapes; null pointer guarded | SDK `connection_get_functions`; ABI `get_functions_through_the_dll`; Replay `get_functions_*` |
 | `SQLGetTypeInfo` | Invalid type `HY004`; open cursor `24000`; seven basic types and the 19 reference columns | SDK `statement_get_type_info`; ABI `get_type_info_through_the_dll`; Replay `get_type_info_*` |
+| `SQLGetTypeInfoW` | Wide form of `SQLGetTypeInfo`: no wide arguments (identical `(SQLHSTMT, SQLSMALLINT)` signature), the identical 19-column result set with `SQL_VARCHAR` character columns, the `SQL_ALL_TYPES` seven rows in `DATA_TYPE` order (`-9, -7, 3, 4, 8, 12, 93`), a valid-unsupported type as the same 19 columns with zero rows and row count 0, `HY004` for an invalid type with the statement unchanged, the open-cursor `24000` gate before type validation, the cleared prepared state (`SQLExecute` -> `HY010`), the execute row-count rule, and wide access via `SQL_C_WCHAR` in `SQLGetData`. Reference-derived; no capture exists | ABI `get_type_info_w_through_the_dll` |
 | `SQLTables` | Negative filter length `HY090`; open cursor `24000`; verbatim filters; sidecar mapping; `08S01` | SDK `statement_tables`; ABI `tables_through_the_dll`; Replay `sql_tables_*` |
 | `SQLTablesW` | Wide form of `SQLTables`: UTF-16LE filters, `SQLWCHAR`-counted `NameLength1..4` (`c%` with length 2 is a wildcard, not the literal `c`), a null pointer as the unconstrained filter with its length ignored and `""` matching only the empty name, a negative length other than `SQL_NTS` as `HY090` with no `get_tables` frame, the open-cursor `24000` gate before the filter reads, the identical five-column result set, and the inherited `HYT00`/`HY000`/`08S01` mapping. Reference-derived; no capture exists | ABI `tables_w_through_the_dll`; unit `strings.rs::wide_*` |
 | `SQLColumns` | Same argument rules as `SQLTables`; eighteen reference columns | SDK `statement_columns`; ABI `columns_through_the_dll`; Replay `sql_columns_*` |
@@ -95,14 +96,16 @@ differ from a strict reading or are not exercised by a capture; each is in
 - Catalog replies that are malformed but successful are not yet hardened to
   `HY000`.
 - The remaining wide (`SQL...W`) entrypoints and `SQL_C_WCHAR` in `SQLBindCol`
-  are Phase 5; eleven wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
+  are Phase 5; twelve wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
   `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`,
-  `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, and
-  `SQLColumnsW` —
+  `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`,
+  `SQLColumnsW`, and `SQLGetTypeInfoW` —
   have landed without a capture. `SQLColAttributeW`, `SQLGetDiagFieldW`, and
   `SQLGetInfoW` count `BufferLength`/`StringLengthPtr` in bytes, not
   `SQLWCHAR` units as `SQLDescribeColW`, `SQLGetDiagRecW`, `SQLTablesW`, and
   `SQLColumnsW` do.
+  `SQLGetTypeInfoW` has no `SQLWCHAR` argument and installs the identical
+  `SQL_VARCHAR` result set; Unicode access is a `SQL_C_WCHAR` target.
 
 ## Adding a row
 
