@@ -151,7 +151,13 @@ Guardrails:
   bug is recorded in `docs/deferred.md`, filed, and deferred (D4).
 - Worktree isolation is decided at spawn; sequential agents share the main
   tree (D5).
-- The architect never pushes, opens, or merges a PR without the user's go.
+- The architect pushes, opens, and merges PRs on its own judgment once the
+  change is confident: the gate is green, review findings are resolved or
+  explicitly deferred, and the branch is clean. Do not ask for a merge go-ahead.
+  The exception is a genuine decision or question for the user (an unresolved
+  trade-off, a spec/reference conflict, a change to a guarded invariant); in
+  that case pose the branch/PR and continue with the next task rather than
+  blocking.
 
 ## Configuration and lifecycle
 
