@@ -2847,6 +2847,69 @@ pub unsafe extern "system" fn SQLSetCursorName(
     })
 }
 
+/// Set the name of the cursor associated with the statement, wide form.
+///
+/// This is host-local like `SQLSetCursorName`; `CursorName` is UTF-16LE and
+/// `NameLength` counts `SQLWCHAR` (16-bit) units. The handle and connection are
+/// validated like `SQLSetCursorName`: a stale token or a disconnected
+/// connection is `SQL_INVALID_HANDLE`, a null `CursorName` pointer is
+/// `SQL_ERROR`/`HY009`, and a negative `NameLength` other than `SQL_NTS` is
+/// `SQL_ERROR`/`HY090`. `SQL_NTS` reads to the NUL; a non-negative length
+/// selects that unit prefix. The name content and state rules are
+/// [`handles::Statement::set_cursor_name_wide`]'s: the 128-unit maximum counts
+/// `SQLWCHAR` units, and the rest matches the ANSI form.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLSetCursorNameW(
+    statement_handle: SQLHSTMT,
+    cursor_name: *mut SQLWCHAR,
+    name_length: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        if cursor_name.is_null() {
+            stmt.diags.set("HY009", 0, "Invalid use of null pointer");
+            return SQL_ERROR;
+        }
+
+        if name_length < 0 && name_length != SQL_NTS {
+            stmt.diags
+                .set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+
+        // SAFETY: the caller guarantees the buffer is readable for
+        // `name_length` units, or NUL-terminated for SQL_NTS.
+        let name = match unsafe { read_wide_string(cursor_name, SQLINTEGER::from(name_length)) } {
+            Ok(name) => name,
+            Err(error) => {
+                stmt.diags.set(
+                    "HY090",
+                    0,
+                    format!("Invalid string or buffer length: {error}"),
+                );
+                return SQL_ERROR;
+            }
+        };
+
+        stmt.set_cursor_name_wide(&dbc, stmt_id, &name)
+    })
+}
+
 /// Copy a cursor name into an ANSI output buffer without splitting an encoded
 /// character.
 ///

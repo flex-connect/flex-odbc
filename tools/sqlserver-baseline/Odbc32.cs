@@ -214,6 +214,17 @@ internal static class Odbc
         short nameLength);
 
     /// <summary>
+    /// Wide form of <see cref="SQLSetCursorName"/>: the name is UTF-16LE and
+    /// <c>NameLength</c> counts SQLWCHAR (16-bit) units. The caller marshals
+    /// the buffer so a null pointer and an explicit unit length can be passed.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLSetCursorNameW(
+        IntPtr statementHandle,
+        byte[]? cursorName,
+        short nameLength);
+
+    /// <summary>
     /// Read back a statement's cursor name. The name buffer is marshalled by
     /// the caller so a null <c>CursorName</c> (the reference's "return the
     /// length but no text") can be passed.

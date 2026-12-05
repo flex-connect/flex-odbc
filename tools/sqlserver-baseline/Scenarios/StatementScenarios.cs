@@ -621,6 +621,170 @@ internal static partial class Scenarios
             context.SetCursorName(stmt, "read_back_name");
             context.GetCursorName(stmt, bufferLength: Odbc.SQL_NTS, match: ["return", "sql_state"]);
         }),
+        new("set_cursor_name_w_allocated_statement", 5, "flex", "portable", context =>
+        {
+            // The wide entrypoint accepts a UTF-16 name on an allocated
+            // statement (no cursor is open; the call is host-local).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "w_cursor_allocated");
+        }),
+        new("set_cursor_name_w_prepared_statement", 5, "flex", "portable", context =>
+        {
+            // A prepared statement (no cursor open) accepts a wide name.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, SelectCustomerIds);
+            context.SetCursorNameW(stmt, "w_cursor_prepared");
+        }),
+        new("set_cursor_name_w_explicit_length", 5, "flex", "portable", context =>
+        {
+            // NameLength counts SQLWCHAR units, not bytes: 1 selects the single
+            // unit "é" from "é_prefix". The second statement's exact "é" is a
+            // duplicate only if that unit prefix was applied (a byte count
+            // would select a partial unit).
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr stmt2 = context.AllocExtraStmt(dbc);
+            context.SetCursorNameW(stmt, "é_prefix", nameLength: 1);
+            context.SetCursorNameW(stmt2, "é", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_w_duplicate", 5, "flex", "portable", context =>
+        {
+            // The wide name is unique per connection, like the ANSI form.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr stmt2 = context.AllocExtraStmt(dbc);
+            context.SetCursorNameW(stmt, "w_duplicate");
+            context.SetCursorNameW(stmt2, "w_duplicate", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_w_duplicate_case_variant", 5, "flex", "portable", context =>
+        {
+            // A bare wide identifier is compared case-insensitively.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr stmt2 = context.AllocExtraStmt(dbc);
+            context.SetCursorNameW(stmt, "W_CursorCase");
+            context.SetCursorNameW(stmt2, "w_cursorcase", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_w_sqlcur_prefix", 5, "flex", "portable", context =>
+        {
+            // The reserved SQLCUR prefix is rejected for the wide form too.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "SQLCURwprobe", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_w_sql_cur_prefix", 5, "flex", "portable", context =>
+        {
+            // The reserved SQL_CUR prefix is rejected for the wide form too.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "SQL_CURwprobe", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_w_length_18", 5, "flex", "portable", context =>
+        {
+            // The reference's 18-character interoperability guidance.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, CursorName(18));
+        }),
+        new("set_cursor_name_w_length_128", 5, "flex", "portable", context =>
+        {
+            // Re-confirm the driver maximum for the wide entrypoint (128
+            // ASCII SQLWCHAR units).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, CursorName(128), match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_w_length_129", 5, "flex", "portable", context =>
+        {
+            // One SQLWCHAR unit past the captured maximum is 34000 (no 01004
+            // truncation in the ANSI capture).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, CursorName(129), match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_w_length_256", 5, "flex", "portable", context =>
+        {
+            // Far past the maximum, to distinguish a truncating driver from a
+            // rejecting one on the wide path.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, CursorName(256), match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_w_non_ascii_length_128", 5, "flex", "portable", context =>
+        {
+            // 128 non-ASCII BMP units: accepted only if the maximum counts
+            // SQLWCHAR units, not UTF-16 bytes (a 128-unit swath is 256 bytes).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, NonAsciiCursorName(128), match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_w_non_ascii_length_129", 5, "flex", "portable", context =>
+        {
+            // 129 non-ASCII BMP units are over the unit maximum (34000).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, NonAsciiCursorName(129), match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_w_non_bmp_length_128", 5, "flex", "portable", context =>
+        {
+            // A surrogate pair counts two SQLWCHAR units: 126 ASCII units plus
+            // one non-BMP character is 128 units but 127 code points, so it is
+            // at the maximum under unit counting.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, NonBmpCursorName(128), match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_w_non_bmp_length_129", 5, "flex", "portable", context =>
+        {
+            // 127 ASCII units plus one non-BMP character is 129 units but only
+            // 128 code points: 34000 proves the maximum counts units, not code
+            // points.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, NonBmpCursorName(129), match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_w_non_bmp_duplicate", 5, "flex", "portable", context =>
+        {
+            // Duplicate comparison uses the SQLWCHAR sequence; a surrogate pair
+            // matches itself and is not down-converted to a different name.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr stmt2 = context.AllocExtraStmt(dbc);
+            context.SetCursorNameW(stmt, "dup\U0001F600name");
+            context.SetCursorNameW(stmt2, "dup\U0001F600name", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_w_executed_cursor", 5, "flex", "dm", context =>
+        {
+            // An executed, un-fetched cursor is not settable (24000, DM-screened).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.SetCursorNameW(stmt, "w_cursor_executed", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_w_after_fetch", 5, "flex", "dm", context =>
+        {
+            // A positioned cursor is not settable (24000, DM-screened).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.SetCursorNameW(stmt, "w_cursor_positioned", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_w_empty", 5, "flex", "dm", context =>
+        {
+            // A zero-length wide name is 34000 (DM-screened), distinct from a
+            // null pointer.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, string.Empty, match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_w_null_name", 5, "flex", "dm", context =>
+        {
+            // A null CursorName pointer is HY009 (DM-screened).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, null, nullPointer: true, match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_w_negative_length", 5, "flex", "dm", context =>
+        {
+            // A negative NameLength other than SQL_NTS is HY090 (DM-screened).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "w_negative_length", nameLength: -4, match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_w_null_handle", 5, "flex", "dm", context =>
+        {
+            // The Driver Manager screens a null statement handle.
+            context.SetCursorNameW(IntPtr.Zero, "w_null_handle", match: ["return"]);
+        }),
+        new("set_cursor_name_w_after_free", 5, "flex", "dm", context =>
+        {
+            // The Driver Manager rejects a stale statement handle.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.FreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
+            context.SetCursorNameW(stmt, "w_after_free", match: ["return"]);
+        }),
     ];
 
     /// <summary>
@@ -630,5 +794,25 @@ internal static partial class Scenarios
     private static string CursorName(int length)
     {
         return "c" + new string('x', length - 1);
+    }
+
+    /// <summary>
+    /// A cursor name of exactly <paramref name="length"/> non-ASCII BMP
+    /// SQLWCHAR units (two UTF-16 bytes each), used to separate a unit maximum
+    /// from a byte maximum.
+    /// </summary>
+    private static string NonAsciiCursorName(int length)
+    {
+        return new string('é', length);
+    }
+
+    /// <summary>
+    /// A cursor name of exactly <paramref name="units"/> SQLWCHAR units ending
+    /// in one non-BMP character (a surrogate pair, two units and one code
+    /// point), used to separate a unit maximum from a code-point maximum.
+    /// </summary>
+    private static string NonBmpCursorName(int units)
+    {
+        return new string('x', units - 2) + "\U0001F600";
     }
 }

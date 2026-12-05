@@ -1101,6 +1101,19 @@ behavior to resolve an item silently.
 
 ## SQLSetCursorName (Phase 5)
 
+### 2026-12-05 — `.claude/rules` are stale after SQLSetCursorNameW — open
+- Found by: architect, while landing `SQLSetCursorNameW` (Phase 5)
+- Observed: `.claude/rules/odbc-behavior.md` still says 39 supported ids / 55
+  exported symbols, omits `SQLSetCursorName`/`SQLSetCursorNameW` from its
+  entrypoint and `SQLGetFunctions` bullets, and says sixteen wide entrypoints.
+  The landed branch has 42 supported ids, 61 exported symbols, and nineteen
+  wide entrypoints; `docs/conformance-matrix.md`, `docs/handoff.md`,
+  `DEVELOPMENT.md`, and `docs/roadmap.md` are updated.
+- Expected: the rule files track the landed surface (see the SQLForeignKeys
+  item under "Statement and connection attributes").
+- Needed: apply the update when writes under `.claude/` are permitted; the
+  harness denies architect writes. No code change.
+
 ### 2026-12-05 — Quoted cursor-name case sensitivity is not implemented — open
 - Found by: reviewer, while reviewing `SQLSetCursorName` (Phase 5)
 - Observed: `Statement::set_cursor_name` compares every duplicate with
@@ -1114,7 +1127,9 @@ behavior to resolve an item silently.
   character.
 - Needed: capture the delimited-name behavior (or decide it from the
   reference) before implementing a quoted-name comparison; until then the
-  captured bare-name semantics are the whole contract.
+  captured bare-name semantics are the whole contract. The wide form shares
+  the same `eq_ignore_ascii_case` comparison, so the gap applies to
+  `SQLSetCursorNameW` too.
 
 ### 2026-12-05 — `.claude/rules` are stale after SQLSetCursorName — open
 - Found by: architect, while landing `SQLSetCursorName` (Phase 5)

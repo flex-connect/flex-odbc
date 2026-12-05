@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace SqlServerBaseline;
 
@@ -387,6 +388,47 @@ internal sealed class ScenarioContext
             role,
             match ?? ["return"],
             () => Odbc.SQLSetCursorName(statement, text!, length),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+    }
+
+    /// <summary>
+    /// Wide form of <see cref="SetCursorName"/>: <paramref name="name"/> is
+    /// encoded as UTF-16LE and <paramref name="nameLength"/> counts SQLWCHAR
+    /// (16-bit) units. A <paramref name="nullPointer"/> call passes a null
+    /// <c>CursorName</c>; an explicit <paramref name="nameLength"/> is passed
+    /// through unchanged and <c>appliedName</c> records the prefix it covers in
+    /// SQLWCHAR units.
+    /// </summary>
+    internal short SetCursorNameW(
+        IntPtr statement,
+        string? name,
+        bool nullPointer = false,
+        short? nameLength = null,
+        string? handleName = null,
+        string role = "assert",
+        string[]? match = null)
+    {
+        byte[]? text = nullPointer ? null : Wide(name ?? string.Empty);
+        short length = nameLength ?? Odbc.SQL_NTS;
+        Dictionary<string, object?> args = nameLength is null
+            ? Args(
+                ("handle", handleName ?? NameOf(statement)),
+                ("cursorName", nullPointer ? null : name))
+            : Args(
+                ("handle", handleName ?? NameOf(statement)),
+                ("cursorName", nullPointer ? null : name),
+                ("nameLength", (int)nameLength.Value),
+                ("appliedName", nullPointer || name is null
+                    ? null
+                    : name[..Math.Clamp(nameLength.Value, 0, name.Length)]));
+        return Run(
+            "set_cursor_name_w",
+            "SQLSetCursorNameW",
+            args,
+            role,
+            match ?? ["return"],
+            () => Odbc.SQLSetCursorNameW(statement, text, length),
             Odbc.SQL_HANDLE_STMT,
             statement);
     }
@@ -2717,6 +2759,18 @@ internal sealed class ScenarioContext
     private static byte[] Ansi(string value)
     {
         return AnsiCodePage.Encode(value);
+    }
+
+    /// <summary>
+    /// UTF-16LE code units for a wide entrypoint, including the two-byte NUL
+    /// terminator (the capture tool passes <c>SQL_NTS</c> by default). A C#
+    /// string's <c>Length</c> is already the SQLWCHAR unit count.
+    /// </summary>
+    private static byte[] Wide(string value)
+    {
+        byte[] units = Encoding.Unicode.GetBytes(value);
+        Array.Resize(ref units, units.Length + 2);
+        return units;
     }
 
     private static string AnsiString(byte[] buffer, int length)
