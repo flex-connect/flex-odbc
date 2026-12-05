@@ -16,7 +16,10 @@ implement, commit, build, or run tests.
   already makes it one delivery boundary.
 - Prefer the next unlanded work in the roadmap's Phase 5 list. Do not queue
   finished work; dependency on finished work is already satisfied.
-- Write `.claude/queue/tasks.json` (create it if missing):
+- Write the queue file the runner passes (normally
+  `.claude/queue/tasks.json`; create it if missing). Write no other file and
+  never a working copy under `target/`; `target/` is build output. Read the
+  file back and confirm `tasks` is non-empty before reporting:
 
   {
     "version": 1, "updated_at": "<ISO-8601 Z>",
