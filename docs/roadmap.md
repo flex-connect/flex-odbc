@@ -566,7 +566,8 @@ scrollable fetch, and wide entrypoints.
 
 - **Ownership.** The **architect** (the main session as scheduler, or the
   fresh `task-architect` process for one queued task) settles the protocol
-  shape and spine changes, sequences work, commits, and opens PRs. Within an
+  shape and spine changes, sequences work, and commits. The runner opens the
+  PR and merges after the architect's `reviewed` checkpoint. Within an
   approved plan: the **coder** implements `sdk/`, `proto/`, the mock, the
   samples, and the export lists; the **tester** owns
   `tools/sqlserver-baseline/` — the `Scenarios/` domain files, and (with the
@@ -702,14 +703,15 @@ The architect triages the reviewer's findings, applies or defers fixes
 - Worktree isolation is an architect decision at spawn time (D5); sequential
   agents share the main tree. Reviewers do not edit.
 - Queue runs use one fresh process per task
-  (`.\scripts\queue-runner.ps1`). The queue checkpoints each stage, so a
-  timeout or kill resumes at that stage; a `blocked` task is skipped rather
-  than stopping the queue.
-- The architect pushes, opens, and merges the PR on its own judgment once the
-  gate is green, the findings are resolved or explicitly deferred, and the
-  branch is clean (`CLAUDE.md`). Direct pushes to `main` stay forbidden. Under
-  the task queue, the fresh `task-architect` process holds this role for one
-  task.
+  (`.\scripts\queue-runner.ps1`, state under `target/queue/`). The queue
+  checkpoints each stage, so a timeout or kill resumes at that stage; a
+  `blocked` task is skipped rather than stopping the queue. The architect
+  stops at `reviewed`; the runner delivers the push, PR, checks, and merge.
+- The architect approves the change once the gate is green, the findings are
+  resolved or explicitly deferred, and the branch is clean (`CLAUDE.md`).
+  Direct pushes to `main` stay forbidden. Under the task queue, the fresh
+  `task-architect` process records `stage: reviewed` and the runner performs
+  the push, PR, checks, and merge.
 - Update the ledger below on every phase completion, including deferred items.
 
 The domain structure and agent workflow refactor is not a roadmap phase and does

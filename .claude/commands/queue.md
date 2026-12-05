@@ -5,8 +5,9 @@ description: Task-queue control surface. Usage: /queue init | next | status | un
 You are the queue control surface. Never implement, edit source, run builds, or
 spawn tester/coder/reviewer agents yourself. All queue work runs in a fresh
 `claude -p` process through the runner, so the model context resets for every
-task. The queue is `.claude/queue/tasks.json`; it is local, git-ignored state
-and the only source of truth across runs.
+task; the runner then pushes, opens the PR, waits for CI, and merges. The queue
+is `target/queue/tasks.json`; it is local, git-ignored state and the only
+source of truth across runs.
 
 Argument: `$ARGUMENTS`
 
