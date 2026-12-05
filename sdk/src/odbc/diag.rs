@@ -8,6 +8,8 @@
 use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard};
 
+use crate::odbc::{SQL_ERROR, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLRETURN};
+
 /// Upper bound on retained records, matching the ODBC minimum guaranteed depth.
 pub const MAX_RECORDS: usize = 16;
 
@@ -30,59 +32,83 @@ impl DiagRecord {
     }
 }
 
+/// Records and the return code of the operation that produced them.
+struct DiagState {
+    records: VecDeque<DiagRecord>,
+    last_return_code: SQLRETURN,
+}
+
 pub struct DiagSink {
-    records: Mutex<VecDeque<DiagRecord>>,
+    state: Mutex<DiagState>,
 }
 
 impl DiagSink {
     pub fn new() -> Self {
         Self {
-            records: Mutex::new(VecDeque::new()),
+            state: Mutex::new(DiagState {
+                records: VecDeque::new(),
+                last_return_code: SQL_SUCCESS,
+            }),
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, VecDeque<DiagRecord>> {
-        self.records
+    fn lock(&self) -> MutexGuard<'_, DiagState> {
+        self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Drop every record, as at the start of a new ODBC operation.
     pub fn clear(&self) {
-        self.lock().clear();
+        let mut state = self.lock();
+        state.records.clear();
+        state.last_return_code = SQL_SUCCESS;
     }
 
     /// Replace all records with a single one.
     pub fn set(&self, sql_state: &str, native_error: i32, message: impl Into<String>) {
-        let mut records = self.lock();
-        records.clear();
-        records.push_back(DiagRecord {
+        let mut state = self.lock();
+        state.records.clear();
+        state.records.push_back(DiagRecord {
             sql_state: state_bytes(sql_state),
             native_error,
             message: message.into(),
         });
+        state.last_return_code = SQL_ERROR;
     }
 
     /// Append a record, evicting the oldest when the sink is full.
     pub fn push(&self, sql_state: &str, native_error: i32, message: impl Into<String>) {
-        let mut records = self.lock();
-        if records.len() == MAX_RECORDS {
-            records.pop_front();
+        let mut state = self.lock();
+        if state.records.len() == MAX_RECORDS {
+            state.records.pop_front();
         }
-        records.push_back(DiagRecord {
+        state.records.push_back(DiagRecord {
             sql_state: state_bytes(sql_state),
             native_error,
             message: message.into(),
         });
+        state.last_return_code = SQL_SUCCESS_WITH_INFO;
+    }
+
+    /// The return code of the last `clear`, `set`, or `push` on this handle.
+    pub fn last_return_code(&self) -> SQLRETURN {
+        self.lock().last_return_code
+    }
+
+    /// Record the return code of an operation that posts no record, such as
+    /// `SQL_NO_DATA`.
+    pub fn record_return(&self, return_code: SQLRETURN) {
+        self.lock().last_return_code = return_code;
     }
 
     /// Snapshot of the current records, oldest first.
     pub fn records(&self) -> Vec<DiagRecord> {
-        self.lock().iter().cloned().collect()
+        self.lock().records.iter().cloned().collect()
     }
 
     pub fn len(&self) -> usize {
-        self.lock().len()
+        self.lock().records.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -141,5 +167,25 @@ mod tests {
         }
         assert_eq!(sink.len(), MAX_RECORDS);
         assert_eq!(sink.records()[0].message, "message 5");
+    }
+
+    #[test]
+    fn last_return_code_follows_the_operation() {
+        let sink = DiagSink::new();
+        assert_eq!(sink.last_return_code(), SQL_SUCCESS);
+        sink.push("01004", 0, "String data, right truncated");
+        assert_eq!(sink.last_return_code(), SQL_SUCCESS_WITH_INFO);
+        sink.set("HY000", 0, "Internal error");
+        assert_eq!(sink.last_return_code(), SQL_ERROR);
+        sink.clear();
+        assert_eq!(sink.last_return_code(), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn record_return_updates_the_code_without_a_record() {
+        let sink = DiagSink::new();
+        sink.record_return(crate::odbc::SQL_NO_DATA);
+        assert_eq!(sink.last_return_code(), crate::odbc::SQL_NO_DATA);
+        assert_eq!(sink.len(), 0);
     }
 }
