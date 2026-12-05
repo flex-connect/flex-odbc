@@ -244,6 +244,27 @@ internal static class Odbc
         short bufferLength,
         out short nameLength);
 
+    /// <summary>
+    /// Wide form of <see cref="SQLGetCursorName"/>: the name buffer is UTF-16LE
+    /// and <c>BufferLength</c>/<c>NameLengthPtr</c> count SQLWCHAR (16-bit)
+    /// units. The caller marshals the buffer so a null <c>CursorName</c> can be
+    /// passed.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLGetCursorNameW(
+        IntPtr statementHandle,
+        byte[] cursorName,
+        short bufferLength,
+        out short nameLength);
+
+    /// <summary>Pass a null CursorName buffer to the wide form.</summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi, EntryPoint = "SQLGetCursorNameW")]
+    internal static extern short SQLGetCursorNameWNullBuffer(
+        IntPtr statementHandle,
+        IntPtr cursorName,
+        short bufferLength,
+        out short nameLength);
+
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLFreeStmt(IntPtr statementHandle, ushort option);
 

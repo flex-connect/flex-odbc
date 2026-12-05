@@ -131,6 +131,7 @@ type CloseCursorFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 type SetCursorNameFn = unsafe extern "system" fn(SqlHandle, *mut u8, i16) -> SqlReturn;
 type SetCursorNameWFn = unsafe extern "system" fn(SqlHandle, *mut u16, i16) -> SqlReturn;
 type GetCursorNameFn = unsafe extern "system" fn(SqlHandle, *mut u8, i16, *mut i16) -> SqlReturn;
+type GetCursorNameWFn = unsafe extern "system" fn(SqlHandle, *mut u16, i16, *mut i16) -> SqlReturn;
 type CancelFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 type CancelHandleFn = unsafe extern "system" fn(i16, SqlHandle) -> SqlReturn;
 type SetAttrFn = unsafe extern "system" fn(SqlHandle, i32, *mut c_void, i32) -> SqlReturn;
@@ -312,7 +313,7 @@ const SQL_API_SQLDRIVERS: u16 = 71;
 const SQL_TRUE: u16 = 1;
 const SQL_FALSE: u16 = 0;
 
-const EXPORTED: [&str; 61] = [
+const EXPORTED: [&str; 62] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -335,6 +336,7 @@ const EXPORTED: [&str; 61] = [
     "SQLSetCursorName",
     "SQLSetCursorNameW",
     "SQLGetCursorName",
+    "SQLGetCursorNameW",
     "SQLCancel",
     "SQLCancelHandle",
     "SQLFetch",
@@ -15287,6 +15289,301 @@ fn get_cursor_name_through_the_dll() {
         let mut length: i16 = -1;
         assert_eq!(
             get_name(*get_cursor_name, stmt2, &mut buffer, 64, &mut length),
+            SQL_INVALID_HANDLE
+        );
+
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // SAFETY: cleanup matches the sets above.
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+}
+
+/// Call `SQLGetCursorNameW` with a sized unit buffer.
+fn get_name_w(
+    get: GetCursorNameWFn,
+    stmt: SqlHandle,
+    name: &mut [u16],
+    buffer_length: i16,
+    length: &mut i16,
+) -> SqlReturn {
+    // SAFETY: the statement handle is live and the buffer is writable for
+    // `buffer_length` units when it is non-negative.
+    unsafe { get(stmt, name.as_mut_ptr(), buffer_length, length) }
+}
+
+/// `SQLGetCursorNameW` through the real DLL: the wide boundary over the same
+/// stored name. `BufferLength` and `NameLengthPtr` count `SQLWCHAR` units; a
+/// non-ASCII BMP name round-trips and truncates on a unit boundary; a surrogate
+/// pair that straddles the boundary is split; `BufferLength` 0 and 1 warn
+/// `01004` with the untruncated count; an exact fit succeeds; a null
+/// `CursorName` writes no text but still reports the length; a negative
+/// `BufferLength` is `HY090`; a null or stale handle is `SQL_INVALID_HANDLE`.
+#[test]
+fn get_cursor_name_w_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let set_cursor_name_w: Symbol<'_, SetCursorNameWFn> =
+        unsafe { library.get(b"SQLSetCursorNameW\0") }.expect("SQLSetCursorNameW");
+    let get_cursor_name_w: Symbol<'_, GetCursorNameWFn> =
+        unsafe { library.get(b"SQLGetCursorNameW\0") }.expect("SQLGetCursorNameW");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut stmt2: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt2), SQL_SUCCESS);
+
+        // A stored name is read back with its untruncated unit count.
+        assert_eq!(
+            set_name_w(*set_cursor_name_w, stmt, &mut wide("read_back_name"), -3),
+            SQL_SUCCESS
+        );
+        let mut buffer = [0u16; 64];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_name_w(*get_cursor_name_w, stmt, &mut buffer, 64, &mut length),
+            SQL_SUCCESS
+        );
+        assert_eq!(String::from_utf16_lossy(&buffer[..14]), "read_back_name");
+        assert_eq!(buffer[14], 0);
+        assert_eq!(length, 14);
+
+        // BufferLength 4 keeps three units plus the NUL and warns 01004.
+        let mut small = [0xFFFFu16; 8];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_name_w(*get_cursor_name_w, stmt, &mut small, 4, &mut length),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(&small[..3], &[b'r' as u16, b'e' as u16, b'a' as u16]);
+        assert_eq!(small[3], 0);
+        assert_eq!(length, 14);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"01004"
+        );
+
+        // BufferLength 1 writes only the NUL; 0 writes nothing; both warn.
+        let mut one = [0xFFFFu16; 8];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_name_w(*get_cursor_name_w, stmt, &mut one, 1, &mut length),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(one[0], 0);
+        assert_eq!(length, 14);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"01004"
+        );
+
+        let mut zero = [0u16; 8];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_name_w(*get_cursor_name_w, stmt, &mut zero, 0, &mut length),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(zero, [0u16; 8]);
+        assert_eq!(length, 14);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"01004"
+        );
+
+        // BufferLength 15 is the exact fit: the full name plus the NUL.
+        let mut exact = [0xFFFFu16; 16];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_name_w(*get_cursor_name_w, stmt, &mut exact, 15, &mut length),
+            SQL_SUCCESS
+        );
+        assert_eq!(String::from_utf16_lossy(&exact[..14]), "read_back_name");
+        assert_eq!(exact[14], 0);
+        assert_eq!(length, 14);
+
+        // A null CursorName succeeds, writes no text, and reports the length.
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_cursor_name_w(stmt, std::ptr::null_mut(), 15, &mut length),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 14);
+
+        // A 6-unit BMP non-ASCII name round-trips; BufferLength 3 keeps two
+        // units plus the NUL, proving the buffer is counted in units.
+        assert_eq!(
+            set_name_w(*set_cursor_name_w, stmt, &mut wide("é_wïde"), -3),
+            SQL_SUCCESS
+        );
+        let mut non_ascii = [0u16; 8];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_name_w(*get_cursor_name_w, stmt, &mut non_ascii, 7, &mut length),
+            SQL_SUCCESS
+        );
+        assert_eq!(String::from_utf16_lossy(&non_ascii[..6]), "é_wïde");
+        assert_eq!(length, 6);
+
+        let mut short = [0xFFFFu16; 8];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_name_w(*get_cursor_name_w, stmt, &mut short, 3, &mut length),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(&short[..2], &wide("é_")[..2]);
+        assert_eq!(short[2], 0);
+        assert_eq!(length, 6);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"01004"
+        );
+
+        // A surrogate pair survives an exact-fit read but is split when it
+        // straddles the unit boundary: BufferLength 4 keeps "ab" plus the lone
+        // high surrogate and warns 01004.
+        assert_eq!(
+            set_name_w(*set_cursor_name_w, stmt, &mut wide("ab😀cd"), -3),
+            SQL_SUCCESS
+        );
+        let mut pair = [0u16; 8];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_name_w(*get_cursor_name_w, stmt, &mut pair, 7, &mut length),
+            SQL_SUCCESS
+        );
+        assert_eq!(String::from_utf16_lossy(&pair[..6]), "ab😀cd");
+        assert_eq!(length, 6);
+
+        let mut split = [0xFFFFu16; 8];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_name_w(*get_cursor_name_w, stmt, &mut split, 4, &mut length),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(&split[..3], &[b'a' as u16, b'b' as u16, 0xD83D]);
+        assert_eq!(split[3], 0);
+        assert_eq!(length, 6);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"01004"
+        );
+
+        // A negative BufferLength, including SQL_NTS (-3), is HY090.
+        let mut negative = [0xFFFFu16; 8];
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_name_w(*get_cursor_name_w, stmt, &mut negative, -1, &mut length),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY090"
+        );
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_name_w(*get_cursor_name_w, stmt, &mut negative, -3, &mut length),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY090"
+        );
+
+        // A fresh statement reports its generated SQL_CUR name in units.
+        let mut generated = [0u16; 64];
+        let mut generated_length: i16 = -1;
+        assert_eq!(
+            get_name_w(
+                *get_cursor_name_w,
+                stmt2,
+                &mut generated,
+                64,
+                &mut generated_length
+            ),
+            SQL_SUCCESS
+        );
+        let generated = String::from_utf16_lossy(&generated[..generated_length as usize]);
+        assert!(generated.starts_with("SQL_CUR"));
+        assert!(generated_length > 0 && generated_length <= 18);
+
+        // A null handle and a freed statement handle are SQL_INVALID_HANDLE.
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_cursor_name_w(std::ptr::null_mut(), buffer.as_mut_ptr(), 64, &mut length),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(free(SQL_HANDLE_STMT, stmt2), SQL_SUCCESS);
+        let mut length: i16 = -1;
+        assert_eq!(
+            get_name_w(*get_cursor_name_w, stmt2, &mut buffer, 64, &mut length),
             SQL_INVALID_HANDLE
         );
 

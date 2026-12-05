@@ -785,6 +785,197 @@ internal static partial class Scenarios
             context.FreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
             context.SetCursorNameW(stmt, "w_after_free", match: ["return"]);
         }),
+        new("get_cursor_name_w_after_set", 5, "flex", "portable", context =>
+        {
+            // A wide name set with SQLSetCursorNameW (SQL_NTS) reads back
+            // unchanged, with the untruncated length in SQLWCHAR units.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "read_back_name");
+            context.GetCursorNameW(stmt);
+        }),
+        new("get_cursor_name_w_after_rename", 5, "flex", "portable", context =>
+        {
+            // Renaming replaces the wide name, so the read-back is the second.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "first_name");
+            context.SetCursorNameW(stmt, "second_name");
+            context.GetCursorNameW(stmt);
+        }),
+        new("get_cursor_name_w_prepared_after_set", 5, "flex", "portable", context =>
+        {
+            // The wide name survives SQLPrepare and reads back on it.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "prepared_name");
+            context.Prepare(stmt, SelectCustomerIds);
+            context.GetCursorNameW(stmt);
+        }),
+        new("get_cursor_name_w_after_execute", 5, "flex", "portable", context =>
+        {
+            // ODBC 3.x always returns a name, including with an open unfetched
+            // cursor (no HY015).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "executed_name");
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.GetCursorNameW(stmt);
+        }),
+        new("get_cursor_name_w_after_fetch", 5, "flex", "portable", context =>
+        {
+            // A positioned cursor still reports its wide name.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "fetched_name");
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.GetCursorNameW(stmt);
+        }),
+        new("get_cursor_name_w_after_close_cursor", 5, "flex", "portable", context =>
+        {
+            // SQLCloseCursor leaves the wide name set.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "closed_name");
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.CloseCursor(stmt);
+            context.GetCursorNameW(stmt);
+        }),
+        new("get_cursor_name_w_after_free_stmt_close", 5, "flex", "portable", context =>
+        {
+            // SQLFreeStmt(SQL_CLOSE) also leaves the wide name set.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "free_close_name");
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.FreeStmt(stmt, Odbc.SQL_CLOSE);
+            context.GetCursorNameW(stmt);
+        }),
+        new("get_cursor_name_w_truncated", 5, "flex", "portable", context =>
+        {
+            // BufferLength 4 keeps three SQLWCHAR units plus the NUL, warns
+            // 01004, and still reports the full unit length.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "read_back_name");
+            context.GetCursorNameW(stmt, bufferLength: 4, match: ["return", "sql_state", "result"]);
+        }),
+        new("get_cursor_name_w_buffer_length_one", 5, "flex", "portable", context =>
+        {
+            // The smallest non-empty buffer holds only the NUL unit.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "read_back_name");
+            context.GetCursorNameW(stmt, bufferLength: 1, match: ["return", "sql_state", "result"]);
+        }),
+        new("get_cursor_name_w_exact_fit", 5, "flex", "portable", context =>
+        {
+            // BufferLength = unit length + NUL is not a truncation.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "read_back_name");
+            context.GetCursorNameW(stmt, bufferLength: 15);
+        }),
+        new("get_cursor_name_w_zero_buffer_length", 5, "flex", "portable", context =>
+        {
+            // BufferLength 0: no unit fits, but the length is still reported.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "read_back_name");
+            context.GetCursorNameW(stmt, bufferLength: 0, match: ["return", "sql_state", "result"]);
+        }),
+        new("get_cursor_name_w_null_buffer", 5, "flex", "portable", context =>
+        {
+            // A null CursorName returns the length but no text (reference).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "read_back_name");
+            context.GetCursorNameW(stmt, nullCursorName: true);
+        }),
+        new("get_cursor_name_w_default_allocated", 5, "flex", "portable", context =>
+        {
+            // With no SQLSetCursorNameW the driver generates a SQL_CUR name.
+            // The exact text is driver-specific and unstable across captures,
+            // so it is not recorded and only the return is matched.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.GetCursorNameW(stmt, recordResult: false, match: ["return"]);
+        }),
+        new("get_cursor_name_w_default_prepared", 5, "flex", "portable", context =>
+        {
+            // A prepared statement with no set name also returns a generated
+            // default; the text is driver-specific and unstable.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, SelectCustomerIds);
+            context.GetCursorNameW(stmt, recordResult: false, match: ["return"]);
+        }),
+        new("get_cursor_name_w_default_after_execute", 5, "flex", "portable", context =>
+        {
+            // A name is generated on execution; the read-back still succeeds
+            // with an open cursor. The text is driver-specific and unstable.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.GetCursorNameW(stmt, recordResult: false, match: ["return"]);
+        }),
+        new("get_cursor_name_w_after_disconnect", 5, "flex", "portable", context =>
+        {
+            // D1: SQLDisconnect invalidates the connection's live statements.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "disconnect_name");
+            context.Disconnect(dbc);
+            context.GetCursorNameW(stmt, match: ["return", "sql_state"]);
+        }),
+        new("get_cursor_name_w_truncated_surrogate_pair", 5, "flex", "portable", context =>
+        {
+            // "ab😀cd" is six SQLWCHAR units. BufferLength 4 leaves room for
+            // three units plus the NUL, exactly splitting the surrogate pair
+            // straddling units 3-4. The captured driver splits the pair and
+            // the host mirrors that unit-boundary truncation.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "ab\U0001F600cd");
+            context.GetCursorNameW(stmt, bufferLength: 4, match: ["return", "sql_state", "result"]);
+        }),
+        new("get_cursor_name_w_non_ascii_round_trip", 5, "flex", "portable", context =>
+        {
+            // A BMP name with non-ASCII units reads back unchanged, proving
+            // the buffer is UTF-16LE and the lengths count units, not bytes.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "é_wïde");
+            context.GetCursorNameW(stmt, bufferLength: 7);
+        }),
+        new("get_cursor_name_w_non_ascii_truncated", 5, "flex", "portable", context =>
+        {
+            // "é_wïde" is six SQLWCHAR units but twelve UTF-16 bytes.
+            // BufferLength 3 keeps two units plus the NUL, proving the buffer
+            // is measured in units, not bytes.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "é_wïde");
+            context.GetCursorNameW(stmt, bufferLength: 3, match: ["return", "sql_state", "result"]);
+        }),
+        new("get_cursor_name_w_non_bmp_round_trip", 5, "flex", "portable", context =>
+        {
+            // A surrogate pair survives an exact-fit read: six units + NUL.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "ab\U0001F600cd");
+            context.GetCursorNameW(stmt, bufferLength: 7);
+        }),
+        new("get_cursor_name_w_null_handle", 5, "flex", "dm", context =>
+        {
+            // The Driver Manager screens a null statement handle.
+            context.GetCursorNameW(IntPtr.Zero, match: ["return"]);
+        }),
+        new("get_cursor_name_w_after_free", 5, "flex", "dm", context =>
+        {
+            // The Driver Manager rejects a stale statement handle.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.FreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
+            context.GetCursorNameW(stmt, match: ["return"]);
+        }),
+        new("get_cursor_name_w_negative_buffer_length", 5, "flex", "dm", context =>
+        {
+            // The reference assigns a negative BufferLength to HY090 (DM).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "read_back_name");
+            context.GetCursorNameW(stmt, bufferLength: -1, match: ["return", "sql_state"]);
+        }),
+        new("get_cursor_name_w_sql_nts_buffer_length", 5, "flex", "dm", context =>
+        {
+            // SQL_NTS (-3) is a named negative BufferLength; capture whether
+            // the Driver Manager screens it as HY090.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorNameW(stmt, "read_back_name");
+            context.GetCursorNameW(stmt, bufferLength: Odbc.SQL_NTS, match: ["return", "sql_state"]);
+        }),
     ];
 
     /// <summary>

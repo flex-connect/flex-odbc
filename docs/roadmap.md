@@ -8,15 +8,16 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 36 entrypoints: environment/connection lifecycle, connect,
-  `SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFreeStmt`, `SQLCloseCursor`,
-  `SQLFetch`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
-  `SQLColAttribute`, `SQLRowCount`, `SQLBindCol`, `SQLBindParameter`,
-  `SQLNumParams`, `SQLDescribeParam`, `SQLGetInfo`,
-  `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`,
-  `SQLSetStmtAttr`, `SQLGetStmtAttr`, `SQLSetConnectAttr`,
-  `SQLGetConnectAttr`, and diagnostics (`sdk/abi-tests/tests/exports.rs`,
-  `scripts/test.ps1`).
+- The DLL exports 62 entrypoints: environment/connection lifecycle, connect
+  (ANSI/wide), `SQLPrepare(W)`, `SQLExecDirect(W)`, `SQLExecute`,
+  `SQLFreeStmt`, `SQLCloseCursor`, `SQLFetch`, `SQLGetData`, `SQLNumResultCols`,
+  `SQLDescribeCol(W)`, `SQLColAttribute(W)`, `SQLRowCount`, `SQLBindCol`,
+  `SQLBindParameter`, `SQLNumParams`, `SQLDescribeParam`, `SQLGetInfo(W)`,
+  `SQLGetFunctions`, `SQLGetTypeInfo(W)`, `SQLTables(W)`, `SQLColumns(W)`,
+  `SQLPrimaryKeys(W)`, `SQLForeignKeys(W)`, `SQLSetCursorName(W)`,
+  `SQLGetCursorName(W)`, `SQLSetStmtAttr(W)`, `SQLGetStmtAttr(W)`,
+  `SQLSetConnectAttr(W)`, `SQLGetConnectAttr(W)`, cancellation, and
+  diagnostics (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
 - `SQLPrepare` (ANSI) sends `prepare` with the query and installs the IRD from
   `OperationResponse.result`; it opens no cursor and caches no row count. An
   open cursor is `24000` before the request, text validation matches
@@ -727,7 +728,7 @@ not change the ledger.
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 3 | done (bind, marker counting, sidecar-backed describe, parameter execution against the mock, and marker parsing plus substitution in the samples) | `main` | `docs/deferred.md` (no capture, HY009 deviation, output parameters, conversion subset, cross-implementation parameter scenario) |
 | 4 | done | `main` (all six catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, and `SQLPrimaryKeys`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
-| 5 | in progress | `main` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, and `SQLSetCursorNameW` landed; the ANSI `SQLForeignKeys` catalog function landed; the ANSI `SQLSetCursorName` and `SQLGetCursorName` host-local functions landed; the ADR 0002 slice 2a cancellation protocol, capability negotiation, in-flight record, and `SQLCancel`/`SQLCancelHandle` exports landed, with sidecar interruption (slice 2b) still pending; the remaining reference W-list functions are `SQLGetCursorNameW`, `SQLNativeSqlW`, the descriptor field/record forms, and the statistics/procedure/privilege catalog W forms) | `docs/deferred.md` (row-wise/array binding, descriptor field API, remaining wide entrypoints) |
+| 5 | in progress | `main` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSetCursorNameW`, and `SQLGetCursorNameW` landed; the ANSI `SQLForeignKeys` catalog function landed; the ANSI `SQLSetCursorName` and `SQLGetCursorName` host-local functions landed; the ADR 0002 slice 2a cancellation protocol, capability negotiation, in-flight record, and `SQLCancel`/`SQLCancelHandle` exports landed, with sidecar interruption (slice 2b) still pending; the remaining reference W-list functions are `SQLNativeSqlW`, the descriptor field/record forms, and the statistics/procedure/privilege catalog W forms) | `docs/deferred.md` (row-wise/array binding, descriptor field API, remaining wide entrypoints) |
 
 The Phase 3 entry keeps its three functions in one branch and PR. That is a
 delivery-boundary exception to D18: `SQLBindParameter`, `SQLNumParams`, and

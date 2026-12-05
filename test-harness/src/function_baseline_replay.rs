@@ -63,6 +63,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLSetCursorName",
     "SQLSetCursorNameW",
     "SQLGetCursorName",
+    "SQLGetCursorNameW",
     "SQLFetch",
     "SQLBindCol",
     "SQLGetData",
@@ -115,6 +116,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLSetCursorName",
     "SQLGetCursorName",
     "SQLSetCursorNameW",
+    "SQLGetCursorNameW",
 ];
 
 /// Every `SQLGetData` target type symbol the capture catalog may contain. A
@@ -587,6 +589,38 @@ fn execute_step(
             };
             let (return_code, name, name_length) =
                 driver.get_cursor_name(handle, buffer_length, null_name);
+            let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                .then(|| serde_json::json!({ "name": name, "nameLength": name_length }));
+            // Truncation is a warning (`SQL_SUCCESS_WITH_INFO`/`01004`), so
+            // resolve the SQLSTATE for every non-success return.
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_STMT, handle, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
+        }
+        "SQLGetCursorNameW" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let buffer_length = output_buffer_length(step)?;
+            let null_name = match step.args.get("cursorName") {
+                None | Some(serde_json::Value::Null) => false,
+                Some(serde_json::Value::String(kind)) if kind == "null" => true,
+                Some(other) => {
+                    return Err(format!(
+                        "step '{}': unsupported cursorName argument {other:?}",
+                        step.id
+                    ));
+                }
+            };
+            let (return_code, name, name_length) =
+                driver.get_cursor_name_w(handle, buffer_length, null_name);
             let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
                 .then(|| serde_json::json!({ "name": name, "nameLength": name_length }));
             // Truncation is a warning (`SQL_SUCCESS_WITH_INFO`/`01004`), so
@@ -2023,6 +2057,26 @@ mod tests {
                 "get_cursor_name_null_buffer",
                 "get_cursor_name_prepared_after_set",
                 "get_cursor_name_truncated",
+                "get_cursor_name_w_after_close_cursor",
+                "get_cursor_name_w_after_disconnect",
+                "get_cursor_name_w_after_execute",
+                "get_cursor_name_w_after_fetch",
+                "get_cursor_name_w_after_free_stmt_close",
+                "get_cursor_name_w_after_rename",
+                "get_cursor_name_w_after_set",
+                "get_cursor_name_w_buffer_length_one",
+                "get_cursor_name_w_default_after_execute",
+                "get_cursor_name_w_default_allocated",
+                "get_cursor_name_w_default_prepared",
+                "get_cursor_name_w_exact_fit",
+                "get_cursor_name_w_non_ascii_round_trip",
+                "get_cursor_name_w_non_ascii_truncated",
+                "get_cursor_name_w_non_bmp_round_trip",
+                "get_cursor_name_w_null_buffer",
+                "get_cursor_name_w_prepared_after_set",
+                "get_cursor_name_w_truncated",
+                "get_cursor_name_w_truncated_surrogate_pair",
+                "get_cursor_name_w_zero_buffer_length",
                 "get_cursor_name_zero_buffer_length",
                 "get_data_after_prepare",
                 "get_data_before_fetch",
