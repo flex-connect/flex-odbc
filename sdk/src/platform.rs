@@ -7,6 +7,256 @@ use std::path::{Path, PathBuf};
 
 use crate::error::PlatformError;
 
+/// Windows registry access used by configuration discovery.
+///
+/// All Win32 registry FFI lives here so `config.rs` stays discovery, precedence,
+/// and parsing. The only hive production passes is `LocalMachine`; tests inject
+/// `CurrentUser` with a throwaway key.
+#[cfg(windows)]
+pub mod registry {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_EXPAND_SZ,
+        REG_SZ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    };
+
+    const READ_ACCESS: u32 = KEY_READ | KEY_WOW64_64KEY;
+
+    /// The hive a lookup runs against.
+    #[derive(Debug, Clone, Copy)]
+    pub enum Root {
+        LocalMachine,
+        CurrentUser,
+    }
+
+    impl Root {
+        fn handle(self) -> HKEY {
+            match self {
+                Root::LocalMachine => HKEY_LOCAL_MACHINE,
+                Root::CurrentUser => HKEY_CURRENT_USER,
+            }
+        }
+    }
+
+    /// An open key handle, closed on drop.
+    pub struct Key(HKEY);
+
+    impl Drop for Key {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` came from RegOpenKeyExW/RegCreateKeyExW and is
+            // closed exactly once here.
+            unsafe { RegCloseKey(self.0) };
+        }
+    }
+
+    pub enum RegistryValueError {
+        Read(WIN32_ERROR),
+        Type(u32),
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        OsStr::new(text)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    /// Open `path` under `root`. A missing key is `Ok(None)`; any other failure
+    /// is its Win32 error code.
+    pub fn open(root: Root, path: &str) -> Result<Option<Key>, WIN32_ERROR> {
+        let path = wide(path);
+        let mut key: HKEY = std::ptr::null_mut();
+        // SAFETY: `path` is NUL-terminated and `key` is writable.
+        let status =
+            unsafe { RegOpenKeyExW(root.handle(), path.as_ptr(), 0, READ_ACCESS, &mut key) };
+        match status {
+            ERROR_SUCCESS => Ok(Some(Key(key))),
+            ERROR_FILE_NOT_FOUND => Ok(None),
+            code => Err(code),
+        }
+    }
+
+    /// Read a string value. A missing value is `Ok(None)`.
+    pub fn read_string(key: &Key, name: &str) -> Result<Option<String>, RegistryValueError> {
+        let name = wide(name);
+        let mut kind = 0u32;
+        let mut size = 0u32;
+        // SAFETY: a null data pointer with a zero size asks for the type and
+        // required byte length.
+        let status = unsafe {
+            RegQueryValueExW(
+                key.0,
+                name.as_ptr(),
+                std::ptr::null(),
+                &mut kind,
+                std::ptr::null_mut(),
+                &mut size,
+            )
+        };
+        match status {
+            ERROR_FILE_NOT_FOUND => return Ok(None),
+            ERROR_SUCCESS => {}
+            code => return Err(RegistryValueError::Read(code)),
+        }
+        if kind != REG_SZ && kind != REG_EXPAND_SZ {
+            return Err(RegistryValueError::Type(kind));
+        }
+
+        let mut bytes = vec![0u8; size as usize];
+        // SAFETY: `bytes` is writable for `size` bytes.
+        let status = unsafe {
+            RegQueryValueExW(
+                key.0,
+                name.as_ptr(),
+                std::ptr::null(),
+                &mut kind,
+                bytes.as_mut_ptr(),
+                &mut size,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(RegistryValueError::Read(status));
+        }
+        bytes.truncate(size as usize);
+
+        let text = decode_utf16(&bytes);
+        Ok(Some(if kind == REG_EXPAND_SZ {
+            expand(&text)
+        } else {
+            text
+        }))
+    }
+
+    fn decode_utf16(bytes: &[u8]) -> String {
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        let end = units
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(units.len());
+        String::from_utf16_lossy(&units[..end])
+    }
+
+    fn expand(text: &str) -> String {
+        use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
+
+        let source = wide(text);
+        // SAFETY: `source` is NUL-terminated; a null destination with a zero
+        // size asks for the required length.
+        let needed = unsafe { ExpandEnvironmentStringsW(source.as_ptr(), std::ptr::null_mut(), 0) };
+        if needed == 0 {
+            return text.to_owned();
+        }
+
+        let mut buffer = vec![0u16; needed as usize];
+        // SAFETY: `buffer` is writable for `buffer.len()` UTF-16 units.
+        let written = unsafe {
+            ExpandEnvironmentStringsW(source.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32)
+        };
+        if written == 0 || written as usize > buffer.len() {
+            return text.to_owned();
+        }
+        buffer.truncate(written as usize - 1);
+        String::from_utf16_lossy(&buffer)
+    }
+
+    /// Create `path` under `root` for a test. Intermediates are created one
+    /// component at a time.
+    #[cfg(test)]
+    pub fn create(root: Root, path: &str) -> Result<Key, WIN32_ERROR> {
+        use windows_sys::Win32::System::Registry::{
+            KEY_WRITE, REG_OPTION_NON_VOLATILE, RegCreateKeyExW,
+        };
+
+        let mut current = root.handle();
+        let mut leaf = None;
+        for component in path.split('\\').filter(|component| !component.is_empty()) {
+            let component = wide(component);
+            let mut key: HKEY = std::ptr::null_mut();
+            let mut disposition = 0u32;
+            // SAFETY: `component` is NUL-terminated, the optional class and
+            // security pointers are null, and `key`/`disposition` are writable.
+            let status = unsafe {
+                RegCreateKeyExW(
+                    current,
+                    component.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_READ | KEY_WRITE | KEY_WOW64_64KEY,
+                    std::ptr::null(),
+                    &mut key,
+                    &mut disposition,
+                )
+            };
+            if status != ERROR_SUCCESS {
+                return Err(status);
+            }
+            // Dropping the previous handle is safe: `current` is updated to the
+            // new key first.
+            leaf = Some(Key(key));
+            current = key;
+        }
+        leaf.ok_or(ERROR_FILE_NOT_FOUND)
+    }
+
+    #[cfg(test)]
+    pub fn write_string(key: &Key, name: &str, value: &str) -> Result<(), WIN32_ERROR> {
+        use windows_sys::Win32::System::Registry::RegSetValueExW;
+
+        let name = wide(name);
+        let data: Vec<u16> = OsStr::new(value)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `name` is NUL-terminated and `data` is a UTF-16 buffer of the
+        // reported byte length.
+        let status = unsafe {
+            RegSetValueExW(
+                key.0,
+                name.as_ptr(),
+                0,
+                REG_SZ,
+                data.as_ptr().cast(),
+                (data.len() * std::mem::size_of::<u16>()) as u32,
+            )
+        };
+        if status == ERROR_SUCCESS {
+            Ok(())
+        } else {
+            Err(status)
+        }
+    }
+
+    /// Remove `path` and its contents. Deletion is idempotent: a key that is
+    /// already gone is success. `RegDeleteTreeW` may or may not remove an empty
+    /// leaf on a given Windows build, so the leaf is deleted explicitly after
+    /// the tree.
+    #[cfg(test)]
+    pub fn delete(root: Root, path: &str) -> Result<(), WIN32_ERROR> {
+        use windows_sys::Win32::System::Registry::{RegDeleteKeyExW, RegDeleteTreeW};
+
+        let root = root.handle();
+        let path = wide(path);
+        // SAFETY: `path` is NUL-terminated and `root` is a valid hive handle.
+        let status = unsafe { RegDeleteTreeW(root, path.as_ptr()) };
+        if status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND {
+            return Err(status);
+        }
+        // SAFETY: as above; the leaf no longer has subkeys.
+        let status = unsafe { RegDeleteKeyExW(root, path.as_ptr(), KEY_WOW64_64KEY, 0) };
+        match status {
+            ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => Ok(()),
+            code => Err(code),
+        }
+    }
+}
+
 /// A parsed sidecar command: the program plus its arguments.
 ///
 /// `implementation.cmd` is a full command line, so passing it straight to

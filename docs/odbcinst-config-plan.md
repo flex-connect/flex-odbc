@@ -25,7 +25,7 @@ separate architectural change.
 
 - **Value names:** `SidecarCommand`, `ProtocolType`, `IpcMode` (PascalCase), read
   from `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<DriverName>` in the 64-bit view.
-- **Driver name:** a fixed constant `"Flex ODBC"` (`sdk/src/config.rs`), matching
+- **Driver name:** a fixed constant `"flex-odbc"` (`sdk/src/config.rs`), matching
   what a setup DLL/installer registers. Documented in `BUILD.md`.
 - **Scope:** `HKLM` only. No `HKCU`: `SidecarCommand` names an executable, and a
   user-writable value would be an execution path (issue #3 security note).
@@ -53,8 +53,10 @@ still rejected.
 
 ## Files
 
-- `sdk/src/config.rs` — registry read, precedence, value names, driver-name
+- `sdk/src/config.rs` — discovery, precedence, value names, driver-name
   constant, injectable root.
+- `sdk/src/platform.rs` — Win32 registry FFI (`platform::registry`): key
+  open/read-string plus the test-only create/write/delete helpers.
 - `sdk/src/error.rs` — any new config error variant (e.g. a registry read
   failure) if needed.
 - `sdk/Cargo.toml` — `Win32_System_Registry` feature on `windows-sys`.

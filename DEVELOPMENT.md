@@ -17,7 +17,7 @@ sdk/                       the driver crate -> flex_odbc.dll
   src/ipc/                 transport trait, framing, pipe implementation
   src/sidecar.rs           child process lifecycle and request/response
   src/config.rs            driver configuration discovery (ODBCINST.INI + properties) and parsing
-  src/platform.rs          Windows helpers (module path, command line)
+  src/platform.rs          Windows helpers (module path, command line, registry access)
 crates/flex-odbc-proto/    prost-generated protocol types
 test-harness/              shared harness (lib + CLI) and SDK conformance tests
   tests/                   SDK conformance against the mock sidecar
@@ -46,9 +46,9 @@ artifact rather than the Rust API, so it must run after the driver is built.
 precedence first:
 
 1. `FLEX_ODBC_CONFIG` when set (strict: a missing file is an error).
-2. `HKLM\SOFTWARE\ODBC\ODBCINST.INI\Flex ODBC` (64-bit view), values
+2. `HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` (64-bit view), values
    `SidecarCommand`, `ProtocolType`, and `IpcMode`. The driver name is the fixed
-   constant `Flex ODBC`. Only `HKLM` is read.
+   constant `flex-odbc`. Only `HKLM` is read.
 3. `<dll>\config\driver.properties`, then `<dll>\driver.properties`.
 
 A registry key that omits a value falls through to the property file for that

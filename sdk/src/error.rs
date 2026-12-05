@@ -21,6 +21,15 @@ pub enum ConfigError {
     MissingProperty(&'static str),
 
     #[error(
+        "missing required configuration value '{property}'; checked registry key {registry} and files {files:?}"
+    )]
+    MissingPropertyFromSources {
+        property: &'static str,
+        registry: String,
+        files: Vec<PathBuf>,
+    },
+
+    #[error(
         "invalid ipc.timeout.ms value '{0}': expected a non-negative integer of milliseconds, where 0 disables the deadline"
     )]
     InvalidIpcTimeout(String),

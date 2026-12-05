@@ -7,7 +7,7 @@
 //! Discovery order (highest precedence first):
 //! 1. `FLEX_ODBC_CONFIG` (test/deployment override; when set, this exact file
 //!    must exist and be readable)
-//! 2. `HKLM\SOFTWARE\ODBC\ODBCINST.INI\Flex ODBC` (64-bit view), with the
+//! 2. `HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` (64-bit view), with the
 //!    `SidecarCommand`, `ProtocolType`, and `IpcMode` values
 //! 3. `<dll dir>\config\driver.properties`
 //! 4. `<dll dir>\driver.properties`
@@ -32,7 +32,7 @@ pub const CONFIG_PATH_ENV: &str = "FLEX_ODBC_CONFIG";
 
 /// Driver name registered by a setup DLL or installer. The registry driver
 /// entry lives under `ODBCINST.INI\<DRIVER_NAME>`.
-pub const DRIVER_NAME: &str = "Flex ODBC";
+pub const DRIVER_NAME: &str = "flex-odbc";
 
 pub const REGISTRY_SIDECAR_COMMAND: &str = "SidecarCommand";
 pub const REGISTRY_PROTOCOL_TYPE: &str = "ProtocolType";
@@ -71,12 +71,12 @@ pub struct LoadedConfig {
 
 /// The `ODBCINST.INI` driver entry to read.
 ///
-/// Production always passes `HKLM` and `SOFTWARE\ODBC\ODBCINST.INI\Flex ODBC`.
+/// Production always passes `HKLM` and `SOFTWARE\ODBC\ODBCINST.INI\flex-odbc`.
 /// Tests inject `HKCU` and a throwaway key so they never touch machine state.
 #[derive(Debug, Clone)]
 struct RegistryLocation {
     #[cfg(windows)]
-    root: windows_sys::Win32::System::Registry::HKEY,
+    root: platform::registry::Root,
     hive: &'static str,
     path: String,
 }
@@ -85,18 +85,17 @@ impl RegistryLocation {
     fn production() -> Self {
         #[cfg(windows)]
         {
-            use windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE;
             Self {
-                root: HKEY_LOCAL_MACHINE,
+                root: platform::registry::Root::LocalMachine,
                 hive: "HKLM",
-                path: format!(r"SOFTWARE\ODBC\ODBCINST.INI\{DRIVER_NAME}"),
+                path: driver_key_path(),
             }
         }
         #[cfg(not(windows))]
         {
             Self {
                 hive: "HKLM",
-                path: format!(r"SOFTWARE\ODBC\ODBCINST.INI\{DRIVER_NAME}"),
+                path: driver_key_path(),
             }
         }
     }
@@ -104,6 +103,10 @@ impl RegistryLocation {
     fn display(&self) -> String {
         format!(r"{}\{}", self.hive, self.path)
     }
+}
+
+fn driver_key_path() -> String {
+    format!(r"SOFTWARE\ODBC\ODBCINST.INI\{DRIVER_NAME}")
 }
 
 /// Registry values read from the driver entry. Each is optional because a
@@ -153,7 +156,17 @@ impl DriverConfig {
         }
 
         let properties = file.as_ref().map(|(_, text)| parse_properties(text));
-        let config = Self::resolve(&registry_values, properties.as_ref())?;
+        let config = Self::resolve(&registry_values, properties.as_ref()).map_err(|error| {
+            // Name both places that were checked so a user can find the gap.
+            match error {
+                ConfigError::MissingProperty(property) => ConfigError::MissingPropertyFromSources {
+                    property,
+                    registry: registry.display(),
+                    files: candidates.to_vec(),
+                },
+                other => other,
+            }
+        })?;
         let path = file
             .map(|(path, _)| path)
             .unwrap_or_else(default_config_path);
@@ -267,9 +280,9 @@ fn read_first_existing(candidates: &[PathBuf]) -> Result<Option<(PathBuf, String
 
 #[cfg(windows)]
 fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigError> {
-    use registry::RegistryValueError;
+    use platform::registry::RegistryValueError;
 
-    let Some(key) = registry::open(location.root, &location.path).map_err(|code| {
+    let Some(key) = platform::registry::open(location.root, &location.path).map_err(|code| {
         ConfigError::RegistryOpen {
             key: location.display(),
             code,
@@ -280,7 +293,7 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
     };
 
     let read = |name: &'static str| -> Result<Option<String>, ConfigError> {
-        registry::read_string(key.handle(), name).map_err(|error| match error {
+        platform::registry::read_string(&key, name).map_err(|error| match error {
             RegistryValueError::Read(code) => ConfigError::RegistryRead {
                 key: location.display(),
                 value: name,
@@ -304,229 +317,6 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
 #[cfg(not(windows))]
 fn read_registry(_location: &RegistryLocation) -> Result<RegistryValues, ConfigError> {
     Ok(RegistryValues::default())
-}
-
-/// The only code that touches the Windows registry. Values are read from the
-/// 64-bit view; the production location is always `HKLM`.
-#[cfg(windows)]
-mod registry {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-
-    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
-    use windows_sys::Win32::System::Registry::{
-        HKEY, KEY_READ, KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegOpenKeyExW,
-        RegQueryValueExW,
-    };
-
-    const READ_ACCESS: u32 = KEY_READ | KEY_WOW64_64KEY;
-
-    fn wide(text: &str) -> Vec<u16> {
-        OsStr::new(text)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect()
-    }
-
-    pub(super) struct Key(HKEY);
-
-    impl Key {
-        pub(super) fn handle(&self) -> HKEY {
-            self.0
-        }
-    }
-
-    impl Drop for Key {
-        fn drop(&mut self) {
-            // SAFETY: `self.0` came from RegOpenKeyExW/RegCreateKeyExW and is
-            // closed exactly once here.
-            unsafe { RegCloseKey(self.0) };
-        }
-    }
-
-    pub(super) fn open(root: HKEY, path: &str) -> Result<Option<Key>, WIN32_ERROR> {
-        let path = wide(path);
-        let mut key: HKEY = std::ptr::null_mut();
-        // SAFETY: `path` is NUL-terminated and `key` is writable.
-        let status = unsafe { RegOpenKeyExW(root, path.as_ptr(), 0, READ_ACCESS, &mut key) };
-        match status {
-            ERROR_SUCCESS => Ok(Some(Key(key))),
-            ERROR_FILE_NOT_FOUND => Ok(None),
-            code => Err(code),
-        }
-    }
-
-    pub(super) enum RegistryValueError {
-        Read(WIN32_ERROR),
-        Type(u32),
-    }
-
-    pub(super) fn read_string(key: HKEY, name: &str) -> Result<Option<String>, RegistryValueError> {
-        let name = wide(name);
-        let mut kind = 0u32;
-        let mut size = 0u32;
-        // SAFETY: a null data pointer with a zero size asks for the type and
-        // required byte length.
-        let status = unsafe {
-            RegQueryValueExW(
-                key,
-                name.as_ptr(),
-                std::ptr::null(),
-                &mut kind,
-                std::ptr::null_mut(),
-                &mut size,
-            )
-        };
-        match status {
-            ERROR_FILE_NOT_FOUND => return Ok(None),
-            ERROR_SUCCESS => {}
-            code => return Err(RegistryValueError::Read(code)),
-        }
-        if kind != REG_SZ && kind != REG_EXPAND_SZ {
-            return Err(RegistryValueError::Type(kind));
-        }
-
-        let mut bytes = vec![0u8; size as usize];
-        // SAFETY: `bytes` is writable for `size` bytes.
-        let status = unsafe {
-            RegQueryValueExW(
-                key,
-                name.as_ptr(),
-                std::ptr::null(),
-                &mut kind,
-                bytes.as_mut_ptr(),
-                &mut size,
-            )
-        };
-        if status != ERROR_SUCCESS {
-            return Err(RegistryValueError::Read(status));
-        }
-        bytes.truncate(size as usize);
-
-        let text = decode_utf16(&bytes);
-        Ok(Some(if kind == REG_EXPAND_SZ {
-            expand(&text)
-        } else {
-            text
-        }))
-    }
-
-    fn decode_utf16(bytes: &[u8]) -> String {
-        let units: Vec<u16> = bytes
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect();
-        let end = units
-            .iter()
-            .position(|&unit| unit == 0)
-            .unwrap_or(units.len());
-        String::from_utf16_lossy(&units[..end])
-    }
-
-    fn expand(text: &str) -> String {
-        use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
-
-        let source = wide(text);
-        // SAFETY: `source` is NUL-terminated; a null destination with a zero
-        // size asks for the required length.
-        let needed = unsafe { ExpandEnvironmentStringsW(source.as_ptr(), std::ptr::null_mut(), 0) };
-        if needed == 0 {
-            return text.to_owned();
-        }
-
-        let mut buffer = vec![0u16; needed as usize];
-        // SAFETY: `buffer` is writable for `buffer.len()` UTF-16 units.
-        let written = unsafe {
-            ExpandEnvironmentStringsW(source.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32)
-        };
-        if written == 0 || written as usize > buffer.len() {
-            return text.to_owned();
-        }
-        buffer.truncate(written as usize - 1);
-        String::from_utf16_lossy(&buffer)
-    }
-
-    /// Create `path` under `root` for a test. Intermediates are created one
-    /// component at a time so the helper does not rely on `RegCreateKeyExW`
-    /// creating a missing parent.
-    #[cfg(test)]
-    pub(super) fn create(root: HKEY, path: &str) -> Result<Key, WIN32_ERROR> {
-        use windows_sys::Win32::System::Registry::{
-            KEY_WRITE, REG_OPTION_NON_VOLATILE, RegCreateKeyExW,
-        };
-
-        let mut current = root;
-        let mut leaf = None;
-        for component in path.split('\\').filter(|component| !component.is_empty()) {
-            let component = wide(component);
-            let mut key: HKEY = std::ptr::null_mut();
-            let mut disposition = 0u32;
-            // SAFETY: `component` is NUL-terminated, the optional class and
-            // security pointers are null, and `key`/`disposition` are writable.
-            let status = unsafe {
-                RegCreateKeyExW(
-                    current,
-                    component.as_ptr(),
-                    0,
-                    std::ptr::null(),
-                    REG_OPTION_NON_VOLATILE,
-                    KEY_READ | KEY_WRITE | KEY_WOW64_64KEY,
-                    std::ptr::null(),
-                    &mut key,
-                    &mut disposition,
-                )
-            };
-            if status != ERROR_SUCCESS {
-                return Err(status);
-            }
-            // Dropping the previous handle is safe: `current` is updated to the
-            // new key first.
-            leaf = Some(Key(key));
-            current = key;
-        }
-        leaf.ok_or(ERROR_FILE_NOT_FOUND)
-    }
-
-    #[cfg(test)]
-    pub(super) fn write_string(key: HKEY, name: &str, value: &str) -> Result<(), WIN32_ERROR> {
-        use windows_sys::Win32::System::Registry::RegSetValueExW;
-
-        let name = wide(name);
-        let data: Vec<u16> = OsStr::new(value)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        // SAFETY: `name` is NUL-terminated and `data` is a UTF-16 buffer of the
-        // reported byte length.
-        let status = unsafe {
-            RegSetValueExW(
-                key,
-                name.as_ptr(),
-                0,
-                REG_SZ,
-                data.as_ptr().cast(),
-                (data.len() * std::mem::size_of::<u16>()) as u32,
-            )
-        };
-        if status == ERROR_SUCCESS {
-            Ok(())
-        } else {
-            Err(status)
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn delete_tree(root: HKEY, path: &str) -> Result<(), WIN32_ERROR> {
-        use windows_sys::Win32::System::Registry::RegDeleteTreeW;
-
-        let path = wide(path);
-        // SAFETY: `path` is NUL-terminated and `root` is a valid hive handle.
-        let status = unsafe { RegDeleteTreeW(root, path.as_ptr()) };
-        match status {
-            ERROR_SUCCESS | ERROR_FILE_NOT_FOUND => Ok(()),
-            code => Err(code),
-        }
-    }
 }
 
 fn read_text(path: &Path) -> Result<String, ConfigError> {
@@ -598,14 +388,13 @@ mod tests {
     struct TestKey {
         location: RegistryLocation,
         path: String,
-        key: registry::Key,
+        key: Option<platform::registry::Key>,
     }
 
     #[cfg(windows)]
     impl TestKey {
         fn create() -> Self {
             use std::sync::atomic::{AtomicUsize, Ordering};
-            use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
 
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let path = format!(
@@ -613,23 +402,25 @@ mod tests {
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             );
-            let key = registry::create(HKEY_CURRENT_USER, &path).expect(
-                "create the HKCU test key; the test needs permission to create keys under \
-                 HKCU\\SOFTWARE\\FlexOdbcTests",
-            );
+            let key = platform::registry::create(platform::registry::Root::CurrentUser, &path)
+                .expect(
+                    "create the HKCU test key; the test needs permission to create keys under \
+                     HKCU\\SOFTWARE\\FlexOdbcTests",
+                );
             Self {
                 location: RegistryLocation {
-                    root: HKEY_CURRENT_USER,
+                    root: platform::registry::Root::CurrentUser,
                     hive: "HKCU",
                     path: path.clone(),
                 },
                 path,
-                key,
+                key: Some(key),
             }
         }
 
         fn set(&self, name: &str, value: &str) {
-            registry::write_string(self.key.handle(), name, value)
+            let key = self.key.as_ref().expect("the test key is open");
+            platform::registry::write_string(key, name, value)
                 .unwrap_or_else(|code| panic!("write registry value {name}: Windows error {code}"));
         }
 
@@ -641,7 +432,10 @@ mod tests {
     #[cfg(windows)]
     impl Drop for TestKey {
         fn drop(&mut self) {
-            let _ = registry::delete_tree(self.location.root, &self.path);
+            // Close the writable handle first, then delete the leaf. The delete
+            // is idempotent, so a key already removed by the tree call is fine.
+            self.key.take();
+            let _ = platform::registry::delete(self.location.root, &self.path);
         }
     }
 
@@ -891,10 +685,25 @@ mod tests {
         let key = TestKey::create();
         key.set(REGISTRY_SIDECAR_COMMAND, "registry-sidecar.exe");
 
-        assert!(matches!(
-            DriverConfig::load_with(key.location(), &[]),
-            Err(ConfigError::MissingProperty("protocol.type"))
-        ));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let candidate = dir.path().join(CONFIG_FILE);
+        let error = DriverConfig::load_with(key.location(), std::slice::from_ref(&candidate))
+            .expect_err("missing");
+        match &error {
+            ConfigError::MissingPropertyFromSources {
+                property,
+                registry,
+                files,
+            } => {
+                assert_eq!(*property, "protocol.type");
+                assert!(registry.starts_with("HKCU\\"), "{registry}");
+                assert_eq!(files, &[candidate]);
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        let message = error.to_string();
+        assert!(message.contains("protocol.type"), "{message}");
+        assert!(message.contains("HKCU\\"), "{message}");
     }
 
     #[cfg(windows)]
@@ -917,14 +726,15 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn test_key_is_removed_when_dropped() {
-        use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
-
         let path = {
             let key = TestKey::create();
             key.set(REGISTRY_SIDECAR_COMMAND, "sidecar.exe");
             key.path.clone()
         };
 
-        assert!(matches!(registry::open(HKEY_CURRENT_USER, &path), Ok(None)));
+        assert!(matches!(
+            platform::registry::open(platform::registry::Root::CurrentUser, &path),
+            Ok(None)
+        ));
     }
 }

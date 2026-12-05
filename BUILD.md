@@ -45,8 +45,8 @@ in this order (highest precedence first):
 1. `FLEX_ODBC_CONFIG` when it is set (a configured but missing file is an
    error).
 2. The registry driver entry
-   `HKLM\SOFTWARE\ODBC\ODBCINST.INI\Flex ODBC` (64-bit view). The driver name is
-   the fixed constant `Flex ODBC`, matching what a setup DLL or installer
+   `HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` (64-bit view). The driver name is
+   the fixed constant `flex-odbc`, matching what a setup DLL or installer
    registers. The values are `SidecarCommand`, `ProtocolType`, and `IpcMode`
    (`REG_SZ`; `REG_EXPAND_SZ` is expanded). Only `HKLM` is read: `HKCU` is
    never consulted, because `SidecarCommand` names an executable.
@@ -64,7 +64,7 @@ An installer registers the driver entry like this (administrator prompt needed
 for `HKLM`):
 
 ```powershell
-$key = 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\Flex ODBC'
+$key = 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc'
 New-Item -Path $key -Force | Out-Null
 New-ItemProperty -Path $key -Name SidecarCommand -Value 'C:\path\to\sidecar.exe' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $key -Name ProtocolType -Value 'protobuf' -PropertyType String -Force | Out-Null
