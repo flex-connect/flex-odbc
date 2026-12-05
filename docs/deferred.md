@@ -1101,16 +1101,17 @@ behavior to resolve an item silently.
 
 ## Statement and connection attributes (Phase 5)
 
-### 2026-12-05 — `.claude/rules` are stale after SQLForeignKeys — open
-- Found by: reviewer, while reviewing `SQLForeignKeys` (Phase 5)
+### 2026-12-05 — `.claude/rules` are stale after SQLForeignKeys and SQLForeignKeysW — open
+- Found by: reviewer, while reviewing `SQLForeignKeys` (Phase 5); extended by
+  the architect while landing `SQLForeignKeysW`
 - Observed: `.claude/rules/odbc-behavior.md` still shows 39 supported ids / 55
   exported symbols and its `SQLTables` bullet ends "Only `SQLForeignKeys`
-  remains", with no `SQLForeignKeys` bullet; `.claude/rules/wire-protocol.md`
-  omits `get_foreign_keys = 28` and `GetForeignKeysRequest` from its envelope
-  and optional-filter lists. The landed branch has 40 supported ids, 57
-  exported symbols, and seventeen wide entrypoints;
-  `docs/conformance-matrix.md`, `docs/handoff.md`, `DEVELOPMENT.md`, and
-  `docs/roadmap.md` are updated.
+  remains", with no `SQLForeignKeys`/`SQLForeignKeysW` bullet;
+  `.claude/rules/wire-protocol.md` omits `get_foreign_keys = 28` and
+  `GetForeignKeysRequest` from its envelope and optional-filter lists. The
+  landed branch has 40 supported ids, 58 exported symbols, and eighteen wide
+  entrypoints; `docs/conformance-matrix.md`, `docs/handoff.md`,
+  `DEVELOPMENT.md`, and `docs/roadmap.md` are updated.
 - Expected: the rule files track the landed surface; the spec's "Shared-file
   updates (coder)" section assigns the rule-file text to the architect.
 - Needed: apply the updates when writes under `.claude/` are permitted. The
