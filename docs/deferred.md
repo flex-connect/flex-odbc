@@ -1101,6 +1101,20 @@ behavior to resolve an item silently.
 
 ## Statement and connection attributes (Phase 5)
 
+### 2026-12-05 — `.claude/rules/odbc-behavior.md` is stale after SQLPrimaryKeysW — open
+- Found by: architect, while landing `SQLPrimaryKeysW` (Phase 5)
+- Observed: the rule file still says "sixteen wide entrypoints" and "55 exported
+  symbols", and its `SQLPrimaryKeys` bullet ends "`SQLPrimaryKeysW` is Phase 5".
+  The landed branch has seventeen wide entrypoints and 56 exports;
+  `docs/conformance-matrix.md`, `docs/handoff.md`, `DEVELOPMENT.md`, and
+  `docs/roadmap.md` are updated.
+- Expected: `docs/test-specs/phase-5/sql-primary-keys-w.md` ("Shared-file
+  updates (coder)", last bullet) assigns this update to the architect.
+- Needed: apply the spec's planned text (seventeen wide entrypoints, 56 exports,
+  and a landed-wide `SQLPrimaryKeysW` bullet) when writes under `.claude/` are
+  permitted. The harness's sensitive-file guard denied every architect write to
+  `.claude/` on this run, including `.claude/queue/tasks.json`. No code change.
+
 ### 2026-12-03 — SQLGetStmtAttr SQL_ATTR_ROW_NUMBER returns 0 where the reference returns 24000 — open
 - Found by: reviewer, while reviewing the docs refresh (#86)
 - Observed: `SQLGetStmtAttr(SQL_ATTR_ROW_NUMBER)` returns `SQL_SUCCESS` with 0

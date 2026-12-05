@@ -37,5 +37,5 @@ pub use statement::{
     SQLColumnsW, SQLDescribeCol, SQLDescribeColW, SQLDescribeParam, SQLExecDirect, SQLExecDirectW,
     SQLExecute, SQLFetch, SQLFreeStmt, SQLGetData, SQLGetStmtAttr, SQLGetStmtAttrW, SQLGetTypeInfo,
     SQLGetTypeInfoW, SQLNumParams, SQLNumResultCols, SQLPrepare, SQLPrepareW, SQLPrimaryKeys,
-    SQLRowCount, SQLSetStmtAttr, SQLSetStmtAttrW, SQLTables, SQLTablesW,
+    SQLPrimaryKeysW, SQLRowCount, SQLSetStmtAttr, SQLSetStmtAttrW, SQLTables, SQLTablesW,
 };

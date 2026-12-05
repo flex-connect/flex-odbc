@@ -1,4 +1,4 @@
-# Conformance matrix: the 55 exports
+# Conformance matrix: the 56 exports
 
 Compiled from `.claude/rules/odbc-behavior.md`, the per-function specs in
 `docs/test-specs/`, the captured baselines in `test-data/expected/`, and the
@@ -62,6 +62,7 @@ dedicated argument test. A Replay wildcard can include a scenario recorded in
 | `SQLColumns` | Same argument rules as `SQLTables`; eighteen reference columns | SDK `statement_columns`; ABI `columns_through_the_dll`; Replay `sql_columns_*` |
 | `SQLColumnsW` | Wide form of `SQLColumns`: UTF-16LE filters, `SQLWCHAR`-counted `NameLength1..4` (`c%` with length 2 is a wildcard, not the literal `c`), a literal `CatalogName` and pattern `SchemaName`/`TableName`/`ColumnName`, a null pointer as the unconstrained filter with its length ignored and `""` matching only the empty name, a negative length other than `SQL_NTS` as `HY090` with no `get_columns` frame, the open-cursor `24000` gate before the length checks, the identical eighteen-column result set, and the inherited `HYT00`/`HY000`/`08S01` mapping. Reference-derived; no capture exists | ABI `columns_w_through_the_dll`; unit `strings.rs::wide_*` |
 | `SQLPrimaryKeys` | `TableName` is required (null `HY009`), the catalog/schema null pointer is unconstrained, a negative filter length other than `SQL_NTS` is `HY090`, all three names are literal values (`c%` matches no table), an open cursor is `24000` before any state change, a successful call clears prepared state, the six reference columns (`TABLE_CAT` through `PK_NAME`), and the `HYT00`/`HY000`/`08S01` mappings | SDK `function_baseline_replay` (`sql_primary_keys_*`); ABI `primary_keys_through_the_dll` |
+| `SQLPrimaryKeysW` | UTF-16LE filters; `NameLength1..3` count `SQLWCHAR` units; all three names are literal values (never patterns); a null catalog/schema is the unconstrained filter (`""` denotes the empty catalog/schema); a null `TableName` is `HY009`; a negative length other than `SQL_NTS` on a non-null pointer is `HY090`; an open cursor is `24000` before the filter reads and the required check; the identical six-column result set; and the inherited `HYT00`/`HY000`/`08S01` mappings. Reference-derived | ABI `primary_keys_w_through_the_dll` |
 | `SQLGetDiagRec` | Record below 1 `SQL_ERROR`; `SQL_NO_DATA` past the end; truncation returns `SQL_SUCCESS_WITH_INFO` with no diagnostic record; negative length `SQL_ERROR` | Unit `diagnostics.rs::diag_rec_rejects_record_zero`; SDK `process_lifecycle`, every `expect_sqlstate` helper; ABI `diagnostic_state`; Replay `diag_rec_*` |
 | `SQLGetDiagRecW` | Wide form of `SQLGetDiagRec`: UTF-16LE `SqlState`/`MessageText`, `SQLWCHAR`-counted `BufferLength`/`TextLengthPtr`, a fixed 6-unit state buffer, pair-safe truncation with `SQL_SUCCESS_WITH_INFO` and **no posted `01004`** (the function does not post for itself), `SQL_ERROR` for record below 1 and negative `BufferLength`, `SQL_NO_DATA` past the end, and `SQL_INVALID_HANDLE`; null output pointers are independently tolerated. Reference-derived; no capture exists | ABI `get_diag_rec_w_through_the_dll`; unit `strings.rs::wide_*` |
 | `SQLGetDiagField` | Record count (`SQL_DIAG_NUMBER`); state/message fields; truncation returns `SQL_SUCCESS_WITH_INFO` with no diagnostic record; invalid buffer length `SQL_ERROR` | Unit `diagnostics.rs::diag_field_reads_number_state_and_message` |
@@ -103,15 +104,17 @@ differ from a strict reading or are not exercised by a capture; each is in
 - Catalog replies that are malformed but successful are not yet hardened to
   `HY000`.
 - The remaining wide (`SQL...W`) entrypoints and `SQL_C_WCHAR` in `SQLBindCol`
-  are Phase 5; sixteen wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
+  are Phase 5; seventeen wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
   `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`,
   `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`,
   `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`,
-  `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, and `SQLGetStmtAttrW` —
+  `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, and
+  `SQLPrimaryKeysW` —
   have landed without a capture. `SQLColAttributeW`, `SQLGetDiagFieldW`,
   `SQLGetInfoW`, and `SQLGetConnectAttrW` count
   `BufferLength`/`StringLengthPtr` in bytes, not `SQLWCHAR` units as
-  `SQLDescribeColW`, `SQLGetDiagRecW`, `SQLTablesW`, and `SQLColumnsW` do;
+  `SQLDescribeColW`, `SQLGetDiagRecW`, `SQLTablesW`, `SQLColumnsW`, and
+  `SQLPrimaryKeysW` do;
   `SQLSetConnectAttrW.StringLength` is likewise a byte count.
   `SQLGetTypeInfoW` has no `SQLWCHAR` argument and installs the identical
   `SQL_VARCHAR` result set; Unicode access is a `SQL_C_WCHAR` target.
