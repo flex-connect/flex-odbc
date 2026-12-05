@@ -164,6 +164,48 @@ fn transport_failures() {
         "free env after wrong-body fetch",
     );
 
+    // A successful fetch reply that carries no page is a malformed success,
+    // also `HY000` (not a transport failure).
+    config.set_mode("fetch-success-no-page");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(connected, SQL_SUCCESS);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    let mut query = b"select customer_id from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(
+        fetch(stmt),
+        SQL_ERROR,
+        "fetch should fail on a success reply with no page"
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY000",
+        "fetch with a success reply and no page",
+    );
+    config.clear_mode();
+    expect_success(
+        free_handle(SQL_HANDLE_STMT, stmt),
+        "free stmt after success-with-no-page fetch",
+    );
+    expect_success(
+        free_handle(SQL_HANDLE_DBC, dbc),
+        "free dbc after success-with-no-page fetch",
+    );
+    expect_success(
+        free_handle(SQL_HANDLE_ENV, env),
+        "free env after success-with-no-page fetch",
+    );
+
     // A transport failure on a data call stays mid-operation `08S01`.
     config.set_mode("die-after-connect");
     let env = alloc_env();

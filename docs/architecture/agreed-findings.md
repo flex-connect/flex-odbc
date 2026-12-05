@@ -81,9 +81,10 @@ Fix them through the normal roles (`odbc-coder` for code, architect for docs).
 
 ### F4 — medium — malformed reply SQLSTATE varies by call site
 
-- **Resolved:** `feat/sqlstate-consistency` — every unexpected well-formed
-  reply, including fetch success with no page, is `HY000`; transport errors
-  stay `08S01`.
+- **Resolved:** `feat/sqlstate-consistency` — data-path and established
+  unexpected well-formed replies, including fetch success with no page, are
+  `HY000`; transport errors stay `08S01`. Establishing-phase unexpected
+  replies in `ffi/allocation.rs`/`ffi/env.rs` remain `08001` per ADR 0002.
 - Evidence: `sdk/src/odbc/ffi/statement.rs:124-131,1123-1132,1133-1142` map an
   unexpected well-formed reply to `08001`; prepare/execute/describe-param and
   the catalog adapters use `HY000` (`:296-302,607-613,935-941,2023-2029`). The
