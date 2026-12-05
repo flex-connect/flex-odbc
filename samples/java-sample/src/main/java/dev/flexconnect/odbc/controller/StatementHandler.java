@@ -77,6 +77,18 @@ public final class StatementHandler {
             connectionId, statementId, catalog, schema, table, column, maxRows);
     }
 
+    public static OperationResponse getPrimaryKeys(
+            SidecarBackend backend,
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            int maxRows) {
+        return backend.getPrimaryKeys(
+            connectionId, statementId, catalog, schema, table, maxRows);
+    }
+
     public static OperationResponse freeStmt(
             SidecarBackend backend, long connectionId, long statementId) {
         return backend.freeStmt(connectionId, statementId);

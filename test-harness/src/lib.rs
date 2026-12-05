@@ -550,6 +550,18 @@ pub trait DriverApi {
         column: FilterArg,
     ) -> SQLRETURN;
 
+    /// `SQLPrimaryKeys`: the return code. The catalog/schema filters carry
+    /// their null/NTS/explicit shape (the null pointer is unconstrained) and
+    /// the required table filter carries its text. The catalog result set is
+    /// read with the existing metadata and fetch methods.
+    fn primary_keys(
+        &self,
+        stmt: SQLHSTMT,
+        catalog: FilterArg,
+        schema: FilterArg,
+        table: FilterArg,
+    ) -> SQLRETURN;
+
     /// `SQLGetInfo`: the return code, the output buffer (read as the
     /// InfoType's C width), and `StringLengthPtr`. `null_value` passes a null
     /// `InfoValuePtr`.
@@ -797,6 +809,16 @@ impl DriverApi for LibraryDriver {
         columns(stmt, catalog, schema, table, column)
     }
 
+    fn primary_keys(
+        &self,
+        stmt: SQLHSTMT,
+        catalog: FilterArg,
+        schema: FilterArg,
+        table: FilterArg,
+    ) -> SQLRETURN {
+        primary_keys(stmt, catalog, schema, table)
+    }
+
     fn get_info(
         &self,
         dbc: SQLHDBC,
@@ -953,6 +975,15 @@ type ColumnsFn = unsafe extern "system" fn(
     *mut SQLCHAR,
     SQLSMALLINT,
 ) -> SQLRETURN;
+type PrimaryKeysFn = unsafe extern "system" fn(
+    SQLHSTMT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+) -> SQLRETURN;
 type GetInfoFn = unsafe extern "system" fn(
     SQLHDBC,
     SQLUSMALLINT,
@@ -1023,6 +1054,7 @@ pub struct DllDriver {
     get_type_info: GetTypeInfoFn,
     tables: TablesFn,
     columns: ColumnsFn,
+    primary_keys: PrimaryKeysFn,
     get_info: GetInfoFn,
     get_functions: GetFunctionsFn,
     get_data: GetDataFn,
@@ -1077,6 +1109,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLTables: {error}"))?;
         let columns = *unsafe { library.get::<ColumnsFn>(b"SQLColumns\0") }
             .map_err(|error| format!("missing SQLColumns: {error}"))?;
+        let primary_keys = *unsafe { library.get::<PrimaryKeysFn>(b"SQLPrimaryKeys\0") }
+            .map_err(|error| format!("missing SQLPrimaryKeys: {error}"))?;
         let get_info = *unsafe { library.get::<GetInfoFn>(b"SQLGetInfo\0") }
             .map_err(|error| format!("missing SQLGetInfo: {error}"))?;
         let get_functions = *unsafe { library.get::<GetFunctionsFn>(b"SQLGetFunctions\0") }
@@ -1114,6 +1148,7 @@ impl DllDriver {
             get_type_info,
             tables,
             columns,
+            primary_keys,
             get_info,
             get_functions,
             get_data,
@@ -1476,6 +1511,31 @@ impl DriverApi for DllDriver {
                 table_len,
                 column_ptr,
                 column_len,
+            )
+        }
+    }
+
+    fn primary_keys(
+        &self,
+        stmt: SQLHSTMT,
+        mut catalog: FilterArg,
+        mut schema: FilterArg,
+        mut table: FilterArg,
+    ) -> SQLRETURN {
+        let (catalog_ptr, catalog_len) = catalog.pointer_length();
+        let (schema_ptr, schema_len) = schema.pointer_length();
+        let (table_ptr, table_len) = table.pointer_length();
+        // SAFETY: the statement handle is live and each non-null filter buffer
+        // is readable for its length (or NUL-terminated for SQL_NTS).
+        unsafe {
+            (self.primary_keys)(
+                stmt,
+                catalog_ptr,
+                catalog_len,
+                schema_ptr,
+                schema_len,
+                table_ptr,
+                table_len,
             )
         }
     }
@@ -2153,6 +2213,33 @@ pub fn columns(
             table_len,
             column_ptr,
             column_len,
+        )
+    }
+}
+
+/// `SQLPrimaryKeys`: the catalog result set is read with the existing metadata
+/// and fetch methods. The catalog/schema filters carry their null/NTS/explicit
+/// shape; the table filter is required.
+pub fn primary_keys(
+    stmt: SQLHSTMT,
+    mut catalog: FilterArg,
+    mut schema: FilterArg,
+    mut table: FilterArg,
+) -> SQLRETURN {
+    let (catalog_ptr, catalog_len) = catalog.pointer_length();
+    let (schema_ptr, schema_len) = schema.pointer_length();
+    let (table_ptr, table_len) = table.pointer_length();
+    // SAFETY: the statement handle is live and each non-null filter buffer is
+    // readable for its length (or NUL-terminated for SQL_NTS).
+    unsafe {
+        SQLPrimaryKeys(
+            stmt,
+            catalog_ptr,
+            catalog_len,
+            schema_ptr,
+            schema_len,
+            table_ptr,
+            table_len,
         )
     }
 }

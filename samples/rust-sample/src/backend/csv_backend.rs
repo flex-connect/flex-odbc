@@ -5,8 +5,9 @@ use flex_odbc_proto::{DescribeParamResponse, GetInfoResponse, OperationResponse,
 
 use crate::data::CsvDataSource;
 use crate::model::{
-    ColumnCatalog, ColumnFilters, QueryCatalog, QueryEvaluator, QueryKind, QueryNormalizer,
-    RowCursor, SampleData, TableCatalog, TableFilters, substitute_parameters,
+    ColumnCatalog, ColumnFilters, PrimaryKeyCatalog, PrimaryKeyFilters, QueryCatalog,
+    QueryEvaluator, QueryKind, QueryNormalizer, RowCursor, SampleData, TableCatalog, TableFilters,
+    substitute_parameters,
 };
 use crate::view::{ResponseFactory, ResultProjection};
 
@@ -291,6 +292,29 @@ impl Backend for CsvBackend {
         )
     }
 
+    fn get_primary_keys(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        filters: &PrimaryKeyFilters,
+        max_rows: u32,
+    ) -> OperationResponse {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return ResponseFactory::failure("08003", "connection not open");
+        }
+        // A catalog call replaces the statement's query state.
+        self.prepared.remove(&(connection_id, statement_id));
+        let (schema, rows) = PrimaryKeyCatalog::select(filters);
+        let mut cursor = RowCursor::new(rows);
+        let page = cursor.take_page(max_rows);
+        self.cursors.insert((connection_id, statement_id), cursor);
+        ResponseFactory::success_with_result(
+            connection_id,
+            ResultProjection::result(&schema),
+            ResultProjection::page(&page),
+        )
+    }
+
     fn free_stmt(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse {
         self.cursors.remove(&(connection_id, statement_id));
         self.prepared.remove(&(connection_id, statement_id));
@@ -319,7 +343,7 @@ fn parameter_marker_count(query: &str) -> usize {
 mod tests {
     use flex_odbc_proto::{Cell, DecimalValue, Parameter, Value, get_info_response, value};
 
-    use super::{Backend, ColumnFilters, SQL_ATTR_ODBC_VERSION, TableFilters};
+    use super::{Backend, ColumnFilters, PrimaryKeyFilters, SQL_ATTR_ODBC_VERSION, TableFilters};
     use crate::test_support::{backend, connected};
 
     fn drain_columns(
@@ -1236,6 +1260,35 @@ mod tests {
         assert_eq!(second.rows.len(), 1);
         assert!(second.has_more);
         assert!(backend.fetch(id, 1, 0).page.expect("page").has_more);
+    }
+
+    #[test]
+    fn get_primary_keys_returns_the_sample_keys() {
+        let (mut backend, id) = connected();
+        let response = backend.get_primary_keys(
+            id,
+            1,
+            &PrimaryKeyFilters {
+                table: "customers".to_owned(),
+                ..Default::default()
+            },
+            0,
+        );
+
+        assert!(response.success);
+        let result = response.result.expect("result");
+        assert_eq!(result.columns.len(), 6);
+        let rows = response.page.expect("page").rows;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            kind(&rows[0].cells[3]),
+            value::Kind::Text("customer_id".to_owned())
+        );
+        assert_eq!(kind(&rows[0].cells[4]), value::Kind::Integer(1));
+        assert_eq!(
+            kind(&rows[0].cells[5]),
+            value::Kind::Text("PK_customers".to_owned())
+        );
     }
 
     #[test]

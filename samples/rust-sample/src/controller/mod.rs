@@ -10,7 +10,7 @@ use flex_odbc_proto::{Request, Response, request, response};
 
 use crate::PROTOCOL_VERSION;
 use crate::backend::Backend;
-use crate::model::{ColumnFilters, TableFilters};
+use crate::model::{ColumnFilters, PrimaryKeyFilters, TableFilters};
 use crate::view::ResponseFactory;
 
 use connection_handler::ConnectionHandler;
@@ -151,6 +151,17 @@ impl RequestRouter {
                     column: columns.column,
                 },
                 columns.max_rows,
+            ),
+            request::Body::GetPrimaryKeys(keys) => StatementHandler::get_primary_keys(
+                backend,
+                keys.connection_id,
+                keys.statement_id,
+                &PrimaryKeyFilters {
+                    catalog: keys.catalog,
+                    schema: keys.schema,
+                    table: keys.table,
+                },
+                keys.max_rows,
             ),
             request::Body::FreeStmt(free) => {
                 StatementHandler::free_stmt(backend, free.connection_id, free.statement_id)

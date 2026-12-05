@@ -79,6 +79,9 @@ impl InFlight {
             request::Body::GetColumns(request) => {
                 (Some(request.connection_id), Some(request.statement_id))
             }
+            request::Body::GetPrimaryKeys(request) => {
+                (Some(request.connection_id), Some(request.statement_id))
+            }
             request::Body::DescribeParam(request) => {
                 (Some(request.connection_id), Some(request.statement_id))
             }

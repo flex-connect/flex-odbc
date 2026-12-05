@@ -5,7 +5,7 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|close|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|hang|slow|cancel-hang`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|primary-keys-fail|close|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|hang|slow|cancel-hang`
 //!
 //! `hang` serves the handshake and `alloc_env`, then reads each later request
 //! and never replies; `slow` delays every reply by 100 ms. `cancel-hang`
@@ -17,7 +17,7 @@
 //!   (default `ok`); `exec-fail` rejects every `exec_direct`, `execute-fail`
 //!   rejects every `execute`, `prepare-fail` rejects every `prepare`,
 //!   `tables-fail` rejects every `get_tables`, `columns-fail` rejects every
-//!   `get_columns`, `fetch-batches` splits a result
+//!   `get_columns`, `primary-keys-fail` rejects every `get_primary_keys`, `fetch-batches` splits a result
 //!   set across an `exec_direct` batch and a `fetch` batch so the host's
 //!   `FetchRequest` path is exercised, `exec-malformed-cell` answers a modeled
 //!   query with a text cell where an integer is expected so the host's
@@ -81,6 +81,27 @@ const SQL_DOUBLE: i32 = 8;
 /// those columns and `REMARKS` are NULL.
 const SAMPLE_TABLES: [&str; 2] = ["customers", "orders"];
 const TABLE_TYPE: &str = "TABLE";
+
+/// The sample catalog's primary keys, one row per key column. The mock mirrors
+/// the CSV samples: the first column of each table, sequence 1.
+struct SamplePrimaryKey {
+    table: &'static str,
+    column: &'static str,
+    pk_name: &'static str,
+}
+
+const SAMPLE_PRIMARY_KEYS: &[SamplePrimaryKey] = &[
+    SamplePrimaryKey {
+        table: "customers",
+        column: "customer_id",
+        pk_name: "PK_customers",
+    },
+    SamplePrimaryKey {
+        table: "orders",
+        column: "order_id",
+        pk_name: "PK_orders",
+    },
+];
 
 /// The default page size when a request leaves `max_rows` at zero.
 const DEFAULT_PAGE_ROWS: u32 = 100;
@@ -697,6 +718,7 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::GetInfo(_) => "get_info",
         request::Body::GetTables(_) => "get_tables",
         request::Body::GetColumns(_) => "get_columns",
+        request::Body::GetPrimaryKeys(_) => "get_primary_keys",
         request::Body::DescribeParam(_) => "describe_param",
         request::Body::ExecDirect(_) => "exec_direct",
         request::Body::Prepare(_) => "prepare",
@@ -1075,9 +1097,62 @@ fn filtered_columns(
     rows
 }
 
-/// More `SQLColumns` rows than one default page holds, so a client can
-/// exercise the catalog `fetch` continuation. The extra rows repeat the first
-/// row's metadata with distinct column names.
+/// The six reference columns of a `SQLPrimaryKeys` result set. The character
+/// columns are `SQL_WVARCHAR` and `KEY_SEQ` is `SQL_SMALLINT`.
+fn primary_keys_result() -> ResultMeta {
+    let column = |name: &str, type_code: i32, column_size: u64, nullable: bool| Column {
+        name: name.to_owned(),
+        type_code,
+        column_size,
+        decimal_digits: 0,
+        nullable,
+    };
+    ResultMeta {
+        columns: vec![
+            column("TABLE_CAT", SQL_WVARCHAR, 128, true),
+            column("TABLE_SCHEM", SQL_WVARCHAR, 128, true),
+            column("TABLE_NAME", SQL_WVARCHAR, 128, false),
+            column("COLUMN_NAME", SQL_WVARCHAR, 128, false),
+            column("KEY_SEQ", SQL_SMALLINT, 5, false),
+            column("PK_NAME", SQL_WVARCHAR, 128, true),
+        ],
+    }
+}
+
+/// One `SQLPrimaryKeys` row: NULL catalog and schema, table, key column,
+/// sequence 1, and the primary-key constraint name.
+fn primary_key_row(table: &str, column: &str, pk_name: &str) -> Row {
+    Row {
+        cells: vec![
+            null_cell(),
+            null_cell(),
+            text_cell(table),
+            text_cell(column),
+            integer_cell(1),
+            text_cell(pk_name),
+        ],
+    }
+}
+
+/// Apply the literal `SQLPrimaryKeys` filters to the sample catalog.
+///
+/// All three names are literal values, not search patterns. The sample has no
+/// catalog or schema, so only a null filter matches there; a null table is
+/// never forwarded (the host rejects it) and an empty name matches no table.
+fn filtered_primary_keys(
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &str,
+) -> Vec<Row> {
+    if !catalog_or_schema_matches(catalog) || !catalog_or_schema_matches(schema) {
+        return Vec::new();
+    }
+    SAMPLE_PRIMARY_KEYS
+        .iter()
+        .filter(|key| key.table == table)
+        .map(|key| primary_key_row(key.table, key.column, key.pk_name))
+        .collect()
+}
 fn batched_columns(rows: Vec<Row>) -> Vec<Row> {
     let total = DEFAULT_PAGE_ROWS as usize + 2;
     let Some(template) = rows.first().cloned() else {
@@ -2153,6 +2228,60 @@ fn main() {
                     }
                 }
             }
+            request::Body::GetPrimaryKeys(primary_keys) => {
+                match session.connections.get(&primary_keys.connection_id) {
+                    None => operation(
+                        request_id,
+                        false,
+                        "HY000",
+                        "unknown connection id",
+                        primary_keys.connection_id,
+                        None,
+                    ),
+                    Some(false) => operation(
+                        request_id,
+                        false,
+                        "08003",
+                        "connection not open",
+                        primary_keys.connection_id,
+                        None,
+                    ),
+                    Some(true) if mode == "primary-keys-fail" => {
+                        let state =
+                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+                        let message = env_var("MOCK_SIDECAR_MESSAGE")
+                            .unwrap_or_else(|| "mock get_primary_keys failure".to_owned());
+                        operation(
+                            request_id,
+                            false,
+                            &state,
+                            &message,
+                            primary_keys.connection_id,
+                            None,
+                        )
+                    }
+                    Some(true) => {
+                        // A catalog call replaces the statement's query state.
+                        let key = (primary_keys.connection_id, primary_keys.statement_id);
+                        session.pending_fetch.remove(&key);
+                        session.prepared.remove(&key);
+                        let rows = filtered_primary_keys(
+                            &primary_keys.catalog,
+                            &primary_keys.schema,
+                            &primary_keys.table,
+                        );
+                        let mut cursor = CatalogCursor { rows, next: 0 };
+                        let page = cursor.take_page(primary_keys.max_rows);
+                        session.catalog_cursors.insert(key, cursor);
+                        result_operation(
+                            request_id,
+                            primary_keys.connection_id,
+                            primary_keys_result(),
+                            page,
+                        )
+                    }
+                }
+            }
             request::Body::ExecDirect(exec) => match session.connections.get(&exec.connection_id) {
                 None => operation(
                     request_id,
@@ -2875,5 +3004,71 @@ mod tests {
         assert_eq!(integer_cell_value(&cells[15]), None);
         assert_eq!(integer_cell_value(&cells[16]), Some(4));
         assert_eq!(text_cell_value(&cells[17]), Some("NO"));
+    }
+
+    #[test]
+    fn primary_keys_result_has_the_six_reference_columns() {
+        let columns = primary_keys_result().columns;
+        let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "TABLE_CAT",
+                "TABLE_SCHEM",
+                "TABLE_NAME",
+                "COLUMN_NAME",
+                "KEY_SEQ",
+                "PK_NAME",
+            ]
+        );
+    }
+
+    #[test]
+    fn primary_key_filters_are_literal() {
+        let columns = |rows: &[Row]| -> Vec<String> {
+            rows.iter()
+                .map(|row| {
+                    text_cell_value(&row.cells[3])
+                        .expect("COLUMN_NAME is not NULL")
+                        .to_owned()
+                })
+                .collect()
+        };
+
+        assert_eq!(
+            columns(&filtered_primary_keys(&None, &None, "customers")),
+            ["customer_id"]
+        );
+        assert_eq!(
+            columns(&filtered_primary_keys(&None, &None, "orders")),
+            ["order_id"]
+        );
+        assert!(
+            filtered_primary_keys(&None, &None, "c%").is_empty(),
+            "TableName is literal, not a search pattern"
+        );
+        assert!(filtered_primary_keys(&None, &None, "").is_empty());
+        assert!(filtered_primary_keys(&None, &None, "no_such_table_xyz").is_empty());
+        assert!(
+            filtered_primary_keys(&Some("flex_odbc_test".to_owned()), &None, "customers")
+                .is_empty(),
+            "the sample catalog has no catalog name"
+        );
+        assert!(
+            filtered_primary_keys(&None, &Some("dbo".to_owned()), "customers").is_empty(),
+            "the sample catalog has no schema name"
+        );
+    }
+
+    #[test]
+    fn primary_key_rows_carry_the_key_metadata() {
+        let rows = filtered_primary_keys(&None, &None, "customers");
+        assert_eq!(rows.len(), 1);
+        let cells = &rows[0].cells;
+        assert!(cells[0].null && cells[1].null);
+        assert_eq!(text_cell_value(&cells[2]), Some("customers"));
+        assert_eq!(text_cell_value(&cells[3]), Some("customer_id"));
+        assert_eq!(integer_cell_value(&cells[4]), Some(1));
+        assert_eq!(text_cell_value(&cells[5]), Some("PK_customers"));
     }
 }

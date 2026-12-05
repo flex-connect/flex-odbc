@@ -3,7 +3,9 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
-use flex_odbc_proto::{Column, GetColumnsRequest, GetTablesRequest, Page, Result as ResultMeta};
+use flex_odbc_proto::{
+    Column, GetColumnsRequest, GetPrimaryKeysRequest, GetTablesRequest, Page, Result as ResultMeta,
+};
 
 use super::lock;
 use crate::odbc::descriptor::{Descriptor, DescriptorKind};
@@ -78,6 +80,38 @@ impl ColumnFilters {
             schema: self.schema.clone(),
             table: self.table.clone(),
             column: self.column.clone(),
+            max_rows,
+        }
+    }
+}
+
+/// The three `SQLPrimaryKeys` filter arguments as forwarded to the sidecar.
+///
+/// `None` is the application's null pointer (unconstrained) for catalog and
+/// schema. `table` is required, so it always carries the application's text
+/// (including a valid zero-length string). All three are literal values; the
+/// backend does not interpret `%` or `_` as wildcards.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrimaryKeyFilters {
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub table: String,
+}
+
+impl PrimaryKeyFilters {
+    /// Build the wire request for one catalog call.
+    pub fn request(
+        &self,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+    ) -> GetPrimaryKeysRequest {
+        GetPrimaryKeysRequest {
+            connection_id,
+            statement_id,
+            catalog: self.catalog.clone(),
+            schema: self.schema.clone(),
+            table: self.table.clone(),
             max_rows,
         }
     }

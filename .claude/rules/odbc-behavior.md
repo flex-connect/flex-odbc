@@ -389,7 +389,7 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   text and succeeds.
 - `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
   domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
-  ids; the supported column is the DLL's 38 supported ids (54 exported symbols,
+  ids; the supported column is the DLL's 39 supported ids (55 exported symbols,
   since the sixteen wide symbols share ids 6, 7, 8, 11, 19, 40, 41, 45, 47, 54,
   1007, 1010, 1011, 1014, 1016, and 1020) plus the Driver Manager's
   always-supported `SQLDataSources` and `SQLDrivers`. An individual `FunctionId` returns `SQL_SUCCESS` with
@@ -439,7 +439,7 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   `SQLWCHAR` units, a null pointer is unconstrained (its length is ignored),
   `""` matches only the empty name, and a negative length other than `SQL_NTS`
   is `HY090`; the open-cursor `24000` gate precedes the filter reads. Only
-  `SQLPrimaryKeys`/`SQLForeignKeys` remain.
+  `SQLForeignKeys` remains.
 - `SQLColumns` is sidecar-backed like `SQLTables`: the host forwards the four
   filters (a literal `CatalogName` and pattern `SchemaName`/`TableName`/
   `ColumnName`) verbatim in a `get_columns` request and the backend owns the
@@ -461,6 +461,24 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   name, and a negative length other than `SQL_NTS` is `HY090`; the open-cursor
   `24000` gate precedes the filter reads. Both forms install the same
   eighteen-column result set.
+- `SQLPrimaryKeys` is sidecar-backed like `SQLTables`/`SQLColumns`: the host
+  forwards the three filters verbatim in a `get_primary_keys` request and the
+  backend owns the catalog. All three names are **literal value arguments**,
+  not search patterns, so `%` and `_` match themselves. `CatalogName` and
+  `SchemaName` are proto3 `optional` strings (a null pointer is unconstrained;
+  a zero-length string denotes a table with no catalog/schema); `TableName` is
+  required, so a null pointer is `SQL_ERROR`/`HY009` and the wire field is a
+  plain string. The filters are read left to right; a negative length other
+  than `SQL_NTS` is `SQL_ERROR`/`HY090`. An open cursor is `SQL_ERROR`/`24000`
+  before any state change, and a stale handle or disconnected connection is
+  `SQL_INVALID_HANDLE`. A successful call installs the reply's six reference
+  columns (`TABLE_CAT`, `TABLE_SCHEM`, `TABLE_NAME`, `COLUMN_NAME`,
+  `KEY_SEQ`, `PK_NAME`) and first `Page` with the execute row-count rule,
+  clears any prepared state (a following `SQLExecute` is `HY010`), and later
+  pages use the existing `fetch` keyed by `(connection_id, statement_id)`. A
+  sidecar rejection is mapped from the operation reply, an unexpected response
+  is `HY000`, and a transport failure is `08S01` with the sidecar shut down.
+  `SQLPrimaryKeysW` is Phase 5.
 - `SQLGetData` reads the buffered `Page` without IPC. A never-executed/no-result
   statement, including a prepared but not executed statement, is `HY010`; an
   executed statement without a fetched row (nothing

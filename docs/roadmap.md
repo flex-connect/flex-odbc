@@ -361,7 +361,7 @@ serialization (D11) is unrelated. `SQLAllocHandle(SQL_HANDLE_STMT)` returns
 | 1 | Result metadata: `SQLNumResultCols`, `SQLDescribeCol`, `SQLRowCount`, `SQLColAttribute` | 0 | descriptor semantics |
 | 2 | Fetch path: `SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, `SQLFreeStmt` close/reset | 0, 1 | buffer/indicator handling |
 | 3 | Parameters: `SQLBindParameter`, `SQLDescribeParam`, `SQLNumParams` | 2 | type conversions |
-| 4 | Catalog/info: `SQLTables`, `SQLColumns`, `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo` | 0, 2 | repetitive, good Workflow candidate |
+| 4 | Catalog/info: `SQLTables`, `SQLColumns`, `SQLPrimaryKeys`, `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo` | 0, 2 | repetitive, good Workflow candidate |
 | 5 | Attributes and wide entrypoints: connect/stmt attrs, `SQL...W` | 1–4 | `SQLWCHAR` encoding |
 
 The existing phases are delivery boundaries, not a slice-then-widen split. The
@@ -419,7 +419,8 @@ Add a hybrid, required DM tier:
   behavior must be covered there as well.
 
 Prerequisites: the Phase 4 catalog/info functions (`SQLGetInfo`,
-`SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and `SQLColumns`) have
+`SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, and
+`SQLPrimaryKeys`) have
 landed, and the ANSI statement/connection attributes have landed, but the wide
 entrypoints and row-wise/array binding (Phase 5) remain; until then the tier is
 diagnostic, not a gate.
@@ -714,7 +715,7 @@ not change the ledger.
 | 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 3 | done (bind, marker counting, sidecar-backed describe, parameter execution against the mock, and marker parsing plus substitution in the samples) | `main` | `docs/deferred.md` (no capture, HY009 deviation, output parameters, conversion subset, cross-implementation parameter scenario) |
-| 4 | done | `main` (all five catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, and `SQLColumns`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
+| 4 | done | `main` (all six catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, and `SQLPrimaryKeys`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 5 | in progress | `main` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, and `SQLGetStmtAttrW` landed; the ADR 0002 slice 2a cancellation protocol, capability negotiation, in-flight record, and `SQLCancel`/`SQLCancelHandle` exports landed, with sidecar interruption (slice 2b) still pending; the remaining reference W-list functions are `SQLGetCursorNameW`/`SQLSetCursorNameW`, `SQLNativeSqlW`, the descriptor field/record forms, `SQLPrimaryKeysW`/`SQLForeignKeysW`, and the statistics/procedure/privilege catalog W forms) | `docs/deferred.md` (row-wise/array binding, descriptor field API, remaining wide entrypoints) |
 
 The Phase 3 entry keeps its three functions in one branch and PR. That is a

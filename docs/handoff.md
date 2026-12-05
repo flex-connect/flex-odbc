@@ -26,11 +26,11 @@ ledger/docs updates, the first DM compatibility findings (#57), the
 `client-simulator` tool and Power BI Import fixture (#58), and the rename to
 `client-simulator` (#59).
 
-**Implemented surface:** 54 exports — lifecycle, connect/disconnect (including
+**Implemented surface:** 55 exports — lifecycle, connect/disconnect (including
 the wide `SQLDriverConnectW` and `SQLConnectW`), `SQLSetEnvAttr`, `SQLPrepare`, `SQLPrepareW`, `SQLExecDirect`, `SQLExecDirectW`, `SQLExecute`, `SQLFetch`,
 `SQLBindCol`, `SQLBindParameter`, `SQLGetData`, `SQLNumResultCols`,
 `SQLDescribeCol`, `SQLDescribeColW`, `SQLColAttribute`, `SQLColAttributeW`, `SQLRowCount`, `SQLNumParams`,
-`SQLGetTypeInfoW`, `SQLTables`, `SQLTablesW`, `SQLColumns`, `SQLColumnsW`, `SQLCloseCursor`, `SQLFreeStmt`,
+`SQLGetTypeInfoW`, `SQLTables`, `SQLTablesW`, `SQLColumns`, `SQLColumnsW`, `SQLPrimaryKeys`, `SQLCloseCursor`, `SQLFreeStmt`,
 `SQLCancel`, `SQLCancelHandle`, `SQLSetStmtAttr`,
 `SQLGetStmtAttr`, `SQLSetConnectAttr`, `SQLGetConnectAttr`, `SQLSetStmtAttrW`,
 `SQLGetStmtAttrW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLGetDiagField`,
@@ -49,12 +49,12 @@ catalog forms). Bound input parameters execute end to end: the host
 snapshots the APD, converts each value to its bound SQL type, and sends
 `repeated Parameter` with `SQLExecDirect`/`SQLExecute` (ADR 0004); the mock and
 all three CSV samples substitute each marker. The function replay against the
-mock is **213 passed, 3 pending, 0 failed**; the pending entries are
+mock is **225 passed, 3 pending, 0 failed**; the pending entries are
 `set_env_attr_invalid_attribute`, `connect_empty_connection_string`, and
 `diag_rec_iteration` (known capture/host deviations in `docs/deferred.md`).
 
 **Not implemented / explicitly deferred:**
-- `SQLMoreResults`, `SQLPrimaryKeys`, `SQLForeignKeys`.
+- `SQLMoreResults`, `SQLForeignKeys`.
 - The remaining reference W-list functions (Phase 5) beyond the four wide
   attribute forms just landed — for example `SQLGetCursorNameW`,
   `SQLSetCursorNameW`, `SQLNativeSqlW`, the descriptor field/rec forms,

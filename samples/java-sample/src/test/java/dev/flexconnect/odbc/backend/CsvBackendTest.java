@@ -677,6 +677,39 @@ class CsvBackendTest {
     }
 
     @Test
+    void getPrimaryKeysReturnsTheSampleKeys() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().getPrimaryKeys(
+            fixture.connectionId(), 1, null, null, "customers", 0);
+
+        assertTrue(response.getSuccess());
+        assertEquals(6, response.getResult().getColumnsCount());
+        List<Row> rows = collectColumns(
+            fixture.backend(), fixture.connectionId(), 1, response);
+        assertEquals(1, rows.size());
+        assertTrue(rows.get(0).getCells(0).getNull());
+        assertTrue(rows.get(0).getCells(1).getNull());
+        assertEquals("customers", rows.get(0).getCells(2).getValue().getText());
+        assertEquals("customer_id", rows.get(0).getCells(3).getValue().getText());
+        assertEquals(1, rows.get(0).getCells(4).getValue().getInteger());
+        assertEquals("PK_customers", rows.get(0).getCells(5).getValue().getText());
+    }
+
+    @Test
+    void getPrimaryKeyTableIsLiteral() {
+        Connected fixture = connected();
+
+        assertTrue(fixture.backend().getPrimaryKeys(
+            fixture.connectionId(), 1, null, null, "c%", 0).getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getPrimaryKeys(
+            fixture.connectionId(), 2, null, null, "", 0).getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getPrimaryKeys(
+            fixture.connectionId(), 3, "flex_odbc_test", null, "customers", 0)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
     void getColumnsAppliesTheTableAndColumnFilters() {
         Connected fixture = connected();
 
