@@ -1128,6 +1128,34 @@ behavior to resolve an item silently.
 - Needed: apply the update when writes under `.claude/` are permitted. No code
   change.
 
+## SQLGetCursorName (Phase 5)
+
+### 2026-12-05 — Multibyte ANSI cursor-name truncation is uncaptured — open
+- Found by: coder, while implementing `SQLGetCursorName` (Phase 5)
+- Observed: every captured cursor name is ASCII, so the oracle cannot
+  distinguish character-count from byte-count truncation. The host copies the
+  longest whole-character ANSI prefix that fits in `BufferLength - 1` bytes
+  and warns `01004` whenever the full encoded name does not fit; a unit test
+  pins the no-split rule under any `CP_ACP`.
+- Expected: [SQLGetCursorName
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetcursorname-function?view=sql-server-ver17)
+  — `BufferLength` and `NameLengthPtr` are described as character counts, and
+  truncation leaves room for the NUL terminator.
+- Needed: capture a non-ASCII (DBCS) cursor name on a matching SQL Server code
+  page before treating the byte-capacity convention as oracle-backed.
+
+### 2026-12-05 — `.claude/rules` are stale after SQLGetCursorName — open
+- Found by: architect, while landing `SQLGetCursorName` (Phase 5)
+- Observed: `.claude/rules/odbc-behavior.md` still says 39 supported ids / 55
+  exported symbols, and its `SQLGetFunctions` bullet does not list
+  `SQLGetCursorName` as supported. The landed branch has 42 supported ids and
+  60 exported symbols; `docs/conformance-matrix.md`, `docs/handoff.md`,
+  `DEVELOPMENT.md`, and `docs/roadmap.md` are updated.
+- Expected: the rule files track the landed surface (see the SQLForeignKeys
+  item under "Statement and connection attributes").
+- Needed: apply the update when writes under `.claude/` are permitted; the
+  harness denies architect writes to `.claude/`. No code change.
+
 ## Statement and connection attributes (Phase 5)
 
 ### 2026-12-05 — `.claude/rules` are stale after SQLForeignKeys and SQLForeignKeysW — open
