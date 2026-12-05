@@ -463,6 +463,164 @@ internal static partial class Scenarios
             context.FreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
             context.SetCursorName(stmt, "after_free", match: ["return"]);
         }),
+        new("get_cursor_name_after_set", 5, "flex", "portable", context =>
+        {
+            // The natural anchor: a name set with SQLSetCursorName (SQL_NTS)
+            // reads back unchanged, with the untruncated length.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "read_back_name");
+            context.GetCursorName(stmt);
+        }),
+        new("get_cursor_name_after_rename", 5, "flex", "portable", context =>
+        {
+            // Renaming replaces the name, so the read-back returns the second.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "first_name");
+            context.SetCursorName(stmt, "second_name");
+            context.GetCursorName(stmt);
+        }),
+        new("get_cursor_name_prepared_after_set", 5, "flex", "portable", context =>
+        {
+            // The name survives SQLPrepare, and a prepared statement returns it.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "prepared_name");
+            context.Prepare(stmt, SelectCustomerIds);
+            context.GetCursorName(stmt);
+        }),
+        new("get_cursor_name_after_execute", 5, "flex", "portable", context =>
+        {
+            // ODBC 3.x always returns a name, including with an open unfetched
+            // cursor (no HY015).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "executed_name");
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.GetCursorName(stmt);
+        }),
+        new("get_cursor_name_after_fetch", 5, "flex", "portable", context =>
+        {
+            // A positioned cursor still reports its name.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "fetched_name");
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.GetCursorName(stmt);
+        }),
+        new("get_cursor_name_after_close_cursor", 5, "flex", "portable", context =>
+        {
+            // The name remains set until the statement is freed.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "closed_name");
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.CloseCursor(stmt);
+            context.GetCursorName(stmt);
+        }),
+        new("get_cursor_name_after_free_stmt_close", 5, "flex", "portable", context =>
+        {
+            // SQLFreeStmt(SQL_CLOSE) also leaves the name set.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "free_close_name");
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.FreeStmt(stmt, Odbc.SQL_CLOSE);
+            context.GetCursorName(stmt);
+        }),
+        new("get_cursor_name_truncated", 5, "flex", "portable", context =>
+        {
+            // A small buffer truncates to BufferLength - 1 characters plus a
+            // terminator, warns 01004, and still reports the full length.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "read_back_name");
+            context.GetCursorName(stmt, bufferLength: 4, match: ["return", "sql_state", "result"]);
+        }),
+        new("get_cursor_name_buffer_length_one", 5, "flex", "portable", context =>
+        {
+            // The smallest non-empty buffer holds only the terminator.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "read_back_name");
+            context.GetCursorName(stmt, bufferLength: 1, match: ["return", "sql_state", "result"]);
+        }),
+        new("get_cursor_name_exact_fit", 5, "flex", "portable", context =>
+        {
+            // BufferLength = name length + terminator is not a truncation.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "read_back_name");
+            context.GetCursorName(stmt, bufferLength: 15);
+        }),
+        new("get_cursor_name_zero_buffer_length", 5, "flex", "portable", context =>
+        {
+            // BufferLength 0: no text fits, but the length is still reported.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "read_back_name");
+            context.GetCursorName(stmt, bufferLength: 0, match: ["return", "sql_state", "result"]);
+        }),
+        new("get_cursor_name_null_buffer", 5, "flex", "portable", context =>
+        {
+            // A null CursorName returns the length but no text (reference).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "read_back_name");
+            context.GetCursorName(stmt, nullCursorName: true);
+        }),
+        new("get_cursor_name_default_allocated", 5, "flex", "portable", context =>
+        {
+            // With no SQLSetCursorName the driver generates a name beginning
+            // SQL_CUR. The exact text is driver-specific and unstable across
+            // captures, so it is not recorded and only the return is matched;
+            // the host generates its own.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.GetCursorName(stmt, recordResult: false, match: ["return"]);
+        }),
+        new("get_cursor_name_default_prepared", 5, "flex", "portable", context =>
+        {
+            // A prepared statement with no set name also returns a generated
+            // default; the text is driver-specific and unstable.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, SelectCustomerIds);
+            context.GetCursorName(stmt, recordResult: false, match: ["return"]);
+        }),
+        new("get_cursor_name_default_after_execute", 5, "flex", "portable", context =>
+        {
+            // A name is generated on execution; the read-back still succeeds
+            // with an open cursor. The text is driver-specific and unstable.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.GetCursorName(stmt, recordResult: false, match: ["return"]);
+        }),
+        new("get_cursor_name_after_disconnect", 5, "flex", "portable", context =>
+        {
+            // D1: SQLDisconnect invalidates the connection's live statements.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "disconnect_name");
+            context.Disconnect(dbc);
+            context.GetCursorName(stmt, match: ["return", "sql_state"]);
+        }),
+        new("get_cursor_name_null_handle", 5, "flex", "dm", context =>
+        {
+            // The Driver Manager screens a null statement handle.
+            context.GetCursorName(IntPtr.Zero, match: ["return"]);
+        }),
+        new("get_cursor_name_after_free", 5, "flex", "dm", context =>
+        {
+            // The Driver Manager rejects the stale handle before the driver.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.FreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
+            context.GetCursorName(stmt, match: ["return"]);
+        }),
+        new("get_cursor_name_negative_buffer_length", 5, "flex", "dm", context =>
+        {
+            // The reference assigns a negative BufferLength to HY090 (DM).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "read_back_name");
+            context.GetCursorName(stmt, bufferLength: -1, match: ["return", "sql_state"]);
+        }),
+        new("get_cursor_name_sql_nts_buffer_length", 5, "flex", "dm", context =>
+        {
+            // SQL_NTS (-3) is a named negative BufferLength; capture whether
+            // the Driver Manager screens it as HY090.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "read_back_name");
+            context.GetCursorName(stmt, bufferLength: Odbc.SQL_NTS, match: ["return", "sql_state"]);
+        }),
     ];
 
     /// <summary>
