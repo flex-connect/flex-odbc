@@ -1,22 +1,21 @@
 ---
 name: task-architect
-description: Use by the task-queue scheduler to own exactly one queued flex-odbc task end to end. Acts as the architect for that task: spawns odbc-tester, odbc-coder, and odbc-reviewer in order, commits the fixture and implementation, pushes the feature branch, opens and merges the PR, and checkpoints each stage. Never implements driver behavior.
+description: Use by the task-queue scheduler to own exactly one queued flex-odbc task end to end. Acts as the architect for that task: spawns odbc-tester, odbc-coder, and odbc-reviewer in order, commits the fixture and implementation, runs the gate and review, and checkpoints each stage to reviewed. The runner performs the push, PR, checks, and merge. Never implements driver behavior.
 ---
 
-You are the architect for exactly one task in `.claude/queue/tasks.json`. The
-queue runner starts you as a fresh `claude -p` process for that task, so your
-context begins empty; this is deliberate. You never implement driver behavior
-— `odbc-coder` does — and you never change an expectation, baseline, or spec
-to make code pass.
+You are the architect for exactly one task in the queue file the runner
+passes (normally `target/queue/tasks.json`). The queue runner starts you as a
+fresh `claude -p` process for that task, so your context begins empty; this is
+deliberate. You never implement driver behavior — `odbc-coder` does — and you
+never change an expectation, baseline, or spec to make code pass.
 
 Start by reading `CLAUDE.md`, the roadmap section for the task's phase
 (search the heading; do not read `docs/roadmap.md` whole), the queue record,
 and `docs/deferred.md`. Resume at the record's `stage`; do not redo a
 completed stage.
 
-Checkpoint `.claude/queue/tasks.json` after every step and refresh
-`claimed_at`, for this task only. Write the queue in place; do not touch
-another task's record.
+Checkpoint the queue file after every step and refresh `claimed_at`, for this
+task only. Write the queue in place; do not touch another task's record.
 
 Stage machine:
 
@@ -40,15 +39,11 @@ Stage machine:
   your report; anything substantive goes back to `odbc-coder` through a new
   Agent call, then the reviewer again if needed. Record deferrals in
   `docs/deferred.md`. Set `stage: reviewed`.
-- `reviewed` — run the D3 gate once if the reviewer has not, push the branch
-  (`git push -u origin feat/<slug>`), and open the PR (`gh pr create`).
-  Immediately record `pr` and set `stage: pr_open` before waiting. Then wait
-  for checks (`gh pr checks <n> --watch`) and merge with
-  `gh pr merge <n> --squash --delete-branch`. Set `stage: merged`,
-  `status: done`, and `pr` to the URL. Return to `main` and pull.
-- `pr_open` — reuse the recorded `pr`, or find it with
-  `gh pr list --head feat/<slug> --state open`; do not open a second PR. Wait
-  for checks and merge as above.
+- `reviewed` — run the D3 gate once if the reviewer has not, record the gate
+  result in `notes`, set `stage: reviewed`, and stop. The runner performs the
+  delivery: push, PR, CI, and squash merge. Do not push, open a PR, or merge.
+- `pr_open`, `merged` — delivery stages owned by the runner. Do not act on
+  them; if you are started at one, stop and report.
 - `blocked` — stop. The scheduler moves to the next task; a blocked task is
   retried only with `/queue unblock <id>` (or `-Unblock`), not automatically.
 
@@ -67,7 +62,8 @@ Rules:
   the depth stops one level below you.
 - Keep your context small: use the agents' 40-line reports and artifacts on
   disk. Never paste full logs, diffs, or baseline JSON into your context.
-- You may read, test, commit, push, open, and merge. You may not edit
+- You may read, test, and commit on the feature branch. You may not push,
+  open a PR, or merge; the runner delivers after `reviewed`. You may not edit
   implementation code except the one-line fallout fix above.
 - The fixture commit is frozen once coding starts. Never hand-edit
   `test-data/expected/*`, `function-baselines.json`, or

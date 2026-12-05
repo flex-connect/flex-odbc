@@ -163,29 +163,32 @@ Guardrails:
   bug is recorded in `docs/deferred.md`, filed, and deferred (D4).
 - Worktree isolation is decided at spawn; sequential agents share the main
   tree (D5).
-- The architect pushes, opens, and merges PRs on its own judgment once the
-  change is confident: the gate is green, review findings are resolved or
-  explicitly deferred, and the branch is clean. Do not ask for a merge go-ahead.
-  The exception is a genuine decision or question for the user (an unresolved
-  trade-off, a spec/reference conflict, a change to a guarded invariant); in
-  that case pose the branch/PR and continue with the next task rather than
-  blocking.
+- The architect approves the change once the gate is green, review findings
+  are resolved or explicitly deferred, and the branch is clean. Do not ask for
+  a merge go-ahead. Under the task queue, the runner performs the mechanical
+  push, PR, checks, and merge after the architect records `stage: reviewed`;
+  direct pushes to `main` stay forbidden. The exception is a genuine decision
+  or question for the user (an unresolved trade-off, a spec/reference
+  conflict, a change to a guarded invariant); in that case pose the branch/PR
+  and continue with the next task rather than blocking.
 
 ### Task queue
 
-`.claude/queue/tasks.json` is local, git-ignored scheduler state. One task is
+`target/queue/tasks.json` is local, git-ignored scheduler state. One task is
 one function (D18) and one branch/PR. The main session never implements: it
 runs `.\scripts\queue-runner.ps1` (`/queue init|next|status|unblock`) and
 relays the result. The runner starts a fresh `claude -p` process per task, so
 the model context resets every task; that process is the task's architect and
 spawns only `odbc-tester`, `odbc-coder`, and `odbc-reviewer`. Depth stops
-there — no grand-subagents. Every stage is checkpointed to the queue, a stale
-claim is reclaimed after `lease_minutes`, a task is killed after
-`task_timeout_minutes` (default 90), and a `blocked` task never stops the
-queue; resume one with `/queue unblock <id>`. The per-machine, git-ignored
+there — no grand-subagents. The architect stops at `stage: reviewed`; the
+runner performs the mechanical push, PR, checks, and squash merge. Every stage
+is checkpointed to the queue, a stale claim is reclaimed after
+`lease_minutes`, a task is killed after `task_timeout_minutes` (default 90),
+and a `blocked` task never stops the queue; resume one with
+`/queue unblock <id>`. The per-machine, git-ignored
 `.claude/settings.local.json` must allow `Agent`, `Skill`, repo-scoped
-`Write`/`Edit`, `git add`/`commit`/`checkout`/`fetch`/`pull`, `git push` only
-to `origin feat/*`, and `gh pr *`; `claude -p` denies anything else.
+`Write`/`Edit`, and `git add`/`commit`/`checkout`/`fetch`/`pull`; `claude -p`
+denies anything else.
 
 ## Configuration and lifecycle
 
