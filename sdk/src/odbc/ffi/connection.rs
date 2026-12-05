@@ -13,8 +13,8 @@ use super::common::{
     guard, guard_with_handle, handle_operation, set_attribute_error, write_attribute_output,
 };
 use super::strings::{
-    quote_value, read_string, read_wide_string, write_output_string, write_wide_output_string,
-    write_wide_output_string_bytes,
+    quote_value, read_bytes, read_string, read_wide_string, write_output_string,
+    write_wide_output_string, write_wide_output_string_bytes,
 };
 
 #[unsafe(no_mangle)]
@@ -966,4 +966,96 @@ unsafe fn get_connect_attr(
             wide,
         )
     }
+}
+
+/// `SQLNativeSql`: return the input SQL text unchanged.
+///
+/// The host has no parser or dialect rewriter, and no sidecar
+/// native-dialect contract, so the text is a host-local passthrough in ANSI
+/// bytes (the active code page; no conversion). Validation order: the handle
+/// (`SQL_INVALID_HANDLE`), the open connection (`08003`), then the arguments
+/// (null input `HY009`, negative `TextLength1` other than `SQL_NTS` `HY090`,
+/// negative `BufferLength` only when `OutStatementText` is non-null `HY090`).
+///
+/// `SQL_NTS` uses the NUL-terminated length and an explicit non-negative
+/// `TextLength1` selects exactly that prefix. A null `OutStatementText` writes
+/// no text and succeeds. Otherwise at most `BufferLength - 1` bytes plus a NUL
+/// are copied; `TextLength2Ptr` always receives the untruncated byte length,
+/// and a buffer too small for the text plus its terminator warns `01004`.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLNativeSql(
+    connection_handle: SQLHDBC,
+    in_statement_text: *mut SQLCHAR,
+    text_length_1: SQLINTEGER,
+    out_statement_text: *mut SQLCHAR,
+    buffer_length: SQLINTEGER,
+    text_length_2: *mut SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+        let Some(dbc_id) = handles::from_handle(connection_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(dbc_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        dbc.diags.clear();
+
+        if !dbc.connected.load(Ordering::Acquire) {
+            dbc.diags.set("08003", 0, "Connection not open");
+            return SQL_ERROR;
+        }
+
+        if in_statement_text.is_null() {
+            dbc.diags.set("HY009", 0, "Invalid use of null pointer");
+            return SQL_ERROR;
+        }
+        if text_length_1 < 0 && text_length_1 != SQL_NTS as SQLINTEGER {
+            dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+        if !out_statement_text.is_null() && buffer_length < 0 {
+            dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+
+        // SAFETY: the caller guarantees the input pointer/length pair is
+        // readable.
+        let text = match unsafe { read_bytes(in_statement_text, text_length_1) } {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+                return SQL_ERROR;
+            }
+        };
+
+        let full_length = text.len().min(SQLINTEGER::MAX as usize) as SQLINTEGER;
+        if !text_length_2.is_null() {
+            // SAFETY: the caller supplies a writable SQLINTEGER (or null).
+            unsafe { text_length_2.write_unaligned(full_length) };
+        }
+
+        if out_statement_text.is_null() {
+            return SQL_SUCCESS;
+        }
+
+        let capacity = (buffer_length as usize).saturating_sub(1);
+        let copied = text.len().min(capacity);
+        // SAFETY: the caller guarantees `BufferLength` writable bytes; the
+        // copied prefix plus the terminator fit within that buffer.
+        unsafe {
+            if copied > 0 {
+                std::ptr::copy_nonoverlapping(text.as_ptr(), out_statement_text, copied);
+            }
+            if buffer_length > 0 {
+                out_statement_text.add(copied).write_unaligned(0);
+            }
+        }
+
+        if full_length >= buffer_length {
+            dbc.diags.set("01004", 0, "String data, right truncated");
+            SQL_SUCCESS_WITH_INFO
+        } else {
+            SQL_SUCCESS
+        }
+    })
 }

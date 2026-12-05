@@ -1186,6 +1186,36 @@ behavior to resolve an item silently.
 - Needed: apply the update when writes under `.claude/` are permitted; the
   harness denies architect writes to `.claude/`. No code change.
 
+## SQLNativeSql (Phase 5)
+
+### 2026-12-05 — `.claude/rules/odbc-behavior.md` is stale after SQLNativeSql — open
+- Found by: architect, while landing `SQLNativeSql` (Phase 5)
+- Observed: `.claude/rules/odbc-behavior.md` still says 39 supported ids / 55
+  exported symbols and sixteen wide entrypoints, and has no `SQLNativeSql`
+  bullet. The landed branch has 43 supported ids, 63 exported symbols, and
+  twenty wide entrypoints; `docs/conformance-matrix.md`, `docs/handoff.md`,
+  `DEVELOPMENT.md`, and `docs/roadmap.md` are updated.
+- Expected: the rule files track the landed surface (see the SQLForeignKeys
+  item under "Statement and connection attributes").
+- Needed: apply the update when writes under `.claude/` are permitted; the
+  harness denies architect writes. No code change. This supersedes the counts
+  in the SQLGetCursorName items above.
+
+### 2026-12-05 — ANSI SQLNativeSql lengths are bytes, not the reference's characters — open
+- Found by: architect, while settling the passthrough contract
+- Observed: the reference describes `TextLength1`, `BufferLength`, and
+  `TextLength2Ptr` in characters. The ANSI entrypoint receives `SQLCHAR`, and
+  the host and the SQL Server ANSI ABI treat ANSI lengths as active-code-page
+  bytes. Every capture is ASCII, so bytes and characters coincide and the
+  oracle cannot distinguish the two readings.
+- Expected: [SQLNativeSql
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnativesql-function?view=sql-server-ver17)
+  — the wide form is where `SQLWCHAR` unit counts matter; the ANSI byte
+  convention is the host's.
+- Needed: capture a non-ASCII (DBCS) `SQLNativeSql` call on a matching SQL
+  Server code page before treating the character wording as oracle-backed for
+  ANSI; `SQLNativeSqlW` will pin the wide unit counts separately.
+
 ## Statement and connection attributes (Phase 5)
 
 ### 2026-12-05 — `.claude/rules` are stale after SQLForeignKeys and SQLForeignKeysW — open

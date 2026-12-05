@@ -28,7 +28,7 @@ pub use cancel::{SQLCancel, SQLCancelHandle};
 pub use connection::{
     SQLAllocConnect, SQLConnect, SQLConnectW, SQLDisconnect, SQLDriverConnect, SQLDriverConnectW,
     SQLFreeConnect, SQLGetConnectAttr, SQLGetConnectAttrW, SQLGetFunctions, SQLGetInfo,
-    SQLGetInfoW, SQLSetConnectAttr, SQLSetConnectAttrW,
+    SQLGetInfoW, SQLNativeSql, SQLSetConnectAttr, SQLSetConnectAttrW,
 };
 pub use diagnostics::{SQLGetDiagField, SQLGetDiagFieldW, SQLGetDiagRec, SQLGetDiagRecW};
 pub use env::{SQLAllocEnv, SQLFreeEnv, SQLSetEnvAttr};
