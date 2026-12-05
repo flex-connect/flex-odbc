@@ -79,6 +79,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLPrimaryKeys",
     "SQLForeignKeys",
     "SQLNativeSql",
+    "SQLNativeSqlW",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -1059,6 +1060,65 @@ fn execute_step(
                 .then(|| serde_json::json!({ "text": text_out, "textLength": text_length_2 }));
             // Truncation is a warning (`SQL_SUCCESS_WITH_INFO`/`01004`), so
             // resolve the SQLSTATE for every non-success return.
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_DBC, handle, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
+        }
+        "SQLNativeSqlW" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            // The input is decoded from JSON text into UTF-16LE code units and
+            // NUL-terminated like the capture tool's; `textLength` selects an
+            // explicit unit prefix, and `appliedText` is reference-only.
+            let mut text = match step.args.get("input") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(sql)) => {
+                    let mut units: Vec<u16> = sql.encode_utf16().collect();
+                    units.push(0);
+                    Some(units)
+                }
+                Some(other) => {
+                    return Err(format!(
+                        "step '{}': unsupported nativeSqlW input {other:?}",
+                        step.id
+                    ));
+                }
+            };
+            let text_length = statement_text_length(step)?;
+            let buffer_length =
+                SQLINTEGER::try_from(arg_i64(step, "bufferLength")?).map_err(|_| {
+                    format!(
+                        "step '{}': bufferLength is outside the SQLINTEGER range",
+                        step.id
+                    )
+                })?;
+            let null_output = match arg_str(step, "outStatementText")? {
+                "buffer" => false,
+                "null" => true,
+                other => {
+                    return Err(format!(
+                        "step '{}': unknown outStatementText kind '{other}'",
+                        step.id
+                    ));
+                }
+            };
+            let (return_code, text_out, text_length_2) = driver.native_sql_w(
+                handle,
+                text.as_deref_mut(),
+                text_length,
+                buffer_length,
+                null_output,
+            );
+            let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                .then(|| serde_json::json!({ "text": text_out, "textLength": text_length_2 }));
             let sql_state = if return_code != SQL_SUCCESS {
                 resolve_sql_state(driver, SQL_HANDLE_DBC, handle, pick)
             } else {
@@ -2199,6 +2259,19 @@ mod tests {
                 "native_sql_passthrough",
                 "native_sql_truncated",
                 "native_sql_unconnected_connection",
+                "native_sql_w_after_disconnect",
+                "native_sql_w_exact_fit",
+                "native_sql_w_explicit_length_prefix",
+                "native_sql_w_explicit_length_zero",
+                "native_sql_w_explicit_text_length_units",
+                "native_sql_w_negative_buffer_length_null_output",
+                "native_sql_w_non_bmp_round_trip",
+                "native_sql_w_null_output",
+                "native_sql_w_passthrough",
+                "native_sql_w_truncated",
+                "native_sql_w_truncated_surrogate_pair",
+                "native_sql_w_unconnected_connection",
+                "native_sql_w_zero_buffer_length",
                 "native_sql_zero_buffer_length",
                 "num_result_cols_after_close_cursor",
                 "num_result_cols_after_disconnect",

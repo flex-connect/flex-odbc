@@ -1,4 +1,4 @@
-# Conformance matrix: the 63 exports
+# Conformance matrix: the 64 exports
 
 Compiled from `.claude/rules/odbc-behavior.md`, the per-function specs in
 `docs/test-specs/`, the captured baselines in `test-data/expected/`, and the
@@ -59,6 +59,7 @@ dedicated argument test. A Replay wildcard can include a scenario recorded in
 | `SQLGetInfo` | Host-local values plus sidecar `DBMS_NAME`/`DBMS_VER`; other types `HYC00`; `08003`; `HY090`; `01004`; `08S01`; malformed `HY000` | SDK `connection_get_info`; ABI `get_info_through_the_dll`; Replay `get_info_*` |
 | `SQLGetInfoW` | Wide form of `SQLGetInfo`: UTF-16LE character values, **byte-counted even** `BufferLength` and byte `StringLengthPtr` (26 for `SQL_DRIVER_NAME`, 40 for `SQL_DBMS_NAME`), numeric values (`SQLUSMALLINT` 2 / `SQLUINTEGER` 4) keeping the ANSI ABI and ignoring `BufferLength`, `HY090` for a negative/odd character buffer with a non-null pointer, pair-safe truncation with `SQL_SUCCESS_WITH_INFO` and a posted `01004`, `HYC00`, `08003`, `08S01`, and malformed `HY000`. Reference-derived; no capture exists | ABI `get_info_w_through_the_dll`; unit `strings.rs::wide_byte_counted_*` |
 | `SQLNativeSql` | Host-local passthrough: returns the input ANSI text unchanged (the driver has no parser/rewriter and no sidecar dialect contract); `SQL_NTS` or an explicit non-negative `TextLength1` selects the text; a null `OutStatementText` reports the untruncated length and succeeds (even with a negative `BufferLength`); otherwise at most `BufferLength - 1` bytes plus a NUL are copied, and a buffer whose untruncated length is at least `BufferLength` (including 0) warns `01004`; `08003` before/after connect, null input `HY009`, negative `TextLength1` other than `SQL_NTS` or a negative `BufferLength` with a non-null output `HY090`, stale/null handle `SQL_INVALID_HANDLE` | ABI `native_sql_through_the_dll`; Replay `native_sql_*` (the `dm` scenarios are direct-tier only) |
+| `SQLNativeSqlW` | Wide form of `SQLNativeSql`: the same host-local passthrough with UTF-16LE `InStatementText`/`OutStatementText`, `TextLength1`/`BufferLength`/`TextLength2Ptr` counted in `SQLWCHAR` (16-bit) units; `SQL_NTS` or an explicit unit prefix selects the text; a null output reports the untruncated unit count and succeeds (even with a negative `BufferLength`); otherwise at most `BufferLength - 1` units plus a NUL are copied, and a buffer whose untruncated length is at least `BufferLength` (including 0) warns `01004`; the copy follows the captured unit boundary even when it splits a surrogate pair; `08003`/`HY009`/`HY090`/`SQL_INVALID_HANDLE` mirror the ANSI form | ABI `native_sql_w_through_the_dll`; Replay `native_sql_w_*` (the `dm` scenarios are direct-tier only) |
 | `SQLGetFunctions` | Undefined id `HY095`; unconnected `HY010`; both bitmap shapes; null pointer guarded | SDK `connection_get_functions`; ABI `get_functions_through_the_dll`; Replay `get_functions_*` |
 | `SQLGetTypeInfo` | Invalid type `HY004`; open cursor `24000`; seven basic types and the 19 reference columns | SDK `statement_get_type_info`; ABI `get_type_info_through_the_dll`; Replay `get_type_info_*` |
 | `SQLGetTypeInfoW` | Wide form of `SQLGetTypeInfo`: no wide arguments (identical `(SQLHSTMT, SQLSMALLINT)` signature), the identical 19-column result set with `SQL_VARCHAR` character columns, the `SQL_ALL_TYPES` seven rows in `DATA_TYPE` order (`-9, -7, 3, 4, 8, 12, 93`), a valid-unsupported type as the same 19 columns with zero rows and row count 0, `HY004` for an invalid type with the statement unchanged, the open-cursor `24000` gate before type validation, the cleared prepared state (`SQLExecute` -> `HY010`), the execute row-count rule, and wide access via `SQL_C_WCHAR` in `SQLGetData`. Reference-derived; no capture exists | ABI `get_type_info_w_through_the_dll` |
@@ -111,20 +112,21 @@ differ from a strict reading or are not exercised by a capture; each is in
 - Catalog replies that are malformed but successful are not yet hardened to
   `HY000`.
 - The remaining wide (`SQL...W`) entrypoints and `SQL_C_WCHAR` in `SQLBindCol`
-  are Phase 5; twenty wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
+  are Phase 5; twenty-one wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
   `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`,
   `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`,
   `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`,
   `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`,
-  `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSetCursorNameW`, and
-  `SQLGetCursorNameW` — have landed (`SQLSetCursorNameW` and
-  `SQLGetCursorNameW` are captured; the rest are reference-derived
+  `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSetCursorNameW`,
+  `SQLGetCursorNameW`, and `SQLNativeSqlW` — have landed
+  (`SQLSetCursorNameW`, `SQLGetCursorNameW`, and `SQLNativeSqlW` are captured;
+  the rest are reference-derived
   without a capture). `SQLColAttributeW`, `SQLGetDiagFieldW`,
   `SQLGetInfoW`, and `SQLGetConnectAttrW` count
   `BufferLength`/`StringLengthPtr` in bytes, not `SQLWCHAR` units as
   `SQLDescribeColW`, `SQLGetDiagRecW`, `SQLTablesW`, `SQLColumnsW`,
-  `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSetCursorNameW`, and
-  `SQLGetCursorNameW` do;
+  `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSetCursorNameW`,
+  `SQLGetCursorNameW`, and `SQLNativeSqlW` do;
   `SQLSetConnectAttrW.StringLength` is likewise a byte count.
   `SQLGetTypeInfoW` has no `SQLWCHAR` argument and installs the identical
   `SQL_VARCHAR` result set; Unicode access is a `SQL_C_WCHAR` target.
