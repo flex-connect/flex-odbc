@@ -116,3 +116,19 @@ message GetPrimaryKeysRequest {
     string table = 5;
     uint32 max_rows = 6; // page size; 0 asks the sidecar for its default
 }
+
+// SQLForeignKeys filters. Field presence is the ODBC null-pointer distinction
+// for all six names; each is a literal value argument, not a search pattern.
+// The host rejects both table names being null (HY009), so a single null table
+// selects a mode while a set table carries its text, including an empty name.
+message GetForeignKeysRequest {
+    uint64 connection_id = 1;
+    uint64 statement_id = 2;
+    optional string pk_catalog = 3;
+    optional string pk_schema = 4;
+    optional string pk_table = 5;
+    optional string fk_catalog = 6;
+    optional string fk_schema = 7;
+    optional string fk_table = 8;
+    uint32 max_rows = 9; // page size; 0 asks the sidecar for its default
+}

@@ -563,6 +563,22 @@ pub trait DriverApi {
         table: FilterArg,
     ) -> SQLRETURN;
 
+    /// `SQLForeignKeys`: the return code. All six filters carry their
+    /// null/NTS/explicit shape (a null table selects a mode, but both table
+    /// names may not be null). The catalog result set is read with the existing
+    /// metadata and fetch methods.
+    #[allow(clippy::too_many_arguments)]
+    fn foreign_keys(
+        &self,
+        stmt: SQLHSTMT,
+        pk_catalog: FilterArg,
+        pk_schema: FilterArg,
+        pk_table: FilterArg,
+        fk_catalog: FilterArg,
+        fk_schema: FilterArg,
+        fk_table: FilterArg,
+    ) -> SQLRETURN;
+
     /// `SQLGetInfo`: the return code, the output buffer (read as the
     /// InfoType's C width), and `StringLengthPtr`. `null_value` passes a null
     /// `InfoValuePtr`.
@@ -820,6 +836,22 @@ impl DriverApi for LibraryDriver {
         primary_keys(stmt, catalog, schema, table)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn foreign_keys(
+        &self,
+        stmt: SQLHSTMT,
+        pk_catalog: FilterArg,
+        pk_schema: FilterArg,
+        pk_table: FilterArg,
+        fk_catalog: FilterArg,
+        fk_schema: FilterArg,
+        fk_table: FilterArg,
+    ) -> SQLRETURN {
+        foreign_keys(
+            stmt, pk_catalog, pk_schema, pk_table, fk_catalog, fk_schema, fk_table,
+        )
+    }
+
     fn get_info(
         &self,
         dbc: SQLHDBC,
@@ -985,6 +1017,21 @@ type PrimaryKeysFn = unsafe extern "system" fn(
     *mut SQLCHAR,
     SQLSMALLINT,
 ) -> SQLRETURN;
+type ForeignKeysFn = unsafe extern "system" fn(
+    SQLHSTMT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+) -> SQLRETURN;
 type GetInfoFn = unsafe extern "system" fn(
     SQLHDBC,
     SQLUSMALLINT,
@@ -1056,6 +1103,7 @@ pub struct DllDriver {
     tables: TablesFn,
     columns: ColumnsFn,
     primary_keys: PrimaryKeysFn,
+    foreign_keys: ForeignKeysFn,
     get_info: GetInfoFn,
     get_functions: GetFunctionsFn,
     get_data: GetDataFn,
@@ -1112,6 +1160,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLColumns: {error}"))?;
         let primary_keys = *unsafe { library.get::<PrimaryKeysFn>(b"SQLPrimaryKeys\0") }
             .map_err(|error| format!("missing SQLPrimaryKeys: {error}"))?;
+        let foreign_keys = *unsafe { library.get::<ForeignKeysFn>(b"SQLForeignKeys\0") }
+            .map_err(|error| format!("missing SQLForeignKeys: {error}"))?;
         let get_info = *unsafe { library.get::<GetInfoFn>(b"SQLGetInfo\0") }
             .map_err(|error| format!("missing SQLGetInfo: {error}"))?;
         let get_functions = *unsafe { library.get::<GetFunctionsFn>(b"SQLGetFunctions\0") }
@@ -1150,6 +1200,7 @@ impl DllDriver {
             tables,
             columns,
             primary_keys,
+            foreign_keys,
             get_info,
             get_functions,
             get_data,
@@ -1537,6 +1588,44 @@ impl DriverApi for DllDriver {
                 schema_len,
                 table_ptr,
                 table_len,
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn foreign_keys(
+        &self,
+        stmt: SQLHSTMT,
+        mut pk_catalog: FilterArg,
+        mut pk_schema: FilterArg,
+        mut pk_table: FilterArg,
+        mut fk_catalog: FilterArg,
+        mut fk_schema: FilterArg,
+        mut fk_table: FilterArg,
+    ) -> SQLRETURN {
+        let (pk_catalog_ptr, pk_catalog_len) = pk_catalog.pointer_length();
+        let (pk_schema_ptr, pk_schema_len) = pk_schema.pointer_length();
+        let (pk_table_ptr, pk_table_len) = pk_table.pointer_length();
+        let (fk_catalog_ptr, fk_catalog_len) = fk_catalog.pointer_length();
+        let (fk_schema_ptr, fk_schema_len) = fk_schema.pointer_length();
+        let (fk_table_ptr, fk_table_len) = fk_table.pointer_length();
+        // SAFETY: the statement handle is live and each non-null filter buffer
+        // is readable for its length (or NUL-terminated for SQL_NTS).
+        unsafe {
+            (self.foreign_keys)(
+                stmt,
+                pk_catalog_ptr,
+                pk_catalog_len,
+                pk_schema_ptr,
+                pk_schema_len,
+                pk_table_ptr,
+                pk_table_len,
+                fk_catalog_ptr,
+                fk_catalog_len,
+                fk_schema_ptr,
+                fk_schema_len,
+                fk_table_ptr,
+                fk_table_len,
             )
         }
     }
@@ -2241,6 +2330,45 @@ pub fn primary_keys(
             schema_len,
             table_ptr,
             table_len,
+        )
+    }
+}
+
+/// `SQLForeignKeys`: the catalog result set is read with the existing metadata
+/// and fetch methods. All six filters carry their null/NTS/explicit shape.
+#[allow(clippy::too_many_arguments)]
+pub fn foreign_keys(
+    stmt: SQLHSTMT,
+    mut pk_catalog: FilterArg,
+    mut pk_schema: FilterArg,
+    mut pk_table: FilterArg,
+    mut fk_catalog: FilterArg,
+    mut fk_schema: FilterArg,
+    mut fk_table: FilterArg,
+) -> SQLRETURN {
+    let (pk_catalog_ptr, pk_catalog_len) = pk_catalog.pointer_length();
+    let (pk_schema_ptr, pk_schema_len) = pk_schema.pointer_length();
+    let (pk_table_ptr, pk_table_len) = pk_table.pointer_length();
+    let (fk_catalog_ptr, fk_catalog_len) = fk_catalog.pointer_length();
+    let (fk_schema_ptr, fk_schema_len) = fk_schema.pointer_length();
+    let (fk_table_ptr, fk_table_len) = fk_table.pointer_length();
+    // SAFETY: the statement handle is live and each non-null filter buffer is
+    // readable for its length (or NUL-terminated for SQL_NTS).
+    unsafe {
+        SQLForeignKeys(
+            stmt,
+            pk_catalog_ptr,
+            pk_catalog_len,
+            pk_schema_ptr,
+            pk_schema_len,
+            pk_table_ptr,
+            pk_table_len,
+            fk_catalog_ptr,
+            fk_catalog_len,
+            fk_schema_ptr,
+            fk_schema_len,
+            fk_table_ptr,
+            fk_table_len,
         )
     }
 }

@@ -710,6 +710,55 @@ class CsvBackendTest {
     }
 
     @Test
+    void getForeignKeysReturnsTheSamplePair() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().getForeignKeys(
+            fixture.connectionId(), 1, null, null, "customers", null, null, null, 0);
+
+        assertTrue(response.getSuccess());
+        assertEquals(14, response.getResult().getColumnsCount());
+        List<Row> rows = collectColumns(
+            fixture.backend(), fixture.connectionId(), 1, response);
+        assertEquals(1, rows.size());
+        assertTrue(rows.get(0).getCells(0).getNull());
+        assertTrue(rows.get(0).getCells(1).getNull());
+        assertEquals("customers", rows.get(0).getCells(2).getValue().getText());
+        assertEquals("customer_id", rows.get(0).getCells(3).getValue().getText());
+        assertTrue(rows.get(0).getCells(4).getNull());
+        assertTrue(rows.get(0).getCells(5).getNull());
+        assertEquals("orders", rows.get(0).getCells(6).getValue().getText());
+        assertEquals("customer_id", rows.get(0).getCells(7).getValue().getText());
+        assertEquals(1, rows.get(0).getCells(8).getValue().getInteger());
+        assertEquals(1, rows.get(0).getCells(9).getValue().getInteger());
+        assertEquals(1, rows.get(0).getCells(10).getValue().getInteger());
+        assertEquals("FK_orders_customers", rows.get(0).getCells(11).getValue().getText());
+        assertEquals("PK_customers", rows.get(0).getCells(12).getValue().getText());
+        assertEquals(7, rows.get(0).getCells(13).getValue().getInteger());
+    }
+
+    @Test
+    void getForeignKeyTableIsLiteralAndModeSelecting() {
+        Connected fixture = connected();
+
+        assertEquals(1, fixture.backend().getForeignKeys(
+            fixture.connectionId(), 1, null, null, null, null, null, "orders", 0)
+            .getPage().getRowsCount());
+        assertEquals(1, fixture.backend().getForeignKeys(
+            fixture.connectionId(), 2, null, null, "customers", null, null, null, 0)
+            .getPage().getRowsCount());
+        assertTrue(fixture.backend().getForeignKeys(
+            fixture.connectionId(), 3, null, null, "c%", null, null, null, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getForeignKeys(
+            fixture.connectionId(), 4, null, null, null, null, "dbo", "orders", 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getForeignKeys(
+            fixture.connectionId(), 5, null, null, "orders", null, null, "customers", 0)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
     void getColumnsAppliesTheTableAndColumnFilters() {
         Connected fixture = connected();
 

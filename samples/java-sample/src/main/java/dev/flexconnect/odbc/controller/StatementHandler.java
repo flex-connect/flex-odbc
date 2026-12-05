@@ -89,6 +89,22 @@ public final class StatementHandler {
             connectionId, statementId, catalog, schema, table, maxRows);
     }
 
+    public static OperationResponse getForeignKeys(
+            SidecarBackend backend,
+            long connectionId,
+            long statementId,
+            String pkCatalog,
+            String pkSchema,
+            String pkTable,
+            String fkCatalog,
+            String fkSchema,
+            String fkTable,
+            int maxRows) {
+        return backend.getForeignKeys(
+            connectionId, statementId, pkCatalog, pkSchema, pkTable,
+            fkCatalog, fkSchema, fkTable, maxRows);
+    }
+
     public static OperationResponse freeStmt(
             SidecarBackend backend, long connectionId, long statementId) {
         return backend.freeStmt(connectionId, statementId);

@@ -2539,6 +2539,195 @@ pub unsafe extern "system" fn SQLPrimaryKeysW(
     })
 }
 
+/// Return the foreign keys that relate the primary-key and foreign-key tables.
+///
+/// This is sidecar-backed: the host forwards the six filters verbatim in a
+/// `get_foreign_keys` request and installs the returned `Result`/first `Page`
+/// like a query execution, so `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/
+/// `SQLDescribeCol`/`SQLColAttribute` read it as usual. All six names are
+/// literal value arguments. A null `PKTableName` or `FKTableName` selects a
+/// mode, but both null is `SQL_ERROR`/`HY009`; each non-null filter carries its
+/// text (including a zero-length string), and a negative length other than
+/// `SQL_NTS` is `SQL_ERROR`/`HY090`. An open cursor is `SQL_ERROR`/`24000`
+/// before any state change, and a successful call clears the statement's
+/// prepared state. A stale handle or disconnected connection is
+/// `SQL_INVALID_HANDLE`; a sidecar rejection is mapped from the operation
+/// reply; an unexpected response is `HY000`; and a transport failure is
+/// `08S01` with the sidecar shut down.
+///
+/// # Safety
+///
+/// Each non-null filter pointer must be readable for its length in the active
+/// code page, or NUL-terminated when its length is `SQL_NTS`.
+unsafe fn foreign_keys(
+    statement_handle: SQLHSTMT,
+    filters: [(*const std::ffi::c_void, SQLSMALLINT); 6],
+) -> SQLRETURN {
+    let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(stmt) = handles::get_stmt(stmt_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        return SQL_INVALID_HANDLE;
+    };
+    // A disconnected connection has no live statement handles; the same
+    // condition SQLDisconnect leaves behind after invalidating them.
+    if !dbc.connected.load(Ordering::Acquire) {
+        return SQL_INVALID_HANDLE;
+    }
+    stmt.diags.clear();
+
+    // The reference does not permit opening a catalog cursor over an open
+    // one; the check comes before any state change.
+    if handles::lock(&stmt.result).is_some() {
+        stmt.diags.set(
+            "24000",
+            0,
+            "Invalid cursor state: the statement has an open cursor",
+        );
+        return SQL_ERROR;
+    }
+
+    let [
+        (pk_catalog, name_length1),
+        (pk_schema, name_length2),
+        (pk_table, name_length3),
+        (fk_catalog, name_length4),
+        (fk_schema, name_length5),
+        (fk_table, name_length6),
+    ] = filters;
+
+    // SAFETY: the caller guarantees each non-null buffer is readable for its
+    // length, or NUL-terminated for SQL_NTS.
+    let read = |pointer: *const std::ffi::c_void, length: SQLSMALLINT| unsafe {
+        read_filter(pointer.cast::<SQLCHAR>(), length)
+    };
+    let filters = match (
+        read(pk_catalog, name_length1),
+        read(pk_schema, name_length2),
+        read(pk_table, name_length3),
+        read(fk_catalog, name_length4),
+        read(fk_schema, name_length5),
+        read(fk_table, name_length6),
+    ) {
+        (
+            Ok(pk_catalog),
+            Ok(pk_schema),
+            Ok(pk_table),
+            Ok(fk_catalog),
+            Ok(fk_schema),
+            Ok(fk_table),
+        ) => handles::ForeignKeyFilters {
+            pk_catalog,
+            pk_schema,
+            pk_table,
+            fk_catalog,
+            fk_schema,
+            fk_table,
+        },
+        _ => {
+            stmt.diags
+                .set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+    };
+
+    // The reference makes at least one table name required: two null pointers
+    // are HY009, while a single null table selects a mode.
+    if filters.pk_table.is_none() && filters.fk_table.is_none() {
+        stmt.diags.set(
+            "HY009",
+            0,
+            "Invalid use of null pointer: PKTableName and FKTableName cannot both be null",
+        );
+        return SQL_ERROR;
+    }
+
+    let Some(env) = handles::get_env(dbc.env) else {
+        stmt.diags
+            .set("08001", 0, "The environment is not available");
+        return SQL_ERROR;
+    };
+
+    // A catalog call replaces the statement's query and result state. A
+    // request failure leaves the statement idle; a validation failure
+    // leaves the previous state unchanged.
+    stmt.begin_catalog_call();
+
+    let request = request::Body::GetForeignKeys(filters.request(
+        dbc.connection_id,
+        stmt_id as u64,
+        PAGE_SIZE,
+    ));
+    match env.request(request) {
+        Ok(response::Body::Operation(operation)) if operation.success => {
+            let result = operation.result.unwrap_or_default();
+            // A successful catalog reply always opens a cursor, even when
+            // the filtered key list is empty.
+            let page = operation.page.unwrap_or_default();
+            stmt.install_catalog_result(result, page);
+            SQL_SUCCESS
+        }
+        Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+        Ok(_) => {
+            stmt.diags.set(
+                "HY000",
+                0,
+                "The sidecar returned an unexpected response to get_foreign_keys",
+            );
+            SQL_ERROR
+        }
+        Err(error) => {
+            stmt.diags
+                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
+            env.shutdown();
+            SQL_ERROR
+        }
+    }
+}
+
+/// Return the foreign keys that relate the two ANSI tables.
+///
+/// The six name pointers are `SQLCHAR *` and `NameLength1..6` count bytes in
+/// the active code page. All six are literal value arguments, not search
+/// patterns; at least one table name is required. See [`foreign_keys`] for the
+/// shared behavior.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLForeignKeys(
+    statement_handle: SQLHSTMT,
+    pk_catalog_name: *mut SQLCHAR,
+    name_length1: SQLSMALLINT,
+    pk_schema_name: *mut SQLCHAR,
+    name_length2: SQLSMALLINT,
+    pk_table_name: *mut SQLCHAR,
+    name_length3: SQLSMALLINT,
+    fk_catalog_name: *mut SQLCHAR,
+    name_length4: SQLSMALLINT,
+    fk_schema_name: *mut SQLCHAR,
+    name_length5: SQLSMALLINT,
+    fk_table_name: *mut SQLCHAR,
+    name_length6: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            foreign_keys(
+                statement_handle,
+                [
+                    (pk_catalog_name.cast(), name_length1),
+                    (pk_schema_name.cast(), name_length2),
+                    (pk_table_name.cast(), name_length3),
+                    (fk_catalog_name.cast(), name_length4),
+                    (fk_schema_name.cast(), name_length5),
+                    (fk_table_name.cast(), name_length6),
+                ],
+            )
+        }
+    })
+}
+
 /// Close the cursor opened on the statement and discard pending results.
 ///
 /// This is host-local and sends nothing to the sidecar. Closing when no cursor

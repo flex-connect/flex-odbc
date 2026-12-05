@@ -104,6 +104,20 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                             request.GetPrimaryKeys.HasSchema ? request.GetPrimaryKeys.Schema : null,
                             request.GetPrimaryKeys.Table,
                             request.GetPrimaryKeys.MaxRows));
+                case Request.BodyOneofCase.GetForeignKeys:
+                    return Operation(
+                        request.RequestId,
+                        StatementHandler.GetForeignKeys(
+                            backend,
+                            request.GetForeignKeys.ConnectionId,
+                            request.GetForeignKeys.StatementId,
+                            request.GetForeignKeys.HasPkCatalog ? request.GetForeignKeys.PkCatalog : null,
+                            request.GetForeignKeys.HasPkSchema ? request.GetForeignKeys.PkSchema : null,
+                            request.GetForeignKeys.HasPkTable ? request.GetForeignKeys.PkTable : null,
+                            request.GetForeignKeys.HasFkCatalog ? request.GetForeignKeys.FkCatalog : null,
+                            request.GetForeignKeys.HasFkSchema ? request.GetForeignKeys.FkSchema : null,
+                            request.GetForeignKeys.HasFkTable ? request.GetForeignKeys.FkTable : null,
+                            request.GetForeignKeys.MaxRows));
                 case Request.BodyOneofCase.FreeStmt:
                     return Operation(
                         request.RequestId,

@@ -4,7 +4,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use flex_odbc_proto::{
-    Column, GetColumnsRequest, GetPrimaryKeysRequest, GetTablesRequest, Page, Result as ResultMeta,
+    Column, GetColumnsRequest, GetForeignKeysRequest, GetPrimaryKeysRequest, GetTablesRequest,
+    Page, Result as ResultMeta,
 };
 
 use super::lock;
@@ -112,6 +113,44 @@ impl PrimaryKeyFilters {
             catalog: self.catalog.clone(),
             schema: self.schema.clone(),
             table: self.table.clone(),
+            max_rows,
+        }
+    }
+}
+
+/// The six `SQLForeignKeys` filter arguments as forwarded to the sidecar.
+///
+/// `None` is the application's null pointer (unconstrained); `Some` carries the
+/// application's text, including a valid zero-length string. The host rejects
+/// both table names being null, so at least one table is `Some`. All six are
+/// literal values; the backend does not interpret `%` or `_` as wildcards.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ForeignKeyFilters {
+    pub pk_catalog: Option<String>,
+    pub pk_schema: Option<String>,
+    pub pk_table: Option<String>,
+    pub fk_catalog: Option<String>,
+    pub fk_schema: Option<String>,
+    pub fk_table: Option<String>,
+}
+
+impl ForeignKeyFilters {
+    /// Build the wire request for one catalog call.
+    pub fn request(
+        &self,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+    ) -> GetForeignKeysRequest {
+        GetForeignKeysRequest {
+            connection_id,
+            statement_id,
+            pk_catalog: self.pk_catalog.clone(),
+            pk_schema: self.pk_schema.clone(),
+            pk_table: self.pk_table.clone(),
+            fk_catalog: self.fk_catalog.clone(),
+            fk_schema: self.fk_schema.clone(),
+            fk_table: self.fk_table.clone(),
             max_rows,
         }
     }

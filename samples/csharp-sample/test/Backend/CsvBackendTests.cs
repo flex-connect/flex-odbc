@@ -803,6 +803,50 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void GetForeignKeysReturnsTheSamplePair()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse response = backend.GetForeignKeys(
+                connectionId, 1, null, null, "customers", null, null, null, 0);
+            Assert.True(response.Success);
+            Assert.Equal(14, response.Result.Columns.Count);
+            List<Row> rows = CollectColumns(backend, connectionId, 1, response);
+            Assert.Single(rows);
+            Assert.True(rows[0].Cells[0].Null);
+            Assert.True(rows[0].Cells[1].Null);
+            Assert.Equal("customers", rows[0].Cells[2].Value.Text);
+            Assert.Equal("customer_id", rows[0].Cells[3].Value.Text);
+            Assert.True(rows[0].Cells[4].Null);
+            Assert.True(rows[0].Cells[5].Null);
+            Assert.Equal("orders", rows[0].Cells[6].Value.Text);
+            Assert.Equal("customer_id", rows[0].Cells[7].Value.Text);
+            Assert.Equal(1L, rows[0].Cells[8].Value.Integer);
+            Assert.Equal(1L, rows[0].Cells[9].Value.Integer);
+            Assert.Equal(1L, rows[0].Cells[10].Value.Integer);
+            Assert.Equal("FK_orders_customers", rows[0].Cells[11].Value.Text);
+            Assert.Equal("PK_customers", rows[0].Cells[12].Value.Text);
+            Assert.Equal(7L, rows[0].Cells[13].Value.Integer);
+        }
+
+        [Fact]
+        public void GetForeignKeyTableIsLiteralAndModeSelecting()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            Assert.Single(backend.GetForeignKeys(
+                connectionId, 1, null, null, null, null, null, "orders", 0).Page.Rows);
+            Assert.Single(backend.GetForeignKeys(
+                connectionId, 2, null, null, "customers", null, null, null, 0).Page.Rows);
+            Assert.Empty(backend.GetForeignKeys(
+                connectionId, 3, null, null, "c%", null, null, null, 0).Page.Rows);
+            Assert.Empty(backend.GetForeignKeys(
+                connectionId, 4, null, null, null, null, "dbo", "orders", 0).Page.Rows);
+            Assert.Empty(backend.GetForeignKeys(
+                connectionId, 5, null, null, "orders", null, null, "customers", 0).Page.Rows);
+        }
+
+        [Fact]
         public void AnswersConnectionInformation()
         {
             (CsvBackend backend, ulong connectionId) = Connected();

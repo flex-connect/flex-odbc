@@ -406,6 +406,30 @@ internal static class Odbc
         short nameLength3);
 
     /// <summary>
+    /// Return the foreign keys between the primary-key and foreign-key tables as
+    /// a standard result set on <paramref name="statementHandle"/>. Each filter
+    /// pointer is marshalled by the caller so a null pointer, a NUL-terminated
+    /// buffer with <c>SQL_NTS</c>, and an explicit length can be passed. Both
+    /// table names may be null only together; the caller reads the result set
+    /// with the usual metadata/fetch calls.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLForeignKeys(
+        IntPtr statementHandle,
+        IntPtr pkCatalogName,
+        short nameLength1,
+        IntPtr pkSchemaName,
+        short nameLength2,
+        IntPtr pkTableName,
+        short nameLength3,
+        IntPtr fkCatalogName,
+        short nameLength4,
+        IntPtr fkSchemaName,
+        short nameLength5,
+        IntPtr fkTableName,
+        short nameLength6);
+
+    /// <summary>
     /// The byte size of a C target type on Windows (SQLWCHAR is two bytes and
     /// the datetime structs are packed). Variable-length character targets
     /// report their element size; the caller sizes their buffers with
