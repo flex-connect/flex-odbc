@@ -184,8 +184,10 @@ there — no grand-subagents. The architect stops at `stage: reviewed`; the
 runner performs the mechanical push, PR, checks, and squash merge. Every stage
 is checkpointed to the queue, a stale claim is reclaimed after
 `lease_minutes`, a task is killed after `task_timeout_minutes` (default 90),
-and a `blocked` task never stops the queue; resume one with
-`/queue unblock <id>`. The per-machine, git-ignored
+a stage with no queue checkpoint for `stage_timeout_minutes` (default 40) is
+killed and retried, and a `blocked` task never stops the queue; resume one
+with `/queue unblock <id>`. Each attempt logs to `target/queue/logs/`. The
+per-machine, git-ignored
 `.claude/settings.local.json` must allow `Agent`, `Skill`, repo-scoped
 `Write`/`Edit`, and `git add`/`commit`/`checkout`/`fetch`/`pull`; `claude -p`
 denies anything else.

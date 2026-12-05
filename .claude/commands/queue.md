@@ -7,7 +7,7 @@ spawn tester/coder/reviewer agents yourself. All queue work runs in a fresh
 `claude -p` process through the runner, so the model context resets for every
 task; the runner then pushes, opens the PR, waits for CI, and merges. The queue
 is `target/queue/tasks.json`; it is local, git-ignored state and the only
-source of truth across runs.
+source of truth across runs. Per-attempt logs are under `target/queue/logs/`.
 
 Argument: `$ARGUMENTS`
 
