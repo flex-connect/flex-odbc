@@ -60,12 +60,23 @@ directory is never searched. Relative sidecar commands resolve against the
 directory of the property file that was consulted, or against the DLL directory
 when only the registry supplied configuration.
 
+The ODBCINST.INI key name follows the driver: `ConfigDSN` uses its
+`lpszDriver` argument, and a connection uses the `DRIVER` keyword or the
+resolved DSN's `Driver=` value, with `flex-odbc` as the fallback. If that value
+is a DLL path, match the ODBCINST.INI entry whose `Driver` value is that path.
+The same key may carry the setup-only values `SetupSchema` (an absolute path to
+the property JSON) and `SetupProvider` (an absolute command line). Setup reads
+them from `HKLM` only; they are never read from a DSN or `HKCU`.
+
 An installer registers the driver entry like this (administrator prompt needed
 for `HKLM`):
 
 ```powershell
 $key = 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc'
 New-Item -Path $key -Force | Out-Null
+New-ItemProperty -Path $key -Name Driver -Value 'C:\path\to\flex_odbc.dll' -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $key -Name Setup -Value 'C:\path\to\flex_odbc_setup.dll' -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $key -Name SetupSchema -Value 'C:\path\to\setup-schema.json' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $key -Name SidecarCommand -Value 'C:\path\to\sidecar.exe' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $key -Name ProtocolType -Value 'protobuf' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $key -Name IpcMode -Value 'pipe' -PropertyType String -Force | Out-Null
@@ -234,5 +245,9 @@ mvn -B -f samples\java-sample\pom.xml test
 
 ## Registering the driver
 
-There is no setup/installer DLL yet, so the driver cannot be registered through
-the Windows ODBC Data Source Administrator. Tests load `flex_odbc.dll` directly.
+Register the driver through its setup DLL: `ODBCINST.INI` `Setup=` points at
+`flex_odbc_setup.dll`, which exports `ConfigDSN`/`ConfigDSNW`. The 64-bit Data
+Source Administrator loads it for Add, Configure, and Remove. System DSNs need
+an elevated Administrator. `SetupSchema` names the property JSON and
+`SetupProvider` optionally replaces the generic dialog. Tests still load
+`flex_odbc.dll` directly; `scripts/test.ps1` stays hermetic and DM-free.
