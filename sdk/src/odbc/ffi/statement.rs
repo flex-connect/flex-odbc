@@ -2962,6 +2962,41 @@ unsafe fn write_ansi_whole_chars(
     }
 }
 
+/// Copy a cursor name into a wide output buffer, measured in `SQLWCHAR` units.
+///
+/// The copy keeps at most `buffer_length - 1` units, splitting a surrogate pair
+/// that straddles that boundary, then writes a NUL terminator. It returns
+/// `SQL_SUCCESS_WITH_INFO` whenever the full name was not copied (including a
+/// zero or one-unit buffer) and `SQL_SUCCESS` when it was.
+///
+/// # Safety
+///
+/// `destination` must be valid for `buffer_length` writable units. A null
+/// output pointer is handled by the caller before this function is reached.
+unsafe fn write_wide_cursor_name(
+    destination: *mut SQLWCHAR,
+    buffer_length: SQLSMALLINT,
+    name: &str,
+) -> SQLRETURN {
+    let encoded: Vec<SQLWCHAR> = name.encode_utf16().collect();
+    let capacity = (buffer_length as usize).saturating_sub(1);
+    let copied = encoded.len().min(capacity);
+
+    if buffer_length > 0 {
+        // SAFETY: the caller guarantees `buffer_length` writable units.
+        unsafe {
+            std::ptr::copy_nonoverlapping(encoded.as_ptr(), destination, copied);
+            *destination.add(copied) = 0;
+        }
+    }
+
+    if copied < encoded.len() {
+        SQL_SUCCESS_WITH_INFO
+    } else {
+        SQL_SUCCESS
+    }
+}
+
 /// Return the name of the cursor associated with the statement.
 ///
 /// This is host-local: the name comes from the statement and no request is
@@ -3021,6 +3056,72 @@ pub unsafe extern "system" fn SQLGetCursorName(
         // SAFETY: the caller guarantees `buffer_length` writable bytes and the
         // null pointer was handled above.
         let return_code = unsafe { write_ansi_whole_chars(cursor_name, buffer_length, &name) };
+        if return_code == SQL_SUCCESS_WITH_INFO {
+            stmt.diags.set("01004", 0, "String data, right truncated");
+        }
+        return_code
+    })
+}
+
+/// Return the name of the cursor associated with the statement, wide form.
+///
+/// This is host-local like `SQLGetCursorName`; `CursorName` is UTF-16LE and
+/// `BufferLength`/`NameLengthPtr` count `SQLWCHAR` (16-bit) units. A stale token
+/// or a disconnected connection is `SQL_INVALID_HANDLE`. `NameLengthPtr`
+/// receives the untruncated unit count. A negative `BufferLength` (including
+/// `SQL_NTS`) is `SQL_ERROR`/`HY090`; a null `CursorName` writes no text and
+/// succeeds. Truncation follows the captured unit-boundary rule: at most
+/// `BufferLength - 1` units are copied (a surrogate pair straddling that
+/// boundary is split) plus a NUL, and the call is
+/// `SQL_SUCCESS_WITH_INFO`/`01004` whenever the full name does not fit,
+/// including `BufferLength` 0 and 1. The stored name survives prepare, execute,
+/// and cursor close; when the application never called `SQLSetCursorNameW`, the
+/// statement's generated name (beginning `SQL_CUR`) is reported.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLGetCursorNameW(
+    statement_handle: SQLHSTMT,
+    cursor_name: *mut SQLWCHAR,
+    buffer_length: SQLSMALLINT,
+    name_length: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        if buffer_length < 0 {
+            stmt.diags
+                .set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+
+        let name = stmt.effective_cursor_name();
+        // `NameLengthPtr` counts SQLWCHAR units, excluding the terminator.
+        let full_length = name.encode_utf16().count().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT;
+        if !name_length.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe { *name_length = full_length };
+        }
+
+        if cursor_name.is_null() {
+            return SQL_SUCCESS;
+        }
+
+        // SAFETY: the caller guarantees `buffer_length` writable units and the
+        // null pointer was handled above.
+        let return_code = unsafe { write_wide_cursor_name(cursor_name, buffer_length, &name) };
         if return_code == SQL_SUCCESS_WITH_INFO {
             stmt.diags.set("01004", 0, "String data, right truncated");
         }

@@ -26,38 +26,38 @@ ledger/docs updates, the first DM compatibility findings (#57), the
 `client-simulator` tool and Power BI Import fixture (#58), and the rename to
 `client-simulator` (#59).
 
-**Implemented surface:** 61 exports — lifecycle, connect/disconnect (including
+**Implemented surface:** 62 exports — lifecycle, connect/disconnect (including
 the wide `SQLDriverConnectW` and `SQLConnectW`), `SQLSetEnvAttr`, `SQLPrepare`, `SQLPrepareW`, `SQLExecDirect`, `SQLExecDirectW`, `SQLExecute`, `SQLFetch`,
 `SQLBindCol`, `SQLBindParameter`, `SQLGetData`, `SQLNumResultCols`,
 `SQLDescribeCol`, `SQLDescribeColW`, `SQLColAttribute`, `SQLColAttributeW`, `SQLRowCount`, `SQLNumParams`,
-`SQLGetTypeInfoW`, `SQLTables`, `SQLTablesW`, `SQLColumns`, `SQLColumnsW`, `SQLPrimaryKeys`, `SQLPrimaryKeysW`, `SQLForeignKeys`, `SQLForeignKeysW`, `SQLCloseCursor`, `SQLSetCursorName`, `SQLSetCursorNameW`, `SQLGetCursorName`, `SQLFreeStmt`,
+`SQLGetTypeInfoW`, `SQLTables`, `SQLTablesW`, `SQLColumns`, `SQLColumnsW`, `SQLPrimaryKeys`, `SQLPrimaryKeysW`, `SQLForeignKeys`, `SQLForeignKeysW`, `SQLCloseCursor`, `SQLSetCursorName`, `SQLSetCursorNameW`, `SQLGetCursorName`, `SQLGetCursorNameW`, `SQLFreeStmt`,
 `SQLCancel`, `SQLCancelHandle`, `SQLSetStmtAttr`,
 `SQLGetStmtAttr`, `SQLSetConnectAttr`, `SQLGetConnectAttr`, `SQLSetStmtAttrW`,
 `SQLGetStmtAttrW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLGetDiagField`,
 `SQLGetDiagFieldW`, diagnostics. ANSI
-entrypoints plus the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, and `SQLSetCursorNameW`; `SQL_C_WCHAR` is a supported C
+entrypoints plus the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSetCursorNameW`, and `SQLGetCursorNameW`; `SQL_C_WCHAR` is a supported C
 target. Phases 0–4 are **done** in the roadmap ledger; the ANSI attributes
-landed and nineteen Phase 5 wide entrypoints (`SQLDriverConnectW`, `SQLConnectW`,
+landed and twenty Phase 5 wide entrypoints (`SQLDriverConnectW`, `SQLConnectW`,
 `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`,
 `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`,
 `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`,
-`SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, and
-`SQLSetCursorNameW`) are in place; the remaining wide
-exports are the rest of the reference W-list (`SQLGetCursorNameW`,
-`SQLNativeSqlW`, the descriptor field/record forms,
+`SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`,
+`SQLSetCursorNameW`, and `SQLGetCursorNameW`) are in place; the remaining wide
+exports are the rest of the reference W-list (`SQLNativeSqlW`,
+the descriptor field/record forms,
 and the statistics/procedure/privilege
 catalog forms). Bound input parameters execute end to end: the host
 snapshots the APD, converts each value to its bound SQL type, and sends
 `repeated Parameter` with `SQLExecDirect`/`SQLExecute` (ADR 0004); the mock and
 all three CSV samples substitute each marker. The function replay against the
-mock is **290 passed, 3 pending, 0 failed**; the pending entries are
+mock is **310 passed, 3 pending, 0 failed**; the pending entries are
 `set_env_attr_invalid_attribute`, `connect_empty_connection_string`, and
 `diag_rec_iteration` (known capture/host deviations in `docs/deferred.md`).
 
 **Not implemented / explicitly deferred:**
 - `SQLMoreResults`.
 - The remaining reference W-list functions (Phase 5) beyond the four wide
-  attribute forms just landed — for example `SQLGetCursorNameW`,
+  attribute forms just landed — for example
   `SQLNativeSqlW`, the descriptor field/rec forms,
   and the statistics/procedure/privilege
   catalog W forms; direct replay normalizes W→ANSI.

@@ -1,4 +1,4 @@
-# Conformance matrix: the 61 exports
+# Conformance matrix: the 62 exports
 
 Compiled from `.claude/rules/odbc-behavior.md`, the per-function specs in
 `docs/test-specs/`, the captured baselines in `test-data/expected/`, and the
@@ -41,6 +41,7 @@ dedicated argument test. A Replay wildcard can include a scenario recorded in
 | `SQLSetCursorName` | Host-local; the name is stored on the statement, survives prepare/execute/cursor close until the statement is freed, and a rename replaces it; an executed or cursor-positioned statement is `24000`; an empty name, a `SQLCUR`/`SQL_CUR` prefix, or a name over 128 characters is `34000` (never truncation); a duplicate across live statements of the connection is `3C000` (bare names ASCII case-insensitive); a null `CursorName` is `HY009`; a negative `NameLength` other than `SQL_NTS` is `HY090`; stale or disconnected handles are `SQL_INVALID_HANDLE` | ABI `set_cursor_name_through_the_dll`; Replay `set_cursor_name_*` (the `dm` empty/null/negative/executed/positioned scenarios are direct-tier only) |
 | `SQLSetCursorNameW` | Wide form of `SQLSetCursorName`: UTF-16LE `CursorName`, `SQLWCHAR`-counted `NameLength` (an explicit count selects a unit prefix), the 128-**unit** maximum (a non-BMP surrogate pair is two units, so 127 code points are admitted; 129 units are `34000`, never truncation), duplicate comparison over the UTF-16 sequence (bare names ASCII case-insensitive), the reserved prefixes, `HY009`/`HY090`, the `24000` state rule, and the same `SQL_INVALID_HANDLE` handling. Captured through the Driver Manager; the state/null/length/handle scenarios are direct-tier only | ABI `set_cursor_name_w_through_the_dll`; Replay `set_cursor_name_w_*` (the `dm` empty/null/negative/executed/positioned scenarios are direct-tier only) |
 | `SQLGetCursorName` | Host-local; reports the `SQLSetCursorName` name or the statement's generated `SQL_CUR`-prefixed default; `NameLengthPtr` is the untruncated character count; a null `CursorName` writes no text and succeeds; `BufferLength` 0/1 and a short buffer are `SQL_SUCCESS_WITH_INFO`/`01004`, an exact fit is `SQL_SUCCESS`; a negative `BufferLength` (including `SQL_NTS`) is `HY090`; stale or disconnected handles are `SQL_INVALID_HANDLE`; ANSI text is in the active code page and truncation never splits an encoded character | Unit `statement.rs`; ABI `get_cursor_name_through_the_dll`; Replay `get_cursor_name_*` (the `dm` null/stale/negative/NTS scenarios are direct-tier only) |
+| `SQLGetCursorNameW` | Wide form of `SQLGetCursorName`: UTF-16LE `CursorName` and `SQLWCHAR`-counted `BufferLength`/`NameLengthPtr` (the untruncated unit count), reading the same stored or generated `SQL_CUR`-prefixed name; `BufferLength` 0/1 and a short buffer are `SQL_SUCCESS_WITH_INFO`/`01004`, an exact fit is `SQL_SUCCESS`, and truncation follows the captured unit-boundary rule (a straddling surrogate pair is split); a null `CursorName` writes no text and succeeds; a negative `BufferLength` is `HY090`; stale or disconnected handles are `SQL_INVALID_HANDLE` | ABI `get_cursor_name_w_through_the_dll`; Replay `get_cursor_name_w_*` (the `dm` null/stale/negative/NTS scenarios are direct-tier only) |
 | `SQLCancel` | Statement form of `SQLCancelHandle`: a valid `SQL_HANDLE_ENV`/`SQL_HANDLE_DESC` handle is `HY092`, while a null, freed, unknown, or mismatched handle is `SQL_INVALID_HANDLE`; an idle handle or no matching operation is `SQL_SUCCESS` with no frame; a matching operation in flight without advertised support is `HYC00` (no frame); with support an advisory `SQL_SUCCESS` until sidecar workers can interrupt | ABI `allocates_sets_env_attr_and_frees_through_the_dll`; unit `sidecar.rs` (cancel plan, routing, deadline) |
 | `SQLCancelHandle` | `SQL_HANDLE_DBC` targets the in-flight request for the connection and `SQL_HANDLE_STMT` the statement; no matching operation is `SQL_SUCCESS` without a frame; a valid ENV/DESC handle is `HY092` and an invalid/mismatched one is `SQL_INVALID_HANDLE`; an in-flight operation without advertised `supports_cancel` is `HYC00` without a frame; with support it writes `CancelRequest` out of band (one control slot; a concurrent cancel is advisory success) and maps `CancelResponse.success` to `SQL_SUCCESS`, a transport failure or missed acknowledgement to `08001` (killing the sidecar) | ABI `allocates_sets_env_attr_and_frees_through_the_dll`, `get_functions_through_the_dll`; unit `sidecar.rs` (cancel plan, routing, deadline) |
 | `SQLFetch` | No cursor `HY010`; end `SQL_NO_DATA`; bound NULL without indicator `22002`; truncation `01004`; lazy page fetch; transport `08S01` | SDK `statement_fetch`, `statement_bind_col`; ABI `row_count_through_the_dll`; Replay `fetch_*` |
@@ -109,18 +110,20 @@ differ from a strict reading or are not exercised by a capture; each is in
 - Catalog replies that are malformed but successful are not yet hardened to
   `HY000`.
 - The remaining wide (`SQL...W`) entrypoints and `SQL_C_WCHAR` in `SQLBindCol`
-  are Phase 5; nineteen wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
+  are Phase 5; twenty wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
   `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`,
   `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`,
   `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`,
   `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`,
-  `SQLPrimaryKeysW`, `SQLForeignKeysW`, and `SQLSetCursorNameW` —
-  have landed (`SQLSetCursorNameW` is captured; the rest are reference-derived
+  `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSetCursorNameW`, and
+  `SQLGetCursorNameW` — have landed (`SQLSetCursorNameW` and
+  `SQLGetCursorNameW` are captured; the rest are reference-derived
   without a capture). `SQLColAttributeW`, `SQLGetDiagFieldW`,
   `SQLGetInfoW`, and `SQLGetConnectAttrW` count
   `BufferLength`/`StringLengthPtr` in bytes, not `SQLWCHAR` units as
   `SQLDescribeColW`, `SQLGetDiagRecW`, `SQLTablesW`, `SQLColumnsW`,
-  `SQLPrimaryKeysW`, `SQLForeignKeysW`, and `SQLSetCursorNameW` do;
+  `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSetCursorNameW`, and
+  `SQLGetCursorNameW` do;
   `SQLSetConnectAttrW.StringLength` is likewise a byte count.
   `SQLGetTypeInfoW` has no `SQLWCHAR` argument and installs the identical
   `SQL_VARCHAR` result set; Unicode access is a `SQL_C_WCHAR` target.

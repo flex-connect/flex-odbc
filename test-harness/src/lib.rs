@@ -660,6 +660,16 @@ pub trait DriverApi {
         null_name: bool,
     ) -> (SQLRETURN, Option<String>, SQLSMALLINT);
 
+    /// `SQLGetCursorNameW`: the return code, the decoded name (`None` for a
+    /// null `CursorName`), and the untruncated `NameLengthPtr` in SQLWCHAR
+    /// units.
+    fn get_cursor_name_w(
+        &self,
+        stmt: SQLHSTMT,
+        buffer_length: SQLSMALLINT,
+        null_name: bool,
+    ) -> (SQLRETURN, Option<String>, SQLSMALLINT);
+
     /// `SQLFreeHandle`.
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN;
 
@@ -959,6 +969,15 @@ impl DriverApi for LibraryDriver {
         get_cursor_name(stmt, buffer_length, null_name)
     }
 
+    fn get_cursor_name_w(
+        &self,
+        stmt: SQLHSTMT,
+        buffer_length: SQLSMALLINT,
+        null_name: bool,
+    ) -> (SQLRETURN, Option<String>, SQLSMALLINT) {
+        get_cursor_name_w(stmt, buffer_length, null_name)
+    }
+
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
         let return_code = free_handle(handle_type, handle);
         if handle_type == SQL_HANDLE_STMT && success(return_code) {
@@ -1121,6 +1140,8 @@ type SetCursorNameWFn =
     unsafe extern "system" fn(SQLHSTMT, *mut SQLWCHAR, SQLSMALLINT) -> SQLRETURN;
 type GetCursorNameFn =
     unsafe extern "system" fn(SQLHSTMT, *mut SQLCHAR, SQLSMALLINT, *mut SQLSMALLINT) -> SQLRETURN;
+type GetCursorNameWFn =
+    unsafe extern "system" fn(SQLHSTMT, *mut SQLWCHAR, SQLSMALLINT, *mut SQLSMALLINT) -> SQLRETURN;
 type GetDiagFieldFn = unsafe extern "system" fn(
     SQLSMALLINT,
     SQLHANDLE,
@@ -1174,6 +1195,7 @@ pub struct DllDriver {
     set_cursor_name: SetCursorNameFn,
     set_cursor_name_w: SetCursorNameWFn,
     get_cursor_name: GetCursorNameFn,
+    get_cursor_name_w: GetCursorNameWFn,
     get_diag_rec: GetDiagRecFn,
     get_diag_field: GetDiagFieldFn,
 }
@@ -1243,6 +1265,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLSetCursorNameW: {error}"))?;
         let get_cursor_name = *unsafe { library.get::<GetCursorNameFn>(b"SQLGetCursorName\0") }
             .map_err(|error| format!("missing SQLGetCursorName: {error}"))?;
+        let get_cursor_name_w = *unsafe { library.get::<GetCursorNameWFn>(b"SQLGetCursorNameW\0") }
+            .map_err(|error| format!("missing SQLGetCursorNameW: {error}"))?;
         let get_diag_rec = *unsafe { library.get::<GetDiagRecFn>(b"SQLGetDiagRec\0") }
             .map_err(|error| format!("missing SQLGetDiagRec: {error}"))?;
         let get_diag_field = *unsafe { library.get::<GetDiagFieldFn>(b"SQLGetDiagField\0") }
@@ -1280,6 +1304,7 @@ impl DllDriver {
             set_cursor_name,
             set_cursor_name_w,
             get_cursor_name,
+            get_cursor_name_w,
             get_diag_rec,
             get_diag_field,
         })
@@ -1845,6 +1870,20 @@ impl DriverApi for DllDriver {
             // for `buffer_length` (or null when requested), and the output
             // pointer is valid.
             unsafe { (self.get_cursor_name)(stmt, pointer, length, name_length) }
+        })
+    }
+
+    fn get_cursor_name_w(
+        &self,
+        stmt: SQLHSTMT,
+        buffer_length: SQLSMALLINT,
+        null_name: bool,
+    ) -> (SQLRETURN, Option<String>, SQLSMALLINT) {
+        get_cursor_name_w_with(buffer_length, null_name, |pointer, length, name_length| {
+            // SAFETY: the statement handle is live, the name buffer is writable
+            // for `buffer_length` units (or null when requested), and the
+            // output pointer is valid.
+            unsafe { (self.get_cursor_name_w)(stmt, pointer, length, name_length) }
         })
     }
 
@@ -2728,6 +2767,55 @@ fn get_cursor_name_with(
             .position(|byte| *byte == 0)
             .unwrap_or(read);
         Some(decode_ansi(&buffer[..end]))
+    };
+    (return_code, name, name_length)
+}
+
+/// `SQLGetCursorNameW`: the return code, the decoded name (`None` for a null
+/// `CursorName`), and the untruncated `NameLengthPtr` in SQLWCHAR units.
+pub fn get_cursor_name_w(
+    stmt: SQLHSTMT,
+    buffer_length: SQLSMALLINT,
+    null_name: bool,
+) -> (SQLRETURN, Option<String>, SQLSMALLINT) {
+    get_cursor_name_w_with(buffer_length, null_name, |pointer, length, name_length| {
+        // SAFETY: the statement handle is live, the name buffer is writable for
+        // `buffer_length` units (or null when requested), and the output pointer
+        // is valid.
+        unsafe { SQLGetCursorNameW(stmt, pointer, length, name_length) }
+    })
+}
+
+/// Run one `SQLGetCursorNameW` call, allocating `max(BufferLength, 1)`
+/// `SQLWCHAR` units so a zero length still has a pointer, and reading at most
+/// `min(NameLengthPtr, BufferLength - 1)` units back, stopping at the NUL unit.
+fn get_cursor_name_w_with(
+    buffer_length: SQLSMALLINT,
+    null_name: bool,
+    call: impl FnOnce(*mut SQLWCHAR, SQLSMALLINT, *mut SQLSMALLINT) -> SQLRETURN,
+) -> (SQLRETURN, Option<String>, SQLSMALLINT) {
+    let allocation = usize::try_from(buffer_length).unwrap_or(0).max(1);
+    let mut buffer = vec![0u16; allocation];
+    let pointer = if null_name {
+        std::ptr::null_mut()
+    } else {
+        buffer.as_mut_ptr()
+    };
+    let mut name_length: SQLSMALLINT = 0;
+    let return_code = call(pointer, buffer_length, &mut name_length);
+
+    let name = if null_name || (return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO)
+    {
+        None
+    } else {
+        let reported = usize::try_from(name_length).unwrap_or(0);
+        let capacity = usize::try_from(buffer_length)
+            .unwrap_or(0)
+            .saturating_sub(1);
+        let read = reported.min(capacity).min(buffer.len());
+        let units = &buffer[..read];
+        let end = units.iter().position(|unit| *unit == 0).unwrap_or(read);
+        Some(String::from_utf16_lossy(&units[..end]))
     };
     (return_code, name, name_length)
 }
