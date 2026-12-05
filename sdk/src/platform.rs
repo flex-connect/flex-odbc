@@ -552,6 +552,122 @@ pub fn encode_ansi(text: &str) -> Vec<u8> {
     text.as_bytes().to_vec()
 }
 
+/// A per-environment Job Object that kills every process in a sidecar tree.
+///
+/// The sidecar command may be a wrapper (`cmd /c ...`, a launcher) whose
+/// grandchild is the real sidecar and inherits stdout. Killing only the direct
+/// child would leave the grandchild holding the pipe, so `terminate` uses this
+/// job to reap the whole tree. `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` also kills
+/// the tree if the handle is dropped without an explicit termination.
+///
+/// The handle is stored as a `usize` because `HANDLE` is a raw pointer and the
+/// struct must be `Send` to live in `Sidecar`.
+#[cfg(windows)]
+pub struct Job(usize);
+
+#[cfg(windows)]
+impl Job {
+    /// Create an unnamed job that kills its members when the handle closes.
+    pub fn create() -> Result<Self, PlatformError> {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
+
+        // SAFETY: both arguments may be null; the call creates an unnamed job
+        // owned by this process.
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if job.is_null() {
+            return Err(PlatformError::JobObject(format!(
+                "CreateJobObjectW failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        // SAFETY: a zeroed extended-limit structure is valid before the flag
+        // and sizes are set.
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: `info` is a valid job-information structure for this class.
+        let set = unsafe {
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                std::ptr::addr_of!(info).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if set == 0 {
+            let error = std::io::Error::last_os_error();
+            // SAFETY: `job` was created above and is owned here.
+            unsafe { CloseHandle(job) };
+            return Err(PlatformError::JobObject(format!(
+                "SetInformationJobObject failed: {error}"
+            )));
+        }
+        Ok(Self(job as usize))
+    }
+
+    /// Put `child` and its future descendants in this job.
+    pub fn assign(&self, child: &std::process::Child) -> Result<(), PlatformError> {
+        use std::os::windows::io::AsRawHandle;
+
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+
+        // SAFETY: `child` is a live child handle and `self.0` is the job handle
+        // created in `create`.
+        let assigned =
+            unsafe { AssignProcessToJobObject(self.0 as HANDLE, child.as_raw_handle() as HANDLE) };
+        if assigned == 0 {
+            return Err(PlatformError::JobObject(
+                std::io::Error::last_os_error().to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Kill every process in the job. Errors are swallowed: `terminate` is
+    /// idempotent and must not fail a free.
+    pub fn terminate(&self) {
+        use windows_sys::Win32::Foundation::HANDLE;
+        use windows_sys::Win32::System::JobObjects::TerminateJobObject;
+
+        // SAFETY: `self.0` is the job handle created in `create`; a non-zero
+        // exit code is required by the API.
+        unsafe { TerminateJobObject(self.0 as HANDLE, 1) };
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+
+        // SAFETY: `self.0` came from CreateJobObjectW and is closed exactly
+        // once here.
+        unsafe { CloseHandle(self.0 as HANDLE) };
+    }
+}
+
+/// No job objects on Unix yet; the direct child is all there is (issue #4).
+#[cfg(not(windows))]
+pub struct Job;
+
+#[cfg(not(windows))]
+impl Job {
+    pub fn create() -> Result<Self, PlatformError> {
+        Ok(Self)
+    }
+
+    pub fn assign(&self, _child: &std::process::Child) -> Result<(), PlatformError> {
+        Ok(())
+    }
+
+    pub fn terminate(&self) {}
+}
+
 /// Keep a spawned sidecar from outliving the host (ADR 0001 follow-up, #22).
 ///
 /// Windows: assign the child to one process-wide Job Object created with

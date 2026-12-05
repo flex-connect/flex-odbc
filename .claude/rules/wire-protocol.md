@@ -70,7 +70,9 @@ paths:
 - Data dispatch is ordered: one data request is outstanding per environment and
   the sidecar answers in order. `request_id` is echoed and validated. A reader
   thread owns stdout and dispatches each response by `request_id`; a writer
-  mutex keeps frames atomic. Every cross-process request has a response deadline
+  thread owns stdin and is the only writer, so frames stay atomic and FIFO (a
+  short mutex there only orders the in-flight publish with the enqueue). Every
+  cross-process request has a response deadline
   from `ipc.timeout.ms` (default 30000, `0` disables); on expiry the host kills
   and reaps the sidecar, records the transport-failure SQLSTATE (`08001` while
   establishing, `08S01` mid-operation), and later calls fail without blocking
@@ -82,9 +84,12 @@ paths:
   error_message }`. The host sends it only when the sidecar advertised support,
   out of band without taking the data round-trip slot, and waits for the reply
   under the same `ipc.timeout.ms` deadline. At most one cancel control request is
-  outstanding; a concurrent cancel is an advisory success and writes no frame. A
-  blocked frame write has no deadline
-  of its own; killing the child unblocks it.
+  outstanding; a concurrent cancel is an advisory success and writes no frame.
+  A dedicated writer thread owns the pipe write half and receives encoded
+  frames from an unbounded channel, so a frame write is bounded by the same
+  deadline: on expiry the child is killed, which closes the pipe and unblocks
+  the writer. The writer thread is the only writer, so frames stay atomic and
+  FIFO.
 - There is no empty-frame disconnect: every operation is carried in the
   envelope, and a zero-length frame is a protocol error.
 - Protobuf `string` fields are UTF-8. ANSI ODBC entrypoints receive characters

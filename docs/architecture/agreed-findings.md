@@ -32,6 +32,8 @@ Fix them through the normal roles (`odbc-coder` for code, architect for docs).
 
 ### F1 — high — the deadline does not cover the frame write
 
+- **Resolved:** `feat/ipc-spine-fixes` — a writer thread bounds the frame write
+  with the request deadline.
 - Evidence: `sdk/src/sidecar.rs:318-333` writes the frame; the deadline is armed
   only afterwards (`:335-347`). `sdk/src/ipc/frame.rs:23-35` is an unbounded
   `write_all`/`flush`. `send_cancel` takes the same writer mutex
@@ -49,6 +51,8 @@ Fix them through the normal roles (`odbc-coder` for code, architect for docs).
 
 ### F2 — medium — `terminate` can hang on an inherited stdout
 
+- **Resolved:** `feat/ipc-spine-fixes` — a per-environment Job Object reaps the
+  sidecar tree on `terminate`.
 - Evidence: `sdk/src/sidecar.rs:219-248` pipes the child; `:451-469` kills/reaps
   the direct child then `join`s the reader, blocked in `read_frame`
   (`:601-620`). The Job Object (`platform.rs:313-374`) only kills at host exit.

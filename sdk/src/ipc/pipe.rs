@@ -22,8 +22,8 @@ impl PipeTransport {
 
     /// Split the pipe into independently owned halves.
     ///
-    /// The reader half moves to the sidecar's reader thread while the writer
-    /// half stays behind a mutex, so reading and writing never share a lock.
+    /// The reader half moves to the sidecar's reader thread and the writer
+    /// half to its writer thread, so reading and writing never share a lock.
     pub fn into_split(self) -> (PipeWriter, PipeReader) {
         let Self { writer, reader } = self;
         (PipeWriter { writer }, PipeReader { reader })

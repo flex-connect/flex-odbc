@@ -96,7 +96,8 @@ impl SidecarConfig {
         Self::from_command_with_timeout(command, None)
     }
 
-    fn from_command_with_timeout(command: &str, timeout_ms: Option<u64>) -> Self {
+    /// Like [`SidecarConfig::from_command`], with an explicit `ipc.timeout.ms`.
+    pub fn from_command_with_timeout(command: &str, timeout_ms: Option<u64>) -> Self {
         let temp = tempfile::tempdir().expect("tempdir");
         let config = temp.path().join("driver.properties");
         let mut text =
