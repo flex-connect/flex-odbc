@@ -187,6 +187,32 @@ internal static class Odbc
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLDisconnect(IntPtr connectionHandle);
 
+    /// <summary>
+    /// Return the SQL string as the driver would submit it. Both character
+    /// arguments are marshalled by the caller so a null <c>InStatementText</c>
+    /// (the reference's HY009) and a null <c>OutStatementText</c> (length-only
+    /// call) can be passed. <c>TextLength1</c>, <c>BufferLength</c>, and
+    /// <c>TextLength2Ptr</c> are SQLINTEGER.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLNativeSql(
+        IntPtr connectionHandle,
+        byte[] inStatementText,
+        int textLength1,
+        IntPtr outStatementText,
+        int bufferLength,
+        out int textLength2);
+
+    /// <summary>Pass a null InStatementText (reference HY009).</summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi, EntryPoint = "SQLNativeSql")]
+    internal static extern short SQLNativeSqlNullInput(
+        IntPtr connectionHandle,
+        IntPtr inStatementText,
+        int textLength1,
+        IntPtr outStatementText,
+        int bufferLength,
+        out int textLength2);
+
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLPrepare(
         IntPtr statementHandle,

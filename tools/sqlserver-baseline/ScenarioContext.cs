@@ -313,6 +313,105 @@ internal sealed class ScenarioContext
     }
 
     /// <summary>
+    /// Call SQLNativeSql (ANSI). <paramref name="text"/> is encoded in the
+    /// active code page and NUL-terminated; <paramref name="textLength"/>
+    /// defaults to <c>SQL_NTS</c>, and an explicit value (including a negative
+    /// one) is passed through unchanged. <paramref name="nullInput"/> passes a
+    /// null <c>InStatementText</c> and <paramref name="nullOutput"/> a null
+    /// <c>OutStatementText</c> (the reference's length-only call). The output
+    /// buffer is <paramref name="bufferLength"/> bytes (at least one, so a
+    /// negative BufferLength still has a non-null pointer; a null output wins).
+    /// A successful call records the text that fits (up to the NUL terminator)
+    /// plus the untruncated <c>TextLength2Ptr</c>.
+    /// </summary>
+    internal short NativeSql(
+        IntPtr connection,
+        string? text,
+        bool nullInput = false,
+        int? textLength = null,
+        int bufferLength = 256,
+        bool nullOutput = false,
+        string? handleName = null,
+        string role = "assert",
+        string[]? match = null)
+    {
+        byte[]? input = nullInput ? null : Ansi(text ?? string.Empty);
+        int length = textLength ?? Odbc.SQL_NTS;
+        int allocation = Math.Max(bufferLength, 1);
+        IntPtr output = nullOutput ? IntPtr.Zero : AllocateZeroed(allocation);
+        int outputLength = 0;
+        bool succeeded = false;
+        Dictionary<string, object?> args = Args(
+            ("handle", handleName ?? NameOf(connection)),
+            ("input", nullInput ? null : text),
+            ("bufferLength", bufferLength),
+            ("outStatementText", nullOutput ? "null" : "buffer"));
+        if (textLength is not null)
+        {
+            args["textLength"] = textLength.Value;
+            args["appliedText"] = nullInput || text is null
+                ? null
+                : text[..Math.Clamp(textLength.Value, 0, text.Length)];
+        }
+        try
+        {
+            return Run(
+                "native_sql",
+                "SQLNativeSql",
+                args,
+                role,
+                match ?? ["return"],
+                () =>
+                {
+                    short code = nullInput
+                        ? Odbc.SQLNativeSqlNullInput(
+                            connection,
+                            IntPtr.Zero,
+                            length,
+                            output,
+                            bufferLength,
+                            out outputLength)
+                        : Odbc.SQLNativeSql(
+                            connection,
+                            input!,
+                            length,
+                            output,
+                            bufferLength,
+                            out outputLength);
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                Odbc.SQL_HANDLE_DBC,
+                connection,
+                step =>
+                {
+                    // Outputs are undefined when the call fails; a truncating
+                    // call keeps BufferLength - 1 bytes plus a terminator and
+                    // still reports the untruncated length. A null output
+                    // writes no text.
+                    if (!succeeded)
+                    {
+                        return;
+                    }
+                    step.Result = new Dictionary<string, object?>
+                    {
+                        ["text"] = nullOutput
+                            ? null
+                            : ReadNullTerminatedAnsi(output, allocation),
+                        ["textLength"] = outputLength,
+                    };
+                });
+        }
+        finally
+        {
+            if (output != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(output);
+            }
+        }
+    }
+
+    /// <summary>
     /// Prepare a statement. A <paramref name="nullPointer"/> call passes a null
     /// <c>StatementText</c>; an explicit <paramref name="textLength"/> is passed
     /// through unchanged (including a negative value) and records the prefix the

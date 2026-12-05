@@ -419,6 +419,22 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "sql_foreign_keys_then_metadata",
     "sql_foreign_keys_then_fetch",
     "sql_foreign_keys_null_handle",
+    "native_sql_passthrough",
+    "native_sql_explicit_length_prefix",
+    "native_sql_explicit_length_zero",
+    "native_sql_exact_fit",
+    "native_sql_truncated",
+    "native_sql_zero_buffer_length",
+    "native_sql_null_output",
+    "native_sql_negative_buffer_length_null_output",
+    "native_sql_unconnected_connection",
+    "native_sql_after_disconnect",
+    "native_sql_null_input",
+    "native_sql_negative_text_length",
+    "native_sql_negative_buffer_length",
+    "native_sql_null_handle",
+    "native_sql_after_free",
+    "native_sql_escape_clause",
 ];
 
 #[derive(Debug, Deserialize)]
