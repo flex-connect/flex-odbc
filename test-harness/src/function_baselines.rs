@@ -292,6 +292,22 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "sql_columns_then_metadata",
     "sql_columns_then_fetch",
     "sql_columns_null_handle",
+    "sql_primary_keys_all",
+    "sql_primary_keys_table",
+    "sql_primary_keys_table_orders",
+    "sql_primary_keys_table_wildcard",
+    "sql_primary_keys_schema",
+    "sql_primary_keys_schema_no_match",
+    "sql_primary_keys_catalog",
+    "sql_primary_keys_catalog_no_match",
+    "sql_primary_keys_no_match",
+    "sql_primary_keys_null_vs_empty",
+    "sql_primary_keys_negative_length",
+    "sql_primary_keys_open_cursor",
+    "sql_primary_keys_after_prepare",
+    "sql_primary_keys_then_metadata",
+    "sql_primary_keys_then_fetch",
+    "sql_primary_keys_null_handle",
 ];
 
 #[derive(Debug, Deserialize)]

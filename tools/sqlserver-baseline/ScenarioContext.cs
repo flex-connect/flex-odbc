@@ -1224,6 +1224,80 @@ internal sealed class ScenarioContext
         }
     }
 
+    /// <summary>
+    /// Call SQLPrimaryKeys with the three filters. Each filter is a null
+    /// pointer, a NUL-terminated buffer with <c>SQL_NTS</c>, or an explicit
+    /// character length; the step args record the kind and text so a replay can
+    /// rebuild the exact call. Unlike SQLTables/SQLColumns, TableName is
+    /// required by the reference and is a literal value, not a search pattern.
+    /// On success the helper reads the returned primary-key result set with
+    /// SQLNumResultCols/SQLDescribeCol/SQLFetch/SQLGetData -- outside the
+    /// recorded steps -- and stores a compact, deterministic summary. Those
+    /// values are backend-specific and reference-only; no scenario matches
+    /// <c>result</c>. A scenario that wants to exercise the cursor itself
+    /// passes <paramref name="readResult"/> false so the helper leaves it
+    /// untouched.
+    /// </summary>
+    internal short GetPrimaryKeys(
+        IntPtr statement,
+        TableFilter catalog,
+        TableFilter schema,
+        TableFilter table,
+        string[]? match = null,
+        bool readResult = true,
+        string? handleName = null)
+    {
+        IntPtr catalogBuffer = IntPtr.Zero;
+        IntPtr schemaBuffer = IntPtr.Zero;
+        IntPtr tableBuffer = IntPtr.Zero;
+        bool succeeded = false;
+        try
+        {
+            catalogBuffer = MarshalFilter(catalog);
+            schemaBuffer = MarshalFilter(schema);
+            tableBuffer = MarshalFilter(table);
+            Dictionary<string, object?> args = Args(
+                ("handle", handleName ?? NameOf(statement)));
+            AddFilter(args, "catalog", catalog);
+            AddFilter(args, "schema", schema);
+            AddFilter(args, "table", table);
+            return Run(
+                "sql_primary_keys",
+                "SQLPrimaryKeys",
+                args,
+                "assert",
+                match ?? ["return"],
+                () =>
+                {
+                    short code = Odbc.SQLPrimaryKeys(
+                        statement,
+                        catalogBuffer,
+                        catalog.Length,
+                        schemaBuffer,
+                        schema.Length,
+                        tableBuffer,
+                        table.Length);
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                Odbc.SQL_HANDLE_STMT,
+                statement,
+                step =>
+                {
+                    if (readResult && succeeded)
+                    {
+                        step.Result = PrimaryKeysResult(statement);
+                    }
+                });
+        }
+        finally
+        {
+            FreeFilter(catalogBuffer);
+            FreeFilter(schemaBuffer);
+            FreeFilter(tableBuffer);
+        }
+    }
+
     private static IntPtr MarshalFilter(TableFilter filter)
     {
         if (filter.Text is null)
@@ -1506,6 +1580,87 @@ internal sealed class ScenarioContext
             ["charOctetLength"] = Cell(15),
             ["ordinalPosition"] = Cell(16),
             ["isNullable"] = Cell(17),
+        };
+    }
+
+    /// <summary>
+    /// Read the SQLPrimaryKeys result set. The six reference columns are
+    /// recorded in full (name, concise type, size, decimal digits,
+    /// nullability) so a driver that reorders or drops a column is visible.
+    /// Every row is counted; only rows for the sample catalog's tables are
+    /// kept, as the six reference fields as ANSI text. A failing read records
+    /// the return symbol instead.
+    /// </summary>
+    private static Dictionary<string, object?> PrimaryKeysResult(IntPtr statement)
+    {
+        short countRc = Odbc.SQLNumResultCols(statement, out short columnCount);
+        if (!Succeeded(countRc))
+        {
+            return new Dictionary<string, object?>
+            {
+                ["columnCountReturn"] = ReturnSymbol(countRc),
+            };
+        }
+
+        List<Dictionary<string, object?>> columns = new();
+        for (ushort column = 1; column <= (ushort)columnCount; column++)
+        {
+            columns.Add(CatalogColumn(statement, column));
+        }
+
+        int rowCount = 0;
+        List<Dictionary<string, object?>> rows = new();
+        while (true)
+        {
+            short fetchRc = Odbc.SQLFetch(statement);
+            if (fetchRc == Odbc.SQL_NO_DATA)
+            {
+                break;
+            }
+            if (!Succeeded(fetchRc))
+            {
+                break;
+            }
+            rowCount++;
+            string?[] cells = new string?[columnCount];
+            for (ushort column = 1; column <= (ushort)columnCount; column++)
+            {
+                cells[column - 1] = ReadCatalogCell(statement, column);
+            }
+            // TABLE_NAME is column 3. Rows for other tables (system catalog
+            // views and so on) contribute to rowCount only.
+            if (columnCount >= 6
+                && cells[2] is string tableName
+                && FixtureTables.Contains(tableName))
+            {
+                rows.Add(PrimaryKeysRow(cells));
+            }
+        }
+
+        return new Dictionary<string, object?>
+        {
+            ["columnCount"] = (int)columnCount,
+            ["columns"] = columns,
+            ["rowCount"] = rowCount,
+            ["rows"] = rows,
+        };
+    }
+
+    /// <summary>
+    /// Project one SQLPrimaryKeys row onto its six reference fields. Values are
+    /// read as ANSI text and are reference-only; the fixture never matches them.
+    /// </summary>
+    private static Dictionary<string, object?> PrimaryKeysRow(string?[] cells)
+    {
+        string? Cell(int index) => index < cells.Length ? cells[index] : null;
+        return new Dictionary<string, object?>
+        {
+            ["tableCat"] = Cell(0),
+            ["tableSchem"] = Cell(1),
+            ["tableName"] = Cell(2),
+            ["columnName"] = Cell(3),
+            ["keySeq"] = Cell(4),
+            ["pkName"] = Cell(5),
         };
     }
 
