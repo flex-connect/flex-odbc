@@ -235,11 +235,13 @@ if ($Plan) {
             task_timeout_minutes = 90; max_attempts = 3; tasks = @()
         } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $QueuePath -Encoding utf8
     }
-    $brief = @'
+    $brief = @"
 Read .claude/agents/queue-planner.md and follow it exactly.
-Produce .claude/queue/tasks.json for the next unlanded work in docs/roadmap.md.
+Produce exactly this file and no other: $QueuePath
+Do not write under target/ or anywhere else; target/ is build output.
+Write the tasks for the next unlanded work in docs/roadmap.md.
 Do not implement, commit, push, or run builds.
-'@
+"@
     Write-Host '==> planning'
     $timeout = if ($TaskTimeoutMinutes -gt 0) { $TaskTimeoutMinutes } else { 90 }
     $result = Invoke-Claude $brief $timeout
@@ -248,6 +250,9 @@ Do not implement, commit, push, or run builds.
     if ($result.ExitCode -ne 0) { throw "planner failed (exit $($result.ExitCode))." }
     $queue = Read-Queue
     $tasks = Get-Tasks $queue
+    if ($tasks.Count -eq 0) {
+        throw "planner produced no tasks; it may have written elsewhere. Queue: $QueuePath"
+    }
     $bad = @($tasks | Where-Object { $_.branch -and ([string]$_.branch) -notmatch '^feat/' })
     if ($bad) { Write-Warning "Planner emitted non-feat/ branches: $($bad.id -join ', ')" }
     Write-Host "planned $($tasks.Count) tasks"
