@@ -213,6 +213,23 @@ internal static class Odbc
         int bufferLength,
         out int textLength2);
 
+    /// <summary>
+    /// Wide form of <see cref="SQLNativeSql"/>: both character arguments are
+    /// UTF-16LE, and <c>TextLength1</c>, <c>BufferLength</c>, and
+    /// <c>TextLength2Ptr</c> count SQLWCHAR (16-bit) units. The caller
+    /// marshals the buffers so a null <c>InStatementText</c> (the reference's
+    /// HY009) and a null <c>OutStatementText</c> (length-only call) can be
+    /// passed.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLNativeSqlW(
+        IntPtr connectionHandle,
+        byte[]? inStatementText,
+        int textLength1,
+        IntPtr outStatementText,
+        int bufferLength,
+        out int textLength2);
+
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLPrepare(
         IntPtr statementHandle,
