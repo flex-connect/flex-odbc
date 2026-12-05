@@ -115,6 +115,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLSetCursorName",
     "SQLGetCursorName",
     "SQLSetCursorNameW",
+    "SQLGetCursorNameW",
 ];
 
 /// Every `SQLGetData` target type symbol the capture catalog may contain. A

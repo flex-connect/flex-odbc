@@ -504,6 +504,73 @@ internal sealed class ScenarioContext
             });
     }
 
+    /// <summary>
+    /// Wide form of <see cref="GetCursorName"/>: <c>BufferLength</c> and the
+    /// recorded untruncated <c>NameLengthPtr</c> count SQLWCHAR (16-bit) units,
+    /// and the text is decoded from UTF-16LE. A <paramref name="nullCursorName"/>
+    /// call passes a null <c>CursorName</c>, which the reference defines as
+    /// returning the length but no text. Outputs are recorded only for a
+    /// successful call; <paramref name="recordResult"/> is false for a
+    /// driver-generated default name, whose text is not stable across captures.
+    /// </summary>
+    internal short GetCursorNameW(
+        IntPtr statement,
+        short bufferLength = 256,
+        bool nullCursorName = false,
+        bool recordResult = true,
+        string? handleName = null,
+        string[]? match = null,
+        string role = "assert")
+    {
+        int units = nullCursorName ? 0 : Math.Max((int)bufferLength, 1);
+        byte[]? name = nullCursorName ? null : new byte[units * 2];
+        short nameLength = 0;
+        bool succeeded = false;
+        Dictionary<string, object?> args = Args(
+            ("handle", handleName ?? NameOf(statement)),
+            ("bufferLength", (int)bufferLength));
+        if (nullCursorName)
+        {
+            args["cursorName"] = "null";
+        }
+        return Run(
+            "get_cursor_name_w",
+            "SQLGetCursorNameW",
+            args,
+            role,
+            match ?? ["return", "result"],
+            () =>
+            {
+                short code = nullCursorName
+                    ? Odbc.SQLGetCursorNameWNullBuffer(
+                        statement,
+                        IntPtr.Zero,
+                        bufferLength,
+                        out nameLength)
+                    : Odbc.SQLGetCursorNameW(
+                        statement,
+                        name!,
+                        bufferLength,
+                        out nameLength);
+                succeeded = Succeeded(code);
+                return code;
+            },
+            Odbc.SQL_HANDLE_STMT,
+            statement,
+            step =>
+            {
+                if (!succeeded || !recordResult)
+                {
+                    return;
+                }
+                step.Result = new Dictionary<string, object?>
+                {
+                    ["name"] = name is null ? null : WideString(name),
+                    ["nameLength"] = (int)nameLength,
+                };
+            });
+    }
+
     internal short ExecDirect(
         IntPtr statement,
         string? sql,
@@ -2771,6 +2838,22 @@ internal sealed class ScenarioContext
         byte[] units = Encoding.Unicode.GetBytes(value);
         Array.Resize(ref units, units.Length + 2);
         return units;
+    }
+
+    /// <summary>
+    /// Decode UTF-16LE text a wide entrypoint wrote, stopping at the first NUL
+    /// SQLWCHAR unit. The terminator is two bytes and there is no code-page
+    /// conversion, unlike <see cref="AnsiString"/>.
+    /// </summary>
+    private static string WideString(byte[] buffer)
+    {
+        int units = 0;
+        while ((units + 1) * 2 <= buffer.Length
+            && (buffer[units * 2] != 0 || buffer[units * 2 + 1] != 0))
+        {
+            units++;
+        }
+        return Encoding.Unicode.GetString(buffer, 0, units * 2);
     }
 
     private static string AnsiString(byte[] buffer, int length)
