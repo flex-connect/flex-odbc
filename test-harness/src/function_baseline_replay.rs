@@ -109,6 +109,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLColumns",
     "SQLPrimaryKeys",
     "SQLForeignKeys",
+    "SQLSetCursorName",
 ];
 
 /// Every `SQLGetData` target type symbol the capture catalog may contain. A

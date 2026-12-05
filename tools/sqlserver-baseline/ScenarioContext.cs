@@ -18,6 +18,10 @@ internal sealed class ScenarioContext
     // (the driver writes them during SQLFetch), so they are freed by Cleanup.
     private readonly Dictionary<ushort, ColumnBinding> bindings = new();
     private readonly List<IntPtr> allocations = new();
+    // Additional statements on the same connection (for example a duplicate
+    // cursor name on a second statement). They are not the primary tracked
+    // slot, so Cleanup frees them.
+    private readonly List<IntPtr> extraStatements = new();
     private IntPtr env;
     private IntPtr dbc;
     private IntPtr stmt;
@@ -122,6 +126,33 @@ internal sealed class ScenarioContext
             () => Odbc.SQLAllocHandle(Odbc.SQL_HANDLE_STMT, connection, IntPtr.Zero),
             Odbc.SQL_HANDLE_DBC,
             connection);
+    }
+
+    /// <summary>
+    /// Allocate an additional statement on the same connection for scenarios
+    /// that need two live statements (for example a duplicate cursor name).
+    /// The handle is remembered under <paramref name="name"/> and freed by
+    /// Cleanup unless the scenario frees it first.
+    /// </summary>
+    internal IntPtr AllocExtraStmt(IntPtr connection, string name = "stmt2")
+    {
+        IntPtr handle = IntPtr.Zero;
+        Run(
+            "alloc_stmt",
+            "SQLAllocHandle",
+            Args(("handleType", "SQL_HANDLE_STMT"), ("input", "dbc")),
+            "setup",
+            ["return"],
+            () =>
+            {
+                handle = AllocHandleOut(Odbc.SQL_HANDLE_STMT, connection, out short code);
+                return code;
+            },
+            Odbc.SQL_HANDLE_DBC,
+            connection);
+        Remember(handle, name);
+        extraStatements.Add(handle);
+        return handle;
     }
 
     /// <summary>
@@ -319,6 +350,47 @@ internal sealed class ScenarioContext
             statement);
     }
 
+    /// <summary>
+    /// Associate a cursor name with a statement. A <paramref name="nullPointer"/>
+    /// call passes a null <c>CursorName</c>; an explicit
+    /// <paramref name="nameLength"/> is passed through unchanged (including a
+    /// negative value) and records the prefix the length covers.
+    /// <paramref name="handleName"/> lets a null or stale handle scenario record
+    /// the handle it actually passed.
+    /// </summary>
+    internal short SetCursorName(
+        IntPtr statement,
+        string? name,
+        bool nullPointer = false,
+        short? nameLength = null,
+        string? handleName = null,
+        string role = "assert",
+        string[]? match = null)
+    {
+        byte[]? text = nullPointer ? null : Ansi(name ?? string.Empty);
+        short length = nameLength ?? Odbc.SQL_NTS;
+        Dictionary<string, object?> args = nameLength is null
+            ? Args(
+                ("handle", handleName ?? NameOf(statement)),
+                ("cursorName", nullPointer ? null : name))
+            : Args(
+                ("handle", handleName ?? NameOf(statement)),
+                ("cursorName", nullPointer ? null : name),
+                ("nameLength", (int)nameLength.Value),
+                ("appliedName", nullPointer || name is null
+                    ? null
+                    : name[..Math.Clamp(nameLength.Value, 0, name.Length)]));
+        return Run(
+            "set_cursor_name",
+            "SQLSetCursorName",
+            args,
+            role,
+            match ?? ["return"],
+            () => Odbc.SQLSetCursorName(statement, text!, length),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+    }
+
     internal short ExecDirect(
         IntPtr statement,
         string? sql,
@@ -411,6 +483,7 @@ internal sealed class ScenarioContext
             handle);
         if (Succeeded(rc))
         {
+            extraStatements.Remove(handle);
             if (handle == stmt)
             {
                 stmt = IntPtr.Zero;
@@ -2355,6 +2428,14 @@ internal sealed class ScenarioContext
         }
         allocations.Clear();
         bindings.Clear();
+        foreach (IntPtr extra in extraStatements)
+        {
+            if (extra != IntPtr.Zero)
+            {
+                Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_STMT, extra);
+            }
+        }
+        extraStatements.Clear();
         if (desc != IntPtr.Zero)
         {
             Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_DESC, desc);

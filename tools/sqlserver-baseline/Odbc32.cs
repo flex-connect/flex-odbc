@@ -202,6 +202,17 @@ internal static class Odbc
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLExecute(IntPtr statementHandle);
 
+    /// <summary>
+    /// Associate a cursor name with a statement. The name buffer is marshalled
+    /// by the caller so a null <c>CursorName</c> (the reference's HY009) and an
+    /// explicit <c>NameLength</c> can be passed.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLSetCursorName(
+        IntPtr statementHandle,
+        byte[] cursorName,
+        short nameLength);
+
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLFreeStmt(IntPtr statementHandle, ushort option);
 

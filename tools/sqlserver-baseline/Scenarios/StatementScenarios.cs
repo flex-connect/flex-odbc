@@ -260,5 +260,217 @@ internal static partial class Scenarios
             // The Driver Manager rejects the stale handle before the driver.
             context.CloseCursor(stmt, ["return"]);
         }),
+        new("set_cursor_name_allocated_statement", 5, "flex", "portable", context =>
+        {
+            // The reference allows a name in the allocated state; no cursor is
+            // open and the call is host-local.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "cursor_allocated");
+        }),
+        new("set_cursor_name_prepared_statement", 5, "flex", "portable", context =>
+        {
+            // The reference allows a name in the prepared state; preparing
+            // opens no cursor.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, SelectCustomerIds);
+            context.SetCursorName(stmt, "cursor_prepared");
+        }),
+        new("set_cursor_name_rename_same_statement", 5, "flex", "portable", context =>
+        {
+            // The reference allows renaming while the cursor is allocated or
+            // prepared. The second statement's identical name is a duplicate
+            // only if the rename replaced the first name.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr stmt2 = context.AllocExtraStmt(dbc);
+            context.SetCursorName(stmt, "rename_first");
+            context.SetCursorName(stmt, "rename_second");
+            context.SetCursorName(stmt2, "rename_second", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_executed_cursor", 5, "flex", "dm", context =>
+        {
+            // The captured 24000 carries the Driver Manager's "Invalid cursor
+            // state" message, so the DM screens the call before the driver.
+            // The reference's executed-state rule is still 24000.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.SetCursorName(stmt, "cursor_executed", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_after_fetch", 5, "flex", "dm", context =>
+        {
+            // The captured 24000 carries the Driver Manager's "Invalid cursor
+            // state" message, so the DM screens the positioned-state call.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.SetCursorName(stmt, "cursor_positioned", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_after_close_cursor", 5, "flex", "portable", context =>
+        {
+            // Closing the cursor returns the statement to a settable state.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.CloseCursor(stmt);
+            context.SetCursorName(stmt, "cursor_after_close");
+        }),
+        new("set_cursor_name_after_free_stmt_close", 5, "flex", "portable", context =>
+        {
+            // SQLFreeStmt(SQL_CLOSE) also returns the statement to a settable
+            // state, unlike SQLCloseCursor's 24000 with no cursor.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FreeStmt(stmt, Odbc.SQL_CLOSE);
+            context.SetCursorName(stmt, "cursor_after_free_close");
+        }),
+        new("set_cursor_name_duplicate", 5, "flex", "portable", context =>
+        {
+            // Cursor names are unique per connection.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr stmt2 = context.AllocExtraStmt(dbc);
+            context.SetCursorName(stmt, "duplicate_name");
+            context.SetCursorName(stmt2, "duplicate_name", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_duplicate_case_variant", 5, "flex", "portable", context =>
+        {
+            // A bare identifier is compared with the SQL Server collation;
+            // capture whether the case variant is a duplicate.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr stmt2 = context.AllocExtraStmt(dbc);
+            context.SetCursorName(stmt, "CursorCase");
+            context.SetCursorName(stmt2, "cursorcase", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_sqlcur_prefix", 5, "flex", "portable", context =>
+        {
+            // The reference reserves a name beginning with SQLCUR (34000).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "SQLCURprobe", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_sql_cur_prefix", 5, "flex", "portable", context =>
+        {
+            // The reference reserves a name beginning with SQL_CUR (34000).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "SQL_CURprobe", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_empty", 5, "flex", "dm", context =>
+        {
+            // The captured 34000 carries the Driver Manager's "Invalid cursor
+            // name" message: the DM rejects a zero-length name before the
+            // driver. It is distinct from a null pointer (HY009).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, string.Empty, match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_explicit_length", 5, "flex", "portable", context =>
+        {
+            // NameLength selects the prefix "prefix" from "prefix_length"; the
+            // second statement's exact name is a duplicate only if the prefix
+            // was used.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr stmt2 = context.AllocExtraStmt(dbc);
+            context.SetCursorName(stmt, "prefix_length", nameLength: 6);
+            context.SetCursorName(stmt2, "prefix", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_length_18", 5, "flex", "portable", context =>
+        {
+            // The reference's interoperability guidance: at most 18 characters.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, CursorName(18));
+        }),
+        new("set_cursor_name_length_19", 5, "flex", "portable", context =>
+        {
+            // One past the interoperability guidance; the driver-defined
+            // maximum may still accept it.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, CursorName(19), match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_length_32", 5, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, CursorName(32), match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_length_64", 5, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, CursorName(64), match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_length_128", 5, "flex", "portable", context =>
+        {
+            // SQL Server's identifier limit; probe whether the cursor-name
+            // limit matches it.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, CursorName(128), match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_length_129", 5, "flex", "portable", context =>
+        {
+            // One past SQL Server's identifier limit; capture 01004 truncation
+            // versus 34000 rejection.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, CursorName(129), match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_length_256", 5, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, CursorName(256), match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_length_512", 5, "flex", "portable", context =>
+        {
+            // Far past the limit, to distinguish a truncating driver from a
+            // rejecting one.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, CursorName(512), match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_persists_after_close_cursor", 5, "flex", "portable", context =>
+        {
+            // The name remains set until SQLFreeHandle, so closing the cursor
+            // does not release it to another statement.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr stmt2 = context.AllocExtraStmt(dbc);
+            context.SetCursorName(stmt, "persist_name");
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.CloseCursor(stmt);
+            context.SetCursorName(stmt2, "persist_name", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_released_on_free_handle", 5, "flex", "portable", context =>
+        {
+            // Freeing the statement releases its name, so the second statement
+            // can take it.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr stmt2 = context.AllocExtraStmt(dbc);
+            context.SetCursorName(stmt, "released_name");
+            context.FreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
+            context.SetCursorName(stmt2, "released_name");
+        }),
+        new("set_cursor_name_null_name", 5, "flex", "dm", context =>
+        {
+            // The Driver Manager screens a null CursorName (HY009).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, null, nullPointer: true, match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_negative_length", 5, "flex", "dm", context =>
+        {
+            // The Driver Manager screens a negative NameLength other than
+            // SQL_NTS before the driver (HY090).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "negative_length", nameLength: -4, match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_null_handle", 5, "flex", "dm", context =>
+        {
+            // The Driver Manager screens a null statement handle.
+            context.SetCursorName(IntPtr.Zero, "null_handle", match: ["return"]);
+        }),
+        new("set_cursor_name_after_free", 5, "flex", "dm", context =>
+        {
+            // The Driver Manager rejects the stale handle before the driver.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.FreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
+            context.SetCursorName(stmt, "after_free", match: ["return"]);
+        }),
     ];
+
+    /// <summary>
+    /// A deterministic ASCII cursor name of exactly <paramref name="length"/>
+    /// characters, used to probe the driver-defined maximum.
+    /// </summary>
+    private static string CursorName(int length)
+    {
+        return "c" + new string('x', length - 1);
+    }
 }
