@@ -16,8 +16,8 @@ sdk/                       the driver crate -> flex_odbc.dll
   src/odbc/handles/        registry, environment, connection, statement
   src/ipc/                 transport trait, framing, pipe implementation
   src/sidecar.rs           child process lifecycle and request/response
-  src/config.rs            driver.properties discovery and parsing
-  src/platform.rs          Windows helpers (module path, command line)
+  src/config.rs            driver configuration discovery (ODBCINST.INI + properties) and parsing
+  src/platform.rs          Windows helpers (module path, command line, registry access)
 crates/flex-odbc-proto/    prost-generated protocol types
 test-harness/              shared harness (lib + CLI) and SDK conformance tests
   tests/                   SDK conformance against the mock sidecar
@@ -39,6 +39,22 @@ because the host, the harness, and the Rust sample all consume the same
 generated bindings without depending on the driver crate. `sdk/abi-tests` is a
 separate workspace member because it tests the built DLL as an external
 artifact rather than the Rust API, so it must run after the driver is built.
+
+### Configuration discovery
+
+`SQLAllocHandle(SQL_HANDLE_ENV)` resolves the sidecar configuration, highest
+precedence first:
+
+1. `FLEX_ODBC_CONFIG` when set (strict: a missing file is an error).
+2. `HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` (64-bit view), values
+   `SidecarCommand`, `ProtocolType`, and `IpcMode`. The driver name is the fixed
+   constant `flex-odbc`. Only `HKLM` is read.
+3. `<dll>\config\driver.properties`, then `<dll>\driver.properties`.
+
+A registry key that omits a value falls through to the property file for that
+value, and `ipc.timeout.ms` stays file-only. The loader takes an injectable
+registry root: production passes `HKLM`, while the unit tests create a throwaway
+`HKCU\SOFTWARE\FlexOdbcTests\<unique>` key that is deleted on drop.
 
 ### Naming conventions
 
@@ -178,7 +194,7 @@ The test tiers are:
 `docs/conformance-matrix.md` maps each of the 55 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
-Unit tests by file: `config.rs` (13), `ipc/frame.rs` (8), `odbc/convert/` (60),
+Unit tests by file: `config.rs` (20), `ipc/frame.rs` (8), `odbc/convert/` (60),
 `odbc/attributes.rs` (9), `odbc/descriptor.rs` (16), `odbc/diag.rs` (3),
 `odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/parameters.rs` (6),
 `odbc/type_info.rs` (6), `odbc/ffi/` (32: common 2, diagnostics 2, env 2,
