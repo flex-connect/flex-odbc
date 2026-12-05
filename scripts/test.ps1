@@ -134,6 +134,7 @@ try {
                 'SQLPrimaryKeys',
                 'SQLPrimaryKeysW',
                 'SQLForeignKeys',
+                'SQLForeignKeysW',
                 'SQLGetDiagRec', 'SQLGetDiagRecW', 'SQLGetDiagField', 'SQLGetDiagFieldW',
                 'SQLSetStmtAttr', 'SQLSetStmtAttrW', 'SQLGetStmtAttr', 'SQLGetStmtAttrW',
                 'SQLSetConnectAttr', 'SQLSetConnectAttrW', 'SQLGetConnectAttr', 'SQLGetConnectAttrW'
