@@ -1,0 +1,364 @@
+#requires -Version 7
+<#
+.SYNOPSIS
+Durable, out-of-process driver for the flex-odbc task queue.
+
+Each task runs in a fresh `claude -p` process, so the model starts with an
+empty context window. That process holds the architect role for one task and
+spawns only odbc-tester, odbc-coder, and odbc-reviewer: one subagent level,
+never grand-subagents. A task that hangs or times out is killed, recorded, and
+retried from its last checkpoint. The queue file is the only state.
+
+.NOTES
+The per-machine, git-ignored `.claude/settings.local.json` must allow Agent,
+Skill, repo-scoped Write/Edit, git add/commit/checkout/fetch/pull, git push
+only to origin feat/*, and gh pr *. `claude -p` denies anything else, so a new
+machine must add those rules before an unattended run.
+
+.EXAMPLE
+.\scripts\queue-runner.ps1 -Plan
+.\scripts\queue-runner.ps1
+.\scripts\queue-runner.ps1 -Once
+.\scripts\queue-runner.ps1 -Status
+.\scripts\queue-runner.ps1 -Unblock 5-sqlgetcursornamew
+#>
+[CmdletBinding()]
+param(
+    [string]$QueuePath = (Join-Path (Split-Path -Parent $PSScriptRoot) '.claude\queue\tasks.json'),
+    [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
+    [string]$ClaudePath = '',
+    [int]$TaskTimeoutMinutes = 0,
+    [int]$MaxTasks = 0,
+    [switch]$Plan,
+    [switch]$Once,
+    [switch]$Status,
+    [string]$Unblock
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Get-UtcNow { [DateTime]::UtcNow.ToString('o') }
+
+function Ensure-QueueDirectory {
+    $dir = Split-Path -Parent $QueuePath
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+}
+
+function Read-Queue {
+    if (-not (Test-Path -LiteralPath $QueuePath)) {
+        throw "Queue not found: $QueuePath. Run with -Plan first."
+    }
+    $queue = Get-Content -Raw -LiteralPath $QueuePath | ConvertFrom-Json
+    if ($null -eq $queue.tasks) {
+        $queue | Add-Member -NotePropertyName tasks -NotePropertyValue @() -Force
+    } elseif ($queue.tasks -isnot [System.Array]) {
+        $queue.tasks = @($queue.tasks)
+    }
+    $queue
+}
+
+function Save-Queue($queue) {
+    Ensure-QueueDirectory
+    $queue.updated_at = Get-UtcNow
+    $json = $queue | ConvertTo-Json -Depth 20
+    $temp = "$QueuePath.tmp"
+    [System.IO.File]::WriteAllText($temp, $json, [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::Move($temp, $QueuePath, $true)
+}
+
+function Get-Tasks($queue) { @($queue.tasks) }
+
+function Find-Task($queue, [string]$Id) {
+    Get-Tasks $queue | Where-Object { $_.id -eq $Id } | Select-Object -First 1
+}
+
+function Get-MaxAttempts($queue) {
+    if ($queue.PSObject.Properties['max_attempts'] -and $queue.max_attempts) { [int]$queue.max_attempts } else { 3 }
+}
+
+function Get-TaskTimeout($queue) {
+    if ($TaskTimeoutMinutes -gt 0) { return $TaskTimeoutMinutes }
+    if ($queue.PSObject.Properties['task_timeout_minutes'] -and $queue.task_timeout_minutes) { return [int]$queue.task_timeout_minutes }
+    return 90
+}
+
+function Get-LeaseMinutes($queue) {
+    if ($queue.PSObject.Properties['lease_minutes'] -and $queue.lease_minutes) { [int]$queue.lease_minutes } else { 120 }
+}
+
+function ConvertTo-UtcDateTime($value) {
+    if ($value -is [DateTime]) { return $value.ToUniversalTime() }
+    if ($value -is [DateTimeOffset]) { return $value.UtcDateTime }
+    [DateTimeOffset]::Parse([string]$value, [System.Globalization.CultureInfo]::InvariantCulture).UtcDateTime
+}
+
+function Get-ClaudePath {
+    $cmd = Get-Command claude -ErrorAction SilentlyContinue
+    if (-not $cmd) { throw 'claude was not found on PATH. Pass -ClaudePath.' }
+    $cmd.Source
+}
+
+function Enter-QueueLock([int]$TimeoutSeconds = 10) {
+    Ensure-QueueDirectory
+    $lockPath = "$QueuePath.lock"
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    do {
+        try {
+            return [System.IO.File]::Open(
+                $lockPath,
+                [System.IO.FileMode]::OpenOrCreate,
+                [System.IO.FileAccess]::ReadWrite,
+                [System.IO.FileShare]::None)
+        } catch [System.IO.IOException] {
+            Start-Sleep -Milliseconds 200
+        }
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Another queue runner holds $lockPath."
+}
+
+function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes) {
+    if (-not $script:ClaudePath) { $script:ClaudePath = Get-ClaudePath }
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $script:ClaudePath
+    foreach ($arg in @('-p', $Brief, '--permission-mode', 'acceptEdits')) {
+        $psi.ArgumentList.Add($arg)
+    }
+    $psi.WorkingDirectory = $script:RepoRoot
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $stdout = $proc.StandardOutput.ReadToEndAsync()
+    $stderr = $proc.StandardError.ReadToEndAsync()
+    $finished = $proc.WaitForExit($TimeoutMinutes * 60 * 1000)
+    if (-not $finished) { try { $proc.Kill($true) } catch { } }
+    $proc.WaitForExit()
+
+    [pscustomobject]@{
+        TimedOut = -not $finished
+        ExitCode = $proc.ExitCode
+        Stdout   = $stdout.GetAwaiter().GetResult()
+        Stderr   = $stderr.GetAwaiter().GetResult()
+    }
+}
+
+function Reset-StaleClaims($queue) {
+    $lease = Get-LeaseMinutes $queue
+    $maxAttempts = Get-MaxAttempts $queue
+    $now = [DateTime]::UtcNow
+    $changed = $false
+    foreach ($task in (Get-Tasks $queue)) {
+        if ($task.status -ne 'claimed') { continue }
+
+        $ownerKnown = $false
+        $ownerAlive = $false
+        if ($task.PSObject.Properties['claimed_by_pid'] -and $task.claimed_by_pid) {
+            $ownerKnown = $true
+            $ownerAlive = $null -ne (Get-Process -Id ([int]$task.claimed_by_pid) -ErrorAction SilentlyContinue)
+        }
+
+        $expired = $true
+        if ($task.claimed_at) {
+            $expired = ($now - (ConvertTo-UtcDateTime $task.claimed_at)).TotalMinutes -ge $lease
+        }
+
+        if ($ownerAlive -and -not $expired) { continue }
+        if (-not $ownerKnown -and -not $expired) { continue }
+
+        $task.claimed_at = $null
+        $task.claimed_by_pid = $null
+        if ([int]$task.attempts -ge $maxAttempts) {
+            $task.status = 'blocked'
+            $task.last_error = 'attempts exhausted after a stale claim'
+        } else {
+            $task.status = 'pending'
+            $task.last_error = 'reclaimed after a stale claim'
+        }
+        $changed = $true
+    }
+    if ($changed) { Save-Queue $queue }
+}
+
+function Get-RunnableTask($queue) {
+    $done = @{}
+    foreach ($task in (Get-Tasks $queue)) {
+        if ($task.status -eq 'done') { $done[[string]$task.id] = $true }
+    }
+    $maxAttempts = Get-MaxAttempts $queue
+    foreach ($task in (Get-Tasks $queue)) {
+        if ($task.status -ne 'pending') { continue }
+        if ([int]$task.attempts -ge $maxAttempts) { continue }
+        if ($task.PSObject.Properties['depends_on'] -and $task.depends_on) {
+            $blocked = $false
+            foreach ($dep in @($task.depends_on)) {
+                if (-not $done.ContainsKey([string]$dep)) { $blocked = $true; break }
+            }
+            if ($blocked) { continue }
+        }
+        return $task
+    }
+    return $null
+}
+
+function Set-TaskFailure($task, [string]$Message) {
+    $queue = Read-Queue
+    $current = Find-Task $queue $task.id
+    if (-not $current -or $current.status -eq 'done' -or $current.status -eq 'blocked') { return }
+    $current.claimed_at = $null
+    $current.claimed_by_pid = $null
+    $current.last_error = $Message
+    if ([int]$current.attempts -ge (Get-MaxAttempts $queue)) {
+        $current.status = 'blocked'
+    } else {
+        $current.status = 'pending'
+    }
+    Save-Queue $queue
+}
+
+function Write-Tail($text, [int]$Lines = 8) {
+    if (-not $text) { return }
+    ($text -split "`r?`n" | Where-Object { $_ } | Select-Object -Last $Lines) | ForEach-Object { Write-Host "    $_" }
+}
+
+$script:RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
+$script:ClaudePath = $ClaudePath
+
+if ($Plan) {
+    Ensure-QueueDirectory
+    if (-not (Test-Path -LiteralPath $QueuePath)) {
+        [pscustomobject]@{
+            version = 1; updated_at = (Get-UtcNow); lease_minutes = 120
+            task_timeout_minutes = 90; max_attempts = 3; tasks = @()
+        } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $QueuePath -Encoding utf8
+    }
+    $brief = @'
+Read .claude/agents/queue-planner.md and follow it exactly.
+Produce .claude/queue/tasks.json for the next unlanded work in docs/roadmap.md.
+Do not implement, commit, push, or run builds.
+'@
+    Write-Host '==> planning'
+    $timeout = if ($TaskTimeoutMinutes -gt 0) { $TaskTimeoutMinutes } else { 90 }
+    $result = Invoke-Claude $brief $timeout
+    Write-Tail $result.Stdout
+    if ($result.TimedOut) { throw "planner timed out after $timeout minutes." }
+    if ($result.ExitCode -ne 0) { throw "planner failed (exit $($result.ExitCode))." }
+    $queue = Read-Queue
+    $tasks = Get-Tasks $queue
+    $bad = @($tasks | Where-Object { $_.branch -and ([string]$_.branch) -notmatch '^feat/' })
+    if ($bad) { Write-Warning "Planner emitted non-feat/ branches: $($bad.id -join ', ')" }
+    Write-Host "planned $($tasks.Count) tasks"
+    return
+}
+
+if ($Status) {
+    $queue = Read-Queue
+    $tasks = Get-Tasks $queue
+    if ($tasks.Count -eq 0) { Write-Host '(queue is empty)'; return }
+    foreach ($task in $tasks) {
+        $pr = if ($task.pr) { $task.pr } else { 'none' }
+        $line = ('{0} - {1}/{2} - attempts {3} - pr {4} - {5}' -f $task.id, $task.status, $task.stage, $task.attempts, $pr, $task.last_error).TrimEnd(' -')
+        Write-Host $line
+    }
+    return
+}
+
+if ($Unblock) {
+    $queue = Read-Queue
+    $task = Find-Task $queue $Unblock
+    if (-not $task) { throw "No task with id '$Unblock'." }
+    $task.status = 'pending'
+    $task.attempts = 0
+    $task.claimed_at = $null
+    $task.claimed_by_pid = $null
+    $task.last_error = $null
+    Save-Queue $queue
+    Write-Host "unblocked $Unblock"
+    return
+}
+
+$queue = Read-Queue
+if ((Get-Tasks $queue).Count -eq 0) { throw 'Queue is empty. Run with -Plan or /queue init.' }
+$timeout = Get-TaskTimeout $queue
+$lease = Get-LeaseMinutes $queue
+if ($lease -le $timeout) {
+    Write-Warning "lease_minutes ($lease) should exceed task_timeout_minutes ($timeout)."
+}
+
+$ran = 0
+while ($true) {
+    $task = $null
+    $lock = Enter-QueueLock
+    try {
+        $queue = Read-Queue
+        Reset-StaleClaims $queue
+        $queue = Read-Queue
+        $task = Get-RunnableTask $queue
+        if ($task) {
+            if ($task.branch -and ([string]$task.branch) -notmatch '^feat/') {
+                $task.status = 'blocked'
+                $task.last_error = "branch '$($task.branch)' is not a feat/ branch"
+                Save-Queue $queue
+                Write-Host ('<== {0} blocked: invalid branch {1}' -f $task.id, $task.branch)
+                $task = $null
+                continue
+            }
+            $task.status = 'claimed'
+            $task.claimed_at = Get-UtcNow
+            $task.claimed_by_pid = $PID
+            $task.attempts = [int]$task.attempts + 1
+            $task.last_error = $null
+            Save-Queue $queue
+        }
+    } finally {
+        $lock.Dispose()
+    }
+
+    if (-not $task) {
+        $queue = Read-Queue
+        $tasks = Get-Tasks $queue
+        $pending = @($tasks | Where-Object { $_.status -eq 'pending' }).Count
+        $blocked = @($tasks | Where-Object { $_.status -eq 'blocked' }).Count
+        $done = @($tasks | Where-Object { $_.status -eq 'done' }).Count
+        Write-Host "queue idle: $done done, $blocked blocked, $pending pending (check depends_on or attempts)"
+        break
+    }
+
+    Write-Host ('==> {0} attempt {1} at stage {2}' -f $task.id, $task.attempts, $task.stage)
+    $brief = @"
+You are the task architect for queued task '$($task.id)'.
+Read .claude/agents/task-architect.md and follow it exactly.
+Read the task record from .claude/queue/tasks.json and resume at its recorded stage.
+Do not redo completed stages. Do not touch another task's record.
+Spawn only odbc-tester, odbc-coder, and odbc-reviewer; do not spawn any other agents.
+"@
+    $result = Invoke-Claude $brief $timeout
+    $ran++
+
+    $after = Find-Task (Read-Queue) $task.id
+    if ($after -and $after.status -eq 'done') {
+        Write-Host ('<== {0} done; pr {1}' -f $task.id, $after.pr)
+    } elseif ($after -and $after.status -eq 'blocked') {
+        Write-Host ('<== {0} blocked: {1}' -f $task.id, $after.last_error)
+        Write-Tail $result.Stdout
+    } elseif ($result.TimedOut) {
+        Set-TaskFailure $task "timed out after $timeout minutes"
+        Write-Host ('<== {0} timed out' -f $task.id)
+        Write-Tail $result.Stdout
+    } elseif ($result.ExitCode -ne 0) {
+        $firstError = ($result.Stderr -split "`r?`n" | Where-Object { $_ } | Select-Object -First 1)
+        Set-TaskFailure $task "claude exit $($result.ExitCode): $firstError"
+        Write-Host ('<== {0} failed: {1}' -f $task.id, $firstError)
+        Write-Tail $result.Stdout
+    } else {
+        $stage = if ($after) { $after.stage } else { 'unknown' }
+        Set-TaskFailure $task "clean exit without reaching done (stage $stage)"
+        Write-Host ('<== {0} stopped at {1}' -f $task.id, $stage)
+        Write-Tail $result.Stdout
+    }
+
+    if ($Once -or ($MaxTasks -gt 0 -and $ran -ge $MaxTasks)) { break }
+}

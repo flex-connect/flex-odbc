@@ -117,7 +117,9 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference
   capture. Record it in `docs/deferred.md` and escalate first.
 - Tests come first. See `.claude/skills/odbc-test-author/SKILL.md`.
 
-Roles: architect (main session), `odbc-tester`, `odbc-coder`, `odbc-reviewer`.
+Roles: scheduler (main session), `task-architect` (one queued task, launched
+as a fresh process), `queue-planner`, `odbc-tester`, `odbc-coder`,
+`odbc-reviewer`.
 Sequence and artifacts: `docs/roadmap.md` — read the section for the target
 phase.
 
@@ -127,7 +129,9 @@ the architect. The architect orchestrates, settles protocol/spine shape, writes
 plans, ADRs, docs, and counts, commits, merges, and edits documentation; it does
 not implement a slice itself. If a coder run fails or a one-line fallout fix is
 needed, the architect may make that minimal fix but must say so explicitly in
-its report and keep it out of a slice's substantive design.
+its report and keep it out of a slice's substantive design. Under the task
+queue, the fresh `task-architect` process holds the architect role for one
+task; the main session is only the scheduler.
 
 ### Agent sequencing and consultation
 
@@ -166,6 +170,22 @@ Guardrails:
   trade-off, a spec/reference conflict, a change to a guarded invariant); in
   that case pose the branch/PR and continue with the next task rather than
   blocking.
+
+### Task queue
+
+`.claude/queue/tasks.json` is local, git-ignored scheduler state. One task is
+one function (D18) and one branch/PR. The main session never implements: it
+runs `.\scripts\queue-runner.ps1` (`/queue init|next|status|unblock`) and
+relays the result. The runner starts a fresh `claude -p` process per task, so
+the model context resets every task; that process is the task's architect and
+spawns only `odbc-tester`, `odbc-coder`, and `odbc-reviewer`. Depth stops
+there — no grand-subagents. Every stage is checkpointed to the queue, a stale
+claim is reclaimed after `lease_minutes`, a task is killed after
+`task_timeout_minutes` (default 90), and a `blocked` task never stops the
+queue; resume one with `/queue unblock <id>`. The per-machine, git-ignored
+`.claude/settings.local.json` must allow `Agent`, `Skill`, repo-scoped
+`Write`/`Edit`, `git add`/`commit`/`checkout`/`fetch`/`pull`, `git push` only
+to `origin feat/*`, and `gh pr *`; `claude -p` denies anything else.
 
 ## Configuration and lifecycle
 

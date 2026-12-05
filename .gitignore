@@ -6,6 +6,8 @@
 *.suo
 # Claude Code per-machine provider/model pinning; never commit.
 **/.claude/settings.local.json
+# Task-queue scheduler state (per-machine, resumable across runs).
+/.claude/queue/
 
 # ==========================================
 # 🦀 Rust / Cargo
