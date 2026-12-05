@@ -13,7 +13,7 @@ use super::common::{
     guard, guard_with_handle, handle_operation, set_attribute_error, write_attribute_output,
 };
 use super::strings::{
-    quote_value, read_bytes, read_string, read_wide_string, write_output_string,
+    MAX_STRING_UNITS, quote_value, read_bytes, read_string, read_wide_string, write_output_string,
     write_wide_output_string, write_wide_output_string_bytes,
 };
 
@@ -1045,6 +1045,121 @@ pub unsafe extern "system" fn SQLNativeSql(
         unsafe {
             if copied > 0 {
                 std::ptr::copy_nonoverlapping(text.as_ptr(), out_statement_text, copied);
+            }
+            if buffer_length > 0 {
+                out_statement_text.add(copied).write_unaligned(0);
+            }
+        }
+
+        if full_length >= buffer_length {
+            dbc.diags.set("01004", 0, "String data, right truncated");
+            SQL_SUCCESS_WITH_INFO
+        } else {
+            SQL_SUCCESS
+        }
+    })
+}
+
+/// `SQLNativeSqlW`: return the input SQL text unchanged, counting `SQLWCHAR`
+/// (16-bit) units.
+///
+/// Like the ANSI form, this is a host-local passthrough: the driver has no
+/// parser or dialect rewriter and no sidecar native-dialect contract, so the
+/// text is returned as supplied (no conversion). `TextLength1` and
+/// `BufferLength` are unit counts; `TextLength2Ptr` is the untruncated unit
+/// count. Validation order: the handle (`SQL_INVALID_HANDLE`), the open
+/// connection (`08003`), then the arguments (null input `HY009`, negative
+/// `TextLength1` other than `SQL_NTS` `HY090`, negative `BufferLength` only
+/// when `OutStatementText` is non-null `HY090`).
+///
+/// `SQL_NTS` uses the NUL-terminated length and an explicit non-negative
+/// `TextLength1` selects exactly that unit prefix. A null `OutStatementText`
+/// writes no text and succeeds. Otherwise at most `BufferLength - 1` units plus
+/// a NUL terminator are copied; the copy follows the captured unit boundary even
+/// when it splits a surrogate pair. A buffer whose untruncated length is at
+/// least `BufferLength` (including 0) warns `01004`.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLNativeSqlW(
+    connection_handle: SQLHDBC,
+    in_statement_text: *mut SQLWCHAR,
+    text_length_1: SQLINTEGER,
+    out_statement_text: *mut SQLWCHAR,
+    buffer_length: SQLINTEGER,
+    text_length_2: *mut SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
+        let Some(dbc_id) = handles::from_handle(connection_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(dbc_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        dbc.diags.clear();
+
+        if !dbc.connected.load(Ordering::Acquire) {
+            dbc.diags.set("08003", 0, "Connection not open");
+            return SQL_ERROR;
+        }
+
+        if in_statement_text.is_null() {
+            dbc.diags.set("HY009", 0, "Invalid use of null pointer");
+            return SQL_ERROR;
+        }
+        if text_length_1 < 0 && text_length_1 != SQL_NTS as SQLINTEGER {
+            dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+        if !out_statement_text.is_null() && buffer_length < 0 {
+            dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+
+        // SAFETY: the caller guarantees the input pointer/length pair is
+        // readable. The units are kept as supplied so a lone surrogate is
+        // preserved, matching the captured unit-boundary behavior.
+        let units = if text_length_1 == SQL_NTS as SQLINTEGER {
+            let mut len = 0usize;
+            loop {
+                if len >= MAX_STRING_UNITS {
+                    dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+                    return SQL_ERROR;
+                }
+                // SAFETY: the caller guarantees a readable NUL-terminated
+                // buffer.
+                if unsafe { *in_statement_text.add(len) } == 0 {
+                    break;
+                }
+                len += 1;
+            }
+            // SAFETY: `len` units precede the NUL.
+            unsafe { std::slice::from_raw_parts(in_statement_text, len).to_vec() }
+        } else {
+            let len = text_length_1 as usize;
+            if len > MAX_STRING_UNITS {
+                dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+                return SQL_ERROR;
+            }
+            // SAFETY: the caller guarantees `len` readable units.
+            unsafe { std::slice::from_raw_parts(in_statement_text, len).to_vec() }
+        };
+
+        let full_length = units.len().min(SQLINTEGER::MAX as usize) as SQLINTEGER;
+        if !text_length_2.is_null() {
+            // SAFETY: the caller supplies a writable SQLINTEGER (or null).
+            unsafe { text_length_2.write_unaligned(full_length) };
+        }
+
+        if out_statement_text.is_null() {
+            return SQL_SUCCESS;
+        }
+
+        let capacity = (buffer_length as usize).saturating_sub(1);
+        let copied = units.len().min(capacity);
+        // SAFETY: the caller guarantees `BufferLength` writable units; the
+        // copied prefix plus the terminator fit within that buffer.
+        unsafe {
+            if copied > 0 {
+                std::ptr::copy_nonoverlapping(units.as_ptr(), out_statement_text, copied);
             }
             if buffer_length > 0 {
                 out_statement_text.add(copied).write_unaligned(0);

@@ -134,6 +134,8 @@ type GetCursorNameFn = unsafe extern "system" fn(SqlHandle, *mut u8, i16, *mut i
 type GetCursorNameWFn = unsafe extern "system" fn(SqlHandle, *mut u16, i16, *mut i16) -> SqlReturn;
 type NativeSqlFn =
     unsafe extern "system" fn(SqlHandle, *mut u8, i32, *mut u8, i32, *mut i32) -> SqlReturn;
+type NativeSqlWFn =
+    unsafe extern "system" fn(SqlHandle, *mut u16, i32, *mut u16, i32, *mut i32) -> SqlReturn;
 type CancelFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 type CancelHandleFn = unsafe extern "system" fn(i16, SqlHandle) -> SqlReturn;
 type SetAttrFn = unsafe extern "system" fn(SqlHandle, i32, *mut c_void, i32) -> SqlReturn;
@@ -315,7 +317,7 @@ const SQL_API_SQLDRIVERS: u16 = 71;
 const SQL_TRUE: u16 = 1;
 const SQL_FALSE: u16 = 0;
 
-const EXPORTED: [&str; 63] = [
+const EXPORTED: [&str; 64] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -340,6 +342,7 @@ const EXPORTED: [&str; 63] = [
     "SQLGetCursorName",
     "SQLGetCursorNameW",
     "SQLNativeSql",
+    "SQLNativeSqlW",
     "SQLCancel",
     "SQLCancelHandle",
     "SQLFetch",
@@ -15921,6 +15924,391 @@ fn native_sql_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(
             native_sql(
+                dbc,
+                text.as_mut_ptr(),
+                -3,
+                out.as_mut_ptr(),
+                out.len() as i32,
+                &mut length,
+            ),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // SAFETY: cleanup matches the set above.
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+}
+
+/// `SQLNativeSqlW` through the real DLL: the host-local passthrough counts
+/// `SQLWCHAR` units, returns the input text unchanged (`SQL_NTS` or an explicit
+/// unit prefix), succeeds on an exact fit, copies `BufferLength - 1` units plus
+/// NUL and warns `01004` with the untruncated unit count when the text does not
+/// fit (including `BufferLength` 0 and a split surrogate pair), reports the
+/// length for a null output even with a negative `BufferLength`, and owns
+/// `08003`, `HY009`, `HY090`, and `SQL_INVALID_HANDLE`.
+#[test]
+fn native_sql_w_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let native_sql_w: Symbol<'_, NativeSqlWFn> =
+        unsafe { library.get(b"SQLNativeSqlW\0") }.expect("SQLNativeSqlW");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut text = wide("SELECT 1");
+        let mut out = [0xAAAAu16; 64];
+        let mut length: i32 = -1;
+        let select_one: Vec<u16> = "SELECT 1".encode_utf16().collect();
+
+        // An allocated but unconnected connection is 08003.
+        assert_eq!(
+            native_sql_w(
+                dbc,
+                text.as_mut_ptr(),
+                -3,
+                out.as_mut_ptr(),
+                out.len() as i32,
+                &mut length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"08003"
+        );
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+
+        // SQL_NTS returns the NUL-terminated text unchanged, in units.
+        assert_eq!(
+            native_sql_w(
+                dbc,
+                text.as_mut_ptr(),
+                -3,
+                out.as_mut_ptr(),
+                out.len() as i32,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&out[..8], select_one.as_slice());
+        assert_eq!(out[8], 0);
+        assert_eq!(length, 8);
+
+        // An explicit TextLength selects exactly that unit prefix.
+        let mut prefixed = wide("SELECT 1 -- ignored");
+        assert_eq!(
+            native_sql_w(
+                dbc,
+                prefixed.as_mut_ptr(),
+                8,
+                out.as_mut_ptr(),
+                out.len() as i32,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&out[..8], select_one.as_slice());
+        assert_eq!(out[8], 0);
+        assert_eq!(length, 8);
+
+        // TextLength 10 selects ten units, including a whole surrogate pair.
+        let mut non_bmp = wide("SELECT '😀'");
+        let non_bmp_units: Vec<u16> = "SELECT '😀'".encode_utf16().collect();
+        assert_eq!(
+            native_sql_w(
+                dbc,
+                non_bmp.as_mut_ptr(),
+                10,
+                out.as_mut_ptr(),
+                out.len() as i32,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&out[..10], &non_bmp_units[..10]);
+        assert_eq!(out[10], 0);
+        assert_eq!(length, 10);
+
+        // An exact fit (units + 1) succeeds.
+        let mut exact = [0xAAAAu16; 9];
+        assert_eq!(
+            native_sql_w(
+                dbc,
+                text.as_mut_ptr(),
+                -3,
+                exact.as_mut_ptr(),
+                9,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&exact[..8], select_one.as_slice());
+        assert_eq!(exact[8], 0);
+        assert_eq!(length, 8);
+
+        // BufferLength 4 keeps three units plus NUL, warns 01004, and reports
+        // the untruncated unit count.
+        let mut small = [0xAAAAu16; 8];
+        assert_eq!(
+            native_sql_w(
+                dbc,
+                text.as_mut_ptr(),
+                -3,
+                small.as_mut_ptr(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(&small[..3], &select_one[..3]);
+        assert_eq!(small[3], 0);
+        assert_eq!(length, 8);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"01004"
+        );
+
+        // BufferLength 0 writes no units and still warns 01004.
+        let mut zero = [0xAAAAu16; 4];
+        assert_eq!(
+            native_sql_w(
+                dbc,
+                text.as_mut_ptr(),
+                -3,
+                zero.as_mut_ptr(),
+                0,
+                &mut length,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(zero, [0xAAAAu16; 4]);
+        assert_eq!(length, 8);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"01004"
+        );
+
+        // A null output reports the length and writes no text.
+        assert_eq!(
+            native_sql_w(
+                dbc,
+                text.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                256,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 8);
+
+        // A negative BufferLength with a null output still succeeds.
+        assert_eq!(
+            native_sql_w(
+                dbc,
+                text.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                -1,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 8);
+
+        // The non-BMP round trip reports 11 units, not 22 bytes.
+        let mut wide_out = [0xAAAAu16; 12];
+        assert_eq!(
+            native_sql_w(
+                dbc,
+                non_bmp.as_mut_ptr(),
+                -3,
+                wide_out.as_mut_ptr(),
+                12,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&wide_out[..11], non_bmp_units.as_slice());
+        assert_eq!(wide_out[11], 0);
+        assert_eq!(length, 11);
+
+        // BufferLength 10 splits the pair: nine units end in the lone high
+        // surrogate, and the untruncated unit count is 11.
+        let mut split = [0xAAAAu16; 12];
+        assert_eq!(
+            native_sql_w(
+                dbc,
+                non_bmp.as_mut_ptr(),
+                -3,
+                split.as_mut_ptr(),
+                10,
+                &mut length,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(&split[..8], &non_bmp_units[..8]);
+        assert_eq!(split[8], 0xD83D);
+        assert_eq!(split[9], 0);
+        assert_eq!(length, 11);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"01004"
+        );
+
+        // A null input is HY009.
+        assert_eq!(
+            native_sql_w(
+                dbc,
+                std::ptr::null_mut(),
+                -3,
+                out.as_mut_ptr(),
+                out.len() as i32,
+                &mut length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HY009"
+        );
+
+        // A negative TextLength other than SQL_NTS is HY090.
+        assert_eq!(
+            native_sql_w(
+                dbc,
+                text.as_mut_ptr(),
+                -1,
+                out.as_mut_ptr(),
+                out.len() as i32,
+                &mut length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HY090"
+        );
+
+        // A negative BufferLength with a non-null output is HY090.
+        assert_eq!(
+            native_sql_w(
+                dbc,
+                text.as_mut_ptr(),
+                -3,
+                out.as_mut_ptr(),
+                -1,
+                &mut length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HY090"
+        );
+
+        // A null DBC is SQL_INVALID_HANDLE.
+        assert_eq!(
+            native_sql_w(
+                std::ptr::null_mut(),
+                text.as_mut_ptr(),
+                -3,
+                out.as_mut_ptr(),
+                out.len() as i32,
+                &mut length,
+            ),
+            SQL_INVALID_HANDLE
+        );
+
+        // After SQLDisconnect the DBC is still valid and the call is 08003.
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(
+            native_sql_w(
+                dbc,
+                text.as_mut_ptr(),
+                -3,
+                out.as_mut_ptr(),
+                out.len() as i32,
+                &mut length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"08003"
+        );
+
+        // A freed DBC is SQL_INVALID_HANDLE.
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(
+            native_sql_w(
                 dbc,
                 text.as_mut_ptr(),
                 -3,

@@ -1188,13 +1188,13 @@ behavior to resolve an item silently.
 
 ## SQLNativeSql (Phase 5)
 
-### 2026-12-05 — `.claude/rules/odbc-behavior.md` is stale after SQLNativeSql — open
-- Found by: architect, while landing `SQLNativeSql` (Phase 5)
+### 2026-12-05 — `.claude/rules/odbc-behavior.md` is stale after SQLNativeSqlW — open
+- Found by: architect, while landing `SQLNativeSqlW` (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md` still says 39 supported ids / 55
-  exported symbols and sixteen wide entrypoints, and has no `SQLNativeSql`
-  bullet. The landed branch has 43 supported ids, 63 exported symbols, and
-  twenty wide entrypoints; `docs/conformance-matrix.md`, `docs/handoff.md`,
-  `DEVELOPMENT.md`, and `docs/roadmap.md` are updated.
+  exported symbols and sixteen wide entrypoints, and has no `SQLNativeSql` or
+  `SQLNativeSqlW` bullet. The landed branch has 43 supported ids, 64 exported
+  symbols, and twenty-one wide entrypoints; `docs/conformance-matrix.md`,
+  `docs/handoff.md`, `DEVELOPMENT.md`, and `docs/roadmap.md` are updated.
 - Expected: the rule files track the landed surface (see the SQLForeignKeys
   item under "Statement and connection attributes").
 - Needed: apply the update when writes under `.claude/` are permitted; the
@@ -1214,7 +1214,33 @@ behavior to resolve an item silently.
   convention is the host's.
 - Needed: capture a non-ASCII (DBCS) `SQLNativeSql` call on a matching SQL
   Server code page before treating the character wording as oracle-backed for
-  ANSI; `SQLNativeSqlW` will pin the wide unit counts separately.
+  ANSI; `SQLNativeSqlW` pins the wide unit counts separately.
+
+### 2026-12-05 — SQLNativeSqlW truncation splits a straddling surrogate pair — resolved
+- Found by: odbc-tester, while capturing `SQLNativeSqlW` (Phase 5)
+- Observed: the legacy SQL Server driver (SQLSRV32.DLL 10.00.26100) truncates
+  `SELECT '😀'` (11 SQLWCHAR units) to `BufferLength` 10 by keeping the eight
+  ASCII units plus the high surrogate, returning `01004` and 11 units; the lone
+  surrogate decodes lossily to U+FFFD.
+- Resolved: the architect decided the capture is the oracle. The reference only
+  requires truncation to `BufferLength` minus the NUL unit and is silent on
+  surrogate boundaries, and `SQLGetCursorNameW` already splits a straddling
+  pair. The host mirrors the captured unit-boundary split, so
+  `native_sql_w_truncated_surrogate_pair` is flex/portable and replays when the
+  entrypoint lands; no `PENDING_REPLAY` entry.
+- Needed: none in the fixture; the implementation copies `BufferLength - 1`
+  SQLWCHAR units even when the last one is a lone high surrogate.
+
+### 2026-12-05 — the wide DM path access-violates on a non-null invalid DBC — open
+- Found by: odbc-tester, while capturing `SQLNativeSqlW`
+- Observed: `SQLNativeSqlW` through `odbc32.dll` with a disconnected-then-freed
+  DBC, or a token it never issued, crashes with `0xC0000005` during a full
+  capture; the ANSI `SQLNativeSql` returns `SQL_INVALID_HANDLE` for the same
+  sequence. A null handle is screened correctly.
+- Expected: undefined behavior; the case is Driver-Manager-screened and
+  reference-only.
+- Needed: no wide after-free scenario; `native_sql_w_null_handle` pins
+  `SQL_INVALID_HANDLE`. Revisit only if a direct-FFI assertion needs it.
 
 ## Statement and connection attributes (Phase 5)
 
