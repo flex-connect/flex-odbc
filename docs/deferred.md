@@ -1152,8 +1152,8 @@ behavior to resolve an item silently.
   bullet does not list `SQLGetCursorName`/`SQLGetCursorNameW` as supported. The
   landed branch has 42 supported ids, 62 exported symbols, and twenty wide
   entrypoints; `docs/conformance-matrix.md`, `docs/handoff.md`,
-  `DEVELOPMENT.md`, `docs/roadmap.md`, and `docs/architecture/code-map.md` are
-  updated.
+  `DEVELOPMENT.md`, and `docs/roadmap.md` are updated (the git-ignored
+  `docs/architecture/code-map.md` snapshot was refreshed locally).
 - Expected: the rule files track the landed surface (see the SQLForeignKeys
   item under "Statement and connection attributes").
 - Needed: apply the update when writes under `.claude/` are permitted; the
