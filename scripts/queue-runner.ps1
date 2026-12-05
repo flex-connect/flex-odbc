@@ -10,8 +10,9 @@ never grand-subagents. It stops at `stage: reviewed`; the runner then performs
 the mechanical delivery (push, PR, CI, squash merge).
 
 The queue lives under `target/queue/` because the harness guards `.claude/`
-against writes. A task that hangs or times out is killed, recorded, and
-retried from its last checkpoint. The queue file is the only state.
+against writes. A task is killed at `task_timeout_minutes`; a stage that makes
+no queue checkpoint for `stage_timeout_minutes` is killed earlier. Each attempt
+writes a log under `target/queue/logs/`.
 
 .NOTES
 The per-machine, git-ignored `.claude/settings.local.json` must allow Agent,
@@ -32,6 +33,7 @@ param(
     [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
     [string]$ClaudePath = '',
     [int]$TaskTimeoutMinutes = 0,
+    [int]$StageTimeoutMinutes = 0,
     [int]$MaxTasks = 0,
     [switch]$Plan,
     [switch]$Once,
@@ -40,6 +42,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$script:LogPath = ''
 
 function Get-UtcNow { [DateTime]::UtcNow.ToString('o') }
 
@@ -48,6 +51,39 @@ function Ensure-QueueDirectory {
     if ($dir -and -not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
     }
+}
+
+function Get-LogDirectory { Join-Path (Split-Path -Parent $QueuePath) 'logs' }
+
+function Ensure-LogDirectory {
+    $dir = Get-LogDirectory
+    if (-not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+}
+
+function Start-TaskLog([string]$TaskId, [int]$Attempt) {
+    Ensure-LogDirectory
+    $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+    $script:LogPath = Join-Path (Get-LogDirectory) ("{0}-attempt{1}-{2}.log" -f $TaskId, $Attempt, $stamp)
+    Add-Content -LiteralPath $script:LogPath -Value ("=== {0} attempt {1} started {2} ===" -f $TaskId, $Attempt, (Get-UtcNow)) -Encoding utf8
+}
+
+function Write-RunnerLog([string]$Text) {
+    Write-Host $Text
+    if ($script:LogPath) {
+        try { Add-Content -LiteralPath $script:LogPath -Value ("{0} {1}" -f (Get-UtcNow), $Text) -Encoding utf8 } catch { }
+    }
+}
+
+function Write-ProcessOutput($Result) {
+    if (-not $script:LogPath -or -not $Result) { return }
+    try {
+        Add-Content -LiteralPath $script:LogPath -Value '--- stdout ---' -Encoding utf8
+        if ($Result.Stdout) { Add-Content -LiteralPath $script:LogPath -Value $Result.Stdout -Encoding utf8 }
+        Add-Content -LiteralPath $script:LogPath -Value '--- stderr ---' -Encoding utf8
+        if ($Result.Stderr) { Add-Content -LiteralPath $script:LogPath -Value $Result.Stderr -Encoding utf8 }
+    } catch { }
 }
 
 function Read-Queue {
@@ -88,6 +124,12 @@ function Get-TaskTimeout($queue) {
     return 90
 }
 
+function Get-StageTimeout($queue) {
+    if ($StageTimeoutMinutes -gt 0) { return $StageTimeoutMinutes }
+    if ($queue.PSObject.Properties['stage_timeout_minutes'] -and $queue.stage_timeout_minutes) { return [int]$queue.stage_timeout_minutes }
+    return 40
+}
+
 function Get-LeaseMinutes($queue) {
     if ($queue.PSObject.Properties['lease_minutes'] -and $queue.lease_minutes) { [int]$queue.lease_minutes } else { 120 }
 }
@@ -122,7 +164,7 @@ function Enter-QueueLock([int]$TimeoutSeconds = 10) {
     throw "Another queue runner holds $lockPath."
 }
 
-function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes) {
+function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '', [int]$StageTimeoutMinutes = 0) {
     if (-not $script:ClaudePath) { $script:ClaudePath = Get-ClaudePath }
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $script:ClaudePath
@@ -138,12 +180,39 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes) {
     $proc = [System.Diagnostics.Process]::Start($psi)
     $stdout = $proc.StandardOutput.ReadToEndAsync()
     $stderr = $proc.StandardError.ReadToEndAsync()
-    $finished = $proc.WaitForExit($TimeoutMinutes * 60 * 1000)
-    if (-not $finished) { try { $proc.Kill($true) } catch { } }
+    $started = [DateTime]::UtcNow
+    $timedOut = $false
+    $reason = ''
+
+    while (-not $proc.HasExited) {
+        Start-Sleep -Seconds 15
+        $now = [DateTime]::UtcNow
+        if (($now - $started).TotalMinutes -ge $TimeoutMinutes) {
+            $timedOut = $true
+            $reason = "task timeout after $TimeoutMinutes minutes"
+            break
+        }
+        if ($TaskId -and $StageTimeoutMinutes -gt 0) {
+            try {
+                $current = Find-Task (Read-Queue) $TaskId
+                if ($current -and $current.claimed_at) {
+                    $lastCheckpoint = ConvertTo-UtcDateTime $current.claimed_at
+                    if (($now - $lastCheckpoint).TotalMinutes -ge $StageTimeoutMinutes) {
+                        $timedOut = $true
+                        $reason = "stage timeout after $StageTimeoutMinutes minutes without a queue checkpoint"
+                        break
+                    }
+                }
+            } catch { }
+        }
+    }
+
+    if ($timedOut) { try { $proc.Kill($true) } catch { } }
     $proc.WaitForExit()
 
     [pscustomobject]@{
-        TimedOut = -not $finished
+        TimedOut = $timedOut
+        Reason   = $reason
         ExitCode = $proc.ExitCode
         Stdout   = $stdout.GetAwaiter().GetResult()
         Stderr   = $stderr.GetAwaiter().GetResult()
@@ -291,7 +360,7 @@ Generated by the task queue.
             $task.pr = ([string]$url).Trim()
             $task.stage = 'pr_open'
             Save-Queue $queue
-            Write-Host ('    PR #{0} opened' -f $prNumber)
+            Write-RunnerLog ('    PR #{0} opened' -f $prNumber)
         } else {
             $task.stage = 'pr_open'
             Save-Queue $queue
@@ -348,10 +417,13 @@ $script:ClaudePath = $ClaudePath
 
 if ($Plan) {
     Ensure-QueueDirectory
+    Ensure-LogDirectory
+    $script:LogPath = Join-Path (Get-LogDirectory) ("plan-{0}.log" -f (Get-Date).ToString('yyyyMMdd-HHmmss'))
     if (-not (Test-Path -LiteralPath $QueuePath)) {
         [pscustomobject]@{
             version = 1; updated_at = (Get-UtcNow); lease_minutes = 120
-            task_timeout_minutes = 90; max_attempts = 3; tasks = @()
+            task_timeout_minutes = 90; stage_timeout_minutes = 40
+            max_attempts = 3; tasks = @()
         } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $QueuePath -Encoding utf8
     }
     $brief = @"
@@ -361,12 +433,13 @@ Do not write under .claude/ or target/queue-planner/; the queue path above is th
 Write the tasks for the next unlanded work in docs/roadmap.md.
 Do not implement, commit, push, or run builds.
 "@
-    Write-Host '==> planning'
+    Write-RunnerLog '==> planning'
     $timeout = if ($TaskTimeoutMinutes -gt 0) { $TaskTimeoutMinutes } else { 90 }
     $result = Invoke-Claude $brief $timeout
+    Write-ProcessOutput $result
     Write-Tail $result.Stdout
-    if ($result.TimedOut) { throw "planner timed out after $timeout minutes." }
-    if ($result.ExitCode -ne 0) { throw "planner failed (exit $($result.ExitCode))." }
+    if ($result.TimedOut) { throw "planner timed out after $timeout minutes. Log: $script:LogPath" }
+    if ($result.ExitCode -ne 0) { throw "planner failed (exit $($result.ExitCode)). Log: $script:LogPath" }
     $queue = Read-Queue
     $tasks = Get-Tasks $queue
     if ($tasks.Count -eq 0) {
@@ -374,7 +447,7 @@ Do not implement, commit, push, or run builds.
     }
     $bad = @($tasks | Where-Object { $_.branch -and ([string]$_.branch) -notmatch '^feat/' })
     if ($bad) { Write-Warning "Planner emitted non-feat/ branches: $($bad.id -join ', ')" }
-    Write-Host "planned $($tasks.Count) tasks"
+    Write-Host "planned $($tasks.Count) tasks (log: $script:LogPath)"
     return
 }
 
@@ -407,7 +480,11 @@ if ($Unblock) {
 $queue = Read-Queue
 if ((Get-Tasks $queue).Count -eq 0) { throw 'Queue is empty. Run with -Plan or /queue init.' }
 $timeout = Get-TaskTimeout $queue
+$stageTimeout = Get-StageTimeout $queue
 $lease = Get-LeaseMinutes $queue
+if ($stageTimeout -ge $timeout) {
+    Write-Warning "stage_timeout_minutes ($stageTimeout) should be below task_timeout_minutes ($timeout)."
+}
 if ($lease -le $timeout) {
     Write-Warning "lease_minutes ($lease) should exceed task_timeout_minutes ($timeout)."
 }
@@ -453,21 +530,23 @@ while ($true) {
         break
     }
 
+    Start-TaskLog $task.id ([int]$task.attempts)
+
     $deliveryStage = ([string]$task.stage) -in @('reviewed', 'pr_open')
     if ($deliveryStage) {
-        Write-Host ('==> {0} delivering at stage {1}' -f $task.id, $task.stage)
+        Write-RunnerLog ('==> {0} delivering at stage {1}' -f $task.id, $task.stage)
         $delivery = Invoke-Delivery $task.id
         if ($delivery.Ok) {
-            Write-Host ('<== {0} done: {1}' -f $task.id, $delivery.Message)
+            Write-RunnerLog ('<== {0} done: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
         } else {
-            Write-Host ('<== {0} delivery failed: {1}' -f $task.id, $delivery.Message)
+            Write-RunnerLog ('<== {0} delivery failed: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
         }
         $ran++
         if ($Once -or ($MaxTasks -gt 0 -and $ran -ge $MaxTasks)) { break }
         continue
     }
 
-    Write-Host ('==> {0} attempt {1} at stage {2}' -f $task.id, $task.attempts, $task.stage)
+    Write-RunnerLog ('==> {0} attempt {1} at stage {2}' -f $task.id, $task.attempts, $task.stage)
     $brief = @"
 You are the task architect for queued task '$($task.id)'.
 Read .claude/agents/task-architect.md and follow it exactly.
@@ -476,36 +555,37 @@ Do not write under .claude/; the harness guards it.
 Stop at stage 'reviewed'; the runner delivers (push, PR, checks, merge).
 Spawn only odbc-tester, odbc-coder, and odbc-reviewer; do not spawn any other agents.
 "@
-    $result = Invoke-Claude $brief $timeout
+    $result = Invoke-Claude $brief $timeout $task.id $stageTimeout
+    Write-ProcessOutput $result
     $ran++
 
     $after = Find-Task (Read-Queue) $task.id
     if ($after -and $after.status -eq 'done') {
-        Write-Host ('<== {0} done; pr {1}' -f $task.id, $after.pr)
+        Write-RunnerLog ('<== {0} done; pr {1} (log: {2})' -f $task.id, $after.pr, $script:LogPath)
     } elseif ($after -and $after.status -eq 'blocked') {
-        Write-Host ('<== {0} blocked: {1}' -f $task.id, $after.last_error)
+        Write-RunnerLog ('<== {0} blocked: {1} (log: {2})' -f $task.id, $after.last_error, $script:LogPath)
         Write-Tail $result.Stdout
     } elseif ($after -and (([string]$after.stage) -in @('reviewed', 'pr_open')) -and $after.status -ne 'done') {
-        Write-Host ('==> {0} delivering at stage {1}' -f $task.id, $after.stage)
+        Write-RunnerLog ('==> {0} delivering at stage {1}' -f $task.id, $after.stage)
         $delivery = Invoke-Delivery $task.id
         if ($delivery.Ok) {
-            Write-Host ('<== {0} done: {1}' -f $task.id, $delivery.Message)
+            Write-RunnerLog ('<== {0} done: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
         } else {
-            Write-Host ('<== {0} delivery failed: {1}' -f $task.id, $delivery.Message)
+            Write-RunnerLog ('<== {0} delivery failed: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
         }
     } elseif ($result.TimedOut) {
-        Set-TaskFailure $task "timed out after $timeout minutes"
-        Write-Host ('<== {0} timed out' -f $task.id)
+        Set-TaskFailure $task $result.Reason
+        Write-RunnerLog ('<== {0} {1} (log: {2})' -f $task.id, $result.Reason, $script:LogPath)
         Write-Tail $result.Stdout
     } elseif ($result.ExitCode -ne 0) {
         $firstError = ($result.Stderr -split "`r?`n" | Where-Object { $_ } | Select-Object -First 1)
         Set-TaskFailure $task "claude exit $($result.ExitCode): $firstError"
-        Write-Host ('<== {0} failed: {1}' -f $task.id, $firstError)
+        Write-RunnerLog ('<== {0} failed: {1} (log: {2})' -f $task.id, $firstError, $script:LogPath)
         Write-Tail $result.Stdout
     } else {
         $stage = if ($after) { $after.stage } else { 'unknown' }
         Set-TaskFailure $task "clean exit without reaching reviewed/done (stage $stage)"
-        Write-Host ('<== {0} stopped at {1}' -f $task.id, $stage)
+        Write-RunnerLog ('<== {0} stopped at {1} (log: {2})' -f $task.id, $stage, $script:LogPath)
         Write-Tail $result.Stdout
     }
 
