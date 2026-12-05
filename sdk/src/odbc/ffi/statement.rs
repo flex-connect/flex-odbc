@@ -1101,7 +1101,10 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
                     // validated by SQLBindCol.
                     return unsafe { result_set.write_bound_columns(&stmt.diags, &bindings) };
                 }
-                CursorStep::NoData => return SQL_NO_DATA,
+                CursorStep::NoData => {
+                    stmt.diags.record_return(SQL_NO_DATA);
+                    return SQL_NO_DATA;
+                }
                 // The batch is consumed and the sidecar holds more rows; ask
                 // for the next batch below.
                 CursorStep::More => {}
@@ -1156,7 +1159,10 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
                     result_set.write_bound_columns(&stmt.diags, &bindings)
                 },
                 // An empty page, or one that cannot carry another row.
-                CursorStep::More | CursorStep::NoData => SQL_NO_DATA,
+                CursorStep::More | CursorStep::NoData => {
+                    stmt.diags.record_return(SQL_NO_DATA);
+                    SQL_NO_DATA
+                }
             },
             // The result set disappears if a concurrent execute or free raced
             // this fetch; direct-FFI callers must not race a statement
@@ -1469,7 +1475,7 @@ unsafe fn describe_col(
     }
 
     if return_code == SQL_SUCCESS_WITH_INFO {
-        stmt.diags.set("01004", 0, "String data, right truncated");
+        stmt.diags.push("01004", 0, "String data, right truncated");
     }
     return_code
 }
@@ -1699,7 +1705,7 @@ unsafe fn col_attribute(
         }
     };
     if return_code == SQL_SUCCESS_WITH_INFO {
-        stmt.diags.set("01004", 0, "String data, right truncated");
+        stmt.diags.push("01004", 0, "String data, right truncated");
     }
     return_code
 }

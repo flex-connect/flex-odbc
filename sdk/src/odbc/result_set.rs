@@ -256,6 +256,7 @@ impl ResultSet {
         let read_state = self.cursor.read_state.as_ref();
         let same_column = read_state.is_some_and(|state| state.column == column - 1);
         if same_column && read_state.is_some_and(|state| state.consumed) {
+            diags.record_return(SQL_NO_DATA);
             return SQL_NO_DATA;
         }
         let fresh =
@@ -571,6 +572,7 @@ unsafe fn write_character(
     }
     if !fresh && state.offset >= encoded.len() {
         state.consumed = true;
+        diags.record_return(SQL_NO_DATA);
         return SQL_NO_DATA;
     }
 

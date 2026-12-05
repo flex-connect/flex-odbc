@@ -947,6 +947,7 @@ unsafe fn get_connect_attr(
     } else if attribute == SQL_ATTR_CURRENT_CATALOG && dbc.attributes.catalog().is_none() {
         // The reference: an attribute with no default that was never set
         // returns SQL_NO_DATA.
+        dbc.diags.record_return(SQL_NO_DATA);
         return SQL_NO_DATA;
     } else {
         match dbc.attributes.get(attribute) {

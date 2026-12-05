@@ -96,6 +96,12 @@ impl DiagSink {
         self.lock().last_return_code
     }
 
+    /// Record the return code of an operation that posts no record, such as
+    /// `SQL_NO_DATA`.
+    pub fn record_return(&self, return_code: SQLRETURN) {
+        self.lock().last_return_code = return_code;
+    }
+
     /// Snapshot of the current records, oldest first.
     pub fn records(&self) -> Vec<DiagRecord> {
         self.lock().records.iter().cloned().collect()
@@ -173,5 +179,13 @@ mod tests {
         assert_eq!(sink.last_return_code(), SQL_ERROR);
         sink.clear();
         assert_eq!(sink.last_return_code(), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn record_return_updates_the_code_without_a_record() {
+        let sink = DiagSink::new();
+        sink.record_return(crate::odbc::SQL_NO_DATA);
+        assert_eq!(sink.last_return_code(), crate::odbc::SQL_NO_DATA);
+        assert_eq!(sink.len(), 0);
     }
 }
