@@ -181,7 +181,11 @@ the model context resets every task; that process is the task's architect and
 spawns only `odbc-tester`, `odbc-coder`, and `odbc-reviewer`. Depth stops
 there — no grand-subagents. Every stage is checkpointed to the queue, a stale
 claim is reclaimed after `lease_minutes`, a task is killed after
-`task_timeout_minutes`, and a `blocked` task never stops the queue.
+`task_timeout_minutes` (default 90), and a `blocked` task never stops the
+queue; resume one with `/queue unblock <id>`. The per-machine, git-ignored
+`.claude/settings.local.json` must allow `Agent`, `Skill`, repo-scoped
+`Write`/`Edit`, `git add`/`commit`/`checkout`/`fetch`/`pull`, `git push` only
+to `origin feat/*`, and `gh pr *`; `claude -p` denies anything else.
 
 ## Configuration and lifecycle
 
