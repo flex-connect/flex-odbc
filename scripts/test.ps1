@@ -113,6 +113,7 @@ try {
                 'SQLSetCursorNameW',
                 'SQLGetCursorName',
                 'SQLGetCursorNameW',
+                'SQLNativeSql',
                 'SQLCancel', 'SQLCancelHandle',
                 'SQLFetch',
                 'SQLBindCol',

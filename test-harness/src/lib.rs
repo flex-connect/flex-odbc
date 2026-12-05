@@ -670,6 +670,19 @@ pub trait DriverApi {
         null_name: bool,
     ) -> (SQLRETURN, Option<String>, SQLSMALLINT);
 
+    /// `SQLNativeSql`: the return code, the ANSI text that fits in the output
+    /// buffer (`None` for a null `OutStatementText`), and the untruncated
+    /// `TextLength2Ptr`. `text` is null when the caller supplies a null
+    /// `InStatementText` pointer.
+    fn native_sql(
+        &self,
+        dbc: SQLHDBC,
+        text: Option<&mut [u8]>,
+        text_length: SQLINTEGER,
+        buffer_length: SQLINTEGER,
+        null_output: bool,
+    ) -> (SQLRETURN, Option<String>, SQLINTEGER);
+
     /// `SQLFreeHandle`.
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN;
 
@@ -978,6 +991,17 @@ impl DriverApi for LibraryDriver {
         get_cursor_name_w(stmt, buffer_length, null_name)
     }
 
+    fn native_sql(
+        &self,
+        dbc: SQLHDBC,
+        text: Option<&mut [u8]>,
+        text_length: SQLINTEGER,
+        buffer_length: SQLINTEGER,
+        null_output: bool,
+    ) -> (SQLRETURN, Option<String>, SQLINTEGER) {
+        native_sql(dbc, text, text_length, buffer_length, null_output)
+    }
+
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
         let return_code = free_handle(handle_type, handle);
         if handle_type == SQL_HANDLE_STMT && success(return_code) {
@@ -1142,6 +1166,14 @@ type GetCursorNameFn =
     unsafe extern "system" fn(SQLHSTMT, *mut SQLCHAR, SQLSMALLINT, *mut SQLSMALLINT) -> SQLRETURN;
 type GetCursorNameWFn =
     unsafe extern "system" fn(SQLHSTMT, *mut SQLWCHAR, SQLSMALLINT, *mut SQLSMALLINT) -> SQLRETURN;
+type NativeSqlFn = unsafe extern "system" fn(
+    SQLHDBC,
+    *mut SQLCHAR,
+    SQLINTEGER,
+    *mut SQLCHAR,
+    SQLINTEGER,
+    *mut SQLINTEGER,
+) -> SQLRETURN;
 type GetDiagFieldFn = unsafe extern "system" fn(
     SQLSMALLINT,
     SQLHANDLE,
@@ -1196,6 +1228,7 @@ pub struct DllDriver {
     set_cursor_name_w: SetCursorNameWFn,
     get_cursor_name: GetCursorNameFn,
     get_cursor_name_w: GetCursorNameWFn,
+    native_sql: NativeSqlFn,
     get_diag_rec: GetDiagRecFn,
     get_diag_field: GetDiagFieldFn,
 }
@@ -1267,6 +1300,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLGetCursorName: {error}"))?;
         let get_cursor_name_w = *unsafe { library.get::<GetCursorNameWFn>(b"SQLGetCursorNameW\0") }
             .map_err(|error| format!("missing SQLGetCursorNameW: {error}"))?;
+        let native_sql = *unsafe { library.get::<NativeSqlFn>(b"SQLNativeSql\0") }
+            .map_err(|error| format!("missing SQLNativeSql: {error}"))?;
         let get_diag_rec = *unsafe { library.get::<GetDiagRecFn>(b"SQLGetDiagRec\0") }
             .map_err(|error| format!("missing SQLGetDiagRec: {error}"))?;
         let get_diag_field = *unsafe { library.get::<GetDiagFieldFn>(b"SQLGetDiagField\0") }
@@ -1305,6 +1340,7 @@ impl DllDriver {
             set_cursor_name_w,
             get_cursor_name,
             get_cursor_name_w,
+            native_sql,
             get_diag_rec,
             get_diag_field,
         })
@@ -1885,6 +1921,31 @@ impl DriverApi for DllDriver {
             // output pointer is valid.
             unsafe { (self.get_cursor_name_w)(stmt, pointer, length, name_length) }
         })
+    }
+
+    fn native_sql(
+        &self,
+        dbc: SQLHDBC,
+        text: Option<&mut [u8]>,
+        text_length: SQLINTEGER,
+        buffer_length: SQLINTEGER,
+        null_output: bool,
+    ) -> (SQLRETURN, Option<String>, SQLINTEGER) {
+        native_sql_with(
+            text,
+            text_length,
+            buffer_length,
+            null_output,
+            |input, in_length, output, out_length, text_length_2| {
+                // SAFETY: the connection handle is live, the input buffer is
+                // readable for `in_length` (or NUL-terminated), the output
+                // buffer is writable for `out_length` when non-null, and the
+                // length pointer is valid.
+                unsafe {
+                    (self.native_sql)(dbc, input, in_length, output, out_length, text_length_2)
+                }
+            },
+        )
     }
 
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
@@ -2818,6 +2879,70 @@ fn get_cursor_name_w_with(
         Some(String::from_utf16_lossy(&units[..end]))
     };
     (return_code, name, name_length)
+}
+
+/// `SQLNativeSql`: the return code, the decoded text that fits in the output
+/// buffer (`None` for a null `OutStatementText`), and the untruncated
+/// `TextLength2Ptr`.
+pub fn native_sql(
+    dbc: SQLHDBC,
+    text: Option<&mut [u8]>,
+    text_length: SQLINTEGER,
+    buffer_length: SQLINTEGER,
+    null_output: bool,
+) -> (SQLRETURN, Option<String>, SQLINTEGER) {
+    native_sql_with(
+        text,
+        text_length,
+        buffer_length,
+        null_output,
+        |input, in_length, output, out_length, text_length_2| {
+            // SAFETY: the connection handle is live, the input buffer is
+            // readable for `in_length` (or NUL-terminated), the output buffer
+            // is writable for `out_length` when non-null, and the length
+            // pointer is valid.
+            unsafe { SQLNativeSql(dbc, input, in_length, output, out_length, text_length_2) }
+        },
+    )
+}
+
+/// Run one `SQLNativeSql` call, allocating `max(BufferLength, 1)` bytes so a
+/// zero or negative length still has a pointer when the output is real, and
+/// reading back at most `min(TextLength2Ptr, BufferLength - 1)` bytes.
+fn native_sql_with(
+    text: Option<&mut [u8]>,
+    text_length: SQLINTEGER,
+    buffer_length: SQLINTEGER,
+    null_output: bool,
+    call: impl FnOnce(*mut SQLCHAR, SQLINTEGER, *mut SQLCHAR, SQLINTEGER, *mut SQLINTEGER) -> SQLRETURN,
+) -> (SQLRETURN, Option<String>, SQLINTEGER) {
+    let input = text.map_or(std::ptr::null_mut(), |bytes| bytes.as_mut_ptr());
+    let allocation = usize::try_from(buffer_length).unwrap_or(0).max(1);
+    let mut buffer = vec![0u8; if null_output { 0 } else { allocation }];
+    let output = if null_output {
+        std::ptr::null_mut()
+    } else {
+        buffer.as_mut_ptr()
+    };
+    let mut reported: SQLINTEGER = 0;
+    let return_code = call(input, text_length, output, buffer_length, &mut reported);
+
+    let text =
+        if null_output || (return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO) {
+            None
+        } else {
+            let reported_len = usize::try_from(reported).unwrap_or(0);
+            let capacity = usize::try_from(buffer_length)
+                .unwrap_or(0)
+                .saturating_sub(1);
+            let read = reported_len.min(capacity).min(buffer.len());
+            let end = buffer[..read]
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(read);
+            Some(decode_ansi(&buffer[..end]))
+        };
+    (return_code, text, reported)
 }
 
 pub fn free_handle(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {

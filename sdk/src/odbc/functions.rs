@@ -125,7 +125,7 @@ function_table! {
     SQL_API_SQLEXTENDEDFETCH = 59, "SQL_API_SQLEXTENDEDFETCH", false;
     SQL_API_SQLFOREIGNKEYS = 60, "SQL_API_SQLFOREIGNKEYS", true;
     SQL_API_SQLMORERESULTS = 61, "SQL_API_SQLMORERESULTS", false;
-    SQL_API_SQLNATIVESQL = 62, "SQL_API_SQLNATIVESQL", false;
+    SQL_API_SQLNATIVESQL = 62, "SQL_API_SQLNATIVESQL", true;
     SQL_API_SQLNUMPARAMS = 63, "SQL_API_SQLNUMPARAMS", true;
     SQL_API_SQLPARAMOPTIONS = 64, "SQL_API_SQLPARAMOPTIONS", false;
     SQL_API_SQLPRIMARYKEYS = 65, "SQL_API_SQLPRIMARYKEYS", true;
@@ -300,6 +300,7 @@ mod tests {
             "SQL_API_SQLSETSTMTATTR",
             "SQL_API_SQLSETCURSORNAME",
             "SQL_API_SQLGETCURSORNAME",
+            "SQL_API_SQLNATIVESQL",
         ] {
             let id = id(name).unwrap_or_else(|| panic!("{name} is not in the table"));
             assert!(is_supported(id), "{name} must be supported");

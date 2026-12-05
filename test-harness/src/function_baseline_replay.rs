@@ -78,6 +78,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLColumns",
     "SQLPrimaryKeys",
     "SQLForeignKeys",
+    "SQLNativeSql",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -996,6 +997,67 @@ fn execute_step(
             let (return_code, words) = driver.get_functions(handle, function_id);
             let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
                 .then(|| get_functions_result(function_id, &words));
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_DBC, handle, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
+        }
+        "SQLNativeSql" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            // The capture records the text or a JSON null. The buffer is
+            // NUL-terminated like the capture tool's; `textLength` selects an
+            // explicit prefix, and `appliedText` is reference-only.
+            let mut text = match step.args.get("input") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(sql)) => {
+                    let mut bytes = sql.as_bytes().to_vec();
+                    bytes.push(0);
+                    Some(bytes)
+                }
+                Some(other) => {
+                    return Err(format!(
+                        "step '{}': unsupported nativeSql input {other:?}",
+                        step.id
+                    ));
+                }
+            };
+            let text_length = statement_text_length(step)?;
+            let buffer_length =
+                SQLINTEGER::try_from(arg_i64(step, "bufferLength")?).map_err(|_| {
+                    format!(
+                        "step '{}': bufferLength is outside the SQLINTEGER range",
+                        step.id
+                    )
+                })?;
+            let null_output = match arg_str(step, "outStatementText")? {
+                "buffer" => false,
+                "null" => true,
+                other => {
+                    return Err(format!(
+                        "step '{}': unknown outStatementText kind '{other}'",
+                        step.id
+                    ));
+                }
+            };
+            let (return_code, text_out, text_length_2) = driver.native_sql(
+                handle,
+                text.as_deref_mut(),
+                text_length,
+                buffer_length,
+                null_output,
+            );
+            let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                .then(|| serde_json::json!({ "text": text_out, "textLength": text_length_2 }));
+            // Truncation is a warning (`SQL_SUCCESS_WITH_INFO`/`01004`), so
+            // resolve the SQLSTATE for every non-success return.
             let sql_state = if return_code != SQL_SUCCESS {
                 resolve_sql_state(driver, SQL_HANDLE_DBC, handle, pick)
             } else {
@@ -2127,6 +2189,16 @@ mod tests {
                 "get_type_info_varchar",
                 "get_type_info_with_open_cursor",
                 "get_type_info_wvarchar",
+                "native_sql_after_disconnect",
+                "native_sql_exact_fit",
+                "native_sql_explicit_length_prefix",
+                "native_sql_explicit_length_zero",
+                "native_sql_negative_buffer_length_null_output",
+                "native_sql_null_output",
+                "native_sql_passthrough",
+                "native_sql_truncated",
+                "native_sql_unconnected_connection",
+                "native_sql_zero_buffer_length",
                 "num_result_cols_after_close_cursor",
                 "num_result_cols_after_disconnect",
                 "num_result_cols_after_execute",
