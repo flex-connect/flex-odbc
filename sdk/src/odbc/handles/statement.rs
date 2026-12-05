@@ -371,6 +371,32 @@ impl Statement {
     /// locked) and its `cursor_name`. The registry lock and the statements lock
     /// are never held while another statement's lock is taken.
     pub fn set_cursor_name(&self, dbc: &Connection, statement_id: usize, name: &str) -> SQLRETURN {
+        self.set_cursor_name_by_length(dbc, statement_id, name, name.chars().count())
+    }
+
+    /// Store a wide cursor name after applying the captured driver-defined
+    /// rules.
+    ///
+    /// This shares [`Self::set_cursor_name`]'s state, content, and duplicate
+    /// checks; only the length metric differs. The driver maximum counts
+    /// `SQLWCHAR` (16-bit) units, so a non-BMP character is two units and the
+    /// 128-unit maximum admits 127 code points.
+    pub fn set_cursor_name_wide(
+        &self,
+        dbc: &Connection,
+        statement_id: usize,
+        name: &str,
+    ) -> SQLRETURN {
+        self.set_cursor_name_by_length(dbc, statement_id, name, name.encode_utf16().count())
+    }
+
+    fn set_cursor_name_by_length(
+        &self,
+        dbc: &Connection,
+        statement_id: usize,
+        name: &str,
+        length: usize,
+    ) -> SQLRETURN {
         if self.row_count().is_some() {
             self.diags.set(
                 "24000",
@@ -381,7 +407,7 @@ impl Statement {
         }
 
         if name.is_empty()
-            || name.chars().count() > MAX_CURSOR_NAME_LENGTH
+            || length > MAX_CURSOR_NAME_LENGTH
             || starts_with_reserved_cursor_prefix(name)
         {
             self.diags.set("34000", 0, "Invalid cursor name");
@@ -683,6 +709,41 @@ mod tests {
             crate::odbc::SQL_SUCCESS
         );
         assert_eq!(statement.cursor_name().as_deref(), Some(maximum.as_str()));
+    }
+
+    #[test]
+    fn a_wide_cursor_name_maximum_counts_sqlwchar_units() {
+        let (statement, connection) = statement_and_connection();
+
+        // 128 non-ASCII units succeed and 129 are rejected.
+        let maximum = "é".repeat(MAX_CURSOR_NAME_LENGTH);
+        assert_eq!(
+            statement.set_cursor_name_wide(&connection, 1, &maximum),
+            crate::odbc::SQL_SUCCESS
+        );
+        let too_long = "é".repeat(MAX_CURSOR_NAME_LENGTH + 1);
+        assert_eq!(
+            statement.set_cursor_name_wide(&connection, 1, &too_long),
+            crate::odbc::SQL_ERROR
+        );
+        let records = statement.diags.records();
+        assert_eq!(records[0].state_str(), "34000");
+
+        // A surrogate pair is two units: 126 ASCII units plus one non-BMP
+        // character is 128 units (127 code points) and succeeds, while 127
+        // ASCII units plus that character is 129 units and is rejected.
+        let pair_maximum = format!("{}😀", "x".repeat(126));
+        assert_eq!(
+            statement.set_cursor_name_wide(&connection, 1, &pair_maximum),
+            crate::odbc::SQL_SUCCESS
+        );
+        let pair_too_long = format!("{}😀", "x".repeat(127));
+        assert_eq!(
+            statement.set_cursor_name_wide(&connection, 1, &pair_too_long),
+            crate::odbc::SQL_ERROR
+        );
+        let records = statement.diags.records();
+        assert_eq!(records[0].state_str(), "34000");
     }
 
     #[test]

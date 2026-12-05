@@ -110,6 +110,7 @@ try {
                 'SQLFreeStmt',
                 'SQLCloseCursor',
                 'SQLSetCursorName',
+                'SQLSetCursorNameW',
                 'SQLGetCursorName',
                 'SQLCancel', 'SQLCancelHandle',
                 'SQLFetch',

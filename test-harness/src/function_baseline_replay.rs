@@ -61,6 +61,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLFreeStmt",
     "SQLCloseCursor",
     "SQLSetCursorName",
+    "SQLSetCursorNameW",
     "SQLGetCursorName",
     "SQLFetch",
     "SQLBindCol",
@@ -532,6 +533,43 @@ fn execute_step(
                 }
             };
             let return_code = driver.set_cursor_name(handle, name.as_deref_mut(), name_length);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
+        "SQLSetCursorNameW" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            // The capture records the text or a JSON null; `appliedName` is
+            // reference-only. Decode the text to UTF-16 units (not ANSI bytes)
+            // with a trailing NUL unit, and let `nameLength` select an explicit
+            // prefix.
+            let mut name = match step.args.get("cursorName") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(text)) => {
+                    let mut units: Vec<u16> = text.encode_utf16().collect();
+                    units.push(0);
+                    Some(units)
+                }
+                Some(other) => {
+                    return Err(format!(
+                        "step '{}': unsupported cursorName argument {other:?}",
+                        step.id
+                    ));
+                }
+            };
+            let name_length = match step.args.get("nameLength") {
+                None | Some(serde_json::Value::Null) => crate::SQL_NTS_LEN,
+                Some(value) => {
+                    let length = value
+                        .as_i64()
+                        .ok_or_else(|| format!("step '{}': nameLength is not a number", step.id))?;
+                    SQLSMALLINT::try_from(length).map_err(|_| {
+                        format!(
+                            "step '{}': nameLength {length} is outside SQLSMALLINT",
+                            step.id
+                        )
+                    })?
+                }
+            };
+            let return_code = driver.set_cursor_name_w(handle, name.as_deref_mut(), name_length);
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLGetCursorName" => {
@@ -2084,6 +2122,22 @@ mod tests {
                 "set_cursor_name_rename_same_statement",
                 "set_cursor_name_sql_cur_prefix",
                 "set_cursor_name_sqlcur_prefix",
+                "set_cursor_name_w_allocated_statement",
+                "set_cursor_name_w_duplicate",
+                "set_cursor_name_w_duplicate_case_variant",
+                "set_cursor_name_w_explicit_length",
+                "set_cursor_name_w_length_128",
+                "set_cursor_name_w_length_129",
+                "set_cursor_name_w_length_18",
+                "set_cursor_name_w_length_256",
+                "set_cursor_name_w_non_ascii_length_128",
+                "set_cursor_name_w_non_ascii_length_129",
+                "set_cursor_name_w_non_bmp_duplicate",
+                "set_cursor_name_w_non_bmp_length_128",
+                "set_cursor_name_w_non_bmp_length_129",
+                "set_cursor_name_w_prepared_statement",
+                "set_cursor_name_w_sql_cur_prefix",
+                "set_cursor_name_w_sqlcur_prefix",
                 "set_env_attr_after_alloc_connect",
                 "set_env_attr_invalid_value",
                 "set_env_attr_valid_odbc3",
