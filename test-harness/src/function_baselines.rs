@@ -308,6 +308,23 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "sql_primary_keys_then_metadata",
     "sql_primary_keys_then_fetch",
     "sql_primary_keys_null_handle",
+    "sql_foreign_keys_both_null",
+    "sql_foreign_keys_pk_table",
+    "sql_foreign_keys_fk_table",
+    "sql_foreign_keys_both_tables",
+    "sql_foreign_keys_pk_table_wildcard",
+    "sql_foreign_keys_schema",
+    "sql_foreign_keys_schema_no_match",
+    "sql_foreign_keys_catalog",
+    "sql_foreign_keys_catalog_no_match",
+    "sql_foreign_keys_no_match",
+    "sql_foreign_keys_null_vs_empty",
+    "sql_foreign_keys_negative_length",
+    "sql_foreign_keys_open_cursor",
+    "sql_foreign_keys_after_prepare",
+    "sql_foreign_keys_then_metadata",
+    "sql_foreign_keys_then_fetch",
+    "sql_foreign_keys_null_handle",
 ];
 
 #[derive(Debug, Deserialize)]

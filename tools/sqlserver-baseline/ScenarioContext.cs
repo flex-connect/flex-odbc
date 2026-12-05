@@ -1298,6 +1298,101 @@ internal sealed class ScenarioContext
         }
     }
 
+    /// <summary>
+    /// Call SQLForeignKeys with the six filters. Each filter is a null pointer,
+    /// a NUL-terminated buffer with <c>SQL_NTS</c>, or an explicit character
+    /// length; the step args record the kind and text so a replay can rebuild
+    /// the exact call. PKTableName and FKTableName are literal values, not
+    /// search patterns, and may be null only together (the reference's HY009).
+    /// On success the helper reads the returned foreign-key result set with
+    /// SQLNumResultCols/SQLDescribeCol/SQLFetch/SQLGetData -- outside the
+    /// recorded steps -- and stores a compact, deterministic summary. Those
+    /// values are backend-specific and reference-only; no scenario matches
+    /// <c>result</c>. A scenario that wants to exercise the cursor itself
+    /// passes <paramref name="readResult"/> false so the helper leaves it
+    /// untouched.
+    /// </summary>
+    internal short GetForeignKeys(
+        IntPtr statement,
+        TableFilter pkCatalog,
+        TableFilter pkSchema,
+        TableFilter pkTable,
+        TableFilter fkCatalog,
+        TableFilter fkSchema,
+        TableFilter fkTable,
+        string[]? match = null,
+        bool readResult = true,
+        string? handleName = null)
+    {
+        IntPtr pkCatalogBuffer = IntPtr.Zero;
+        IntPtr pkSchemaBuffer = IntPtr.Zero;
+        IntPtr pkTableBuffer = IntPtr.Zero;
+        IntPtr fkCatalogBuffer = IntPtr.Zero;
+        IntPtr fkSchemaBuffer = IntPtr.Zero;
+        IntPtr fkTableBuffer = IntPtr.Zero;
+        bool succeeded = false;
+        try
+        {
+            pkCatalogBuffer = MarshalFilter(pkCatalog);
+            pkSchemaBuffer = MarshalFilter(pkSchema);
+            pkTableBuffer = MarshalFilter(pkTable);
+            fkCatalogBuffer = MarshalFilter(fkCatalog);
+            fkSchemaBuffer = MarshalFilter(fkSchema);
+            fkTableBuffer = MarshalFilter(fkTable);
+            Dictionary<string, object?> args = Args(
+                ("handle", handleName ?? NameOf(statement)));
+            AddFilter(args, "pkCatalog", pkCatalog);
+            AddFilter(args, "pkSchema", pkSchema);
+            AddFilter(args, "pkTable", pkTable);
+            AddFilter(args, "fkCatalog", fkCatalog);
+            AddFilter(args, "fkSchema", fkSchema);
+            AddFilter(args, "fkTable", fkTable);
+            return Run(
+                "sql_foreign_keys",
+                "SQLForeignKeys",
+                args,
+                "assert",
+                match ?? ["return"],
+                () =>
+                {
+                    short code = Odbc.SQLForeignKeys(
+                        statement,
+                        pkCatalogBuffer,
+                        pkCatalog.Length,
+                        pkSchemaBuffer,
+                        pkSchema.Length,
+                        pkTableBuffer,
+                        pkTable.Length,
+                        fkCatalogBuffer,
+                        fkCatalog.Length,
+                        fkSchemaBuffer,
+                        fkSchema.Length,
+                        fkTableBuffer,
+                        fkTable.Length);
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                Odbc.SQL_HANDLE_STMT,
+                statement,
+                step =>
+                {
+                    if (readResult && succeeded)
+                    {
+                        step.Result = ForeignKeysResult(statement);
+                    }
+                });
+        }
+        finally
+        {
+            FreeFilter(pkCatalogBuffer);
+            FreeFilter(pkSchemaBuffer);
+            FreeFilter(pkTableBuffer);
+            FreeFilter(fkCatalogBuffer);
+            FreeFilter(fkSchemaBuffer);
+            FreeFilter(fkTableBuffer);
+        }
+    }
+
     private static IntPtr MarshalFilter(TableFilter filter)
     {
         if (filter.Text is null)
@@ -1661,6 +1756,97 @@ internal sealed class ScenarioContext
             ["columnName"] = Cell(3),
             ["keySeq"] = Cell(4),
             ["pkName"] = Cell(5),
+        };
+    }
+
+    /// <summary>
+    /// Read the SQLForeignKeys result set. The fourteen reference columns are
+    /// recorded in full (name, concise type, size, decimal digits,
+    /// nullability) so a driver that reorders or drops a column is visible.
+    /// Every row is counted; only rows whose primary-key or foreign-key table is
+    /// one of the sample catalog's tables are kept, as the fourteen reference
+    /// fields as ANSI text. A failing read records the return symbol instead.
+    /// </summary>
+    private static Dictionary<string, object?> ForeignKeysResult(IntPtr statement)
+    {
+        short countRc = Odbc.SQLNumResultCols(statement, out short columnCount);
+        if (!Succeeded(countRc))
+        {
+            return new Dictionary<string, object?>
+            {
+                ["columnCountReturn"] = ReturnSymbol(countRc),
+            };
+        }
+
+        List<Dictionary<string, object?>> columns = new();
+        for (ushort column = 1; column <= (ushort)columnCount; column++)
+        {
+            columns.Add(CatalogColumn(statement, column));
+        }
+
+        int rowCount = 0;
+        List<Dictionary<string, object?>> rows = new();
+        while (true)
+        {
+            short fetchRc = Odbc.SQLFetch(statement);
+            if (fetchRc == Odbc.SQL_NO_DATA)
+            {
+                break;
+            }
+            if (!Succeeded(fetchRc))
+            {
+                break;
+            }
+            rowCount++;
+            string?[] cells = new string?[columnCount];
+            for (ushort column = 1; column <= (ushort)columnCount; column++)
+            {
+                cells[column - 1] = ReadCatalogCell(statement, column);
+            }
+            // PKTABLE_NAME is column 3, FKTABLE_NAME is column 7. Rows for
+            // other tables (system catalog views and so on) contribute to
+            // rowCount only.
+            if (columnCount >= 14
+                && ((cells[2] is string pkTableName && FixtureTables.Contains(pkTableName))
+                    || (cells[6] is string fkTableName && FixtureTables.Contains(fkTableName))))
+            {
+                rows.Add(ForeignKeysRow(cells));
+            }
+        }
+
+        return new Dictionary<string, object?>
+        {
+            ["columnCount"] = (int)columnCount,
+            ["columns"] = columns,
+            ["rowCount"] = rowCount,
+            ["rows"] = rows,
+        };
+    }
+
+    /// <summary>
+    /// Project one SQLForeignKeys row onto its fourteen reference fields. Values
+    /// are read as ANSI text and are reference-only; the fixture never matches
+    /// them.
+    /// </summary>
+    private static Dictionary<string, object?> ForeignKeysRow(string?[] cells)
+    {
+        string? Cell(int index) => index < cells.Length ? cells[index] : null;
+        return new Dictionary<string, object?>
+        {
+            ["pkTableCat"] = Cell(0),
+            ["pkTableSchem"] = Cell(1),
+            ["pkTableName"] = Cell(2),
+            ["pkColumnName"] = Cell(3),
+            ["fkTableCat"] = Cell(4),
+            ["fkTableSchem"] = Cell(5),
+            ["fkTableName"] = Cell(6),
+            ["fkColumnName"] = Cell(7),
+            ["keySeq"] = Cell(8),
+            ["updateRule"] = Cell(9),
+            ["deleteRule"] = Cell(10),
+            ["fkName"] = Cell(11),
+            ["pkName"] = Cell(12),
+            ["deferrability"] = Cell(13),
         };
     }
 
