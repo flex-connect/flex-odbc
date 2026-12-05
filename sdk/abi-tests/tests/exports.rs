@@ -11544,6 +11544,45 @@ fn get_diag_field_w_through_the_dll() {
         assert_eq!(state, [0xFFFFu16; 6]);
         assert_eq!(length, -7);
 
+        // Step 3b: a warning-only success records SQL_SUCCESS_WITH_INFO, not
+        // SQL_ERROR. A substituted row-array size warns 01S02.
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 2usize as *mut c_void, 0),
+            SQL_SUCCESS_WITH_INFO
+        );
+        let mut return_code: i16 = -1;
+        assert_eq!(
+            get_diag_field(
+                SQL_HANDLE_STMT,
+                stmt,
+                0,
+                SQL_DIAG_RETURNCODE,
+                (&mut return_code as *mut i16).cast(),
+                -1,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+        let mut return_code: i16 = -1;
+        assert_eq!(
+            get_diag_field_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                0,
+                SQL_DIAG_RETURNCODE,
+                (&mut return_code as *mut i16).cast(),
+                -1,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"01S02"
+        );
+
         // Step 4: an unknown statement attribute records HY092.
         assert_eq!(
             set_stmt_attr(stmt, 1234, std::ptr::null_mut(), 0),

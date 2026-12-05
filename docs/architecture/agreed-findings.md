@@ -170,6 +170,9 @@ Fix them through the normal roles (`odbc-coder` for code, architect for docs).
 
 ### F14 — low — `SQL_DIAG_RETURNCODE` after a warning-only success
 
+- **Resolved:** `feat/diag-returncode` — `DiagSink` records the operation's
+  return code (`clear` success, `set` error, `push` success-with-info), and both
+  adapters report it; a warning-only call reports `SQL_SUCCESS_WITH_INFO`.
 - Evidence: `sdk/src/odbc/ffi/diagnostics.rs:138-148,241-251` report `SQL_ERROR`
   whenever any record exists; warning pushes (`common.rs:134-135,153-154`,
   `connection.rs:207,271,404-405`) create records on `SQL_SUCCESS_WITH_INFO`.
