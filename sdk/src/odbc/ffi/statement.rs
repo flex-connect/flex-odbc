@@ -15,6 +15,7 @@ use crate::odbc::handles;
 use crate::odbc::parameters;
 use crate::odbc::result_set::{CursorStep, ResultSet};
 use crate::odbc::*;
+use crate::platform::encode_ansi;
 
 use super::common::{
     guard_with_handle, handle_operation, set_attribute_error, write_attribute_output,
@@ -2843,6 +2844,84 @@ pub unsafe extern "system" fn SQLSetCursorName(
         };
 
         stmt.set_cursor_name(&dbc, stmt_id, &name)
+    })
+}
+
+/// Return the name of the cursor associated with the statement.
+///
+/// This is host-local: the name comes from the statement and no request is
+/// sent to the sidecar. A stale token or a disconnected connection is
+/// `SQL_INVALID_HANDLE`. `NameLengthPtr` receives the untruncated character
+/// count. A negative `BufferLength` (including `SQL_NTS`) is `SQL_ERROR`/
+/// `HY090`; a null `CursorName` writes no text and succeeds. The name is
+/// truncated to `BufferLength - 1` bytes plus a NUL when the character count is
+/// greater than or equal to `BufferLength`, which returns
+/// `SQL_SUCCESS_WITH_INFO`/`01004`; an exact fit is `SQL_SUCCESS`. The stored
+/// name survives prepare, execute, and cursor close; when the application never
+/// called `SQLSetCursorName`, the statement's generated name (beginning
+/// `SQL_CUR`) is reported.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLGetCursorName(
+    statement_handle: SQLHSTMT,
+    cursor_name: *mut SQLCHAR,
+    buffer_length: SQLSMALLINT,
+    name_length: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        if buffer_length < 0 {
+            stmt.diags
+                .set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+
+        let name = stmt.effective_cursor_name();
+        // `NameLengthPtr` counts characters, excluding the terminator; the
+        // ANSI buffer is encoded in the active code page.
+        let full_length = name.chars().count().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT;
+        if !name_length.is_null() {
+            // SAFETY: checked non-null above.
+            unsafe { *name_length = full_length };
+        }
+
+        if cursor_name.is_null() {
+            return SQL_SUCCESS;
+        }
+
+        let encoded = encode_ansi(&name);
+        let capacity = (buffer_length as usize).saturating_sub(1);
+        let copied = encoded.len().min(capacity);
+        if buffer_length > 0 {
+            // SAFETY: the caller guarantees `buffer_length` writable bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(encoded.as_ptr(), cursor_name, copied);
+                *cursor_name.add(copied) = 0;
+            }
+        }
+
+        // The reference truncates whenever the available character count is
+        // greater than or equal to `BufferLength`, leaving room for the NUL.
+        if (full_length as usize) >= buffer_length as usize {
+            stmt.diags.set("01004", 0, "String data, right truncated");
+            SQL_SUCCESS_WITH_INFO
+        } else {
+            SQL_SUCCESS
+        }
     })
 }
 

@@ -197,6 +197,11 @@ pub struct Statement {
     /// execute, and cursor close, and is replaced by a rename; the statement
     /// free drops it.
     cursor_name: Mutex<Option<String>>,
+    /// The driver-generated `SQL_CUR`-prefixed name `SQLGetCursorName` reports
+    /// when `SQLSetCursorName` has not set one. It is fixed for the statement's
+    /// lifetime, so a later call returns the same name, and freeing the
+    /// statement drops it.
+    generated_cursor_name: String,
     pub diags: DiagSink,
 }
 
@@ -216,6 +221,7 @@ impl Statement {
             ipd: Descriptor::implicit(DescriptorKind::Ipd, handle),
             attributes: crate::odbc::attributes::StatementAttributes::new(),
             cursor_name: Mutex::new(None),
+            generated_cursor_name: generated_cursor_name(handle),
             diags: DiagSink::new(),
         }
     }
@@ -334,6 +340,16 @@ impl Statement {
         lock(&self.cursor_name).clone()
     }
 
+    /// The cursor name `SQLGetCursorName` reports: the name stored by
+    /// `SQLSetCursorName`, or the generated `SQL_CUR`-prefixed default when the
+    /// application has not set one. The generated name is fixed for the
+    /// statement's lifetime and never exceeds 18 characters.
+    pub fn effective_cursor_name(&self) -> String {
+        lock(&self.cursor_name)
+            .clone()
+            .unwrap_or_else(|| self.generated_cursor_name.clone())
+    }
+
     /// Store a cursor name after applying the captured driver-defined rules.
     ///
     /// The caller has already validated the handle, the connection state, the
@@ -406,6 +422,13 @@ impl Statement {
         // is not bounded by the wire, so clamp rather than wrap.
         Some(SQLSMALLINT::try_from(self.ird.records().len()).unwrap_or(SQLSMALLINT::MAX))
     }
+}
+
+/// The driver-generated cursor name for a statement: `SQL_CUR` followed by the
+/// statement token as eight uppercase hex digits, giving 15 characters. The
+/// token is monotonic for the process, so the name is unique across statements.
+fn generated_cursor_name(handle: usize) -> String {
+    format!("SQL_CUR{:08X}", handle as u32)
 }
 
 /// Whether a cursor name starts with one of the driver-reserved prefixes
@@ -580,6 +603,34 @@ mod tests {
 
     fn statement_and_connection() -> (Statement, Connection) {
         (Statement::new(1, 2), Connection::new(3, 4))
+    }
+
+    #[test]
+    fn a_new_statement_reports_a_generated_sql_cur_name() {
+        let statement = Statement::new(1, 2);
+        let name = statement.effective_cursor_name();
+        assert!(name.starts_with("SQL_CUR"), "unexpected name {name:?}");
+        assert!(name.len() <= 18, "generated name {name:?} is too long");
+        assert_eq!(statement.effective_cursor_name(), name);
+
+        // A second statement gets a different generated name.
+        let other = Statement::new(2, 2);
+        assert_ne!(other.effective_cursor_name(), name);
+    }
+
+    #[test]
+    fn a_set_cursor_name_wins_over_the_generated_default() {
+        let (statement, connection) = statement_and_connection();
+        assert!(statement.effective_cursor_name().starts_with("SQL_CUR"));
+
+        assert_eq!(
+            statement.set_cursor_name(&connection, 1, "read_back_name"),
+            crate::odbc::SQL_SUCCESS
+        );
+        assert_eq!(
+            statement.effective_cursor_name(),
+            "read_back_name".to_owned()
+        );
     }
 
     #[test]

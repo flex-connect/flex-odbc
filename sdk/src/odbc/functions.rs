@@ -92,7 +92,7 @@ function_table! {
     SQL_API_SQLFREECONNECT = 14, "SQL_API_SQLFREECONNECT", true;
     SQL_API_SQLFREEENV = 15, "SQL_API_SQLFREEENV", true;
     SQL_API_SQLFREESTMT = 16, "SQL_API_SQLFREESTMT", true;
-    SQL_API_SQLGETCURSORNAME = 17, "SQL_API_SQLGETCURSORNAME", false;
+    SQL_API_SQLGETCURSORNAME = 17, "SQL_API_SQLGETCURSORNAME", true;
     SQL_API_SQLNUMRESULTCOLS = 18, "SQL_API_SQLNUMRESULTCOLS", true;
     SQL_API_SQLPREPARE = 19, "SQL_API_SQLPREPARE", true;
     SQL_API_SQLROWCOUNT = 20, "SQL_API_SQLROWCOUNT", true;
@@ -299,6 +299,7 @@ mod tests {
             "SQL_API_SQLGETSTMTATTR",
             "SQL_API_SQLSETSTMTATTR",
             "SQL_API_SQLSETCURSORNAME",
+            "SQL_API_SQLGETCURSORNAME",
         ] {
             let id = id(name).unwrap_or_else(|| panic!("{name} is not in the table"));
             assert!(is_supported(id), "{name} must be supported");
