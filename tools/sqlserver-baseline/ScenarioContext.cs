@@ -391,6 +391,77 @@ internal sealed class ScenarioContext
             statement);
     }
 
+    /// <summary>
+    /// Read back the cursor name on a statement. A <paramref name="nullCursorName"/>
+    /// call passes a null <c>CursorName</c>, which the reference defines as
+    /// returning the length but no text. A successful call records the text
+    /// that fits (<c>BufferLength - 1</c> characters plus a terminator) and the
+    /// untruncated <c>nameLength</c>, so a truncation asserts both. Outputs are
+    /// recorded only for a successful call; <paramref name="recordResult"/> is
+    /// false for a driver-generated default name, whose text is not stable
+    /// across captures.
+    /// </summary>
+    internal short GetCursorName(
+        IntPtr statement,
+        short bufferLength = 256,
+        bool nullCursorName = false,
+        bool recordResult = true,
+        string? handleName = null,
+        string[]? match = null,
+        string role = "assert")
+    {
+        int allocation = nullCursorName ? 0 : Math.Max((int)bufferLength, 1);
+        byte[]? name = nullCursorName ? null : new byte[allocation];
+        short nameLength = 0;
+        bool succeeded = false;
+        Dictionary<string, object?> args = Args(
+            ("handle", handleName ?? NameOf(statement)),
+            ("bufferLength", (int)bufferLength));
+        if (nullCursorName)
+        {
+            args["cursorName"] = "null";
+        }
+        return Run(
+            "get_cursor_name",
+            "SQLGetCursorName",
+            args,
+            role,
+            match ?? ["return", "result"],
+            () =>
+            {
+                short code = nullCursorName
+                    ? Odbc.SQLGetCursorNameNullBuffer(
+                        statement,
+                        IntPtr.Zero,
+                        bufferLength,
+                        out nameLength)
+                    : Odbc.SQLGetCursorName(
+                        statement,
+                        name!,
+                        bufferLength,
+                        out nameLength);
+                succeeded = Succeeded(code);
+                return code;
+            },
+            Odbc.SQL_HANDLE_STMT,
+            statement,
+            step =>
+            {
+                if (!succeeded || !recordResult)
+                {
+                    return;
+                }
+                int stored = name is null
+                    ? 0
+                    : Math.Min(Math.Max((int)nameLength, 0), name.Length - 1);
+                step.Result = new Dictionary<string, object?>
+                {
+                    ["name"] = name is null ? null : AnsiString(name, stored),
+                    ["nameLength"] = (int)nameLength,
+                };
+            });
+    }
+
     internal short ExecDirect(
         IntPtr statement,
         string? sql,

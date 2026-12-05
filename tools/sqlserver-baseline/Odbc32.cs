@@ -213,6 +213,26 @@ internal static class Odbc
         byte[] cursorName,
         short nameLength);
 
+    /// <summary>
+    /// Read back a statement's cursor name. The name buffer is marshalled by
+    /// the caller so a null <c>CursorName</c> (the reference's "return the
+    /// length but no text") can be passed.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLGetCursorName(
+        IntPtr statementHandle,
+        byte[] cursorName,
+        short bufferLength,
+        out short nameLength);
+
+    /// <summary>Pass a null CursorName buffer (reference-defined length-only call).</summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi, EntryPoint = "SQLGetCursorName")]
+    internal static extern short SQLGetCursorNameNullBuffer(
+        IntPtr statementHandle,
+        IntPtr cursorName,
+        short bufferLength,
+        out short nameLength);
+
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLFreeStmt(IntPtr statementHandle, ushort option);
 

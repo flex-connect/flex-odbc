@@ -61,6 +61,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLFreeStmt",
     "SQLCloseCursor",
     "SQLSetCursorName",
+    "SQLGetCursorName",
     "SQLFetch",
     "SQLBindCol",
     "SQLGetData",
@@ -111,6 +112,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLPrimaryKeys",
     "SQLForeignKeys",
     "SQLSetCursorName",
+    "SQLGetCursorName",
 ];
 
 /// Every `SQLGetData` target type symbol the capture catalog may contain. A
@@ -530,6 +532,38 @@ fn execute_step(
             };
             let return_code = driver.set_cursor_name(handle, name.as_deref_mut(), name_length);
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
+        "SQLGetCursorName" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let buffer_length = output_buffer_length(step)?;
+            let null_name = match step.args.get("cursorName") {
+                None | Some(serde_json::Value::Null) => false,
+                Some(serde_json::Value::String(kind)) if kind == "null" => true,
+                Some(other) => {
+                    return Err(format!(
+                        "step '{}': unsupported cursorName argument {other:?}",
+                        step.id
+                    ));
+                }
+            };
+            let (return_code, name, name_length) =
+                driver.get_cursor_name(handle, buffer_length, null_name);
+            let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                .then(|| serde_json::json!({ "name": name, "nameLength": name_length }));
+            // Truncation is a warning (`SQL_SUCCESS_WITH_INFO`/`01004`), so
+            // resolve the SQLSTATE for every non-success return.
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_STMT, handle, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
         }
         "SQLFetch" => {
             expect_arg(step, "handle", "stmt")?;
@@ -1935,6 +1969,22 @@ mod tests {
                 "free_stmt_invalid_option",
                 "free_stmt_reset_params",
                 "free_stmt_unbind",
+                "get_cursor_name_after_close_cursor",
+                "get_cursor_name_after_disconnect",
+                "get_cursor_name_after_execute",
+                "get_cursor_name_after_fetch",
+                "get_cursor_name_after_free_stmt_close",
+                "get_cursor_name_after_rename",
+                "get_cursor_name_after_set",
+                "get_cursor_name_buffer_length_one",
+                "get_cursor_name_default_after_execute",
+                "get_cursor_name_default_allocated",
+                "get_cursor_name_default_prepared",
+                "get_cursor_name_exact_fit",
+                "get_cursor_name_null_buffer",
+                "get_cursor_name_prepared_after_set",
+                "get_cursor_name_truncated",
+                "get_cursor_name_zero_buffer_length",
                 "get_data_after_prepare",
                 "get_data_before_fetch",
                 "get_data_bit_targets",
