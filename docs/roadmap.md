@@ -564,7 +564,8 @@ scrollable fetch, and wide entrypoints.
 
 ## Orchestration protocol
 
-- **Ownership.** The **architect** (the main session) settles the protocol
+- **Ownership.** The **architect** (the main session as scheduler, or the
+  fresh `task-architect` process for one queued task) settles the protocol
   shape and spine changes, sequences work, commits, and opens PRs. Within an
   approved plan: the **coder** implements `sdk/`, `proto/`, the mock, the
   samples, and the export lists; the **tester** owns
@@ -700,8 +701,15 @@ The architect triages the reviewer's findings, applies or defers fixes
   as the implementation or deviation fix that made it green.
 - Worktree isolation is an architect decision at spawn time (D5); sequential
   agents share the main tree. Reviewers do not edit.
-- The architect may not push or open a PR without the user's explicit go for
-  that phase; it never merges.
+- Queue runs use one fresh process per task
+  (`.\scripts\queue-runner.ps1`). The queue checkpoints each stage, so a
+  timeout or kill resumes at that stage; a `blocked` task is skipped rather
+  than stopping the queue.
+- The architect pushes, opens, and merges the PR on its own judgment once the
+  gate is green, the findings are resolved or explicitly deferred, and the
+  branch is clean (`CLAUDE.md`). Direct pushes to `main` stay forbidden. Under
+  the task queue, the fresh `task-architect` process holds this role for one
+  task.
 - Update the ledger below on every phase completion, including deferred items.
 
 The domain structure and agent workflow refactor is not a roadmap phase and does
