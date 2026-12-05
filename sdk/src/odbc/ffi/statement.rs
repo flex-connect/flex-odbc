@@ -2541,6 +2541,9 @@ pub unsafe extern "system" fn SQLPrimaryKeysW(
 
 /// Return the foreign keys that relate the primary-key and foreign-key tables.
 ///
+/// Shared by `SQLForeignKeys` (ANSI) and `SQLForeignKeysW`: `wide` selects the
+/// `SQLWCHAR`-unit reader, while the rest of the behavior is identical.
+///
 /// This is sidecar-backed: the host forwards the six filters verbatim in a
 /// `get_foreign_keys` request and installs the returned `Result`/first `Page`
 /// like a query execution, so `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/
@@ -2557,11 +2560,12 @@ pub unsafe extern "system" fn SQLPrimaryKeysW(
 ///
 /// # Safety
 ///
-/// Each non-null filter pointer must be readable for its length in the active
-/// code page, or NUL-terminated when its length is `SQL_NTS`.
+/// Each non-null filter pointer must be readable for its length (ANSI bytes or
+/// wide units), or NUL-terminated when its length is `SQL_NTS`.
 unsafe fn foreign_keys(
     statement_handle: SQLHSTMT,
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 6],
+    wide: bool,
 ) -> SQLRETURN {
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
@@ -2602,7 +2606,11 @@ unsafe fn foreign_keys(
     // SAFETY: the caller guarantees each non-null buffer is readable for its
     // length, or NUL-terminated for SQL_NTS.
     let read = |pointer: *const std::ffi::c_void, length: SQLSMALLINT| unsafe {
-        read_filter(pointer.cast::<SQLCHAR>(), length)
+        if wide {
+            read_wide_filter(pointer.cast::<SQLWCHAR>(), length)
+        } else {
+            read_filter(pointer.cast::<SQLCHAR>(), length)
+        }
     };
     let filters = match (
         read(pk_catalog, name_length1),
@@ -2723,6 +2731,48 @@ pub unsafe extern "system" fn SQLForeignKeys(
                     (fk_schema_name.cast(), name_length5),
                     (fk_table_name.cast(), name_length6),
                 ],
+                false,
+            )
+        }
+    })
+}
+
+/// Return the foreign keys that relate the two wide tables.
+///
+/// The six name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..6`
+/// count `SQLWCHAR` units, not bytes. All six are literal value arguments, not
+/// search patterns; at least one table name is required. See [`foreign_keys`]
+/// for the shared behavior.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLForeignKeysW(
+    statement_handle: SQLHSTMT,
+    pk_catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    pk_schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    pk_table_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+    fk_catalog_name: *mut SQLWCHAR,
+    name_length4: SQLSMALLINT,
+    fk_schema_name: *mut SQLWCHAR,
+    name_length5: SQLSMALLINT,
+    fk_table_name: *mut SQLWCHAR,
+    name_length6: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            foreign_keys(
+                statement_handle,
+                [
+                    (pk_catalog_name.cast(), name_length1),
+                    (pk_schema_name.cast(), name_length2),
+                    (pk_table_name.cast(), name_length3),
+                    (fk_catalog_name.cast(), name_length4),
+                    (fk_schema_name.cast(), name_length5),
+                    (fk_table_name.cast(), name_length6),
+                ],
+                true,
             )
         }
     })
