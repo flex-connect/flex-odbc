@@ -5,10 +5,13 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|primary-keys-fail|close|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|hang|slow|cancel-hang`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|primary-keys-fail|close|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|hang|stall-after-alloc-connect|slow|cancel-hang`
 //!
 //! `hang` serves the handshake and `alloc_env`, then reads each later request
-//! and never replies; `slow` delays every reply by 100 ms. `cancel-hang`
+//! and never replies; `stall-after-alloc-connect` serves the handshake,
+//! `alloc_env`, and `alloc_connect`, then stops reading entirely so a large
+//! following request fills the pipe; `slow` delays every reply by 100 ms.
+//! `cancel-hang`
 //! advertises `supports_cancel`, serves the pre-connect requests normally, and
 //! holds a `connect` request without replying while it keeps reading: a
 //! matching `cancel` is acknowledged with `success` and the held connect then
@@ -1871,6 +1874,9 @@ fn main() {
     let mut session = Session::new();
     let mut first_request = true;
     let mut env_live = false;
+    // Set after serving `alloc_connect`: the loop then stops reading so a
+    // large following frame fills the pipe.
+    let mut stall = false;
     // The held `connect` in `cancel-hang` mode: its request id and the
     // connection id the host sent.
     let mut held_connect: Option<(u64, u64)> = None;
@@ -2014,6 +2020,9 @@ fn main() {
                 let connection_id = session.next_connection_id;
                 session.next_connection_id += 1;
                 session.connections.insert(connection_id, false);
+                if mode == "stall-after-alloc-connect" {
+                    stall = true;
+                }
                 operation(request_id, true, "", "", connection_id, None)
             }
             request::Body::Connect(connect) => {
@@ -2599,6 +2608,13 @@ fn main() {
 
         if write_frame(&mut writer, &reply.encode_to_vec()).is_err() {
             break;
+        }
+        if stall {
+            // Stop reading entirely. The host's next request (a large connect
+            // string) fills the pipe; only a deadline can bound it.
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
         }
         if free_env || die_after {
             break;

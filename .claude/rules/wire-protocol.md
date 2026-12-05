@@ -82,9 +82,12 @@ paths:
   error_message }`. The host sends it only when the sidecar advertised support,
   out of band without taking the data round-trip slot, and waits for the reply
   under the same `ipc.timeout.ms` deadline. At most one cancel control request is
-  outstanding; a concurrent cancel is an advisory success and writes no frame. A
-  blocked frame write has no deadline
-  of its own; killing the child unblocks it.
+  outstanding; a concurrent cancel is an advisory success and writes no frame.
+  A dedicated writer thread owns the pipe write half and receives encoded
+  frames from an unbounded channel, so a frame write is bounded by the same
+  deadline: on expiry the child is killed, which closes the pipe and unblocks
+  the writer. The writer thread is the only writer, so frames stay atomic and
+  FIFO.
 - There is no empty-frame disconnect: every operation is carried in the
   envelope, and a zero-length frame is a protocol error.
 - Protobuf `string` fields are UTF-8. ANSI ODBC entrypoints receive characters

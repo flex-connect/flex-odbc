@@ -79,6 +79,12 @@ reap the sidecar, mark the environment transport dead, and return `SQL_ERROR`.
 Later calls fail without blocking. `SQLFreeHandle(ENV)` remains idempotent and
 does not block on a dead child.
 
+The deadline covers the frame write as well as the response. A dedicated writer
+thread owns the pipe write half and receives encoded frames from an unbounded
+channel, so a sidecar that stops reading cannot block the caller in
+`write_frame`. On expiry the child is killed, which closes the pipe and
+unblocks the writer thread before `terminate` joins it.
+
 The SQLSTATE follows the phase, matching the host's existing transport rule:
 `08001` when the timed-out request was establishing the environment or a
 connection (`SQLAllocHandle(ENV)`, `SQLConnect`/`SQLDriverConnect`), and
@@ -92,16 +98,21 @@ diagnostic message names the deadline.
 
 Replace the whole-round-trip environment mutex with a sidecar handle that owns:
 
-- a **writer mutex**, so frames are written atomically;
+- a **writer thread** fed by an unbounded channel, so frames stay atomic and
+  FIFO without blocking the caller; a short writer mutex orders the in-flight
+  record publication with the enqueue so a cancel frame cannot overtake its
+  target;
 - a **reader thread**, which decodes responses and dispatches by `request_id`;
 - a **pending map** (`request_id` to waiter);
 - a **round-trip slot**, which preserves one data request at a time;
 - an **in-flight record** (`request_id`, target connection/statement), readable
   by cancel without taking the round-trip slot.
+- a **per-environment Job Object** (Windows), so `terminate` reaps a wrapper's
+  grandchildren rather than only the direct child.
 
 `Environment::request` must not hold `Mutex<Option<Sidecar>>` across the wait.
 It clones the sidecar handle, registers a waiter, releases the environment
-lock, writes the frame, and waits with a deadline. The `Transport` trait can
+lock, enqueues the frame, and waits with a deadline. The `Transport` trait can
 remain the blocking pipe core; `Sidecar` owns the orchestration.
 
 ### 4. Out-of-band cancellation is same-pipe, single-slot control

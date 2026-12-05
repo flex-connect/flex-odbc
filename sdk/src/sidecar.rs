@@ -5,9 +5,10 @@
 //! anything a sidecar prints there would be read as a frame.
 //!
 //! One reader thread owns stdout and dispatches each response to its waiter by
-//! `request_id`; writers serialize behind a mutex. The environment clones this
-//! handle so the registry lock is never held across a round trip (ADR 0002
-//! decision 3).
+//! `request_id`; a writer thread owns stdin and writes queued frames in order,
+//! so a caller never blocks in a frame write without a deadline. The
+//! environment clones this handle so the registry lock is never held across a
+//! round trip (ADR 0002 decision 3).
 
 use std::collections::HashMap;
 use std::process::{Child, Command, Stdio};
@@ -196,9 +197,15 @@ fn plan_cancel(
 
 pub struct Sidecar {
     child: Mutex<Option<Child>>,
-    writer: Mutex<Option<PipeWriter>>,
+    /// Kills the whole sidecar tree on termination. `None` when the job could
+    /// not be created or the child could not be assigned; `terminate` then
+    /// falls back to killing the direct child, and logs the reason at spawn.
+    job: Mutex<Option<crate::platform::Job>>,
+    /// Frames queued for the writer thread. Only this thread touches the pipe,
+    /// so frames stay atomic and FIFO.
+    writer: Mutex<Option<Sender<Vec<u8>>>>,
     pending: Pending,
-    /// Set when the reader thread stops or the deadline fires.
+    /// Set when the reader or writer thread stops, or the deadline fires.
     dead: Arc<AtomicBool>,
     /// One data request in flight per environment (ADR 0002 decision 1).
     slot: Mutex<()>,
@@ -211,6 +218,7 @@ pub struct Sidecar {
     /// Whether the sidecar advertised `HelloResponse.supports_cancel`.
     supports_cancel: AtomicBool,
     reader: Mutex<Option<JoinHandle<()>>>,
+    writer_thread: Mutex<Option<JoinHandle<()>>>,
     /// Per-request deadline; `None` waits unbounded.
     timeout: Option<Duration>,
 }
@@ -232,6 +240,23 @@ impl Sidecar {
         if let Err(error) = crate::platform::keep_child_on_host_exit(&child) {
             eprintln!("flex-odbc: could not bind the sidecar to the host job: {error}");
         }
+        // A per-environment job reaps a wrapper's grandchildren, which can keep
+        // the protocol pipe open if only the direct child is killed (F2).
+        // Nested inside the host-exit job, which Windows 8+ allows. Best-effort
+        // for the same reason.
+        let job = match crate::platform::Job::create() {
+            Ok(job) => match job.assign(&child) {
+                Ok(()) => Some(job),
+                Err(error) => {
+                    eprintln!("flex-odbc: could not assign the sidecar to its job: {error}");
+                    None
+                }
+            },
+            Err(error) => {
+                eprintln!("flex-odbc: could not create the sidecar job: {error}");
+                None
+            }
+        };
         // Both stdio streams are requested as pipes, so a missing one is
         // unexpected; reap the child rather than leaking an orphan.
         let Some(stdin) = child.stdin.take() else {
@@ -250,33 +275,54 @@ impl Sidecar {
         let dead = Arc::new(AtomicBool::new(false));
         let in_flight: Arc<Mutex<Option<InFlight>>> = Arc::new(Mutex::new(None));
 
-        let reader_pending = Arc::clone(&pending);
-        let reader_dead = Arc::clone(&dead);
-        let reader_in_flight = Arc::clone(&in_flight);
-        let handle = match std::thread::Builder::new()
-            .name("flex-odbc-sidecar-reader".to_owned())
-            .spawn(move || read_loop(reader, reader_pending, reader_dead, reader_in_flight))
+        // The writer thread is the only writer, so frames stay atomic and FIFO.
+        // Enqueueing is non-blocking even when the sidecar has stopped reading.
+        let (frame_sender, frame_receiver) = mpsc::channel::<Vec<u8>>();
+        let writer_dead = Arc::clone(&dead);
+        let writer_pending = Arc::clone(&pending);
+        let writer_thread = match std::thread::Builder::new()
+            .name("flex-odbc-sidecar-writer".to_owned())
+            .spawn(move || write_loop(writer, frame_receiver, writer_dead, writer_pending))
         {
             Ok(handle) => handle,
             Err(error) => {
-                // The child is already running; reap it rather than leaking an
-                // orphan when the reader cannot start.
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(SidecarError::Spawn(error));
             }
         };
 
+        let reader_pending = Arc::clone(&pending);
+        let reader_dead = Arc::clone(&dead);
+        let reader_in_flight = Arc::clone(&in_flight);
+        let reader_handle = match std::thread::Builder::new()
+            .name("flex-odbc-sidecar-reader".to_owned())
+            .spawn(move || read_loop(reader, reader_pending, reader_dead, reader_in_flight))
+        {
+            Ok(handle) => handle,
+            Err(error) => {
+                // The child is already running; dropping the sender ends the
+                // writer thread and reaping the child unblocks it.
+                drop(frame_sender);
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = writer_thread.join();
+                return Err(SidecarError::Spawn(error));
+            }
+        };
+
         Ok(Self {
             child: Mutex::new(Some(child)),
-            writer: Mutex::new(Some(writer)),
+            job: Mutex::new(job),
+            writer: Mutex::new(Some(frame_sender)),
             pending,
             dead,
             slot: Mutex::new(()),
             in_flight,
             cancel_slot: Mutex::new(()),
             supports_cancel: AtomicBool::new(false),
-            reader: Mutex::new(Some(handle)),
+            reader: Mutex::new(Some(reader_handle)),
+            writer_thread: Mutex::new(Some(writer_thread)),
             timeout,
         })
     }
@@ -315,22 +361,26 @@ impl Sidecar {
             return Err(IpcError::Closed);
         }
 
-        // Hold the writer across publishing the in-flight record and writing
-        // the frame, so a concurrent cancel cannot send a CancelRequest before
-        // the request it targets is on the wire.
+        // Publish the in-flight record and enqueue the frame under the same
+        // short lock. Enqueueing is non-blocking, so the caller is never stuck
+        // in a write; a concurrent cancel goes through the same channel, so
+        // its frame cannot be written before the request it targets.
         let payload = request.encode_to_vec();
-        let mut writer_guard = lock(&self.writer);
-        let Some(writer) = writer_guard.as_mut() else {
-            lock(&self.pending).remove(&request_id);
-            return Err(IpcError::Closed);
+        let sent = {
+            let sender = lock(&self.writer);
+            match sender.as_ref() {
+                Some(sender) => {
+                    lock(&self.in_flight).replace(in_flight);
+                    sender.send(payload).is_ok()
+                }
+                None => false,
+            }
         };
-        lock(&self.in_flight).replace(in_flight);
-        if let Err(error) = writer.send_frame(&payload) {
+        if !sent {
             lock(&self.pending).remove(&request_id);
             self.clear_in_flight(request_id);
-            return Err(error);
+            return Err(IpcError::Closed);
         }
-        drop(writer_guard);
 
         let response = match self.wait(&receiver) {
             Ok(response) => response,
@@ -364,11 +414,15 @@ impl Sidecar {
             .ok_or_else(|| IpcError::Protocol("response carried no body".to_owned()))
     }
 
-    /// Write one frame; the writer mutex keeps frames whole.
+    /// Enqueue one frame for the writer thread.
+    ///
+    /// The short writer mutex serializes enqueueing with the request path, so
+    /// a cancel frame cannot overtake the data frame it targets. Enqueueing is
+    /// non-blocking and the writer thread keeps frames whole.
     fn write(&self, payload: &[u8]) -> Result<(), IpcError> {
-        let mut guard = lock(&self.writer);
-        let writer = guard.as_mut().ok_or(IpcError::Closed)?;
-        writer.send_frame(payload)
+        let sender = lock(&self.writer);
+        let sender = sender.as_ref().ok_or(IpcError::Closed)?;
+        sender.send(payload.to_vec()).map_err(|_| IpcError::Closed)
     }
 
     /// Clear the in-flight record if it still names this request.
@@ -440,7 +494,8 @@ impl Sidecar {
         wait_for(receiver, self.timeout)
     }
 
-    /// Terminate and reap the child, stop the reader, and close the pipes.
+    /// Terminate and reap the sidecar tree, stop the reader and writer threads,
+    /// and close the pipes.
     ///
     /// Idempotent and error-swallowing, so it is safe from `Drop` and from any
     /// thread that holds a cloned handle.
@@ -450,19 +505,27 @@ impl Sidecar {
 
     fn terminate(&self) {
         self.dead.store(true, Ordering::SeqCst);
-        // Kill and reap first: closing the child's stdin reader end unblocks a
-        // writer stuck in `send_frame` on a full pipe, so taking the writer lock
-        // below cannot deadlock against an in-progress write.
+        // Stop queueing first. The sender sits behind a short mutex and the
+        // channel is unbounded, so this cannot wait behind a writer that is
+        // blocked on a full pipe.
+        let _ = lock(&self.writer).take();
+        // Kill the tree before joining. Terminating the job (or, when no job
+        // was assigned, the direct child) closes the pipe, which unblocks both
+        // a writer stuck in `write_all` and the reader blocked on stdout.
+        if let Some(job) = lock(&self.job).take() {
+            job.terminate();
+        }
         if let Some(mut child) = lock(&self.child).take() {
             let _ = child.kill();
             let _ = child.wait();
         }
-        // Dropping the writer closes stdin, so a healthy sidecar that is still
-        // reading sees EOF.
-        let _ = lock(&self.writer).take();
         // Wake every waiter with `Disconnected` rather than a deadline.
         lock(&self.pending).clear();
         *lock(&self.in_flight) = None;
+        // Join the writer first: the kill above unblocks a blocked write.
+        if let Some(handle) = lock(&self.writer_thread).take() {
+            let _ = handle.join();
+        }
         if let Some(handle) = lock(&self.reader).take() {
             let _ = handle.join();
         }
@@ -589,6 +652,27 @@ fn malformed_cancel() -> CancelOutcome {
         sql_state: "HY000".to_owned(),
         message: "The sidecar returned an unexpected cancel response".to_owned(),
     }
+}
+
+/// Write queued frames to the pipe, in order.
+///
+/// This is the only writer, so frames stay whole and FIFO. A write error means
+/// the pipe is gone: mark the transport dead and wake every waiter, exactly as
+/// the reader loop does. The loop also ends when `terminate` drops the sender.
+fn write_loop(
+    mut writer: PipeWriter,
+    receiver: Receiver<Vec<u8>>,
+    dead: Arc<AtomicBool>,
+    pending: Pending,
+) {
+    while let Ok(payload) = receiver.recv() {
+        if writer.send_frame(&payload).is_err() {
+            break;
+        }
+    }
+
+    dead.store(true, Ordering::SeqCst);
+    lock(&pending).clear();
 }
 
 /// Decode responses and hand each to the waiter registered for its id.
