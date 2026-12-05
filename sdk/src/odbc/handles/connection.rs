@@ -17,6 +17,11 @@ pub struct Connection {
     pub connected: AtomicBool,
     /// Host-local `SQLSetConnectAttr`/`SQLGetConnectAttr` state.
     pub attributes: crate::odbc::attributes::ConnectionAttributes,
+    /// Serializes `SQLSetCursorName`'s connection-wide duplicate check and
+    /// store, so two concurrent sets cannot both win. It is taken before the
+    /// statement-id snapshot and any sibling statement lock; see
+    /// [`super::Statement::set_cursor_name`].
+    pub cursor_name_lock: Mutex<()>,
     pub diags: DiagSink,
 }
 
@@ -29,6 +34,7 @@ impl Connection {
             descriptors: Mutex::new(HashSet::new()),
             connected: AtomicBool::new(false),
             attributes: crate::odbc::attributes::ConnectionAttributes::new(),
+            cursor_name_lock: Mutex::new(()),
             diags: DiagSink::new(),
         }
     }

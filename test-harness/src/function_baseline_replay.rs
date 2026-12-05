@@ -60,6 +60,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLExecute",
     "SQLFreeStmt",
     "SQLCloseCursor",
+    "SQLSetCursorName",
     "SQLFetch",
     "SQLBindCol",
     "SQLGetData",
@@ -250,13 +251,14 @@ pub fn replay_document(driver: &dyn DriverApi, document: &BaselineDocument) -> R
 }
 
 /// The handles a replayed scenario holds. Capture scenarios use one env, one
-/// dbc, one stmt, and one explicit descriptor, named "env"/"dbc"/"stmt"/"desc"
-/// in step args.
+/// dbc, up to two statements, and one explicit descriptor, named
+/// "env"/"dbc"/"stmt"/"stmt2"/"desc" in step args.
 #[derive(Default)]
 struct ReplayState {
     env: SQLHENV,
     dbc: SQLHDBC,
     stmt: SQLHSTMT,
+    stmt2: SQLHSTMT,
     desc: SQLHDESC,
 }
 
@@ -266,6 +268,7 @@ impl ReplayState {
             "env" => Ok(self.env),
             "dbc" => Ok(self.dbc),
             "stmt" => Ok(self.stmt),
+            "stmt2" => Ok(self.stmt2),
             "desc" => Ok(self.desc),
             // The capture names null and bogus handles in `dm` scenarios;
             // both go to the driver, which returns SQL_INVALID_HANDLE.
@@ -300,12 +303,19 @@ impl ReplayState {
         Ok(())
     }
 
+    /// Remember a statement handle in the next free slot. The capture's second
+    /// `alloc_stmt` step carries no label, so allocation order decides whether
+    /// it is `stmt` or `stmt2`.
     fn remember_stmt(&mut self, stmt: SQLHSTMT) -> Result<(), String> {
-        if !self.stmt.is_null() {
-            return Err(self.second_allocation("stmt"));
+        if self.stmt.is_null() {
+            self.stmt = stmt;
+            return Ok(());
         }
-        self.stmt = stmt;
-        Ok(())
+        if self.stmt2.is_null() {
+            self.stmt2 = stmt;
+            return Ok(());
+        }
+        Err(self.second_allocation("statement"))
     }
 
     fn remember_desc(&mut self, desc: SQLHDESC) -> Result<(), String> {
@@ -319,8 +329,8 @@ impl ReplayState {
     fn second_allocation(&self, kind: &str) -> String {
         format!(
             "the scenario allocates a second {kind}; the replay runner supports \
-             one env, one dbc, one stmt, and one desc per scenario (what the \
-             capture catalog writes today)"
+             one env, one dbc, two statements, and one desc per scenario (what \
+             the capture catalog writes today)"
         )
     }
 }
@@ -345,6 +355,9 @@ pub fn replay_scenario(driver: &dyn DriverApi, scenario: &Scenario) -> Result<()
 fn teardown(driver: &dyn DriverApi, state: &ReplayState) {
     if !state.desc.is_null() {
         let _ = driver.free_handle(SQL_HANDLE_DESC, state.desc);
+    }
+    if !state.stmt2.is_null() {
+        let _ = driver.free_handle(SQL_HANDLE_STMT, state.stmt2);
     }
     if !state.stmt.is_null() {
         let _ = driver.free_handle(SQL_HANDLE_STMT, state.stmt);
@@ -480,6 +493,42 @@ fn execute_step(
         "SQLCloseCursor" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
             let return_code = driver.close_cursor(handle);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
+        "SQLSetCursorName" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            // The capture records the text or a JSON null; `appliedName` is
+            // reference-only. The buffer is NUL-terminated like the capture
+            // tool's, with `nameLength` selecting an explicit prefix.
+            let mut name = match step.args.get("cursorName") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(text)) => {
+                    let mut bytes = text.as_bytes().to_vec();
+                    bytes.push(0);
+                    Some(bytes)
+                }
+                Some(other) => {
+                    return Err(format!(
+                        "step '{}': unsupported cursorName argument {other:?}",
+                        step.id
+                    ));
+                }
+            };
+            let name_length = match step.args.get("nameLength") {
+                None | Some(serde_json::Value::Null) => crate::SQL_NTS_LEN,
+                Some(value) => {
+                    let length = value
+                        .as_i64()
+                        .ok_or_else(|| format!("step '{}': nameLength is not a number", step.id))?;
+                    SQLSMALLINT::try_from(length).map_err(|_| {
+                        format!(
+                            "step '{}': nameLength {length} is outside SQLSMALLINT",
+                            step.id
+                        )
+                    })?
+                }
+            };
+            let return_code = driver.set_cursor_name(handle, name.as_deref_mut(), name_length);
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLFetch" => {
@@ -1964,6 +2013,26 @@ mod tests {
                 "row_count_before_execute",
                 "row_count_empty_result_set",
                 "row_count_for_select",
+                "set_cursor_name_after_close_cursor",
+                "set_cursor_name_after_free_stmt_close",
+                "set_cursor_name_allocated_statement",
+                "set_cursor_name_duplicate",
+                "set_cursor_name_duplicate_case_variant",
+                "set_cursor_name_explicit_length",
+                "set_cursor_name_length_128",
+                "set_cursor_name_length_129",
+                "set_cursor_name_length_18",
+                "set_cursor_name_length_19",
+                "set_cursor_name_length_256",
+                "set_cursor_name_length_32",
+                "set_cursor_name_length_512",
+                "set_cursor_name_length_64",
+                "set_cursor_name_persists_after_close_cursor",
+                "set_cursor_name_prepared_statement",
+                "set_cursor_name_released_on_free_handle",
+                "set_cursor_name_rename_same_statement",
+                "set_cursor_name_sql_cur_prefix",
+                "set_cursor_name_sqlcur_prefix",
                 "set_env_attr_after_alloc_connect",
                 "set_env_attr_invalid_value",
                 "set_env_attr_valid_odbc3",
