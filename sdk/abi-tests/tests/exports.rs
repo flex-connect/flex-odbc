@@ -128,6 +128,7 @@ type DescribeParamFn = unsafe extern "system" fn(
 ) -> SqlReturn;
 type FreeStmtFn = unsafe extern "system" fn(SqlHandle, u16) -> SqlReturn;
 type CloseCursorFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
+type SetCursorNameFn = unsafe extern "system" fn(SqlHandle, *mut u8, i16) -> SqlReturn;
 type CancelFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 type CancelHandleFn = unsafe extern "system" fn(i16, SqlHandle) -> SqlReturn;
 type SetAttrFn = unsafe extern "system" fn(SqlHandle, i32, *mut c_void, i32) -> SqlReturn;
@@ -302,12 +303,13 @@ const SQL_API_ALL_FUNCTIONS_SIZE: usize = 100;
 const SQL_API_SQLFETCH: u16 = 13;
 const SQL_API_SQLCANCEL: u16 = 5;
 const SQL_API_SQLCANCELHANDLE: u16 = 1550;
+const SQL_API_SQLSETCURSORNAME: u16 = 21;
 const SQL_API_SQLGETFUNCTIONS: u16 = 44;
 const SQL_API_SQLDRIVERS: u16 = 71;
 const SQL_TRUE: u16 = 1;
 const SQL_FALSE: u16 = 0;
 
-const EXPORTED: [&str; 58] = [
+const EXPORTED: [&str; 59] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -327,6 +329,7 @@ const EXPORTED: [&str; 58] = [
     "SQLExecute",
     "SQLFreeStmt",
     "SQLCloseCursor",
+    "SQLSetCursorName",
     "SQLCancel",
     "SQLCancelHandle",
     "SQLFetch",
@@ -2292,6 +2295,11 @@ fn get_functions_through_the_dll() {
         assert_eq!(supported, SQL_TRUE);
         assert_eq!(
             get_functions(dbc, SQL_API_SQLCANCELHANDLE, &mut supported),
+            SQL_SUCCESS
+        );
+        assert_eq!(supported, SQL_TRUE);
+        assert_eq!(
+            get_functions(dbc, SQL_API_SQLSETCURSORNAME, &mut supported),
             SQL_SUCCESS
         );
         assert_eq!(supported, SQL_TRUE);
@@ -14445,6 +14453,273 @@ fn get_diag_field_w_through_the_dll() {
     // SAFETY: cleanup matches the sets above, still under CONFIG_ENV_LOCK.
     unsafe { std::env::remove_var("MOCK_SIDECAR_SQLSTATE") };
     unsafe { std::env::remove_var("MOCK_SIDECAR_MESSAGE") };
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+}
+
+/// Call `SQLSetCursorName` with a NUL-terminated (or explicitly sized) buffer.
+fn set_name(set: SetCursorNameFn, stmt: SqlHandle, name: &mut [u8], length: i16) -> SqlReturn {
+    // SAFETY: the statement handle is live and the buffer is readable for
+    // `length` bytes, or NUL-terminated for SQL_NTS (-3).
+    unsafe { set(stmt, name.as_mut_ptr(), length) }
+}
+
+/// `SQLSetCursorName` through the real DLL: the host-local name/state rules
+/// the Driver Manager screens in the capture. A name is stored and renamed; an
+/// executed statement is `24000`; an empty, reserved-prefix, or over-long name
+/// is `34000`; a duplicate across statements (bare, case-insensitive) is
+/// `3C000`; an explicit `NameLength` selects that prefix; a null pointer is
+/// `HY009` and a negative non-`SQL_NTS` length is `HY090`; the name survives
+/// cursor close and is released when the statement is freed; a null or stale
+/// handle is `SQL_INVALID_HANDLE`.
+#[test]
+fn set_cursor_name_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+    let close_cursor: Symbol<'_, CloseCursorFn> =
+        unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+    let set_cursor_name: Symbol<'_, SetCursorNameFn> =
+        unsafe { library.get(b"SQLSetCursorName\0") }.expect("SQLSetCursorName");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut stmt2: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt2), SQL_SUCCESS);
+
+        // An allocated statement accepts a name, and a rename replaces it.
+        assert_eq!(
+            set_name(*set_cursor_name, stmt, &mut b"first_name\0".to_vec(), -3),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_name(*set_cursor_name, stmt, &mut b"second_name\0".to_vec(), -3),
+            SQL_SUCCESS
+        );
+
+        // A duplicate on another statement is 3C000, bare names compare
+        // ASCII case-insensitively, and a distinct name succeeds.
+        assert_eq!(
+            set_name(*set_cursor_name, stmt2, &mut b"second_name\0".to_vec(), -3),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt2),
+            *b"3C000"
+        );
+        assert_eq!(
+            set_name(*set_cursor_name, stmt2, &mut b"SECOND_NAME\0".to_vec(), -3),
+            SQL_ERROR
+        );
+        assert_eq!(
+            set_name(*set_cursor_name, stmt2, &mut b"other_name\0".to_vec(), -3),
+            SQL_SUCCESS
+        );
+
+        // Reserved prefixes are 34000 and leave the previous name in place:
+        // stmt still owns "second_name", so stmt2 cannot take it.
+        for invalid in [b"SQLCURprobe\0".as_slice(), b"sql_curprobe\0".as_slice()] {
+            let mut buffer = invalid.to_vec();
+            assert_eq!(set_name(*set_cursor_name, stmt, &mut buffer, -3), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                *b"34000"
+            );
+        }
+        assert_eq!(
+            set_name(*set_cursor_name, stmt2, &mut b"second_name\0".to_vec(), -3),
+            SQL_ERROR
+        );
+
+        // An empty name is 34000; a null pointer is HY009; a negative length
+        // other than SQL_NTS is HY090.
+        assert_eq!(
+            set_name(*set_cursor_name, stmt, &mut b"\0".to_vec(), 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"34000"
+        );
+        assert_eq!(set_cursor_name(stmt, std::ptr::null_mut(), -3), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY009"
+        );
+        assert_eq!(
+            set_name(
+                *set_cursor_name,
+                stmt,
+                &mut b"negative_length\0".to_vec(),
+                -4
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY090"
+        );
+
+        // 128 characters succeed; 129 are 34000 (never truncation).
+        let maximum = format!("{}\0", "c".repeat(128));
+        assert_eq!(
+            set_name(*set_cursor_name, stmt, &mut maximum.into_bytes(), -3),
+            SQL_SUCCESS
+        );
+        let over_long = format!("{}\0", "c".repeat(129));
+        assert_eq!(
+            set_name(*set_cursor_name, stmt, &mut over_long.into_bytes(), -3),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"34000"
+        );
+
+        // An explicit NameLength selects that prefix: "prefix" is stored, so
+        // stmt2's "prefix" is a duplicate even though stmt2 holds "other_name".
+        assert_eq!(
+            set_name(*set_cursor_name, stmt, &mut b"prefix_length\0".to_vec(), 6),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_name(*set_cursor_name, stmt2, &mut b"prefix\0".to_vec(), -3),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt2),
+            *b"3C000"
+        );
+
+        // An executed statement is 24000; closing the cursor makes it settable
+        // again, and the name survives the close.
+        let mut query = b"select customer_id from customers order by customer_id\0".to_vec();
+        assert_eq!(exec_direct(stmt2, query.as_mut_ptr(), -3), SQL_SUCCESS);
+        // A fetched row (a positioned cursor) is also 24000.
+        assert_eq!(fetch(stmt2), SQL_SUCCESS);
+        assert_eq!(
+            set_name(
+                *set_cursor_name,
+                stmt2,
+                &mut b"after_execute\0".to_vec(),
+                -3
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt2),
+            *b"24000"
+        );
+        assert_eq!(close_cursor(stmt2), SQL_SUCCESS);
+        assert_eq!(
+            set_name(*set_cursor_name, stmt2, &mut b"after_close\0".to_vec(), -3),
+            SQL_SUCCESS
+        );
+
+        // Freeing the statement releases its name for another statement.
+        assert_eq!(
+            set_name(*set_cursor_name, stmt, &mut b"released_name\0".to_vec(), -3),
+            SQL_SUCCESS
+        );
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(
+            set_name(
+                *set_cursor_name,
+                stmt2,
+                &mut b"released_name\0".to_vec(),
+                -3
+            ),
+            SQL_SUCCESS
+        );
+
+        // A stale handle and a null handle are SQL_INVALID_HANDLE.
+        assert_eq!(
+            set_name(*set_cursor_name, stmt, &mut b"stale\0".to_vec(), -3),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            set_name(
+                *set_cursor_name,
+                std::ptr::null_mut(),
+                &mut b"null\0".to_vec(),
+                -3
+            ),
+            SQL_INVALID_HANDLE
+        );
+
+        assert_eq!(free(SQL_HANDLE_STMT, stmt2), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // SAFETY: cleanup matches the set above.
     unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
 }
 

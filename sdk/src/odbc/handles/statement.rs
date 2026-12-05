@@ -8,16 +8,21 @@ use flex_odbc_proto::{
     Page, Result as ResultMeta,
 };
 
+use super::connection::Connection;
 use super::lock;
 use crate::odbc::descriptor::{Descriptor, DescriptorKind};
 use crate::odbc::diag::DiagSink;
 use crate::odbc::result_set::ResultSet;
-use crate::odbc::{SQLLEN, SQLSMALLINT};
+use crate::odbc::{SQL_ERROR, SQL_SUCCESS, SQLLEN, SQLRETURN, SQLSMALLINT};
 
 /// The row count reported when the number of affected or returned rows is not
 /// available, as the reference defines it for DML and as the capture reports
 /// for a non-empty SELECT and a successful non-query.
 pub const UNKNOWN_ROW_COUNT: SQLLEN = -1;
+
+/// The maximum cursor name the captured SQL Server driver accepts. A longer
+/// name is rejected with `34000`; the driver never truncates it.
+const MAX_CURSOR_NAME_LENGTH: usize = 128;
 
 /// The four `SQLTables` filter arguments as forwarded to the sidecar.
 ///
@@ -188,6 +193,10 @@ pub struct Statement {
     pub ipd: Descriptor,
     /// Host-local `SQLSetStmtAttr`/`SQLGetStmtAttr` state.
     pub attributes: crate::odbc::attributes::StatementAttributes,
+    /// The cursor name set by `SQLSetCursorName`. It survives prepare,
+    /// execute, and cursor close, and is replaced by a rename; the statement
+    /// free drops it.
+    cursor_name: Mutex<Option<String>>,
     pub diags: DiagSink,
 }
 
@@ -206,6 +215,7 @@ impl Statement {
             ird: Descriptor::implicit(DescriptorKind::Ird, handle),
             ipd: Descriptor::implicit(DescriptorKind::Ipd, handle),
             attributes: crate::odbc::attributes::StatementAttributes::new(),
+            cursor_name: Mutex::new(None),
             diags: DiagSink::new(),
         }
     }
@@ -318,6 +328,74 @@ impl Statement {
         lock(&self.prepared_query).clone()
     }
 
+    /// The cursor name set by `SQLSetCursorName`, or `None` when the statement
+    /// has none.
+    pub fn cursor_name(&self) -> Option<String> {
+        lock(&self.cursor_name).clone()
+    }
+
+    /// Store a cursor name after applying the captured driver-defined rules.
+    ///
+    /// The caller has already validated the handle, the connection state, the
+    /// null pointer, the length, and decoded the ANSI text to `name`.
+    ///
+    /// An executed (including a successful non-query execute) or
+    /// cursor-positioned statement is `24000`; a prepared or allocated
+    /// statement is settable. An empty name, a name longer than 128 characters,
+    /// or a name that starts with `SQLCUR`/`SQL_CUR` (ASCII case-insensitive)
+    /// is `34000`. A name already held by another live statement on the
+    /// connection is `3C000`, compared ASCII case-insensitively for bare names.
+    /// A successful rename replaces the statement's previous name; a failed
+    /// call leaves it unchanged.
+    ///
+    /// Lock order: the connection's `cursor_name_lock` serializes the whole
+    /// duplicate check and store, then the statement-id snapshot is taken under
+    /// `Connection.statements` and released, then each sibling is read through
+    /// the registry (which releases the registry lock before the statement is
+    /// locked) and its `cursor_name`. The registry lock and the statements lock
+    /// are never held while another statement's lock is taken.
+    pub fn set_cursor_name(&self, dbc: &Connection, statement_id: usize, name: &str) -> SQLRETURN {
+        if self.row_count().is_some() {
+            self.diags.set(
+                "24000",
+                0,
+                "Invalid cursor state: the statement has been executed",
+            );
+            return SQL_ERROR;
+        }
+
+        if name.is_empty()
+            || name.chars().count() > MAX_CURSOR_NAME_LENGTH
+            || starts_with_reserved_cursor_prefix(name)
+        {
+            self.diags.set("34000", 0, "Invalid cursor name");
+            return SQL_ERROR;
+        }
+
+        // Serialize the check-and-store so two concurrent sets cannot both
+        // observe the name as free. The snapshot is taken and released before
+        // any sibling statement is locked.
+        let _serialized = lock(&dbc.cursor_name_lock);
+        let sibling_ids: Vec<usize> = lock(&dbc.statements).iter().copied().collect();
+        for id in sibling_ids {
+            if id == statement_id {
+                continue;
+            }
+            let Some(sibling) = super::get_stmt(id) else {
+                continue;
+            };
+            if let Some(existing) = sibling.cursor_name() {
+                if existing.eq_ignore_ascii_case(name) {
+                    self.diags.set("3C000", 0, "Duplicate cursor name");
+                    return SQL_ERROR;
+                }
+            }
+        }
+
+        *lock(&self.cursor_name) = Some(name.to_owned());
+        SQL_SUCCESS
+    }
+
     /// The number of columns in the implementation row descriptor, or `None`
     /// when the statement is neither prepared nor executed.
     pub fn num_result_cols(&self) -> Option<SQLSMALLINT> {
@@ -330,9 +408,20 @@ impl Statement {
     }
 }
 
+/// Whether a cursor name starts with one of the driver-reserved prefixes
+/// `SQLCUR` or `SQL_CUR`, compared ASCII case-insensitively.
+fn starts_with_reserved_cursor_prefix(name: &str) -> bool {
+    let prefix: String = name
+        .chars()
+        .take(7)
+        .map(|character| character.to_ascii_uppercase())
+        .collect();
+    prefix.starts_with("SQLCUR") || prefix.starts_with("SQL_CUR")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Statement, UNKNOWN_ROW_COUNT};
+    use super::{Connection, MAX_CURSOR_NAME_LENGTH, Statement, UNKNOWN_ROW_COUNT};
 
     #[test]
     fn a_new_statement_is_unexecuted() {
@@ -487,5 +576,83 @@ mod tests {
         // Closing the cursor or a new execution discards it.
         statement.reset_execution();
         assert_eq!(statement.row_count(), None);
+    }
+
+    fn statement_and_connection() -> (Statement, Connection) {
+        (Statement::new(1, 2), Connection::new(3, 4))
+    }
+
+    #[test]
+    fn a_cursor_name_is_stored_and_a_rename_replaces_it() {
+        let (statement, connection) = statement_and_connection();
+
+        assert_eq!(
+            statement.set_cursor_name(&connection, 1, "first_name"),
+            crate::odbc::SQL_SUCCESS
+        );
+        assert_eq!(statement.cursor_name().as_deref(), Some("first_name"));
+
+        assert_eq!(
+            statement.set_cursor_name(&connection, 1, "second_name"),
+            crate::odbc::SQL_SUCCESS
+        );
+        assert_eq!(statement.cursor_name().as_deref(), Some("second_name"));
+    }
+
+    #[test]
+    fn an_invalid_cursor_name_is_rejected_and_leaves_the_previous_name() {
+        let (statement, connection) = statement_and_connection();
+        assert_eq!(
+            statement.set_cursor_name(&connection, 1, "kept"),
+            crate::odbc::SQL_SUCCESS
+        );
+
+        let too_long = "c".repeat(MAX_CURSOR_NAME_LENGTH + 1);
+        for invalid in [
+            "",
+            "SQLCURprobe",
+            "sql_curprobe",
+            "SQL_CUR",
+            too_long.as_str(),
+        ] {
+            assert_eq!(
+                statement.set_cursor_name(&connection, 1, invalid),
+                crate::odbc::SQL_ERROR,
+                "name {invalid:?} should be rejected"
+            );
+            assert_eq!(statement.cursor_name().as_deref(), Some("kept"));
+            let records = statement.diags.records();
+            assert_eq!(records[0].state_str(), "34000");
+        }
+
+        // The 128-character maximum is accepted.
+        let maximum = "c".repeat(MAX_CURSOR_NAME_LENGTH);
+        assert_eq!(
+            statement.set_cursor_name(&connection, 1, &maximum),
+            crate::odbc::SQL_SUCCESS
+        );
+        assert_eq!(statement.cursor_name().as_deref(), Some(maximum.as_str()));
+    }
+
+    #[test]
+    fn an_executed_statement_rejects_a_cursor_name() {
+        let (statement, connection) = statement_and_connection();
+        statement.mark_executed(UNKNOWN_ROW_COUNT);
+
+        assert_eq!(
+            statement.set_cursor_name(&connection, 1, "after_execute"),
+            crate::odbc::SQL_ERROR
+        );
+        assert_eq!(statement.cursor_name(), None);
+        let records = statement.diags.records();
+        assert_eq!(records[0].state_str(), "24000");
+
+        // A cursor close returns the statement to an unexecuted, settable
+        // state.
+        statement.close_cursor();
+        assert_eq!(
+            statement.set_cursor_name(&connection, 1, "after_close"),
+            crate::odbc::SQL_SUCCESS
+        );
     }
 }

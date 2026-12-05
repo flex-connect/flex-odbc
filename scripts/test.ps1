@@ -109,6 +109,7 @@ try {
                 'SQLExecute',
                 'SQLFreeStmt',
                 'SQLCloseCursor',
+                'SQLSetCursorName',
                 'SQLCancel', 'SQLCancelHandle',
                 'SQLFetch',
                 'SQLBindCol',

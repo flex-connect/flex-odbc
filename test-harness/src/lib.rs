@@ -630,6 +630,16 @@ pub trait DriverApi {
     /// `SQLCloseCursor`.
     fn close_cursor(&self, stmt: SQLHSTMT) -> SQLRETURN;
 
+    /// `SQLSetCursorName`. `name` is the `CursorName` buffer (`None` for a
+    /// null pointer) and `name_length` is the recorded `NameLength`
+    /// (`SQL_NTS` when the capture used a NUL-terminated buffer).
+    fn set_cursor_name(
+        &self,
+        stmt: SQLHSTMT,
+        name: Option<&mut [u8]>,
+        name_length: SQLSMALLINT,
+    ) -> SQLRETURN;
+
     /// `SQLFreeHandle`.
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN;
 
@@ -902,6 +912,15 @@ impl DriverApi for LibraryDriver {
         close_cursor(stmt)
     }
 
+    fn set_cursor_name(
+        &self,
+        stmt: SQLHSTMT,
+        name: Option<&mut [u8]>,
+        name_length: SQLSMALLINT,
+    ) -> SQLRETURN {
+        set_cursor_name(stmt, name, name_length)
+    }
+
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
         let return_code = free_handle(handle_type, handle);
         if handle_type == SQL_HANDLE_STMT && success(return_code) {
@@ -1059,6 +1078,7 @@ type GetDataFn = unsafe extern "system" fn(
 ) -> SQLRETURN;
 type FreeStmtFn = unsafe extern "system" fn(SQLHSTMT, SQLUSMALLINT) -> SQLRETURN;
 type CloseCursorFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
+type SetCursorNameFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLCHAR, SQLSMALLINT) -> SQLRETURN;
 type GetDiagFieldFn = unsafe extern "system" fn(
     SQLSMALLINT,
     SQLHANDLE,
@@ -1109,6 +1129,7 @@ pub struct DllDriver {
     get_data: GetDataFn,
     free_stmt: FreeStmtFn,
     close_cursor: CloseCursorFn,
+    set_cursor_name: SetCursorNameFn,
     get_diag_rec: GetDiagRecFn,
     get_diag_field: GetDiagFieldFn,
 }
@@ -1172,6 +1193,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLFreeStmt: {error}"))?;
         let close_cursor = *unsafe { library.get::<CloseCursorFn>(b"SQLCloseCursor\0") }
             .map_err(|error| format!("missing SQLCloseCursor: {error}"))?;
+        let set_cursor_name = *unsafe { library.get::<SetCursorNameFn>(b"SQLSetCursorName\0") }
+            .map_err(|error| format!("missing SQLSetCursorName: {error}"))?;
         let get_diag_rec = *unsafe { library.get::<GetDiagRecFn>(b"SQLGetDiagRec\0") }
             .map_err(|error| format!("missing SQLGetDiagRec: {error}"))?;
         let get_diag_field = *unsafe { library.get::<GetDiagFieldFn>(b"SQLGetDiagField\0") }
@@ -1206,6 +1229,7 @@ impl DllDriver {
             get_data,
             free_stmt,
             close_cursor,
+            set_cursor_name,
             get_diag_rec,
             get_diag_field,
         })
@@ -1734,6 +1758,18 @@ impl DriverApi for DllDriver {
     fn close_cursor(&self, stmt: SQLHSTMT) -> SQLRETURN {
         // SAFETY: the statement handle is live.
         unsafe { (self.close_cursor)(stmt) }
+    }
+
+    fn set_cursor_name(
+        &self,
+        stmt: SQLHSTMT,
+        name: Option<&mut [u8]>,
+        name_length: SQLSMALLINT,
+    ) -> SQLRETURN {
+        let pointer = name.map_or(std::ptr::null_mut(), |bytes| bytes.as_mut_ptr());
+        // SAFETY: the statement handle is live and the name buffer (when
+        // present) is readable for the supplied length or NUL-terminated.
+        unsafe { (self.set_cursor_name)(stmt, pointer, name_length) }
     }
 
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
@@ -2543,6 +2579,18 @@ pub fn free_stmt(stmt: SQLHSTMT, option: SQLUSMALLINT) -> SQLRETURN {
 pub fn close_cursor(stmt: SQLHSTMT) -> SQLRETURN {
     // SAFETY: the statement handle is live.
     unsafe { SQLCloseCursor(stmt) }
+}
+
+/// `SQLSetCursorName`.
+pub fn set_cursor_name(
+    stmt: SQLHSTMT,
+    name: Option<&mut [u8]>,
+    name_length: SQLSMALLINT,
+) -> SQLRETURN {
+    let pointer = name.map_or(std::ptr::null_mut(), |bytes| bytes.as_mut_ptr());
+    // SAFETY: the statement handle is live and the name buffer (when present)
+    // is readable for the supplied length or NUL-terminated.
+    unsafe { SQLSetCursorName(stmt, pointer, name_length) }
 }
 
 pub fn free_handle(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {

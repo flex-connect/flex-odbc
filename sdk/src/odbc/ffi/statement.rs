@@ -2778,6 +2778,74 @@ pub unsafe extern "system" fn SQLForeignKeysW(
     })
 }
 
+/// Set the name of the cursor associated with the statement.
+///
+/// This is host-local: the name is stored on the statement and no request is
+/// sent to the sidecar. The handle and connection are validated like
+/// `SQLExecDirect`: a stale token or a disconnected connection is
+/// `SQL_INVALID_HANDLE`, a null `CursorName` pointer is `SQL_ERROR`/`HY009`,
+/// and a negative `NameLength` other than `SQL_NTS` is `SQL_ERROR`/`HY090`.
+/// `SQL_NTS` reads to the NUL; a non-negative length selects that ANSI byte
+/// prefix. The name content and state rules are
+/// [`handles::Statement::set_cursor_name`]'s:
+/// an executed or cursor-positioned statement is `24000`, an empty, reserved
+/// (`SQLCUR`/`SQL_CUR`), or over-long name is `34000`, and a name already held
+/// by another live statement on the connection is `3C000`. A successful rename
+/// replaces the stored name; a failed call leaves it unchanged. The name
+/// survives prepare, execute, and cursor close and is released when the
+/// statement is freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLSetCursorName(
+    statement_handle: SQLHSTMT,
+    cursor_name: *mut SQLCHAR,
+    name_length: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        if cursor_name.is_null() {
+            stmt.diags.set("HY009", 0, "Invalid use of null pointer");
+            return SQL_ERROR;
+        }
+
+        if name_length < 0 && name_length != SQL_NTS {
+            stmt.diags
+                .set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+
+        // SAFETY: the caller guarantees the buffer is readable for
+        // `name_length` bytes, or NUL-terminated for SQL_NTS.
+        let name = match unsafe { read_string(cursor_name, SQLINTEGER::from(name_length)) } {
+            Ok(name) => name,
+            Err(error) => {
+                stmt.diags.set(
+                    "HY090",
+                    0,
+                    format!("Invalid string or buffer length: {error}"),
+                );
+                return SQL_ERROR;
+            }
+        };
+
+        stmt.set_cursor_name(&dbc, stmt_id, &name)
+    })
+}
+
 /// Close the cursor opened on the statement and discard pending results.
 ///
 /// This is host-local and sends nothing to the sidecar. Closing when no cursor

@@ -1099,6 +1099,35 @@ behavior to resolve an item silently.
   neutrality), so this PR adds no close-cursor wire message; the retention is
   the deliberate decision recorded here.
 
+## SQLSetCursorName (Phase 5)
+
+### 2026-12-05 — Quoted cursor-name case sensitivity is not implemented — open
+- Found by: reviewer, while reviewing `SQLSetCursorName` (Phase 5)
+- Observed: `Statement::set_cursor_name` compares every duplicate with
+  `eq_ignore_ascii_case`. The capture proves bare names are case-insensitive
+  (`CursorCase` vs `cursorcase` -> `3C000`) but never exercises a quoted
+  identifier. The reference's Comments say a cursor name that is a quoted
+  identifier is treated case-sensitively, so `"Foo"` and `"foo"` should be
+  distinct.
+- Expected: [SQLSetCursorName Comments](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetcursorname-function?view=sql-server-ver17)
+  — quoted-identifier case sensitivity, with the delimiter as the first
+  character.
+- Needed: capture the delimited-name behavior (or decide it from the
+  reference) before implementing a quoted-name comparison; until then the
+  captured bare-name semantics are the whole contract.
+
+### 2026-12-05 — `.claude/rules` are stale after SQLSetCursorName — open
+- Found by: architect, while landing `SQLSetCursorName` (Phase 5)
+- Observed: `.claude/rules/odbc-behavior.md` still says 39 supported ids / 55
+  exported symbols, and its `SQLGetFunctions` bullet does not list
+  `SQLSetCursorName` as supported. The landed branch has 41 supported ids and
+  59 exported symbols; `docs/conformance-matrix.md`, `docs/handoff.md`, and
+  `DEVELOPMENT.md` are updated.
+- Expected: the rule files track the landed surface (see the SQLForeignKeys
+  item under "Statement and connection attributes").
+- Needed: apply the update when writes under `.claude/` are permitted. No code
+  change.
+
 ## Statement and connection attributes (Phase 5)
 
 ### 2026-12-05 — `.claude/rules` are stale after SQLForeignKeys and SQLForeignKeysW — open
