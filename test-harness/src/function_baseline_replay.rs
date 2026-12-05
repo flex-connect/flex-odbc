@@ -121,6 +121,13 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLGetCursorNameW",
     "SQLNativeSql",
     "SQLNativeSqlW",
+    // Descriptor field access and the implicit-descriptor handles: known but
+    // not mapped yet, so flex/portable scenarios using them auto-pend until the
+    // coder adds the DriverApi methods.
+    "SQLGetDescField",
+    "SQLGetStmtAttr",
+    "SQLSetStmtAttr",
+    "SQLBindParameter",
 ];
 
 /// Every `SQLGetData` target type symbol the capture catalog may contain. A
@@ -159,6 +166,14 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     (
         "diag_rec_iteration",
         "known capture/host deviation: HY011 vs HY092 on the invalid attribute step (docs/deferred.md)",
+    ),
+    (
+        "set_stmt_attr_app_descriptor_assignment",
+        "binding an explicit descriptor as APP_ROW_DESC/APP_PARAM_DESC is deferred to SQLSetStmtAttr/SQLSetDescField work (ADR 0006); the host returns HYC00 (docs/deferred.md)",
+    ),
+    (
+        "get_desc_field_character_truncation",
+        "SQLSRV32 reports the UTF-16 byte count (16) for a truncated ANSI SQL_DESC_TYPE_NAME; the host follows the reference and SQLColAttribute (8 ANSI bytes) (docs/deferred.md)",
     ),
 ];
 

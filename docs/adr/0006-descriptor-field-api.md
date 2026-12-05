@@ -1,0 +1,180 @@
+# ADR 0006: Descriptor field API, tranche 1 — SQLGetDescField and implicit descriptor handles
+
+- **Status:** Accepted; `SQLGetDescField` (ANSI) implemented in queue task
+  `5-sql-get-desc-field`. The set/record/copy forms and the wide form are
+  follow-on tasks.
+- **Date:** 2026-12-05
+- **Deciders:** project owner (delegated to the task architect for queue task
+  `5-sql-get-desc-field`)
+- **Related:** ADR 0003 (ODBC object model), `docs/deferred.md`,
+  `docs/test-specs/phase-5/sql-attributes.md`, `docs/roadmap.md` Phase 5
+- **Wire impact:** none. Descriptors are host-local application/driver state;
+  no protobuf message changes.
+
+## Context
+
+ADR 0003 introduced `Descriptor` objects, explicit connection-scoped
+descriptor handles, and four implicit statement descriptors (ARD, APD, IRD,
+IPD), but deliberately deferred the field API. Column-wise `SQLBindCol` and
+`SQLBindParameter` have since filled the ARD/APD records, the IRD is
+materialized from result columns, and `SQLColAttribute`/`SQLDescribeCol`
+already read IRD values. `SQLSetStmtAttr`/`SQLGetStmtAttr` are host-local and
+return `HYC00` for the four descriptor attributes.
+
+The Phase 5 queue opens the field API with ANSI `SQLGetDescField`. The function
+takes an `SQLHDESC`, and the useful record data today lives on the implicit
+descriptors (the IRD after prepare/execute, the ARD after `SQLBindCol`, the APD
+after `SQLBindParameter`). Implicit descriptors currently have no handles, so
+neither an application nor the SQL Server capture can reach them. The write
+form (`SQLSetDescField`), the record forms (`SQLGetDescRec`/`SQLSetDescRec`),
+`SQLCopyDesc`, and the wide form are separate queued functions under D18.
+
+## Decisions
+
+### 1. Implicit descriptors get statement-owned handle tokens
+
+Each statement's four implicit descriptors receive stable opaque registry
+tokens when the statement is allocated. The tokens share the statement's
+`Descriptor` objects and stay owned by the statement:
+
+- `SQLGetStmtAttr`/`SQLGetStmtAttrW` return the token for
+  `SQL_ATTR_APP_ROW_DESC`, `SQL_ATTR_APP_PARAM_DESC`,
+  `SQL_ATTR_IMP_ROW_DESC`, and `SQL_ATTR_IMP_PARAM_DESC` as a handle written at
+  `SQLULEN` width. The four attributes are retrievable on a connected
+  statement whether or not it has been prepared or executed.
+- `SQL_ATTR_IMP_ROW_DESC` and `SQL_ATTR_IMP_PARAM_DESC` are read-only: setting
+  either is `SQL_ERROR`/`HY017`, following the capture (SQLSRV32 returns
+  "invalid use of an automatically allocated descriptor handle"; the reference
+  lists both attributes as read-only). Setting `SQL_ATTR_APP_ROW_DESC` or
+  `SQL_ATTR_APP_PARAM_DESC` (binding an explicit descriptor to the statement)
+  stays `HYC00` in this slice, although SQLSRV32 accepts it; that captured
+  scenario is pending and recorded in `docs/deferred.md`.
+- `SQLFreeHandle(SQL_HANDLE_DESC)` on an implicit token is
+  `SQL_ERROR`/`HY017` ("invalid use of an automatically allocated descriptor
+  handle") and leaves it live.
+- `SQLFreeHandle(SQL_HANDLE_STMT)`, `SQLDisconnect`, and the connection-free
+  path invalidate the statement's implicit tokens with the statement. They are
+  not inserted into `Connection.descriptors`, so they do not gate a DBC free
+  and do not make statement free `HY010`.
+
+ADR 0003's "implicit descriptors are not registry tokens" is superseded for
+handle visibility only; ownership, lifetime, and the parent/child rules stay
+with the statement.
+
+### 2. SQLGetDescField is host-local and ANSI
+
+`SQLGetDescField` reads the `Descriptor` resolved from the token and sends no
+wire request. Character fields use the active ANSI code page: `BufferLength` is
+a byte count, `StringLengthPtr` receives the untruncated byte count, and
+truncation is `SQL_SUCCESS_WITH_INFO`/`01004`. Integer fields ignore
+`BufferLength` and write the C width the field's documented type names
+(`SQLSMALLINT` for counts, types, and yes/no fields; `SQLULEN` for pointer and
+array-size fields). Null output pointers are guarded, never dereferenced.
+
+Header fields ignore `RecNumber`. Record fields are addressed by `RecNumber`,
+whose 0 value is the bookmark record.
+
+### 3. Field coverage is bounded by the descriptor model
+
+- **Header fields.** `SQL_DESC_ALLOC_TYPE` (`SQL_DESC_ALLOC_AUTO` for an
+  implicit descriptor, `SQL_DESC_ALLOC_USER` for an explicit one),
+  `SQL_DESC_COUNT`, `SQL_DESC_ARRAY_SIZE` (1), `SQL_DESC_BIND_TYPE`
+  (`SQL_BIND_BY_COLUMN`), and the null `SQL_DESC_ARRAY_STATUS_PTR`,
+  `SQL_DESC_BIND_OFFSET_PTR`, and `SQL_DESC_ROWS_PROCESSED_PTR`. The pointer
+  header fields belong to the application descriptors: the IPD rejects
+  `SQL_DESC_ROWS_PROCESSED_PTR` with `HY091` (as captured).
+- **Record fields.** The fields the IRD already exposes through
+  `SQLColAttribute` (`CONCISE_TYPE`, `TYPE`, `LENGTH`, `OCTET_LENGTH`,
+  `PRECISION`, `SCALE`, `DISPLAY_SIZE`, `NULLABLE`, `UNSIGNED`, `UPDATABLE`,
+  `AUTO_UNIQUE_VALUE`, `NUM_PREC_RADIX`, `SEARCHABLE`, `FIXED_PREC_SCALE`,
+  `NAME`, `UNNAMED`, `LABEL`, `TYPE_NAME`, `LOCAL_TYPE_NAME`,
+  `SCHEMA_NAME`, `CATALOG_NAME`, `TABLE_NAME`, `BASE_COLUMN_NAME`,
+  `BASE_TABLE_NAME`, `LITERAL_PREFIX`, `LITERAL_SUFFIX`), plus the ARD/APD
+  binding fields (`CONCISE_TYPE`/`TYPE`, `OCTET_LENGTH`, `DATA_PTR`,
+  `INDICATOR_PTR`, `OCTET_LENGTH_PTR`, and `PARAMETER_TYPE` on the APD/IPD).
+  The `SQLBindCol`/`SQLBindParameter` descriptor assignments the records
+  already store are the source (for example `StrLen_or_IndPtr` backs both
+  `SQL_DESC_INDICATOR_PTR` and `SQL_DESC_OCTET_LENGTH_PTR`).
+- A field defined for a descriptor type but not represented returns the
+  reference's default value (0 or empty) with `SQL_SUCCESS`. An undefined
+  `FieldIdentifier` is `HY091`; a field identifier undefined for the handle is
+  also `HY091`.
+
+Exact values and paths are pinned by the captured SQL Server scenarios and the
+spec, which is the oracle. The reference and the capture are consulted together;
+a conflict stops the task for an architect decision rather than a guessed rule.
+
+### 4. Error and return behavior follows the reference table
+
+The reference digest in the spec is authoritative for the SQLSTATEs, with the
+capture pinning what SQL Server actually does:
+
+- `SQL_INVALID_HANDLE` for a null, unknown, or wrong-type handle.
+- `HY090` for a negative `BufferLength` on a character field.
+- `HY091` for an undefined field identifier.
+- `07009` for a negative `RecNumber`, for `RecNumber` 0 on an IRD record field
+  with bookmarks off, and for `RecNumber` 0 on an IPD record field.
+- `SQL_NO_DATA` when `RecNumber` exceeds the current record count, including a
+  header-field read whose `RecNumber` is out of range (the capture answers
+  `SQL_NO_DATA` even though the reference says header fields ignore
+  `RecNumber`), and for an IRD read while the statement is executed without an
+  open cursor (a directly executed statement after `SQLCloseCursor`).
+- `HY007` for an IRD whose associated statement was never prepared or
+  executed, which includes the post-close direct-execute state. The captured
+  answer is `SQL_NO_DATA` with `HY007`.
+- `01004` for truncated character fields. `StringLengthPtr` follows the
+  reference byte count in the active ANSI code page (for example 8 for
+  `"nvarchar"`), matching `SQLColAttribute`; SQLSRV32 reports 16 (the UTF-16
+  byte count) in `SQLGetDescField`, which is captured as a known deviation and
+  pending, not mirrored.
+- Diagnostics are posted on the descriptor handle passed by the caller
+  (`SQL_HANDLE_DESC`), matching the capture; the reference's
+  `SQL_HANDLE_STMT` wording presumes an associated statement and does not
+  apply to a standalone explicit descriptor.
+
+## Out of scope this slice
+
+`SQLSetDescField`, `SQLGetDescRec`, `SQLSetDescRec`, `SQLCopyDesc`,
+`SQLGetDescFieldW` (and the other wide field forms), explicit-descriptor
+content (explicit descriptors stay empty until `SQLSetDescField`), binding an
+explicit descriptor to a statement, row-wise/array binding, and bind offsets.
+Each remains its own queued function (D18).
+
+## Consequences
+
+- Implicit descriptors are reachable through the C ABI before the write API
+  lands; reads report the current state (empty for explicit descriptors).
+- The registry gains four handle tokens per statement. Statement free,
+  connection free, `SQLDisconnect`, and `SQLFreeHandle(DESC)` must keep them
+  consistent with the statement-ownership rule.
+- `SQLGetFunctions` reports `SQL_API_SQLGETDESCFIELD` supported; the export,
+  supported-id, and wide counts move together (65 exports, 44 supported ids,
+  21 wide exports).
+- `SQLGetStmtAttr` output for the descriptor attributes changes from `HYC00` to
+  a handle; the existing statement-attribute tests and docs are updated in the
+  same implementation commit.
+
+## Alternatives considered
+
+- **Return the statement token as a pseudo-descriptor** — rejected: handle
+  types are not interchangeable, and `SQLFreeHandle`/handle validation would
+  be ambiguous.
+- **Register implicit descriptors lazily on first `SQLGetStmtAttr`** — rejected:
+  statement free must invalidate them anyway, and eager registration makes the
+  token stable and simple.
+- **Restrict `SQLGetDescField` to explicit descriptors** — rejected: explicit
+  descriptors are empty until `SQLSetDescField`, so the function would be
+  untestable and would not meet its goal.
+- **Bundle set/record/copy and both widths** — rejected: D18 and the write
+  path needs its own captures.
+
+## References
+
+- `sdk/src/odbc/descriptor.rs`, `sdk/src/odbc/handles/registry.rs`,
+  `sdk/src/odbc/attributes.rs`, `sdk/src/odbc/ffi/`
+- ODBC reference: https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdescfield-function?view=sql-server-ver17
+- ODBC reference: https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetdescfield-function?view=sql-server-ver17
+  (the `FieldIdentifier` table classifies which fields belong to which
+  descriptor type)
+- ODBC reference: https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetstmtattr-function?view=sql-server-ver17
+- ADR 0003; `docs/roadmap.md` Phase 5; `docs/deferred.md`

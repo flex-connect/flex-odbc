@@ -108,6 +108,28 @@ internal static class Odbc
     internal const ushort SQL_DESC_LITERAL_SUFFIX = 28;
     internal const ushort SQL_DESC_LOCAL_TYPE_NAME = 29;
     internal const ushort SQL_DESC_NUM_PREC_RADIX = 32;
+    // Descriptor header and record fields SQLGetDescField reads, from um/sql.h
+    // and um/sqlext.h. The pointer and array-size fields are SQLULEN/SQLLEN or
+    // pointers; the rest are SQLSMALLINT/SQLINTEGER.
+    internal const ushort SQL_DESC_ALLOC_TYPE = 1099;
+    internal const ushort SQL_DESC_ARRAY_SIZE = 20;
+    internal const ushort SQL_DESC_ARRAY_STATUS_PTR = 21;
+    internal const ushort SQL_DESC_BIND_OFFSET_PTR = 24;
+    internal const ushort SQL_DESC_BIND_TYPE = 25;
+    internal const ushort SQL_DESC_ROWS_PROCESSED_PTR = 26;
+    internal const ushort SQL_DESC_OCTET_LENGTH_PTR = 1004;
+    internal const ushort SQL_DESC_INDICATOR_PTR = 1009;
+    internal const ushort SQL_DESC_DATA_PTR = 1010;
+    internal const ushort SQL_DESC_PARAMETER_TYPE = 33;
+    internal const short SQL_DESC_ALLOC_AUTO = 1;
+    internal const short SQL_DESC_ALLOC_USER = 2;
+    internal const int SQL_BIND_BY_COLUMN = 0;
+    internal const short SQL_PARAM_INPUT = 1;
+    // The four statement attributes that return implicit descriptor handles.
+    internal const int SQL_ATTR_APP_ROW_DESC = 10010;
+    internal const int SQL_ATTR_APP_PARAM_DESC = 10011;
+    internal const int SQL_ATTR_IMP_ROW_DESC = 10012;
+    internal const int SQL_ATTR_IMP_PARAM_DESC = 10013;
     // ODBC 2.x aliases that an ODBC 3.x driver must still accept.
     internal const ushort SQL_COLUMN_LENGTH = 3;
     internal const ushort SQL_COLUMN_PRECISION = 4;
@@ -373,6 +395,64 @@ internal static class Odbc
 
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLFetch(IntPtr statementHandle);
+
+    /// <summary>
+    /// Read one descriptor field. <c>RecNumber</c> and <c>FieldIdentifier</c>
+    /// are SQLSMALLINT; <c>ValuePtr</c> is marshalled by the caller so a null
+    /// output pointer, an integer buffer, or a pointer-sized buffer can be
+    /// passed. <c>BufferLength</c> and <c>StringLengthPtr</c> are SQLINTEGER.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLGetDescField(
+        IntPtr descriptorHandle,
+        short recNumber,
+        short fieldIdentifier,
+        IntPtr valuePtr,
+        int bufferLength,
+        out int stringLength);
+
+    /// <summary>
+    /// Read a statement attribute. The four descriptor attributes write an
+    /// SQLULEN handle; the caller sizes <c>ValuePtr</c> to a pointer. The
+    /// integer output attributes ignore <c>BufferLength</c>.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLGetStmtAttr(
+        IntPtr statementHandle,
+        int attribute,
+        IntPtr valuePtr,
+        int bufferLength,
+        out int stringLength);
+
+    /// <summary>
+    /// Set a statement attribute. <c>ValuePtr</c> carries either a pointer or an
+    /// integer value; the caller marshals it.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLSetStmtAttr(
+        IntPtr statementHandle,
+        int attribute,
+        IntPtr valuePtr,
+        int stringLength);
+
+    /// <summary>
+    /// Bind one parameter. <c>InputOutputType</c>, <c>ValueType</c>, and
+    /// <c>ParameterType</c> are SQLSMALLINT; <c>ColumnSize</c> is SQLULEN and
+    /// <c>BufferLength</c> is SQLLEN. Both value and indicator pointers are
+    /// marshalled by the caller so a null/indicator combination can be passed.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLBindParameter(
+        IntPtr statementHandle,
+        ushort parameterNumber,
+        short inputOutputType,
+        short valueType,
+        short parameterType,
+        nuint columnSize,
+        short decimalDigits,
+        IntPtr parameterValuePtr,
+        nint bufferLength,
+        IntPtr strLenOrIndPtr);
 
     /// <summary>
     /// Bind a result-set column to an application buffer and length/indicator
