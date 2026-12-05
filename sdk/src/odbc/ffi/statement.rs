@@ -123,7 +123,7 @@ fn exec_direct(
         Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
         Ok(_) => {
             stmt.diags.set(
-                "08001",
+                "HY000",
                 0,
                 "The sidecar returned an unexpected response to exec_direct",
             );
@@ -1125,7 +1125,7 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
                 Some(page) => page,
                 None => {
                     stmt.diags
-                        .set("08001", 0, "The sidecar returned no page for fetch");
+                        .set("HY000", 0, "The sidecar returned no page for fetch");
                     return SQL_ERROR;
                 }
             },
@@ -1134,7 +1134,7 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
             }
             Ok(_) => {
                 stmt.diags.set(
-                    "08001",
+                    "HY000",
                     0,
                     "The sidecar returned an unexpected response to fetch",
                 );

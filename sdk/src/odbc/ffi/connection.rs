@@ -594,7 +594,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
             }
             Ok(_) => {
                 dbc.diags.set(
-                    "08001",
+                    "HY000",
                     0,
                     "The sidecar returned an unexpected response to disconnect",
                 );
@@ -602,7 +602,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
             }
             Err(error) => {
                 dbc.diags.set(
-                    "08001",
+                    "08S01",
                     0,
                     format!("Sidecar communication failed during disconnect: {error}"),
                 );

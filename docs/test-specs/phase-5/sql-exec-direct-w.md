@@ -523,9 +523,11 @@ through the architect as a new fixture commit.
    end-to-end. This spec relies on the modeled-query row effect plus the
    `strings.rs::wide_*` unit tests. Confirm that is acceptable, or authorize a
    separate fixture change that extends the mock's report channel.
-2. `08001` for a missing environment/unexpected reply has no `SQLExecDirect`
-   row; confirm it stays as inherited ANSI parity rather than being remapped to
-   `08S01` in this slice.
+2. **Resolved (F4, 2026-12-05, PR #109):** an unexpected well-formed sidecar
+   reply is `SQL_ERROR`/`HY000` on every entrypoint, per the wire rule's
+   protocol-error state; `08001` remains only for a missing environment and
+   establishing-connection failures, and `08S01` remains the transport state.
+   See `docs/architecture/agreed-findings.md` F4.
 3. `SQL_NO_DATA` for searched DML needs an affected-row status on
    `OperationResponse`; confirm it remains deferred rather than approximated.
 

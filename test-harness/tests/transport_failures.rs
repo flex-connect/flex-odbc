@@ -2,6 +2,8 @@
 
 use flex_odbc_test_harness::*;
 
+const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
+
 #[test]
 fn transport_failures() {
     let config = SidecarConfig::new(std::path::Path::new(env!(
@@ -82,6 +84,129 @@ fn transport_failures() {
     );
     config.clear_mode();
 
+    // A well-formed envelope carrying a body the request cannot expect is a
+    // protocol error, `HY000`, on the data path. It must not be mistaken for a
+    // transport failure (`08S01`) or for an establishing error (`08001`).
+    config.set_mode("exec-direct-wrong-body");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(connected, SQL_SUCCESS);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    let mut query = b"select customer_id from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_ERROR,
+        "exec_direct should fail on a wrong-body reply"
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY000",
+        "exec_direct with a wrong-body reply",
+    );
+    config.clear_mode();
+    expect_success(
+        free_handle(SQL_HANDLE_STMT, stmt),
+        "free stmt after wrong-body exec_direct",
+    );
+    expect_success(
+        free_handle(SQL_HANDLE_DBC, dbc),
+        "free dbc after wrong-body exec_direct",
+    );
+    expect_success(
+        free_handle(SQL_HANDLE_ENV, env),
+        "free env after wrong-body exec_direct",
+    );
+
+    // The first fetch positions on the buffered row; the second asks the
+    // sidecar for another page and receives a wrong-body reply, `HY000`.
+    config.set_mode("fetch-wrong-body");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(connected, SQL_SUCCESS);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    let mut query = b"select customer_id from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(
+        fetch(stmt),
+        SQL_ERROR,
+        "fetch should fail on a wrong-body reply"
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY000",
+        "fetch with a wrong-body reply",
+    );
+    config.clear_mode();
+    expect_success(
+        free_handle(SQL_HANDLE_STMT, stmt),
+        "free stmt after wrong-body fetch",
+    );
+    expect_success(
+        free_handle(SQL_HANDLE_DBC, dbc),
+        "free dbc after wrong-body fetch",
+    );
+    expect_success(
+        free_handle(SQL_HANDLE_ENV, env),
+        "free env after wrong-body fetch",
+    );
+
+    // A successful fetch reply that carries no page is a malformed success,
+    // also `HY000` (not a transport failure).
+    config.set_mode("fetch-success-no-page");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(connected, SQL_SUCCESS);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    let mut query = b"select customer_id from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(
+        fetch(stmt),
+        SQL_ERROR,
+        "fetch should fail on a success reply with no page"
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY000",
+        "fetch with a success reply and no page",
+    );
+    config.clear_mode();
+    expect_success(
+        free_handle(SQL_HANDLE_STMT, stmt),
+        "free stmt after success-with-no-page fetch",
+    );
+    expect_success(
+        free_handle(SQL_HANDLE_DBC, dbc),
+        "free dbc after success-with-no-page fetch",
+    );
+    expect_success(
+        free_handle(SQL_HANDLE_ENV, env),
+        "free env after success-with-no-page fetch",
+    );
+
+    // A transport failure on a data call stays mid-operation `08S01`.
     config.set_mode("die-after-connect");
     let env = alloc_env();
     let pid = config.read_pid();
@@ -90,6 +215,24 @@ fn transport_failures() {
     let mut out = [0u8; 128];
     let (connected, _) = driver_connect(dbc, &mut input, &mut out);
     assert_eq!(connected, SQL_SUCCESS);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    let mut query = b"select 1\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_ERROR,
+        "exec_direct should fail after the sidecar exits"
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "08S01",
+        "exec_direct after sidecar exit",
+    );
+    expect_success(
+        free_handle(SQL_HANDLE_STMT, stmt),
+        "free stmt after transport failure",
+    );
     assert_eq!(
         disconnect(dbc),
         SQL_ERROR,
@@ -98,7 +241,7 @@ fn transport_failures() {
     expect_sqlstate(
         SQL_HANDLE_DBC,
         dbc,
-        "08001",
+        "08S01",
         "disconnect after sidecar exit",
     );
     expect_success(
@@ -114,4 +257,34 @@ fn transport_failures() {
         "die-after-connect sidecar did not exit"
     );
     config.clear_mode();
+
+    // An unexpected well-formed reply to disconnect is a protocol error,
+    // `HY000`, not an establishing failure.
+    config.set_mode("disconnect-wrong-body");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(connected, SQL_SUCCESS);
+    assert_eq!(
+        disconnect(dbc),
+        SQL_ERROR,
+        "disconnect should fail on a wrong-body reply"
+    );
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "HY000",
+        "disconnect with a wrong-body reply",
+    );
+    config.clear_mode();
+    expect_success(
+        free_handle(SQL_HANDLE_DBC, dbc),
+        "free dbc after wrong-body disconnect",
+    );
+    expect_success(
+        free_handle(SQL_HANDLE_ENV, env),
+        "free env after wrong-body disconnect",
+    );
 }
