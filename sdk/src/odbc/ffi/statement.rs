@@ -2847,6 +2847,58 @@ pub unsafe extern "system" fn SQLSetCursorName(
     })
 }
 
+/// Copy a cursor name into an ANSI output buffer without splitting an encoded
+/// character.
+///
+/// The copy keeps the longest prefix of whole characters whose encoding fits in
+/// `buffer_length - 1` bytes, then writes a NUL terminator. It returns
+/// `SQL_SUCCESS_WITH_INFO` when the full encoded name was not copied and
+/// `SQL_SUCCESS` when it was.
+///
+/// # Safety
+///
+/// `destination` must be valid for `buffer_length` writable bytes. A null
+/// output pointer is handled by the caller before this function is reached.
+unsafe fn write_ansi_whole_chars(
+    destination: *mut SQLCHAR,
+    buffer_length: SQLSMALLINT,
+    name: &str,
+) -> SQLRETURN {
+    let capacity = (buffer_length as usize).saturating_sub(1);
+    let mut prefix = String::new();
+    let mut encoded_prefix = Vec::new();
+    let mut fits = true;
+    for character in name.chars() {
+        let mut candidate = prefix.clone();
+        candidate.push(character);
+        let candidate_encoded = encode_ansi(&candidate);
+        if candidate_encoded.len() > capacity {
+            fits = false;
+            break;
+        }
+        prefix = candidate;
+        encoded_prefix = candidate_encoded;
+    }
+
+    if buffer_length > 0 {
+        // SAFETY: the caller guarantees `buffer_length` writable bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                encoded_prefix.as_ptr(),
+                destination,
+                encoded_prefix.len(),
+            );
+            *destination.add(encoded_prefix.len()) = 0;
+        }
+    }
+
+    if fits {
+        SQL_SUCCESS
+    } else {
+        SQL_SUCCESS_WITH_INFO
+    }
+}
+
 /// Return the name of the cursor associated with the statement.
 ///
 /// This is host-local: the name comes from the statement and no request is
@@ -2854,8 +2906,8 @@ pub unsafe extern "system" fn SQLSetCursorName(
 /// `SQL_INVALID_HANDLE`. `NameLengthPtr` receives the untruncated character
 /// count. A negative `BufferLength` (including `SQL_NTS`) is `SQL_ERROR`/
 /// `HY090`; a null `CursorName` writes no text and succeeds. The name is
-/// truncated to `BufferLength - 1` bytes plus a NUL when the character count is
-/// greater than or equal to `BufferLength`, which returns
+/// truncated to the whole encoded characters that fit in `BufferLength - 1`
+/// bytes plus a NUL whenever the full encoded name does not fit, which returns
 /// `SQL_SUCCESS_WITH_INFO`/`01004`; an exact fit is `SQL_SUCCESS`. The stored
 /// name survives prepare, execute, and cursor close; when the application never
 /// called `SQLSetCursorName`, the statement's generated name (beginning
@@ -2903,25 +2955,13 @@ pub unsafe extern "system" fn SQLGetCursorName(
             return SQL_SUCCESS;
         }
 
-        let encoded = encode_ansi(&name);
-        let capacity = (buffer_length as usize).saturating_sub(1);
-        let copied = encoded.len().min(capacity);
-        if buffer_length > 0 {
-            // SAFETY: the caller guarantees `buffer_length` writable bytes.
-            unsafe {
-                std::ptr::copy_nonoverlapping(encoded.as_ptr(), cursor_name, copied);
-                *cursor_name.add(copied) = 0;
-            }
-        }
-
-        // The reference truncates whenever the available character count is
-        // greater than or equal to `BufferLength`, leaving room for the NUL.
-        if (full_length as usize) >= buffer_length as usize {
+        // SAFETY: the caller guarantees `buffer_length` writable bytes and the
+        // null pointer was handled above.
+        let return_code = unsafe { write_ansi_whole_chars(cursor_name, buffer_length, &name) };
+        if return_code == SQL_SUCCESS_WITH_INFO {
             stmt.diags.set("01004", 0, "String data, right truncated");
-            SQL_SUCCESS_WITH_INFO
-        } else {
-            SQL_SUCCESS
         }
+        return_code
     })
 }
 
@@ -3230,5 +3270,48 @@ unsafe fn get_stmt_attr(
             string_length_pointer,
             false,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_name_copy_keeps_whole_encoded_characters() {
+        // Four characters cannot fit in two bytes under any ANSI code page,
+        // because every encoded character is at least one byte. The expected
+        // prefix is computed with the same active-code-page encoder, so the
+        // assertion holds under any `CP_ACP`.
+        let name = "aébc";
+        let buffer_length: SQLSMALLINT = 3;
+        let capacity = (buffer_length as usize) - 1;
+
+        let mut buffer = vec![0xAAu8; buffer_length as usize];
+        // SAFETY: `buffer` has `buffer_length` writable bytes.
+        let return_code =
+            unsafe { write_ansi_whole_chars(buffer.as_mut_ptr(), buffer_length, name) };
+
+        let mut expected = Vec::new();
+        let mut prefix = String::new();
+        for character in name.chars() {
+            let mut candidate = prefix.clone();
+            candidate.push(character);
+            let encoded = crate::platform::encode_ansi(&candidate);
+            if encoded.len() > capacity {
+                break;
+            }
+            prefix = candidate;
+            expected = encoded;
+        }
+
+        let full = crate::platform::encode_ansi(name);
+        assert!(
+            full.len() > capacity,
+            "the scenario needs a name whose encoding exceeds the buffer"
+        );
+        assert_eq!(&buffer[..expected.len()], expected.as_slice());
+        assert_eq!(buffer[expected.len()], 0);
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
     }
 }
