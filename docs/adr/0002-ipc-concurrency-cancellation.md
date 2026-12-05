@@ -272,8 +272,9 @@ in #22. The Windows Job Object
 
 ## Consequences and risks
 
-- The host gains a reader thread, pending map, writer lock, round-trip slot,
-  in-flight record, and two new exports.
+- The host gains a reader thread, a writer thread that owns the pipe, a pending
+  map, a short writer mutex that orders the in-flight publish with the enqueue,
+  a round-trip slot, an in-flight record, and two new exports.
 - Sidecars must run operations concurrently to be cancellable. A sidecar that
   cannot cancel still works, with `HYC00` and the host deadline as the backstop.
 - A slow-but-healthy sidecar can be killed by the deadline; the default is

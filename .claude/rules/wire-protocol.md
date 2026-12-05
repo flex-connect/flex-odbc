@@ -70,7 +70,9 @@ paths:
 - Data dispatch is ordered: one data request is outstanding per environment and
   the sidecar answers in order. `request_id` is echoed and validated. A reader
   thread owns stdout and dispatches each response by `request_id`; a writer
-  mutex keeps frames atomic. Every cross-process request has a response deadline
+  thread owns stdin and is the only writer, so frames stay atomic and FIFO (a
+  short mutex there only orders the in-flight publish with the enqueue). Every
+  cross-process request has a response deadline
   from `ipc.timeout.ms` (default 30000, `0` disables); on expiry the host kills
   and reaps the sidecar, records the transport-failure SQLSTATE (`08001` while
   establishing, `08S01` mid-operation), and later calls fail without blocking
