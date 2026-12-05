@@ -22,6 +22,29 @@ Spec-vs-capture conflicts are recorded the same way and escalated to the user
 before any behavior or capture changes. Never change a capture or driver
 behavior to resolve an item silently.
 
+## Configuration (issue #3)
+
+### 2026-12-04 — DSN-level ODBC.INI overrides are deferred — open
+- Found by: coder, while implementing driver-level ODBCINST.INI discovery
+- Observed: the configuration is resolved during
+  `SQLAllocHandle(SQL_HANDLE_ENV)`, which spawns the sidecar before any DSN is
+  supplied.
+- Expected: `ODBC.INI\<DSN>` values are per-connection configuration applied at
+  `SQLConnect`/`SQLDriverConnect`.
+- Needed: defer the sidecar spawn to first connect, an ADR 0001/0002 lifecycle
+  change; out of scope for the configuration reader.
+
+### 2026-12-04 — IM002/IM001 for a bad driver entry are deferred — open
+- Found by: coder, while implementing driver-level ODBCINST.INI discovery
+- Observed: a missing or invalid driver entry returns `SQL_ERROR` with a stderr
+  message, because environment allocation has no returned handle to carry a
+  diagnostic record.
+- Expected: `IM002` (data source not found) and `IM001` (driver does not
+  support this function) are diagnostic records, which need a DBC or statement
+  handle.
+- Needed: a handle-bearing configuration failure path; depends on the same
+  lifecycle change as the DSN overrides.
+
 ## SQLGetInfo (Phase 4)
 
 ### 2026-12-02 — Unimplemented InfoTypes return HYC00 instead of the reference default values — open

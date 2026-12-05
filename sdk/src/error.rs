@@ -24,6 +24,23 @@ pub enum ConfigError {
         "invalid ipc.timeout.ms value '{0}': expected a non-negative integer of milliseconds, where 0 disables the deadline"
     )]
     InvalidIpcTimeout(String),
+
+    #[error("could not open registry key {key}: Windows error {code}")]
+    RegistryOpen { key: String, code: u32 },
+
+    #[error("could not read registry value '{value}' from {key}: Windows error {code}")]
+    RegistryRead {
+        key: String,
+        value: &'static str,
+        code: u32,
+    },
+
+    #[error("registry value '{value}' in {key} is not a string (type {kind})")]
+    RegistryType {
+        key: String,
+        value: &'static str,
+        kind: u32,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]

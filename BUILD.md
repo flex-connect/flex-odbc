@@ -39,11 +39,37 @@ configuration pointing at it beside the DLL:
 .\scripts\build-sdk.ps1
 ```
 
-The driver loads `FLEX_ODBC_CONFIG` when it is set (a configured but missing
-file is an error), then `<dll>\config\driver.properties`, then
-`<dll>\driver.properties`. The process current directory is never searched.
-Relative sidecar commands resolve against the configuration file's directory
-first and the current directory only as a last resort.
+The driver resolves its sidecar configuration at `SQLAllocHandle(SQL_HANDLE_ENV)`
+in this order (highest precedence first):
+
+1. `FLEX_ODBC_CONFIG` when it is set (a configured but missing file is an
+   error).
+2. The registry driver entry
+   `HKLM\SOFTWARE\ODBC\ODBCINST.INI\Flex ODBC` (64-bit view). The driver name is
+   the fixed constant `Flex ODBC`, matching what a setup DLL or installer
+   registers. The values are `SidecarCommand`, `ProtocolType`, and `IpcMode`
+   (`REG_SZ`; `REG_EXPAND_SZ` is expanded). Only `HKLM` is read: `HKCU` is
+   never consulted, because `SidecarCommand` names an executable.
+3. `<dll>\config\driver.properties`, then `<dll>\driver.properties`.
+
+A registry key that is present but omits a value falls through to
+`driver.properties` for that value; if neither source supplies it, environment
+allocation fails with the missing-property error on stderr. `ipc.timeout.ms` has
+no registry value and is read from `driver.properties` only. The process current
+directory is never searched. Relative sidecar commands resolve against the
+directory of the property file that was consulted, or against the DLL directory
+when only the registry supplied configuration.
+
+An installer registers the driver entry like this (administrator prompt needed
+for `HKLM`):
+
+```powershell
+$key = 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\Flex ODBC'
+New-Item -Path $key -Force | Out-Null
+New-ItemProperty -Path $key -Name SidecarCommand -Value 'C:\path\to\sidecar.exe' -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $key -Name ProtocolType -Value 'protobuf' -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $key -Name IpcMode -Value 'pipe' -PropertyType String -Force | Out-Null
+```
 
 ## Testing
 
