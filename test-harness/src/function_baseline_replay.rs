@@ -72,6 +72,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLGetTypeInfo",
     "SQLTables",
     "SQLColumns",
+    "SQLPrimaryKeys",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -105,6 +106,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLGetTypeInfo",
     "SQLTables",
     "SQLColumns",
+    "SQLPrimaryKeys",
 ];
 
 /// Every `SQLGetData` target type symbol the capture catalog may contain. A
@@ -748,6 +750,14 @@ fn execute_step(
             let table = filter_arg(step, "table")?;
             let column = filter_arg(step, "column")?;
             let return_code = driver.columns(handle, catalog, schema, table, column);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
+        "SQLPrimaryKeys" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let catalog = filter_arg(step, "catalog")?;
+            let schema = filter_arg(step, "schema")?;
+            let table = filter_arg(step, "table")?;
+            let return_code = driver.primary_keys(handle, catalog, schema, table);
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLGetInfo" => {
@@ -1952,6 +1962,18 @@ mod tests {
                 "sql_columns_table_wildcard",
                 "sql_columns_then_fetch",
                 "sql_columns_then_metadata",
+                "sql_primary_keys_after_prepare",
+                "sql_primary_keys_catalog",
+                "sql_primary_keys_catalog_no_match",
+                "sql_primary_keys_no_match",
+                "sql_primary_keys_open_cursor",
+                "sql_primary_keys_schema",
+                "sql_primary_keys_schema_no_match",
+                "sql_primary_keys_table",
+                "sql_primary_keys_table_orders",
+                "sql_primary_keys_table_wildcard",
+                "sql_primary_keys_then_fetch",
+                "sql_primary_keys_then_metadata",
                 "sql_tables_after_prepare",
                 "sql_tables_all",
                 "sql_tables_exact",

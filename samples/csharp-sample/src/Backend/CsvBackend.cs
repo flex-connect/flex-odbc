@@ -321,6 +321,31 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 ResultProjection.ToPage(page));
         }
 
+        public OperationResponse GetPrimaryKeys(
+            ulong connectionId,
+            ulong statementId,
+            string? catalog,
+            string? schema,
+            string table,
+            uint maxRows)
+        {
+            if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
+            {
+                return ResponseFactory.Failure("08003", "connection not open");
+            }
+
+            // A catalog call replaces the statement's query state.
+            prepared.Remove((connectionId, statementId));
+            var filters = new PrimaryKeyFilters(catalog, schema, table);
+            var cursor = new RowCursor(PrimaryKeyCatalog.Rows(filters));
+            DataPage page = cursor.TakePage(maxRows);
+            cursors[(connectionId, statementId)] = cursor;
+            return ResponseFactory.Success(
+                connectionId,
+                ResultProjection.ToResult(PrimaryKeyCatalog.Schema()),
+                ResultProjection.ToPage(page));
+        }
+
         public GetInfoResponse GetInfo(ulong connectionId, uint infoType)
         {
             if (!connections.TryGetValue(connectionId, out bool connected) || !connected)

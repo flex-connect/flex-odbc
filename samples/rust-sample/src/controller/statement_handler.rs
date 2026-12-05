@@ -1,7 +1,7 @@
 use flex_odbc_proto::{DescribeParamResponse, OperationResponse, Parameter};
 
 use crate::backend::Backend;
-use crate::model::{ColumnFilters, TableFilters};
+use crate::model::{ColumnFilters, PrimaryKeyFilters, TableFilters};
 
 /// Statement-level operations.
 pub struct StatementHandler;
@@ -73,6 +73,16 @@ impl StatementHandler {
         max_rows: u32,
     ) -> OperationResponse {
         backend.get_columns(connection_id, statement_id, filters, max_rows)
+    }
+
+    pub fn get_primary_keys<B: Backend>(
+        backend: &mut B,
+        connection_id: u64,
+        statement_id: u64,
+        filters: &PrimaryKeyFilters,
+        max_rows: u32,
+    ) -> OperationResponse {
+        backend.get_primary_keys(connection_id, statement_id, filters, max_rows)
     }
 
     pub fn free_stmt<B: Backend>(

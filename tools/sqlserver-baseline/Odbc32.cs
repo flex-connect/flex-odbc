@@ -389,6 +389,23 @@ internal static class Odbc
         short nameLength4);
 
     /// <summary>
+    /// Return the columns that make up a table's primary key as a standard
+    /// result set on <paramref name="statementHandle"/>. Each filter pointer is
+    /// marshalled by the caller so a null pointer, a NUL-terminated buffer with
+    /// <c>SQL_NTS</c>, and an explicit length can be passed. The caller reads
+    /// the result set with the usual metadata/fetch calls.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLPrimaryKeys(
+        IntPtr statementHandle,
+        IntPtr catalogName,
+        short nameLength1,
+        IntPtr schemaName,
+        short nameLength2,
+        IntPtr tableName,
+        short nameLength3);
+
+    /// <summary>
     /// The byte size of a C target type on Windows (SQLWCHAR is two bytes and
     /// the datetime structs are packed). Variable-length character targets
     /// report their element size; the caller sizes their buffers with

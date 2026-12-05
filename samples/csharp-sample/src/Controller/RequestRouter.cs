@@ -93,6 +93,17 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                             request.GetColumns.HasTable ? request.GetColumns.Table : null,
                             request.GetColumns.HasColumn ? request.GetColumns.Column : null,
                             request.GetColumns.MaxRows));
+                case Request.BodyOneofCase.GetPrimaryKeys:
+                    return Operation(
+                        request.RequestId,
+                        StatementHandler.GetPrimaryKeys(
+                            backend,
+                            request.GetPrimaryKeys.ConnectionId,
+                            request.GetPrimaryKeys.StatementId,
+                            request.GetPrimaryKeys.HasCatalog ? request.GetPrimaryKeys.Catalog : null,
+                            request.GetPrimaryKeys.HasSchema ? request.GetPrimaryKeys.Schema : null,
+                            request.GetPrimaryKeys.Table,
+                            request.GetPrimaryKeys.MaxRows));
                 case Request.BodyOneofCase.FreeStmt:
                     return Operation(
                         request.RequestId,

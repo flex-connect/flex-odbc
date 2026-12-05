@@ -20,13 +20,16 @@ paths:
   `oneof` body). 64 MiB maximum, checked before allocation.
 - The envelope carries `hello`, `alloc_env`, `free_env`, `set_env_attr`,
   `alloc_connect`, `connect`, `disconnect`, `free_connect`, `get_info = 23`,
-  `get_tables = 24`, `get_columns = 25`, `describe_param = 26`, the statement
+  `get_tables = 24`, `get_columns = 25`, `describe_param = 26`,
+  `get_primary_keys = 27`, the statement
   entries `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
   `free_stmt = 22`, and the out-of-band `cancel = 30` control entry. The host
   sends every envelope entry today: the lifecycle
   entries, `prepare`, `execute`, `exec_direct`, `fetch`, `free_stmt`, `connect`,
-  `disconnect`, `get_info`, `get_tables`, `get_columns`, and `describe_param`.
-  `GetTablesRequest` and `GetColumnsRequest` carry their filter strings as
+  `disconnect`, `get_info`, `get_tables`, `get_columns`, `describe_param`, and
+  `get_primary_keys`.
+  `GetTablesRequest`, `GetColumnsRequest`, and `GetPrimaryKeysRequest` carry
+  their filter strings as
   proto3 `optional` fields, so presence distinguishes the application's null
   pointer from a valid zero-length filter, plus `max_rows` for the first page;
   the reply is the existing `OperationResponse` `Result`/`Page` and later pages

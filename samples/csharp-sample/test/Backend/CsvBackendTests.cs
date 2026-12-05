@@ -771,6 +771,38 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void GetPrimaryKeysReturnsTheSampleKeys()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse response = backend.GetPrimaryKeys(
+                connectionId, 1, null, null, "customers", 0);
+            Assert.True(response.Success);
+            Assert.Equal(6, response.Result.Columns.Count);
+            List<Row> rows = CollectColumns(backend, connectionId, 1, response);
+            Assert.Single(rows);
+            Assert.True(rows[0].Cells[0].Null);
+            Assert.True(rows[0].Cells[1].Null);
+            Assert.Equal("customers", rows[0].Cells[2].Value.Text);
+            Assert.Equal("customer_id", rows[0].Cells[3].Value.Text);
+            Assert.Equal(1L, rows[0].Cells[4].Value.Integer);
+            Assert.Equal("PK_customers", rows[0].Cells[5].Value.Text);
+        }
+
+        [Fact]
+        public void GetPrimaryKeyTableIsLiteral()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            Assert.Empty(backend.GetPrimaryKeys(
+                connectionId, 1, null, null, "c%", 0).Page.Rows);
+            Assert.Empty(backend.GetPrimaryKeys(
+                connectionId, 2, null, null, string.Empty, 0).Page.Rows);
+            Assert.Empty(backend.GetPrimaryKeys(
+                connectionId, 3, "flex_odbc_test", null, "customers", 0).Page.Rows);
+        }
+
+        [Fact]
         public void AnswersConnectionInformation()
         {
             (CsvBackend backend, ulong connectionId) = Connected();

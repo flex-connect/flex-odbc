@@ -103,3 +103,16 @@ message GetColumnsRequest {
     optional string column = 6;
     uint32 max_rows = 7; // page size; 0 asks the sidecar for its default
 }
+
+// SQLPrimaryKeys filters. Field presence is the ODBC null-pointer distinction
+// for catalog/schema; `table` is required (a null TableName is HY009), so it is
+// a plain string and an empty string is the valid empty table name. All three
+// are literal value arguments, not search patterns.
+message GetPrimaryKeysRequest {
+    uint64 connection_id = 1;
+    uint64 statement_id = 2;
+    optional string catalog = 3;
+    optional string schema = 4;
+    string table = 5;
+    uint32 max_rows = 6; // page size; 0 asks the sidecar for its default
+}
