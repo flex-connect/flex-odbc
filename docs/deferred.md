@@ -24,6 +24,24 @@ behavior to resolve an item silently.
 
 ## Configuration (issue #3)
 
+### 2026-12-05 — Database/schema enumeration needs a wire probe — open
+- Found by: architect, while designing the setup dialog
+- Observed: the dialog can offer a Test button now, but listing databases or
+  schemas needs a live sidecar query, and the protocol has no probe or
+  property-discovery message.
+- Expected: enumeration is an optional setup aid; it must not be required to
+  render a dialog or connect.
+- Needed: design a probe request and a host-side service for out-of-process
+  providers in a later ADR; out of scope for the v1 setup dialog.
+
+### 2026-12-05 — ConfigDriver, file DSNs, and save-password are out of v1 — open
+- Found by: architect, while designing the setup dialog
+- Observed: v1 covers `ConfigDSN`/`ConfigDSNW` add/configure/remove and
+  `SQLDriverConnect` prompting only.
+- Expected: driver installation, `FILEDSN`/`SAVEFILE`/file DSNs, and secret
+  persistence are separate surfaces.
+- Needed: decide each in its own ADR after the v1 setup dialog lands.
+
 ### 2026-12-04 — DSN-level ODBC.INI overrides are deferred — open
 - Found by: coder, while implementing driver-level ODBCINST.INI discovery
 - Observed: the configuration is resolved during
@@ -31,8 +49,9 @@ behavior to resolve an item silently.
   supplied.
 - Expected: `ODBC.INI\<DSN>` values are per-connection configuration applied at
   `SQLConnect`/`SQLDriverConnect`.
-- Needed: defer the sidecar spawn to first connect, an ADR 0001/0002 lifecycle
-  change; out of scope for the configuration reader.
+- Needed: ADR 0005 settles this as host-side, connection-level resolution at
+  connect (`SQLConnect`/`SQLDriverConnect`), so no sidecar-spawn deferral is
+  needed; implementation is phase 3 of `docs/setup-dialog-plan.md`.
 
 ### 2026-12-04 — IM002/IM001 for a bad driver entry are deferred — open
 - Found by: coder, while implementing driver-level ODBCINST.INI discovery
@@ -742,10 +761,11 @@ behavior to resolve an item silently.
   defines `DriverCompletion` as selecting whether the driver prompts or
   completes the connection string; `SQL_DRIVER_PROMPT` requires a dialog using
   the window handle.
-- Needed: decide whether the driver hosts a connection dialog (and uses the
-  HWND) or leaves DSN/setup configuration to a separate setup DLL; capture the
-  completion-mode behavior before implementing. Out of scope for the current
-  phases; listed in the roadmap's "Explicitly out of scope / future".
+- Needed: ADR 0005 and `docs/setup-dialog-plan.md` settle the design: the
+  driver hosts the dialog through the shared setup engine, honors all four
+  completion modes, returns `IM008` for a null `HWND` in a prompting mode and
+  `SQL_NO_DATA` on cancel, and resolves DSN values host-side. Implementation is
+  phase 3 of the plan; remove this entry when it lands.
 
 ## Descriptor handles (Phase 1)
 

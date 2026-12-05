@@ -385,11 +385,10 @@ These are not phases and have no implementation or capture today:
 - **Multiple result sets** — `SQLMoreResults` and multiple-result batches.
 - **Bookmarks** — `SQL_ATTR_USE_BOOKMARKS`, `SQL_C_BOOKMARK`/
   `SQL_C_VARBOOKMARK`, and binding column 0 (currently `07006`).
-- **`SQLDriverConnect` prompting and the setup/DSN dialog** —
-  `SQL_DRIVER_PROMPT`/`COMPLETE`/`COMPLETE_REQUIRED` and the `HWND` are ignored;
-  the driver always behaves as no-prompt and echoes the input string. A
-  Windows setup DLL is tracked separately below, but the connect-prompt
-  behavior is not implemented.
+- **`SQLDriverConnect` prompting and the setup/DSN dialog** — designed in
+  ADR 0005 and `docs/setup-dialog-plan.md`, not yet implemented. The driver
+  currently ignores `SQL_DRIVER_PROMPT`/`COMPLETE`/`COMPLETE_REQUIRED` and the
+  `HWND`, behaves as no-prompt, and echoes the input string.
 
 ### Driver Manager end-to-end testing (required)
 
@@ -443,9 +442,10 @@ catalog functions; it is the diagnostic starting point for this tier.
 
 Tracked separately, not in this plan: read timeouts and out-of-band cancellation
 (#1; ADR 0002), sidecar reuse and idle shutdown (#22), ODBCINST.INI configuration
-(#3), Linux/unixODBC (#4), a Windows setup DLL, ODBC asynchronous execution
+(#3), Linux/unixODBC (#4), ODBC asynchronous execution
 (`SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`, `SQLCompleteAsync`), and
-remote/gRPC sidecars (future ADR).
+remote/gRPC sidecars (future ADR). The setup dialog and connect prompting are
+planned in ADR 0005 and `docs/setup-dialog-plan.md`.
 
 | Follow-up | Tracking |
 |---|---|
@@ -456,6 +456,7 @@ remote/gRPC sidecars (future ADR).
 | Remote/gRPC transport | future ADR; not an `ipc.mode` |
 | Pull/unary fetch | Phase 2; ADR 0002 |
 | Driver Manager end-to-end conformance (Windows DM now, unixODBC in #4) | "Driver Manager end-to-end testing"; CI provisioning; Phases 4–5 |
+| Setup dialog and `SQLDriverConnect` prompting | ADR 0005; `docs/setup-dialog-plan.md` |
 | DM 3.x classification path (pre-connect `SQLGetInfo` probe; 3.x `SQLExecDirect` fault) | deferred (2026-12-02); `docs/deferred.md`; revisit with the wider Phase 4/5 surface |
 
 ## Phase 0 specification

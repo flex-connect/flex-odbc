@@ -17,6 +17,7 @@ sdk/                       the driver crate -> flex_odbc.dll
   src/ipc/                 transport trait, framing, pipe implementation
   src/sidecar.rs           child process lifecycle and request/response
   src/config.rs            driver configuration discovery (ODBCINST.INI + properties) and parsing
+  src/setup/               setup engine: property schema, DSN registry, provider contract, headless dialog
   src/platform.rs          Windows helpers (module path, command line, registry access)
 crates/flex-odbc-proto/    prost-generated protocol types
 test-harness/              shared harness (lib + CLI) and SDK conformance tests
@@ -55,6 +56,13 @@ A registry key that omits a value falls through to the property file for that
 value, and `ipc.timeout.ms` stays file-only. The loader takes an injectable
 registry root: production passes `HKLM`, while the unit tests create a throwaway
 `HKCU\SOFTWARE\FlexOdbcTests\<unique>` key that is deleted on drop.
+
+At `SQLConnect`/`SQLDriverConnect` the host resolves a `DSN=` value from
+`HKCU\Software\ODBC\ODBC.INI` and then `HKLM\SOFTWARE\ODBC\ODBC.INI` (explicit
+connection-string values win) and forwards the merged keyword set. `NOPROMPT`
+with no DSN keeps the raw echo. `ConfigDSN` reads the user/system scope with
+`SQLGetConfigMode` from the ODBC Installer DLL (`odbccp32`), not `odbc32`; the
+setup-only `SetupSchema`/`SetupProvider` values are HKLM-only.
 
 ### Naming conventions
 
@@ -193,6 +201,16 @@ The test tiers are:
 
 `docs/conformance-matrix.md` maps each of the 55 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
+
+The setup tiers are added by ADR 0005: unit tests under `sdk/src/setup/**`
+(schema, DSN registry, merge/normalize, provider contract, completion logic),
+`test-harness/tests/setup_config_dsn.rs` (ConfigDSN add/configure/remove with a
+stub provider and an injected `ODBC.INI` root), and
+`test-harness/tests/connection_driver_connect_prompt.rs` (the four
+`DriverCompletion` modes, `IM008`, `SQL_NO_DATA`, `01004`, and the unchanged
+no-DSN `NOPROMPT` echo). Setup tests set `FLEX_ODBC_ODBCINI_ROOT` so they never
+touch real DSNs. There is no UI automation; a manual 64-bit `odbcad32.exe`
+smoke is documented and opt-in.
 
 Unit tests by file: `config.rs` (20), `ipc/frame.rs` (8), `odbc/convert/` (60),
 `odbc/attributes.rs` (9), `odbc/descriptor.rs` (16), `odbc/diag.rs` (3),
@@ -441,6 +459,7 @@ cargo test -p flex-odbc-test-harness -- --test-threads=1       # harness unit + 
 dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj    # C# sample
 mvn -B -f samples\java-sample\pom.xml test                     # Java sample
 .\scripts\test.ps1                                             # Rust, all samples, replay, queries, exports
+.\scripts\test-dm.ps1                                          # opt-in DM/setup smoke (not CI)
 dotnet run --project tools\sqlserver-baseline -c Release -- all   # re-capture both baselines
 ```
 
