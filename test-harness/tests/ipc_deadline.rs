@@ -125,14 +125,24 @@ fn blocked_frame_write_is_bounded_by_the_deadline() {
     // Just under the host's 1 MiB string cap, still far above any pipe buffer.
     let mut input = vec![b'A'; (1 << 20) - 1];
     input.push(0);
-    let mut out = [0u8; 128];
+    // Run the blocked call on a helper thread so a writer-thread regression
+    // fails a bounded assertion instead of hanging the test binary.
+    let (done, result) = std::sync::mpsc::channel();
+    let dbc_token = dbc as usize;
     let started = Instant::now();
-    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
-    let elapsed = started.elapsed();
+    let helper = std::thread::spawn(move || {
+        let mut out = [0u8; 128];
+        let (connected, _) = driver_connect(dbc_token as SQLHANDLE, &mut input, &mut out);
+        let _ = done.send((connected, started.elapsed()));
+    });
+    let (connected, elapsed) = result
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the blocked frame write must return within the deadline");
+    helper.join().expect("the connect helper finishes");
 
     assert_eq!(connected, SQL_ERROR, "a blocked frame write must time out");
     assert!(
-        elapsed < Duration::from_secs(10),
+        elapsed < Duration::from_secs(2),
         "the blocked write took {elapsed:?}, past the deadline"
     );
     expect_sqlstate(
