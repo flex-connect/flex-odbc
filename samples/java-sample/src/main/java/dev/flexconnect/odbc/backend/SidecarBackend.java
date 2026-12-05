@@ -76,5 +76,16 @@ public interface SidecarBackend {
             String table,
             int maxRows);
 
+    OperationResponse getForeignKeys(
+            long connectionId,
+            long statementId,
+            String pkCatalog,
+            String pkSchema,
+            String pkTable,
+            String fkCatalog,
+            String fkSchema,
+            String fkTable,
+            int maxRows);
+
     GetInfoResponse getInfo(long connectionId, int infoType);
 }

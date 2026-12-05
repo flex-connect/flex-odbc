@@ -133,6 +133,7 @@ try {
                 'SQLColumnsW',
                 'SQLPrimaryKeys',
                 'SQLPrimaryKeysW',
+                'SQLForeignKeys',
                 'SQLGetDiagRec', 'SQLGetDiagRecW', 'SQLGetDiagField', 'SQLGetDiagFieldW',
                 'SQLSetStmtAttr', 'SQLSetStmtAttrW', 'SQLGetStmtAttr', 'SQLGetStmtAttrW',
                 'SQLSetConnectAttr', 'SQLSetConnectAttrW', 'SQLGetConnectAttr', 'SQLGetConnectAttrW'

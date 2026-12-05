@@ -728,6 +728,7 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::GetTables(_) => "get_tables",
         request::Body::GetColumns(_) => "get_columns",
         request::Body::GetPrimaryKeys(_) => "get_primary_keys",
+        request::Body::GetForeignKeys(_) => "get_foreign_keys",
         request::Body::DescribeParam(_) => "describe_param",
         request::Body::ExecDirect(_) => "exec_direct",
         request::Body::Prepare(_) => "prepare",
@@ -1161,6 +1162,95 @@ fn filtered_primary_keys(
         .filter(|key| key.table == table)
         .map(|key| primary_key_row(key.table, key.column, key.pk_name))
         .collect()
+}
+
+/// The fourteen reference columns of a `SQLForeignKeys` result set. The ten
+/// character columns are `SQL_WVARCHAR` and `KEY_SEQ`, `UPDATE_RULE`,
+/// `DELETE_RULE`, and `DEFERRABILITY` are `SQL_SMALLINT`.
+fn foreign_keys_result() -> ResultMeta {
+    let column = |name: &str, type_code: i32, column_size: u64, nullable: bool| Column {
+        name: name.to_owned(),
+        type_code,
+        column_size,
+        decimal_digits: 0,
+        nullable,
+    };
+    ResultMeta {
+        columns: vec![
+            column("PKTABLE_CAT", SQL_WVARCHAR, 128, true),
+            column("PKTABLE_SCHEM", SQL_WVARCHAR, 128, true),
+            column("PKTABLE_NAME", SQL_WVARCHAR, 128, false),
+            column("PKCOLUMN_NAME", SQL_WVARCHAR, 128, false),
+            column("FKTABLE_CAT", SQL_WVARCHAR, 128, true),
+            column("FKTABLE_SCHEM", SQL_WVARCHAR, 128, true),
+            column("FKTABLE_NAME", SQL_WVARCHAR, 128, false),
+            column("FKCOLUMN_NAME", SQL_WVARCHAR, 128, false),
+            column("KEY_SEQ", SQL_SMALLINT, 5, false),
+            column("UPDATE_RULE", SQL_SMALLINT, 5, true),
+            column("DELETE_RULE", SQL_SMALLINT, 5, true),
+            column("FK_NAME", SQL_WVARCHAR, 128, true),
+            column("PK_NAME", SQL_WVARCHAR, 128, true),
+            column("DEFERRABILITY", SQL_SMALLINT, 5, true),
+        ],
+    }
+}
+
+/// One `SQLForeignKeys` row for the sample catalog: NULL catalog and schema on
+/// both sides, `orders.customer_id` referring to `customers.customer_id`, and
+/// the `FK_orders_customers`/`PK_customers` constraint names.
+fn foreign_key_row() -> Row {
+    Row {
+        cells: vec![
+            null_cell(),
+            null_cell(),
+            text_cell("customers"),
+            text_cell("customer_id"),
+            null_cell(),
+            null_cell(),
+            text_cell("orders"),
+            text_cell("customer_id"),
+            integer_cell(1),
+            integer_cell(1),
+            integer_cell(1),
+            text_cell("FK_orders_customers"),
+            text_cell("PK_customers"),
+            integer_cell(7),
+        ],
+    }
+}
+
+/// Apply the literal `SQLForeignKeys` filters to the sample catalog.
+///
+/// All six names are literal values, not search patterns. The sample has no
+/// catalog or schema, so only a null filter matches there. A null table selects
+/// the mode; the host rejects both table names being null, so at least one
+/// table name is present. The sample pair is the only relationship.
+fn filtered_foreign_keys(
+    pk_catalog: &Option<String>,
+    pk_schema: &Option<String>,
+    pk_table: &Option<String>,
+    fk_catalog: &Option<String>,
+    fk_schema: &Option<String>,
+    fk_table: &Option<String>,
+) -> Vec<Row> {
+    if !catalog_or_schema_matches(pk_catalog)
+        || !catalog_or_schema_matches(pk_schema)
+        || !catalog_or_schema_matches(fk_catalog)
+        || !catalog_or_schema_matches(fk_schema)
+    {
+        return Vec::new();
+    }
+    let matches = match (pk_table.as_deref(), fk_table.as_deref()) {
+        (Some(pk), Some(fk)) => pk == "customers" && fk == "orders",
+        (Some(pk), None) => pk == "customers",
+        (None, Some(fk)) => fk == "orders",
+        (None, None) => false,
+    };
+    if matches {
+        vec![foreign_key_row()]
+    } else {
+        Vec::new()
+    }
 }
 fn batched_columns(rows: Vec<Row>) -> Vec<Row> {
     let total = DEFAULT_PAGE_ROWS as usize + 2;
@@ -2319,6 +2409,63 @@ fn main() {
                     }
                 }
             }
+            request::Body::GetForeignKeys(foreign_keys) => {
+                match session.connections.get(&foreign_keys.connection_id) {
+                    None => operation(
+                        request_id,
+                        false,
+                        "HY000",
+                        "unknown connection id",
+                        foreign_keys.connection_id,
+                        None,
+                    ),
+                    Some(false) => operation(
+                        request_id,
+                        false,
+                        "08003",
+                        "connection not open",
+                        foreign_keys.connection_id,
+                        None,
+                    ),
+                    Some(true) if mode == "foreign-keys-fail" => {
+                        let state =
+                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+                        let message = env_var("MOCK_SIDECAR_MESSAGE")
+                            .unwrap_or_else(|| "mock get_foreign_keys failure".to_owned());
+                        operation(
+                            request_id,
+                            false,
+                            &state,
+                            &message,
+                            foreign_keys.connection_id,
+                            None,
+                        )
+                    }
+                    Some(true) => {
+                        // A catalog call replaces the statement's query state.
+                        let key = (foreign_keys.connection_id, foreign_keys.statement_id);
+                        session.pending_fetch.remove(&key);
+                        session.prepared.remove(&key);
+                        let rows = filtered_foreign_keys(
+                            &foreign_keys.pk_catalog,
+                            &foreign_keys.pk_schema,
+                            &foreign_keys.pk_table,
+                            &foreign_keys.fk_catalog,
+                            &foreign_keys.fk_schema,
+                            &foreign_keys.fk_table,
+                        );
+                        let mut cursor = CatalogCursor { rows, next: 0 };
+                        let page = cursor.take_page(foreign_keys.max_rows);
+                        session.catalog_cursors.insert(key, cursor);
+                        result_operation(
+                            request_id,
+                            foreign_keys.connection_id,
+                            foreign_keys_result(),
+                            page,
+                        )
+                    }
+                }
+            }
             request::Body::ExecDirect(exec) => match session.connections.get(&exec.connection_id) {
                 None => operation(
                     request_id,
@@ -3119,5 +3266,140 @@ mod tests {
         assert_eq!(text_cell_value(&cells[3]), Some("customer_id"));
         assert_eq!(integer_cell_value(&cells[4]), Some(1));
         assert_eq!(text_cell_value(&cells[5]), Some("PK_customers"));
+    }
+
+    #[test]
+    fn foreign_keys_result_has_the_fourteen_reference_columns() {
+        let columns = foreign_keys_result().columns;
+        let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "PKTABLE_CAT",
+                "PKTABLE_SCHEM",
+                "PKTABLE_NAME",
+                "PKCOLUMN_NAME",
+                "FKTABLE_CAT",
+                "FKTABLE_SCHEM",
+                "FKTABLE_NAME",
+                "FKCOLUMN_NAME",
+                "KEY_SEQ",
+                "UPDATE_RULE",
+                "DELETE_RULE",
+                "FK_NAME",
+                "PK_NAME",
+                "DEFERRABILITY",
+            ]
+        );
+    }
+
+    #[test]
+    fn foreign_key_filters_are_literal_and_select_the_sample_pair() {
+        assert_eq!(
+            filtered_foreign_keys(
+                &None,
+                &None,
+                &Some("customers".to_owned()),
+                &None,
+                &None,
+                &None
+            )
+            .len(),
+            1,
+            "the PK-specified mode returns the pair"
+        );
+        assert_eq!(
+            filtered_foreign_keys(
+                &None,
+                &None,
+                &None,
+                &None,
+                &None,
+                &Some("orders".to_owned())
+            )
+            .len(),
+            1,
+            "the FK-specified mode returns the pair"
+        );
+        assert!(
+            filtered_foreign_keys(
+                &None,
+                &None,
+                &Some("customers".to_owned()),
+                &None,
+                &None,
+                &Some("orders".to_owned())
+            )
+            .len()
+                == 1
+        );
+        assert!(
+            filtered_foreign_keys(&None, &None, &Some("c%".to_owned()), &None, &None, &None)
+                .is_empty(),
+            "table names are literal, not search patterns"
+        );
+        assert!(
+            filtered_foreign_keys(
+                &None,
+                &None,
+                &None,
+                &None,
+                &Some("no_such_schema_xyz".to_owned()),
+                &Some("orders".to_owned())
+            )
+            .is_empty()
+        );
+        assert!(
+            filtered_foreign_keys(
+                &None,
+                &None,
+                &None,
+                &Some("no_such_catalog_xyz".to_owned()),
+                &None,
+                &Some("orders".to_owned())
+            )
+            .is_empty()
+        );
+        assert!(
+            filtered_foreign_keys(
+                &None,
+                &None,
+                &None,
+                &None,
+                &None,
+                &Some("no_such_table_xyz".to_owned())
+            )
+            .is_empty()
+        );
+        assert!(
+            filtered_foreign_keys(&None, &None, &None, &None, &None, &Some(String::new()))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn foreign_key_rows_carry_the_sample_pair() {
+        let rows = filtered_foreign_keys(
+            &None,
+            &None,
+            &Some("customers".to_owned()),
+            &None,
+            &None,
+            &None,
+        );
+        assert_eq!(rows.len(), 1);
+        let cells = &rows[0].cells;
+        assert!(cells[0].null && cells[1].null);
+        assert_eq!(text_cell_value(&cells[2]), Some("customers"));
+        assert_eq!(text_cell_value(&cells[3]), Some("customer_id"));
+        assert!(cells[4].null && cells[5].null);
+        assert_eq!(text_cell_value(&cells[6]), Some("orders"));
+        assert_eq!(text_cell_value(&cells[7]), Some("customer_id"));
+        assert_eq!(integer_cell_value(&cells[8]), Some(1));
+        assert_eq!(integer_cell_value(&cells[9]), Some(1));
+        assert_eq!(integer_cell_value(&cells[10]), Some(1));
+        assert_eq!(text_cell_value(&cells[11]), Some("FK_orders_customers"));
+        assert_eq!(text_cell_value(&cells[12]), Some("PK_customers"));
+        assert_eq!(integer_cell_value(&cells[13]), Some(7));
     }
 }

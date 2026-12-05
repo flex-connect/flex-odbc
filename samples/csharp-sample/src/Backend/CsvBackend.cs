@@ -346,6 +346,35 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 ResultProjection.ToPage(page));
         }
 
+        public OperationResponse GetForeignKeys(
+            ulong connectionId,
+            ulong statementId,
+            string? pkCatalog,
+            string? pkSchema,
+            string? pkTable,
+            string? fkCatalog,
+            string? fkSchema,
+            string? fkTable,
+            uint maxRows)
+        {
+            if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
+            {
+                return ResponseFactory.Failure("08003", "connection not open");
+            }
+
+            // A catalog call replaces the statement's query state.
+            prepared.Remove((connectionId, statementId));
+            var filters = new ForeignKeyFilters(
+                pkCatalog, pkSchema, pkTable, fkCatalog, fkSchema, fkTable);
+            var cursor = new RowCursor(ForeignKeyCatalog.Rows(filters));
+            DataPage page = cursor.TakePage(maxRows);
+            cursors[(connectionId, statementId)] = cursor;
+            return ResponseFactory.Success(
+                connectionId,
+                ResultProjection.ToResult(ForeignKeyCatalog.Schema()),
+                ResultProjection.ToPage(page));
+        }
+
         public GetInfoResponse GetInfo(ulong connectionId, uint infoType)
         {
             if (!connections.TryGetValue(connectionId, out bool connected) || !connected)

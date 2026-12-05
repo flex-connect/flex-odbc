@@ -73,6 +73,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLTables",
     "SQLColumns",
     "SQLPrimaryKeys",
+    "SQLForeignKeys",
     "SQLGetDiagRec",
     "SQLGetDiagField",
 ];
@@ -759,6 +760,19 @@ fn execute_step(
             let schema = filter_arg(step, "schema")?;
             let table = filter_arg(step, "table")?;
             let return_code = driver.primary_keys(handle, catalog, schema, table);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
+        "SQLForeignKeys" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let pk_catalog = filter_arg(step, "pkCatalog")?;
+            let pk_schema = filter_arg(step, "pkSchema")?;
+            let pk_table = filter_arg(step, "pkTable")?;
+            let fk_catalog = filter_arg(step, "fkCatalog")?;
+            let fk_schema = filter_arg(step, "fkSchema")?;
+            let fk_table = filter_arg(step, "fkTable")?;
+            let return_code = driver.foreign_keys(
+                handle, pk_catalog, pk_schema, pk_table, fk_catalog, fk_schema, fk_table,
+            );
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLGetInfo" => {
@@ -1963,6 +1977,19 @@ mod tests {
                 "sql_columns_table_wildcard",
                 "sql_columns_then_fetch",
                 "sql_columns_then_metadata",
+                "sql_foreign_keys_after_prepare",
+                "sql_foreign_keys_both_tables",
+                "sql_foreign_keys_catalog",
+                "sql_foreign_keys_catalog_no_match",
+                "sql_foreign_keys_fk_table",
+                "sql_foreign_keys_no_match",
+                "sql_foreign_keys_open_cursor",
+                "sql_foreign_keys_pk_table",
+                "sql_foreign_keys_pk_table_wildcard",
+                "sql_foreign_keys_schema",
+                "sql_foreign_keys_schema_no_match",
+                "sql_foreign_keys_then_fetch",
+                "sql_foreign_keys_then_metadata",
                 "sql_primary_keys_after_prepare",
                 "sql_primary_keys_catalog",
                 "sql_primary_keys_catalog_no_match",
