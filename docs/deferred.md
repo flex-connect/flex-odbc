@@ -1188,13 +1188,13 @@ behavior to resolve an item silently.
 
 ## SQLNativeSql (Phase 5)
 
-### 2026-12-05 — `.claude/rules/odbc-behavior.md` is stale after SQLNativeSql — open
-- Found by: architect, while landing `SQLNativeSql` (Phase 5)
+### 2026-12-05 — `.claude/rules/odbc-behavior.md` is stale after SQLNativeSqlW — open
+- Found by: architect, while landing `SQLNativeSqlW` (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md` still says 39 supported ids / 55
-  exported symbols and sixteen wide entrypoints, and has no `SQLNativeSql`
-  bullet. The landed branch has 43 supported ids, 63 exported symbols, and
-  twenty wide entrypoints; `docs/conformance-matrix.md`, `docs/handoff.md`,
-  `DEVELOPMENT.md`, and `docs/roadmap.md` are updated.
+  exported symbols and sixteen wide entrypoints, and has no `SQLNativeSql` or
+  `SQLNativeSqlW` bullet. The landed branch has 43 supported ids, 64 exported
+  symbols, and twenty-one wide entrypoints; `docs/conformance-matrix.md`,
+  `docs/handoff.md`, `DEVELOPMENT.md`, and `docs/roadmap.md` are updated.
 - Expected: the rule files track the landed surface (see the SQLForeignKeys
   item under "Statement and connection attributes").
 - Needed: apply the update when writes under `.claude/` are permitted; the
