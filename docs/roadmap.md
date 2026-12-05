@@ -8,15 +8,16 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 36 entrypoints: environment/connection lifecycle, connect,
-  `SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFreeStmt`, `SQLCloseCursor`,
-  `SQLFetch`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
-  `SQLColAttribute`, `SQLRowCount`, `SQLBindCol`, `SQLBindParameter`,
-  `SQLNumParams`, `SQLDescribeParam`, `SQLGetInfo`,
-  `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`,
-  `SQLSetStmtAttr`, `SQLGetStmtAttr`, `SQLSetConnectAttr`,
-  `SQLGetConnectAttr`, and diagnostics (`sdk/abi-tests/tests/exports.rs`,
-  `scripts/test.ps1`).
+- The DLL exports 62 entrypoints: environment/connection lifecycle, connect
+  (ANSI/wide), `SQLPrepare(W)`, `SQLExecDirect(W)`, `SQLExecute`,
+  `SQLFreeStmt`, `SQLCloseCursor`, `SQLFetch`, `SQLGetData`, `SQLNumResultCols`,
+  `SQLDescribeCol(W)`, `SQLColAttribute(W)`, `SQLRowCount`, `SQLBindCol`,
+  `SQLBindParameter`, `SQLNumParams`, `SQLDescribeParam`, `SQLGetInfo(W)`,
+  `SQLGetFunctions`, `SQLGetTypeInfo(W)`, `SQLTables(W)`, `SQLColumns(W)`,
+  `SQLPrimaryKeys(W)`, `SQLForeignKeys(W)`, `SQLSetCursorName(W)`,
+  `SQLGetCursorName(W)`, `SQLSetStmtAttr(W)`, `SQLGetStmtAttr(W)`,
+  `SQLSetConnectAttr(W)`, `SQLGetConnectAttr(W)`, cancellation, and
+  diagnostics (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
 - `SQLPrepare` (ANSI) sends `prepare` with the query and installs the IRD from
   `OperationResponse.result`; it opens no cursor and caches no row count. An
   open cursor is `24000` before the request, text validation matches
