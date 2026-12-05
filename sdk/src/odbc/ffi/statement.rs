@@ -2309,6 +2309,9 @@ pub unsafe extern "system" fn SQLColumnsW(
 
 /// Return the primary-key columns of one table.
 ///
+/// Shared by `SQLPrimaryKeys` (ANSI) and `SQLPrimaryKeysW`: `wide` selects the
+/// `SQLWCHAR`-unit reader, while the rest of the behavior is identical.
+///
 /// This is sidecar-backed: the host forwards the three filters verbatim in a
 /// `get_primary_keys` request and installs the returned `Result`/first `Page`
 /// like a query execution, so `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/
@@ -2325,16 +2328,12 @@ pub unsafe extern "system" fn SQLColumnsW(
 ///
 /// # Safety
 ///
-/// Each non-null filter pointer must be readable for its length (ANSI bytes),
-/// or NUL-terminated when its length is `SQL_NTS`.
+/// Each non-null filter pointer must be readable for its length (ANSI bytes or
+/// wide units), or NUL-terminated when its length is `SQL_NTS`.
 unsafe fn primary_keys(
     statement_handle: SQLHSTMT,
-    catalog_name: *const SQLCHAR,
-    name_length1: SQLSMALLINT,
-    schema_name: *const SQLCHAR,
-    name_length2: SQLSMALLINT,
-    table_name: *const SQLCHAR,
-    name_length3: SQLSMALLINT,
+    filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
+    wide: bool,
 ) -> SQLRETURN {
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
@@ -2363,11 +2362,22 @@ unsafe fn primary_keys(
         return SQL_ERROR;
     }
 
+    let [
+        (catalog_name, name_length1),
+        (schema_name, name_length2),
+        (table_name, name_length3),
+    ] = filters;
+
     // Read the filters left to right. The catalog and schema null pointers
     // are unconstrained; a negative length other than SQL_NTS is invalid.
     // SAFETY: the caller guarantees each non-null buffer is readable for
     // its length, or NUL-terminated for SQL_NTS.
-    let catalog = match unsafe { read_filter(catalog_name, name_length1) } {
+    let catalog = if wide {
+        unsafe { read_wide_filter(catalog_name.cast::<SQLWCHAR>(), name_length1) }
+    } else {
+        unsafe { read_filter(catalog_name.cast::<SQLCHAR>(), name_length1) }
+    };
+    let catalog = match catalog {
         Ok(catalog) => catalog,
         Err(()) => {
             stmt.diags
@@ -2375,7 +2385,13 @@ unsafe fn primary_keys(
             return SQL_ERROR;
         }
     };
-    let schema = match unsafe { read_filter(schema_name, name_length2) } {
+    // SAFETY: as above.
+    let schema = if wide {
+        unsafe { read_wide_filter(schema_name.cast::<SQLWCHAR>(), name_length2) }
+    } else {
+        unsafe { read_filter(schema_name.cast::<SQLCHAR>(), name_length2) }
+    };
+    let schema = match schema {
         Ok(schema) => schema,
         Err(()) => {
             stmt.diags
@@ -2384,7 +2400,8 @@ unsafe fn primary_keys(
         }
     };
     // The reference makes TableName a required argument: a null pointer is
-    // HY009, distinct from a valid zero-length name.
+    // HY009, distinct from a valid zero-length name. The check precedes
+    // reading its length.
     if table_name.is_null() {
         stmt.diags.set(
             "HY009",
@@ -2393,9 +2410,14 @@ unsafe fn primary_keys(
         );
         return SQL_ERROR;
     }
-    // SAFETY: the caller guarantees the non-null buffer is readable for its
-    // length, or NUL-terminated for SQL_NTS.
-    let table = match unsafe { read_filter(table_name, name_length3) } {
+    // SAFETY: the non-null buffer is readable for its length, or
+    // NUL-terminated for SQL_NTS.
+    let table = if wide {
+        unsafe { read_wide_filter(table_name.cast::<SQLWCHAR>(), name_length3) }
+    } else {
+        unsafe { read_filter(table_name.cast::<SQLCHAR>(), name_length3) }
+    };
+    let table = match table {
         Ok(Some(table)) => table,
         // A non-null pointer only fails here on an invalid length.
         _ => {
@@ -2474,12 +2496,44 @@ pub unsafe extern "system" fn SQLPrimaryKeys(
         unsafe {
             primary_keys(
                 statement_handle,
-                catalog_name,
-                name_length1,
-                schema_name,
-                name_length2,
-                table_name,
-                name_length3,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                ],
+                false,
+            )
+        }
+    })
+}
+
+/// Return the primary-key columns of one wide table.
+///
+/// The three name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..3`
+/// count `SQLWCHAR` units, not bytes. All three are literal value arguments,
+/// not search patterns; `TableName` is required. See [`primary_keys`] for the
+/// shared behavior.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLPrimaryKeysW(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            primary_keys(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                ],
+                true,
             )
         }
     })
