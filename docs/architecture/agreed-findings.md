@@ -81,6 +81,9 @@ Fix them through the normal roles (`odbc-coder` for code, architect for docs).
 
 ### F4 — medium — malformed reply SQLSTATE varies by call site
 
+- **Resolved:** `feat/sqlstate-consistency` — every unexpected well-formed
+  reply, including fetch success with no page, is `HY000`; transport errors
+  stay `08S01`.
 - Evidence: `sdk/src/odbc/ffi/statement.rs:124-131,1123-1132,1133-1142` map an
   unexpected well-formed reply to `08001`; prepare/execute/describe-param and
   the catalog adapters use `HY000` (`:296-302,607-613,935-941,2023-2029`). The
@@ -103,6 +106,9 @@ Fix them through the normal roles (`odbc-coder` for code, architect for docs).
 
 ### F6 — low — `SQLDisconnect` uses `08001` on an established connection
 
+- **Resolved:** `feat/sqlstate-consistency` — an established `SQLDisconnect`
+  maps a transport failure to `08S01` and an unexpected reply to `HY000`;
+  `08001` remains only for establishing.
 - Evidence: `sdk/src/odbc/ffi/connection.rs:595-601,603-614`; pinned by
   `test-harness/tests/transport_failures.rs:93-103`. ADR 0002 (`:82-89`) says
   `08S01` mid-operation; `SQLGetInfo` already does (`connection.rs:443-449`).

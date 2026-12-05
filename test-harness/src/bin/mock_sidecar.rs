@@ -5,7 +5,7 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|primary-keys-fail|close|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|hang|stall-after-alloc-connect|slow|cancel-hang`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|primary-keys-fail|close|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|disconnect-wrong-body|hang|stall-after-alloc-connect|slow|cancel-hang`
 //!
 //! `hang` serves the handshake and `alloc_env`, then reads each later request
 //! and never replies; `stall-after-alloc-connect` serves the handshake,
@@ -35,8 +35,11 @@
 //!   request, `get-info-malformed` returns a successful reply with no
 //!   value, and `describe-param-malformed` returns a successful
 //!   `describe_param` reply whose SQL type the host cannot accept;
-//!   `die-after-prepare` exits after the successful prepare reply so the
-//!   following `execute` fails on the pipe
+//!   `exec-direct-wrong-body`, `fetch-wrong-body`, and
+//!   `disconnect-wrong-body` answer the named request with a well-formed
+//!   envelope carrying an unrelated body so the host's protocol-error
+//!   (`HY000`) path runs; `die-after-prepare` exits after the successful
+//!   prepare reply so the following `execute` fails on the pipe
 //! - `MOCK_SIDECAR_SQLSTATE`, `MOCK_SIDECAR_MESSAGE` (failure record for
 //!   connect, exec_direct, execute, and prepare; an `exec_direct` query containing
 //!   `FAIL` also fails with the connection-failure defaults)
@@ -1392,6 +1395,20 @@ fn response(request_id: u64, body: response::Body) -> Response {
     }
 }
 
+/// A well-formed envelope carrying a body the outstanding request cannot
+/// expect; the host must report a protocol error (`HY000`).
+fn unexpected_body(request_id: u64) -> Response {
+    response(
+        request_id,
+        response::Body::GetInfo(GetInfoResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            value: None,
+        }),
+    )
+}
+
 fn operation(
     request_id: u64,
     success: bool,
@@ -1512,7 +1529,8 @@ fn exec_direct_response(
             *cell = text_cell("not-an-integer");
         }
         result_operation(request_id, exec.connection_id, demo_result(query), page)
-    } else if mode == "fetch-batches" && !query.contains("where 1 = 0") {
+    } else if matches!(mode, "fetch-batches" | "fetch-wrong-body") && !query.contains("where 1 = 0")
+    {
         session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
         let mut full = demo_page(query);
         let first = if full.rows.is_empty() {
@@ -2090,21 +2108,25 @@ fn main() {
                 }
             }
             request::Body::Disconnect(disconnect) => {
-                match session.connections.get_mut(&disconnect.connection_id) {
-                    Some(connected) => {
-                        *connected = false;
-                        session.clear_prepared_connection(disconnect.connection_id);
-                        session.clear_catalog_cursors_connection(disconnect.connection_id);
-                        operation(request_id, true, "", "", disconnect.connection_id, None)
+                if mode == "disconnect-wrong-body" {
+                    unexpected_body(request_id)
+                } else {
+                    match session.connections.get_mut(&disconnect.connection_id) {
+                        Some(connected) => {
+                            *connected = false;
+                            session.clear_prepared_connection(disconnect.connection_id);
+                            session.clear_catalog_cursors_connection(disconnect.connection_id);
+                            operation(request_id, true, "", "", disconnect.connection_id, None)
+                        }
+                        None => operation(
+                            request_id,
+                            false,
+                            "08003",
+                            "connection not open",
+                            disconnect.connection_id,
+                            None,
+                        ),
                     }
-                    None => operation(
-                        request_id,
-                        false,
-                        "08003",
-                        "connection not open",
-                        disconnect.connection_id,
-                        None,
-                    ),
                 }
             }
             request::Body::FreeConnect(free) => {
@@ -2308,6 +2330,7 @@ fn main() {
                     exec.connection_id,
                     None,
                 ),
+                Some(true) if mode == "exec-direct-wrong-body" => unexpected_body(request_id),
                 Some(true) => match substitute_parameters(&exec.query, &exec.parameters) {
                     Err((state, message)) => {
                         operation(request_id, false, state, &message, exec.connection_id, None)
@@ -2446,6 +2469,7 @@ fn main() {
                     fetch.connection_id,
                     None,
                 ),
+                Some(true) if mode == "fetch-wrong-body" => unexpected_body(request_id),
                 Some(true) => {
                     let key = (fetch.connection_id, fetch.statement_id);
                     let page = match session.catalog_cursors.get_mut(&key) {
