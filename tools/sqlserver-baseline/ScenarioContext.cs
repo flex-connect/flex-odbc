@@ -1873,6 +1873,87 @@ internal sealed class ScenarioContext
         }
     }
 
+    /// <summary>
+    /// Call SQLStatistics with the three name filters, the index type
+    /// (<paramref name="unique"/>), and the accuracy option
+    /// (<paramref name="reserved"/>). Each name is a null pointer, a
+    /// NUL-terminated buffer with <c>SQL_NTS</c>, or an explicit character
+    /// length; the step args record the kind and text so a replay can rebuild
+    /// the exact call. TableName is required, and all three names are literal
+    /// values, not search patterns. On success the helper reads the returned
+    /// statistics result set with SQLNumResultCols/SQLDescribeCol/SQLFetch/
+    /// SQLGetData -- outside the recorded steps -- and stores a compact,
+    /// deterministic summary. Those values are backend-specific and
+    /// reference-only; no scenario matches <c>result</c>. A scenario that wants
+    /// to exercise the cursor itself passes <paramref name="readResult"/> false
+    /// so the helper leaves it untouched.
+    /// </summary>
+    internal short GetStatistics(
+        IntPtr statement,
+        TableFilter catalog,
+        TableFilter schema,
+        TableFilter table,
+        ushort unique,
+        ushort reserved,
+        string[]? match = null,
+        bool readResult = true,
+        string? handleName = null)
+    {
+        IntPtr catalogBuffer = IntPtr.Zero;
+        IntPtr schemaBuffer = IntPtr.Zero;
+        IntPtr tableBuffer = IntPtr.Zero;
+        bool succeeded = false;
+        try
+        {
+            catalogBuffer = MarshalFilter(catalog);
+            schemaBuffer = MarshalFilter(schema);
+            tableBuffer = MarshalFilter(table);
+            Dictionary<string, object?> args = Args(
+                ("handle", handleName ?? NameOf(statement)));
+            AddFilter(args, "catalog", catalog);
+            AddFilter(args, "schema", schema);
+            AddFilter(args, "table", table);
+            args["unique"] = StatisticsUniqueName(unique);
+            args["reserved"] = StatisticsReservedName(reserved);
+            return Run(
+                "sql_statistics",
+                "SQLStatistics",
+                args,
+                "assert",
+                match ?? ["return"],
+                () =>
+                {
+                    short code = Odbc.SQLStatistics(
+                        statement,
+                        catalogBuffer,
+                        catalog.Length,
+                        schemaBuffer,
+                        schema.Length,
+                        tableBuffer,
+                        table.Length,
+                        unique,
+                        reserved);
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                Odbc.SQL_HANDLE_STMT,
+                statement,
+                step =>
+                {
+                    if (readResult && succeeded)
+                    {
+                        step.Result = StatisticsResult(statement);
+                    }
+                });
+        }
+        finally
+        {
+            FreeFilter(catalogBuffer);
+            FreeFilter(schemaBuffer);
+            FreeFilter(tableBuffer);
+        }
+    }
+
     private static IntPtr MarshalFilter(TableFilter filter)
     {
         if (filter.Text is null)
@@ -2327,6 +2408,95 @@ internal sealed class ScenarioContext
             ["fkName"] = Cell(11),
             ["pkName"] = Cell(12),
             ["deferrability"] = Cell(13),
+        };
+    }
+
+    /// <summary>
+    /// Read the SQLStatistics result set. The thirteen reference columns are
+    /// recorded in full (name, concise type, size, decimal digits,
+    /// nullability) so a driver that reorders or drops a column is visible.
+    /// Every row is counted; only rows for the sample catalog's tables are
+    /// kept, as the thirteen reference fields as ANSI text. A failing read
+    /// records the return symbol instead.
+    /// </summary>
+    private static Dictionary<string, object?> StatisticsResult(IntPtr statement)
+    {
+        short countRc = Odbc.SQLNumResultCols(statement, out short columnCount);
+        if (!Succeeded(countRc))
+        {
+            return new Dictionary<string, object?>
+            {
+                ["columnCountReturn"] = ReturnSymbol(countRc),
+            };
+        }
+
+        List<Dictionary<string, object?>> columns = new();
+        for (ushort column = 1; column <= (ushort)columnCount; column++)
+        {
+            columns.Add(CatalogColumn(statement, column));
+        }
+
+        int rowCount = 0;
+        List<Dictionary<string, object?>> rows = new();
+        while (true)
+        {
+            short fetchRc = Odbc.SQLFetch(statement);
+            if (fetchRc == Odbc.SQL_NO_DATA)
+            {
+                break;
+            }
+            if (!Succeeded(fetchRc))
+            {
+                break;
+            }
+            rowCount++;
+            string?[] cells = new string?[columnCount];
+            for (ushort column = 1; column <= (ushort)columnCount; column++)
+            {
+                cells[column - 1] = ReadCatalogCell(statement, column);
+            }
+            // TABLE_NAME is column 3. Rows for other tables (system catalog
+            // views and so on) contribute to rowCount only.
+            if (columnCount >= 13
+                && cells[2] is string tableName
+                && FixtureTables.Contains(tableName))
+            {
+                rows.Add(StatisticsRow(cells));
+            }
+        }
+
+        return new Dictionary<string, object?>
+        {
+            ["columnCount"] = (int)columnCount,
+            ["columns"] = columns,
+            ["rowCount"] = rowCount,
+            ["rows"] = rows,
+        };
+    }
+
+    /// <summary>
+    /// Project one SQLStatistics row onto its thirteen reference fields. Values
+    /// are read as ANSI text and are reference-only; the fixture never matches
+    /// them.
+    /// </summary>
+    private static Dictionary<string, object?> StatisticsRow(string?[] cells)
+    {
+        string? Cell(int index) => index < cells.Length ? cells[index] : null;
+        return new Dictionary<string, object?>
+        {
+            ["tableCat"] = Cell(0),
+            ["tableSchem"] = Cell(1),
+            ["tableName"] = Cell(2),
+            ["nonUnique"] = Cell(3),
+            ["indexQualifier"] = Cell(4),
+            ["indexName"] = Cell(5),
+            ["type"] = Cell(6),
+            ["ordinalPosition"] = Cell(7),
+            ["columnName"] = Cell(8),
+            ["ascOrDesc"] = Cell(9),
+            ["cardinality"] = Cell(10),
+            ["pages"] = Cell(11),
+            ["filterCondition"] = Cell(12),
         };
     }
 
@@ -4225,6 +4395,26 @@ internal sealed class ScenarioContext
             1550 => "SQL_API_SQLCANCELHANDLE",
             1551 => "SQL_API_SQLCOMPLETEASYNC",
             _ => $"FunctionId({id})",
+        };
+    }
+
+    private static string StatisticsUniqueName(ushort unique)
+    {
+        return unique switch
+        {
+            Odbc.SQL_INDEX_UNIQUE => "SQL_INDEX_UNIQUE",
+            Odbc.SQL_INDEX_ALL => "SQL_INDEX_ALL",
+            _ => $"Unique({unique})",
+        };
+    }
+
+    private static string StatisticsReservedName(ushort reserved)
+    {
+        return reserved switch
+        {
+            Odbc.SQL_QUICK => "SQL_QUICK",
+            Odbc.SQL_ENSURE => "SQL_ENSURE",
+            _ => $"Reserved({reserved})",
         };
     }
 

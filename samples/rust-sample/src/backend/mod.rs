@@ -5,7 +5,9 @@ mod csv_backend;
 
 use flex_odbc_proto::{DescribeParamResponse, GetInfoResponse, OperationResponse, Parameter};
 
-use crate::model::{ColumnFilters, ForeignKeyFilters, PrimaryKeyFilters, TableFilters};
+use crate::model::{
+    ColumnFilters, ForeignKeyFilters, PrimaryKeyFilters, StatisticsFilters, TableFilters,
+};
 use crate::view::ResponseFactory;
 
 pub use csv_backend::CsvBackend;
@@ -98,6 +100,16 @@ pub trait Backend {
         connection_id: u64,
         statement_id: u64,
         filters: &PrimaryKeyFilters,
+        max_rows: u32,
+    ) -> OperationResponse;
+
+    /// Return the statistics and indexes of one table, replacing the
+    /// statement's query state with the catalog cursor.
+    fn get_statistics(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        filters: &StatisticsFilters,
         max_rows: u32,
     ) -> OperationResponse;
 

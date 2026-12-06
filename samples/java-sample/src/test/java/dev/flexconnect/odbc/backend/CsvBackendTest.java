@@ -710,6 +710,43 @@ class CsvBackendTest {
     }
 
     @Test
+    void getStatisticsReturnsTheTableStatisticAndIndex() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().getStatistics(
+            fixture.connectionId(), 1, null, null, "customers", 1, 0, 0);
+
+        assertTrue(response.getSuccess());
+        assertEquals(13, response.getResult().getColumnsCount());
+        List<Row> rows = collectColumns(
+            fixture.backend(), fixture.connectionId(), 1, response);
+        assertEquals(2, rows.size());
+        assertEquals(0, rows.get(0).getCells(6).getValue().getInteger());
+        assertEquals(6, rows.get(0).getCells(10).getValue().getInteger());
+        assertEquals("PK_customers", rows.get(1).getCells(5).getValue().getText());
+        assertEquals("customer_id", rows.get(1).getCells(8).getValue().getText());
+    }
+
+    @Test
+    void getStatisticsTableIsLiteral() {
+        Connected fixture = connected();
+
+        assertTrue(fixture.backend().getStatistics(
+            fixture.connectionId(), 1, null, null, "c%", 1, 0, 0).getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getStatistics(
+            fixture.connectionId(), 2, null, null, "order_", 1, 0, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getStatistics(
+            fixture.connectionId(), 3, null, null, "", 1, 0, 0).getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getStatistics(
+            fixture.connectionId(), 4, "flex_odbc_test", null, "customers", 1, 0, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getStatistics(
+            fixture.connectionId(), 5, null, "dbo", "customers", 1, 0, 0)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
     void getForeignKeysReturnsTheSamplePair() {
         Connected fixture = connected();
 

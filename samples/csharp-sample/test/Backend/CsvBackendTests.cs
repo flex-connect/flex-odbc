@@ -803,6 +803,56 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void GetStatisticsReturnsTheTableStatisticAndIndex()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse response = backend.GetStatistics(
+                connectionId, 1, null, null, "customers", 1, 0, 0);
+            Assert.True(response.Success);
+            Assert.Equal(13, response.Result.Columns.Count);
+            List<Row> rows = CollectColumns(backend, connectionId, 1, response);
+            Assert.Equal(2, rows.Count);
+            Assert.Equal(0L, rows[0].Cells[6].Value.Integer);
+            Assert.Equal(6L, rows[0].Cells[10].Value.Integer);
+            Assert.Equal("PK_customers", rows[1].Cells[5].Value.Text);
+            Assert.Equal("customer_id", rows[1].Cells[8].Value.Text);
+        }
+
+        [Fact]
+        public void GetStatisticsTableIsLiteral()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            Assert.Empty(backend.GetStatistics(
+                connectionId, 1, null, null, "c%", 1, 0, 0).Page.Rows);
+            Assert.Empty(backend.GetStatistics(
+                connectionId, 2, null, null, "order_", 1, 0, 0).Page.Rows);
+            Assert.Empty(backend.GetStatistics(
+                connectionId, 3, null, null, string.Empty, 1, 0, 0).Page.Rows);
+            Assert.Empty(backend.GetStatistics(
+                connectionId, 4, "flex_odbc_test", null, "customers", 1, 0, 0).Page.Rows);
+            Assert.Empty(backend.GetStatistics(
+                connectionId, 5, null, "dbo", "customers", 1, 0, 0).Page.Rows);
+        }
+
+        [Fact]
+        public void GetStatisticsBothUniqueValuesKeepTheTableStatistic()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            foreach (ushort unique in new ushort[] { 0, 1 })
+            {
+                OperationResponse response = backend.GetStatistics(
+                    connectionId, (ulong)(unique + 1), null, null, "customers", unique, 0, 0);
+                List<Row> rows = CollectColumns(
+                    backend, connectionId, (ulong)(unique + 1), response);
+                Assert.Equal(2, rows.Count);
+                Assert.Equal(0L, rows[0].Cells[6].Value.Integer);
+            }
+        }
+
+        [Fact]
         public void GetForeignKeysReturnsTheSamplePair()
         {
             (CsvBackend backend, ulong connectionId) = Connected();

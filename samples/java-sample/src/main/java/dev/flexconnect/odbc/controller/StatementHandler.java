@@ -89,6 +89,20 @@ public final class StatementHandler {
             connectionId, statementId, catalog, schema, table, maxRows);
     }
 
+    public static OperationResponse getStatistics(
+            SidecarBackend backend,
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            int unique,
+            int reserved,
+            int maxRows) {
+        return backend.getStatistics(
+            connectionId, statementId, catalog, schema, table, unique, reserved, maxRows);
+    }
+
     public static OperationResponse getForeignKeys(
             SidecarBackend backend,
             long connectionId,

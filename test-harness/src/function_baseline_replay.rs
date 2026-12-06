@@ -83,6 +83,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLColumns",
     "SQLPrimaryKeys",
     "SQLForeignKeys",
+    "SQLStatistics",
     "SQLNativeSql",
     "SQLNativeSqlW",
     "SQLGetDiagRec",
@@ -129,6 +130,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLColumns",
     "SQLPrimaryKeys",
     "SQLForeignKeys",
+    "SQLStatistics",
     "SQLSetCursorName",
     "SQLGetCursorName",
     "SQLSetCursorNameW",
@@ -1359,6 +1361,16 @@ fn execute_step(
             );
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
+        "SQLStatistics" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let catalog = filter_arg(step, "catalog")?;
+            let schema = filter_arg(step, "schema")?;
+            let table = filter_arg(step, "table")?;
+            let unique = index_type_code(arg_str(step, "unique")?)?;
+            let reserved = reserved_option_code(arg_str(step, "reserved")?)?;
+            let return_code = driver.statistics(handle, catalog, schema, table, unique, reserved);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
         "SQLGetInfo" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
             let info_type = arg_i64(step, "infoType")?;
@@ -1751,6 +1763,24 @@ fn filter_arg(step: &Step, name: &str) -> Result<FilterArg, String> {
             "step '{}': unknown {name} filter kind '{other}'",
             step.id
         )),
+    }
+}
+
+/// Map a captured `SQLStatistics.Unique` symbol onto its ODBC value.
+fn index_type_code(name: &str) -> Result<SQLUSMALLINT, String> {
+    match name {
+        "SQL_INDEX_UNIQUE" => Ok(0),
+        "SQL_INDEX_ALL" => Ok(1),
+        other => Err(format!("unknown SQLStatistics Unique option '{other}'")),
+    }
+}
+
+/// Map a captured `SQLStatistics.Reserved` symbol onto its ODBC value.
+fn reserved_option_code(name: &str) -> Result<SQLUSMALLINT, String> {
+    match name {
+        "SQL_QUICK" => Ok(0),
+        "SQL_ENSURE" => Ok(1),
+        other => Err(format!("unknown SQLStatistics Reserved option '{other}'")),
     }
 }
 
@@ -2949,6 +2979,22 @@ mod tests {
                 "sql_primary_keys_table_wildcard",
                 "sql_primary_keys_then_fetch",
                 "sql_primary_keys_then_metadata",
+                "sql_statistics_after_disconnect",
+                "sql_statistics_after_prepare",
+                "sql_statistics_catalog",
+                "sql_statistics_catalog_no_match",
+                "sql_statistics_no_match",
+                "sql_statistics_open_cursor",
+                "sql_statistics_reserved_ensure",
+                "sql_statistics_schema",
+                "sql_statistics_schema_no_match",
+                "sql_statistics_table",
+                "sql_statistics_table_orders",
+                "sql_statistics_table_percent_literal",
+                "sql_statistics_table_underscore_literal",
+                "sql_statistics_then_fetch",
+                "sql_statistics_then_metadata",
+                "sql_statistics_unique_only",
                 "sql_tables_after_prepare",
                 "sql_tables_all",
                 "sql_tables_exact",

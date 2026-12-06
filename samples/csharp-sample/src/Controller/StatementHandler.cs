@@ -113,6 +113,28 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                 maxRows);
         }
 
+        public static OperationResponse GetStatistics(
+            ISidecarBackend backend,
+            ulong connectionId,
+            ulong statementId,
+            string? catalog,
+            string? schema,
+            string table,
+            ushort unique,
+            ushort reserved,
+            uint maxRows)
+        {
+            return backend.GetStatistics(
+                connectionId,
+                statementId,
+                catalog,
+                schema,
+                table,
+                unique,
+                reserved,
+                maxRows);
+        }
+
         public static OperationResponse GetForeignKeys(
             ISidecarBackend backend,
             ulong connectionId,

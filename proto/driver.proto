@@ -41,6 +41,7 @@ message Request {
         DescribeParamRequest describe_param = 26;
         GetPrimaryKeysRequest get_primary_keys = 27;
         GetForeignKeysRequest get_foreign_keys = 28;
+        GetStatisticsRequest get_statistics = 29;
         // Out-of-band cancellation control (ADR 0002). Sent only when the
         // sidecar advertised `HelloResponse.supports_cancel`.
         CancelRequest cancel = 30;
