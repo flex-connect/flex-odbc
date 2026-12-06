@@ -552,6 +552,8 @@ process on every machine:
   `docs/roadmap.md`, each with its tool list and a `model` alias.
 - `.claude/rules/` and `.claude/skills/` — path-scoped rules and the test
   authoring skill.
+- `docs/queue-progress.md` — the progress-event contract between the task
+  architect and `scripts/queue-runner.ps1`.
 
 `.claude/settings.local.json` is per-machine and gitignored. Keep provider and
 model pinning there, never in the checked-in files.
