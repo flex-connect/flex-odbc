@@ -865,6 +865,18 @@ class CsvBackendTest {
         assertEquals("dbo", rows.get(0).getCells(5).getValue().getText());
         assertEquals("INSERT", rows.get(0).getCells(6).getValue().getText());
         assertEquals("YES", rows.get(0).getCells(7).getValue().getText());
+
+        // Rows are ordered by TABLE_CAT, TABLE_SCHEM, TABLE_NAME, COLUMN_NAME,
+        // PRIVILEGE: active/INSERT first, rating/UPDATE last.
+        List<Row> all = collectColumns(
+            fixture.backend(), fixture.connectionId(), 2,
+            fixture.backend().getColumnPrivileges(
+                fixture.connectionId(), 2, null, null, "customers", null, 0));
+        assertEquals(28, all.size());
+        assertEquals("active", all.get(0).getCells(3).getValue().getText());
+        assertEquals("INSERT", all.get(0).getCells(6).getValue().getText());
+        assertEquals("rating", all.get(27).getCells(3).getValue().getText());
+        assertEquals("UPDATE", all.get(27).getCells(6).getValue().getText());
     }
 
     @Test

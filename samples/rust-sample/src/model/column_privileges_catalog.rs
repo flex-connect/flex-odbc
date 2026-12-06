@@ -76,17 +76,28 @@ impl ColumnPrivilegesCatalog {
         if filters.catalog.is_some() || !literal_matches(filters.schema.as_deref(), SAMPLE_SCHEMA) {
             return Vec::new();
         }
-        SAMPLE_COLUMNS
+        // The reference orders the rows by TABLE_CAT, TABLE_SCHEM, TABLE_NAME,
+        // COLUMN_NAME, PRIVILEGE. `TABLE_CAT` is NULL and `TABLE_SCHEM` is the
+        // constant `dbo`; `SAMPLE_PRIVILEGES` is already in privilege order, so
+        // sorting the selected columns by table and name gives the reference
+        // order. Do not reorder `SAMPLE_COLUMNS`: it is the sample's ordinal
+        // order.
+        let mut selected: Vec<(&str, &str)> = SAMPLE_COLUMNS
             .iter()
-            .filter(|(table, _)| literal_matches(Some(filters.table.as_str()), table))
-            .filter(|(_, column)| pattern_matches(filters.column.as_deref(), column))
+            .copied()
+            .filter(|sample| literal_matches(Some(filters.table.as_str()), sample.0))
+            .filter(|sample| pattern_matches(filters.column.as_deref(), sample.1))
+            .collect();
+        selected.sort_by(|left, right| left.0.cmp(right.0).then_with(|| left.1.cmp(right.1)));
+        selected
+            .into_iter()
             .flat_map(|(table, column)| {
                 SAMPLE_PRIVILEGES.iter().map(move |privilege| {
                     DataRow::new(vec![
                         DataCell::Null,
                         DataCell::text(SAMPLE_SCHEMA),
-                        DataCell::text(*table),
-                        DataCell::text(*column),
+                        DataCell::text(table),
+                        DataCell::text(column),
                         DataCell::text(SAMPLE_SCHEMA),
                         DataCell::text(SAMPLE_GRANTEE),
                         DataCell::text(*privilege),
@@ -222,6 +233,16 @@ mod tests {
             ..filters()
         };
         assert!(names(&no_match).is_empty());
+    }
+
+    #[test]
+    fn rows_are_ordered_by_table_column_and_privilege() {
+        let rows = ColumnPrivilegesCatalog::rows(&filters());
+        assert_eq!(rows.len(), 28);
+        assert_eq!(rows[0].cells[3], crate::model::DataCell::text("active"));
+        assert_eq!(rows[0].cells[6], crate::model::DataCell::text("INSERT"));
+        assert_eq!(rows[27].cells[3], crate::model::DataCell::text("rating"));
+        assert_eq!(rows[27].cells[6], crate::model::DataCell::text("UPDATE"));
     }
 
     #[test]

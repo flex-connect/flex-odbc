@@ -961,6 +961,18 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             Assert.Equal("dbo", rows[0].Cells[5].Value.Text);
             Assert.Equal("INSERT", rows[0].Cells[6].Value.Text);
             Assert.Equal("YES", rows[0].Cells[7].Value.Text);
+
+            // Rows are ordered by TABLE_CAT, TABLE_SCHEM, TABLE_NAME,
+            // COLUMN_NAME, PRIVILEGE: active/INSERT first, rating/UPDATE last.
+            List<Row> all = CollectColumns(
+                backend, connectionId, 2,
+                backend.GetColumnPrivileges(
+                    connectionId, 2, null, null, "customers", null, 0));
+            Assert.Equal(28, all.Count);
+            Assert.Equal("active", all[0].Cells[3].Value.Text);
+            Assert.Equal("INSERT", all[0].Cells[6].Value.Text);
+            Assert.Equal("rating", all[27].Cells[3].Value.Text);
+            Assert.Equal("UPDATE", all[27].Cells[6].Value.Text);
         }
 
         [Fact]

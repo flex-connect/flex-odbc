@@ -1572,10 +1572,24 @@ fn filtered_column_privileges(
     if !catalog_or_schema_matches(catalog) || !literal_matches(schema, "dbo") {
         return Vec::new();
     }
-    SAMPLE_COLUMNS
+    // The reference orders the rows by TABLE_CAT, TABLE_SCHEM, TABLE_NAME,
+    // COLUMN_NAME, PRIVILEGE. `TABLE_CAT` is NULL and `TABLE_SCHEM` is the
+    // constant `dbo`; `SAMPLE_COLUMN_PRIVILEGES` is already in privilege order,
+    // so sorting the selected columns by table and name gives the reference
+    // order. Do not reorder `SAMPLE_COLUMNS`: `SQLColumns` needs its ordinal
+    // order.
+    let mut selected: Vec<&SampleColumn> = SAMPLE_COLUMNS
         .iter()
         .filter(|sample| literal_matches(table, sample.table))
         .filter(|sample| pattern_matches(column, sample.name))
+        .collect();
+    selected.sort_by(|left, right| {
+        left.table
+            .cmp(right.table)
+            .then_with(|| left.name.cmp(right.name))
+    });
+    selected
+        .into_iter()
         .flat_map(|sample| {
             SAMPLE_COLUMN_PRIVILEGES
                 .iter()
@@ -4409,6 +4423,14 @@ mod tests {
             &None,
         );
         assert_eq!(customers.len(), 28);
+        assert_eq!(
+            column_privilege_cells(&customers)[0],
+            ("customers", "active", "INSERT")
+        );
+        assert_eq!(
+            column_privilege_cells(&customers)[27],
+            ("customers", "rating", "UPDATE")
+        );
 
         // The column name is a search pattern.
         assert_eq!(

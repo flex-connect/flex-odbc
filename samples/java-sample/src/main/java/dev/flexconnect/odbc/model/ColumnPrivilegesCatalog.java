@@ -1,6 +1,7 @@
 package dev.flexconnect.odbc.model;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -60,13 +61,25 @@ public final class ColumnPrivilegesCatalog {
                 || !literalMatches(filters.schema(), SAMPLE_SCHEMA)) {
             return List.of();
         }
-        List<DataRow> rows = new ArrayList<>();
+        // The reference orders the rows by TABLE_CAT, TABLE_SCHEM, TABLE_NAME,
+        // COLUMN_NAME, PRIVILEGE. TABLE_CAT is NULL and TABLE_SCHEM is the
+        // constant dbo, so ordering the selected columns by table and name, then
+        // the privileges, gives the reference order. Do not reorder
+        // SAMPLE_COLUMNS: it is the sample's ordinal order.
+        List<String[]> selected = new ArrayList<>();
         for (String[] sample : SAMPLE_COLUMNS) {
-            if (!literalMatches(filters.table(), sample[0])
-                    || !patternMatches(filters.column(), sample[1])) {
-                continue;
+            if (literalMatches(filters.table(), sample[0])
+                    && patternMatches(filters.column(), sample[1])) {
+                selected.add(sample);
             }
-            for (String privilege : SAMPLE_PRIVILEGES) {
+        }
+        selected.sort(Comparator.comparing((String[] sample) -> sample[0])
+            .thenComparing(sample -> sample[1]));
+        List<String> privileges = new ArrayList<>(SAMPLE_PRIVILEGES);
+        privileges.sort(Comparator.naturalOrder());
+        List<DataRow> rows = new ArrayList<>();
+        for (String[] sample : selected) {
+            for (String privilege : privileges) {
                 rows.add(row(sample[0], sample[1], privilege));
             }
         }

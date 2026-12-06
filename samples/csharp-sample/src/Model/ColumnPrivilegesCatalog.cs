@@ -80,11 +80,19 @@ namespace FlexOdbc.Sidecar.CSharp.Model
             {
                 return Array.Empty<DataRow>();
             }
+            // The reference orders the rows by TABLE_CAT, TABLE_SCHEM,
+            // TABLE_NAME, COLUMN_NAME, PRIVILEGE. TABLE_CAT is NULL and
+            // TABLE_SCHEM is the constant dbo, so ordering the selected columns
+            // by table and name, then the privileges, gives the reference order.
+            // Do not reorder SampleColumns: it is the sample's ordinal order.
             return SampleColumns
                 .Where(sample => LiteralMatches(filters.Table, sample.Table))
                 .Where(sample => PatternMatches(filters.Column, sample.Column))
-                .SelectMany(sample => SamplePrivileges.Select(
-                    privilege => Row(sample.Table, sample.Column, privilege)))
+                .OrderBy(sample => sample.Table, StringComparer.Ordinal)
+                .ThenBy(sample => sample.Column, StringComparer.Ordinal)
+                .SelectMany(sample => SamplePrivileges
+                    .OrderBy(privilege => privilege, StringComparer.Ordinal)
+                    .Select(privilege => Row(sample.Table, sample.Column, privilege)))
                 .ToList();
         }
 

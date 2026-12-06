@@ -156,7 +156,7 @@ fn statement_column_privileges() {
     assert_eq!(first[0], None, "TABLE_CAT is NULL");
     assert_eq!(first[1].as_deref(), Some("dbo"));
     assert_eq!(first[2].as_deref(), Some("customers"));
-    assert_eq!(first[3].as_deref(), Some("customer_id"));
+    assert_eq!(first[3].as_deref(), Some("active"));
     assert_eq!(first[4].as_deref(), Some("dbo"));
     assert_eq!(first[5].as_deref(), Some("dbo"));
     assert_eq!(first[6].as_deref(), Some("INSERT"));
