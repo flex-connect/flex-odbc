@@ -140,6 +140,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLProcedures",
     "SQLProcedureColumns",
     "SQLTablePrivileges",
+    "SQLColumnPrivileges",
     "SQLSetCursorName",
     "SQLGetCursorName",
     "SQLSetCursorNameW",
