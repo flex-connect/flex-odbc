@@ -3024,6 +3024,9 @@ pub unsafe extern "system" fn SQLForeignKeysW(
 
 /// Return the procedures that match the three catalog filters.
 ///
+/// Shared by `SQLProcedures` (ANSI) and `SQLProceduresW`: `wide` selects the
+/// `SQLWCHAR`-unit reader, while the rest of the behavior is identical.
+///
 /// This is sidecar-backed: the host forwards the filters verbatim in a
 /// `get_procedures` request and installs the returned `Result`/first `Page`
 /// like a query execution, so `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/
@@ -3040,11 +3043,12 @@ pub unsafe extern "system" fn SQLForeignKeysW(
 ///
 /// # Safety
 ///
-/// Each non-null filter pointer must be readable for its length (ANSI bytes),
-/// or NUL-terminated when its length is `SQL_NTS`.
+/// Each non-null filter pointer must be readable for its length (ANSI bytes or
+/// wide units), or NUL-terminated when its length is `SQL_NTS`.
 unsafe fn procedures(
     statement_handle: SQLHSTMT,
-    filters: [(*const SQLCHAR, SQLSMALLINT); 3],
+    filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
+    wide: bool,
 ) -> SQLRETURN {
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
@@ -3073,16 +3077,35 @@ unsafe fn procedures(
         return SQL_ERROR;
     }
 
+    let [
+        (catalog_name, name_length1),
+        (schema_name, name_length2),
+        (proc_name, name_length3),
+    ] = filters;
+
     // Read the filters left to right. Each null pointer is unconstrained; a
     // non-null pointer carries its text, and a negative length other than
     // SQL_NTS is invalid.
     // SAFETY: the caller guarantees each non-null buffer is readable for its
     // length, or NUL-terminated for SQL_NTS.
-    let filters = match (
-        unsafe { read_filter(filters[0].0, filters[0].1) },
-        unsafe { read_filter(filters[1].0, filters[1].1) },
-        unsafe { read_filter(filters[2].0, filters[2].1) },
-    ) {
+    let read = if wide {
+        unsafe {
+            (
+                read_wide_filter(catalog_name.cast::<SQLWCHAR>(), name_length1),
+                read_wide_filter(schema_name.cast::<SQLWCHAR>(), name_length2),
+                read_wide_filter(proc_name.cast::<SQLWCHAR>(), name_length3),
+            )
+        }
+    } else {
+        unsafe {
+            (
+                read_filter(catalog_name.cast::<SQLCHAR>(), name_length1),
+                read_filter(schema_name.cast::<SQLCHAR>(), name_length2),
+                read_filter(proc_name.cast::<SQLCHAR>(), name_length3),
+            )
+        }
+    };
+    let filters = match read {
         (Ok(catalog), Ok(schema), Ok(proc)) => handles::ProceduresFilters {
             catalog,
             schema,
@@ -3161,6 +3184,40 @@ pub unsafe extern "system" fn SQLProcedures(
                     (schema_name.cast(), name_length2),
                     (proc_name.cast(), name_length3),
                 ],
+                false,
+            )
+        }
+    })
+}
+
+/// Return the procedures that match the three wide catalog filters.
+///
+/// The three name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..3`
+/// count `SQLWCHAR` units, not bytes. `CatalogName` is a literal value and
+/// `SchemaName`/`ProcName` are string search patterns; a null pointer leaves
+/// that dimension unconstrained and its length is ignored. See [`procedures`]
+/// for the shared behavior.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLProceduresW(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    proc_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            procedures(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (proc_name.cast(), name_length3),
+                ],
+                true,
             )
         }
     })
