@@ -1,0 +1,513 @@
+//! The optional out-of-process setup provider (ADR 0005 §4).
+//!
+//! One provider process is spawned per invocation with JSON on stdin/stdout
+//! and inherited stderr. The command comes only from
+//! [`DriverConfig::setup_provider`]; values and secrets travel on stdin and
+//! never in argv.
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, TryRecvError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::DriverConfig;
+use crate::error::PlatformError;
+use crate::platform::{self, CommandSpec};
+
+/// The provider request/response contract id.
+pub const SETUP_CONTRACT: &str = "flex-odbc-setup/1";
+/// Per-invocation deadline when the caller does not override it.
+pub const DEFAULT_PROVIDER_TIMEOUT: Duration = Duration::from_secs(30);
+/// Upper bound on the bytes read from provider stdout.
+pub const MAX_PROVIDER_RESPONSE_BYTES: usize = 1024 * 1024;
+
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
+
+/// The dialog mode a provider runs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupMode {
+    Add,
+    Configure,
+    ConnectPrompt,
+}
+
+/// The ODBC.INI scope a provider writes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SetupScope {
+    User,
+    System,
+}
+
+/// Provider flags for the current invocation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupFlags {
+    #[serde(default)]
+    pub test: bool,
+}
+
+/// A re-invocation request after the host rejected a returned `ok`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupRetry {
+    pub reason: String,
+    pub keys: Vec<String>,
+}
+
+/// The JSON document written to a provider's stdin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetupRequest {
+    pub contract: String,
+    pub mode: SetupMode,
+    pub driver: String,
+    pub dsn: Option<String>,
+    pub scope: SetupScope,
+    pub hwnd: Option<String>,
+    pub schema: serde_json::Value,
+    pub values: BTreeMap<String, String>,
+    pub secret_keys: Vec<String>,
+    pub flags: SetupFlags,
+    pub retry: Option<SetupRetry>,
+}
+
+impl SetupRequest {
+    /// Build a request for `mode` with the required fields filled in.
+    pub fn new(mode: SetupMode, driver: impl Into<String>, schema: serde_json::Value) -> Self {
+        Self {
+            contract: SETUP_CONTRACT.to_owned(),
+            mode,
+            driver: driver.into(),
+            dsn: None,
+            scope: SetupScope::User,
+            hwnd: None,
+            schema,
+            values: BTreeMap::new(),
+            secret_keys: Vec::new(),
+            flags: SetupFlags::default(),
+            retry: None,
+        }
+    }
+}
+
+/// The provider's answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SetupAction {
+    Ok,
+    Cancel,
+}
+
+/// A provider message shown to the user or logged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupDiagnostic {
+    pub severity: String,
+    pub message: String,
+}
+
+/// The JSON document read from a provider's stdout.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetupResponse {
+    pub contract: String,
+    pub action: SetupAction,
+    #[serde(default)]
+    pub dsn: Option<String>,
+    #[serde(default)]
+    pub values: BTreeMap<String, String>,
+    #[serde(default)]
+    pub diagnostics: Vec<SetupDiagnostic>,
+}
+
+/// A provider discovery, spawn, or protocol failure.
+#[derive(Debug, thiserror::Error)]
+pub enum ProviderError {
+    #[error("invalid setup provider command: {0}")]
+    Command(#[from] PlatformError),
+    #[error("failed to serialize the setup provider request: {0}")]
+    RequestEncoding(#[source] serde_json::Error),
+    #[error("the setup provider did not expose stdin/stdout pipes")]
+    MissingStdio,
+    #[error("failed to spawn the setup provider: {0}")]
+    Spawn(#[source] std::io::Error),
+    #[error("failed to write the setup provider request: {0}")]
+    Write(#[source] std::io::Error),
+    #[error("failed to read the setup provider response: {0}")]
+    Read(#[source] std::io::Error),
+    #[error("the setup provider exited with {code:?}")]
+    Exit { code: Option<i32> },
+    #[error("the setup provider timed out")]
+    Timeout,
+    #[error("the setup provider response exceeded {limit} bytes")]
+    ResponseTooLarge { limit: usize },
+    #[error("the setup provider response is not valid UTF-8")]
+    Encoding,
+    #[error("the setup provider response is not valid JSON: {0}")]
+    Malformed(#[source] serde_json::Error),
+    #[error("unexpected setup provider contract {found:?}")]
+    Contract { found: String },
+    #[error("setup request contract {found:?}, expected {expected:?}")]
+    RequestContract {
+        found: String,
+        expected: &'static str,
+    },
+}
+
+/// A configured provider command and its per-invocation deadline.
+pub struct SetupProvider {
+    command: CommandSpec,
+    timeout: Duration,
+}
+
+impl SetupProvider {
+    /// `None` when the driver config has no non-empty `setup_provider`.
+    pub fn from_config(config: &DriverConfig) -> Result<Option<Self>, ProviderError> {
+        let Some(raw) = config.setup_provider.as_deref() else {
+            return Ok(None);
+        };
+        if raw.trim().is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Self::from_command(raw)?))
+    }
+
+    /// Parse an absolute provider command line with the default timeout.
+    pub fn from_command(raw: &str) -> Result<Self, ProviderError> {
+        Ok(Self {
+            command: CommandSpec::parse_absolute(raw)?,
+            timeout: DEFAULT_PROVIDER_TIMEOUT,
+        })
+    }
+
+    /// Replace the per-invocation deadline.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    pub fn command(&self) -> &CommandSpec {
+        &self.command
+    }
+
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    /// Spawn one provider process and exchange the request and response.
+    pub fn invoke(&self, request: &SetupRequest) -> Result<SetupResponse, ProviderError> {
+        if request.contract != SETUP_CONTRACT {
+            return Err(ProviderError::RequestContract {
+                found: request.contract.clone(),
+                expected: SETUP_CONTRACT,
+            });
+        }
+        let payload = serde_json::to_vec(request).map_err(ProviderError::RequestEncoding)?;
+        let deadline = Instant::now().checked_add(self.timeout);
+
+        let mut child = Command::new(&self.command.program)
+            .args(&self.command.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(ProviderError::Spawn)?;
+
+        // Best-effort: the host may already be in a job that refuses nesting.
+        if let Err(error) = platform::keep_child_on_host_exit(&child) {
+            eprintln!("flex-odbc: could not bind the setup provider to the host job: {error}");
+        }
+
+        let Some(stdin) = child.stdin.take() else {
+            reap(&mut child);
+            return Err(ProviderError::MissingStdio);
+        };
+        let Some(stdout) = child.stdout.take() else {
+            reap(&mut child);
+            return Err(ProviderError::MissingStdio);
+        };
+
+        // Each pipe gets its own thread and result channel so the deadline
+        // covers the write as well as the read, and neither is joined blindly.
+        let (write_tx, write_rx) = mpsc::channel();
+        let _writer = thread::spawn(move || {
+            let _ = write_tx.send(write_request(stdin, &payload));
+        });
+        let (read_tx, read_rx) = mpsc::channel();
+        let _reader = thread::spawn(move || {
+            let _ = read_tx.send(read_bounded(stdout));
+        });
+
+        let mut read_result: Option<ReadOutcome> = None;
+        let mut write_result: Option<std::io::Result<()>> = None;
+        let mut status: Option<ExitStatus> = None;
+
+        // Poll both pipes and the child until all three report. The deadline
+        // is checked first, so a child that exits or a read that becomes
+        // oversize just past it still yields `Timeout`.
+        let outcome = loop {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                break Outcome::TimedOut;
+            }
+
+            if read_result.is_none() {
+                match read_rx.try_recv() {
+                    Ok(outcome) => read_result = Some(outcome),
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => {
+                        read_result = Some(ReadOutcome::Failed(std::io::Error::other(
+                            "the setup provider reader stopped",
+                        )));
+                    }
+                }
+            }
+
+            if write_result.is_none() {
+                match write_rx.try_recv() {
+                    Ok(result) => write_result = Some(result),
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => {
+                        write_result = Some(Err(std::io::Error::other(
+                            "the setup provider writer stopped",
+                        )));
+                    }
+                }
+            }
+
+            if status.is_none() {
+                match child.try_wait() {
+                    Ok(Some(exit)) => status = Some(exit),
+                    Ok(None) => {}
+                    Err(error) => break Outcome::WaitFailed(error),
+                }
+            }
+
+            if matches!(read_result, Some(ReadOutcome::TooLarge)) {
+                break Outcome::TooLarge;
+            }
+
+            if status.is_some() && read_result.is_some() && write_result.is_some() {
+                break Outcome::Complete;
+            }
+
+            thread::sleep(POLL_INTERVAL);
+        };
+
+        // Reap the direct child on failure, but never join a thread still
+        // blocked on a pipe a helper may have inherited; let it detach.
+        match outcome {
+            Outcome::TimedOut => {
+                reap(&mut child);
+                return Err(ProviderError::Timeout);
+            }
+            Outcome::TooLarge => {
+                reap(&mut child);
+                return Err(ProviderError::ResponseTooLarge {
+                    limit: MAX_PROVIDER_RESPONSE_BYTES,
+                });
+            }
+            Outcome::WaitFailed(error) => {
+                reap(&mut child);
+                return Err(ProviderError::Read(error));
+            }
+            Outcome::Complete => {}
+        }
+
+        // The child exited and both pipes reached EOF. First match wins:
+        // oversize, nonzero exit, write, then decode.
+        let bytes = match read_result.expect("a read outcome is present") {
+            ReadOutcome::Done(bytes) => bytes,
+            ReadOutcome::TooLarge => {
+                return Err(ProviderError::ResponseTooLarge {
+                    limit: MAX_PROVIDER_RESPONSE_BYTES,
+                });
+            }
+            ReadOutcome::Failed(error) => return Err(ProviderError::Read(error)),
+        };
+        let status = status.expect("an exit status is present");
+        if !status.success() {
+            return Err(ProviderError::Exit {
+                code: status.code(),
+            });
+        }
+        if let Err(error) = write_result.expect("a write result is present") {
+            return Err(ProviderError::Write(error));
+        }
+
+        let text = std::str::from_utf8(&bytes).map_err(|_| ProviderError::Encoding)?;
+        let response: SetupResponse =
+            serde_json::from_str(text).map_err(ProviderError::Malformed)?;
+        if response.contract != SETUP_CONTRACT {
+            return Err(ProviderError::Contract {
+                found: response.contract,
+            });
+        }
+        Ok(response)
+    }
+}
+
+fn reap(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn write_request(mut stdin: std::process::ChildStdin, payload: &[u8]) -> std::io::Result<()> {
+    stdin.write_all(payload)?;
+    stdin.flush()
+}
+
+enum Outcome {
+    Complete,
+    TooLarge,
+    TimedOut,
+    WaitFailed(std::io::Error),
+}
+
+enum ReadOutcome {
+    Done(Vec<u8>),
+    TooLarge,
+    Failed(std::io::Error),
+}
+
+fn read_bounded(mut stdout: ChildStdout) -> ReadOutcome {
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match stdout.read(&mut chunk) {
+            Ok(0) => return ReadOutcome::Done(buffer),
+            Ok(read) => {
+                if buffer.len() + read > MAX_PROVIDER_RESPONSE_BYTES {
+                    return ReadOutcome::TooLarge;
+                }
+                buffer.extend_from_slice(&chunk[..read]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return ReadOutcome::Failed(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_contract_constants_are_pinned() {
+        assert_eq!(SETUP_CONTRACT, "flex-odbc-setup/1");
+        assert_eq!(DEFAULT_PROVIDER_TIMEOUT, Duration::from_secs(30));
+        assert_eq!(MAX_PROVIDER_RESPONSE_BYTES, 1024 * 1024);
+    }
+
+    #[test]
+    fn new_request_fills_the_defaults() {
+        let schema = serde_json::json!({"version": 1});
+        let request = SetupRequest::new(SetupMode::Add, "flex-odbc", schema.clone());
+
+        assert_eq!(request.contract, SETUP_CONTRACT);
+        assert_eq!(request.mode, SetupMode::Add);
+        assert_eq!(request.driver, "flex-odbc");
+        assert_eq!(request.schema, schema);
+        assert_eq!(request.scope, SetupScope::User);
+        assert!(request.dsn.is_none());
+        assert!(request.hwnd.is_none());
+        assert!(request.values.is_empty());
+        assert!(request.secret_keys.is_empty());
+        assert_eq!(request.flags, SetupFlags::default());
+        assert!(request.retry.is_none());
+    }
+
+    #[test]
+    fn a_request_serializes_every_key() {
+        let mut request =
+            SetupRequest::new(SetupMode::Configure, "flex-odbc", serde_json::json!({}));
+        request.scope = SetupScope::System;
+        request
+            .values
+            .insert("Server".to_owned(), "localhost".to_owned());
+        request.secret_keys.push("Password".to_owned());
+
+        let value = serde_json::to_value(&request).expect("serialize");
+        let object = value.as_object().expect("an object");
+
+        for key in [
+            "contract",
+            "mode",
+            "driver",
+            "dsn",
+            "scope",
+            "hwnd",
+            "schema",
+            "values",
+            "secret_keys",
+            "flags",
+            "retry",
+        ] {
+            assert!(object.contains_key(key), "missing {key}");
+        }
+        assert_eq!(value["contract"], serde_json::json!(SETUP_CONTRACT));
+        assert_eq!(value["mode"], serde_json::json!("configure"));
+        assert_eq!(value["scope"], serde_json::json!("system"));
+        assert_eq!(value["dsn"], serde_json::Value::Null);
+        assert_eq!(value["hwnd"], serde_json::Value::Null);
+        assert_eq!(value["retry"], serde_json::Value::Null);
+        assert_eq!(value["values"], serde_json::json!({"Server": "localhost"}));
+        assert_eq!(value["secret_keys"], serde_json::json!(["Password"]));
+
+        assert_eq!(
+            serde_json::to_value(SetupMode::Add).expect("serialize"),
+            serde_json::json!("add")
+        );
+        assert_eq!(
+            serde_json::to_value(SetupMode::ConnectPrompt).expect("serialize"),
+            serde_json::json!("connect_prompt")
+        );
+        assert_eq!(
+            serde_json::to_value(SetupScope::User).expect("serialize"),
+            serde_json::json!("user")
+        );
+    }
+
+    #[test]
+    fn a_response_parses_with_defaulted_and_present_members() {
+        let minimal: SetupResponse =
+            serde_json::from_str(r#"{"contract":"flex-odbc-setup/1","action":"ok"}"#)
+                .expect("parse minimal");
+        assert_eq!(minimal.contract, SETUP_CONTRACT);
+        assert_eq!(minimal.action, SetupAction::Ok);
+        assert_eq!(minimal.dsn, None);
+        assert!(minimal.values.is_empty());
+        assert!(minimal.diagnostics.is_empty());
+
+        let full: SetupResponse = serde_json::from_str(
+            r#"{"contract":"flex-odbc-setup/1","action":"cancel","dsn":"MyDSN",
+                "values":{"Server":"localhost"},
+                "diagnostics":[{"severity":"warning","message":"check the port"}]}"#,
+        )
+        .expect("parse full");
+        assert_eq!(full.action, SetupAction::Cancel);
+        assert_eq!(full.dsn.as_deref(), Some("MyDSN"));
+        assert_eq!(
+            full.values.get("Server").map(String::as_str),
+            Some("localhost")
+        );
+        assert_eq!(full.diagnostics.len(), 1);
+        assert_eq!(full.diagnostics[0].severity, "warning");
+        assert_eq!(full.diagnostics[0].message, "check the port");
+    }
+
+    #[test]
+    fn an_unknown_action_fails_and_a_wrong_contract_parses() {
+        assert!(
+            serde_json::from_str::<SetupResponse>(
+                r#"{"contract":"flex-odbc-setup/1","action":"explode"}"#
+            )
+            .is_err()
+        );
+
+        let response: SetupResponse =
+            serde_json::from_str(r#"{"contract":"flex-odbc-setup/2","action":"ok"}"#)
+                .expect("a wrong contract still parses");
+        assert_ne!(response.contract, SETUP_CONTRACT);
+    }
+}

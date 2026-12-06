@@ -19,6 +19,10 @@ path = "src/main.rs"
 name = "flex-odbc-mock-sidecar"
 path = "src/bin/mock_sidecar.rs"
 
+[[bin]]
+name = "flex-odbc-stub-provider"
+path = "src/bin/stub_setup_provider.rs"
+
 [dependencies]
 flex-odbc = { path = "../sdk" }
 flex-odbc-proto = { path = "../crates/flex-odbc-proto" }

@@ -63,6 +63,9 @@ pub enum PlatformError {
     #[error("sidecar program not found; tried: {tried:?}")]
     ProgramNotFound { tried: Vec<PathBuf> },
 
+    #[error("command program must be an absolute path: {program}")]
+    ProgramNotAbsolute { program: String },
+
     #[error("could not keep the sidecar alive with the host: {0}")]
     JobObject(String),
 }

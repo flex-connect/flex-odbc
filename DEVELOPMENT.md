@@ -17,12 +17,13 @@ sdk/                       the driver crate -> flex_odbc.dll
   src/ipc/                 transport trait, framing, pipe implementation
   src/sidecar.rs           child process lifecycle and request/response
   src/config.rs            driver configuration discovery (ODBCINST.INI + properties) and parsing
-  src/setup/               setup engine: property schema, DSN registry, provider contract, headless dialog
+  src/setup/               setup engine: property schema, DSN registry, provider contract and process supervision, headless dialog
   src/platform.rs          Windows helpers (module path, command line, registry access)
 crates/flex-odbc-proto/    prost-generated protocol types
 test-harness/              shared harness (lib + CLI) and SDK conformance tests
   tests/                   SDK conformance against the mock sidecar
   src/bin/mock_sidecar.rs  protocol-speaking test double (binary)
+  src/bin/stub_setup_provider.rs  out-of-process setup provider test double (binary)
 tools/sqlserver-baseline/  captures query and function baselines from SQL Server
 tools/client-simulator/ extracts a compact fixture from an ODBC DM trace and
                            replays it against flex-odbc (direct or DM mode)
@@ -185,7 +186,7 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 312 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 319 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 95 | CSV backend, data parsing, envelope handling, parameter substitution |
 | Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 59 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
@@ -214,6 +215,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake, malformed framing, request-id/body faults, and mid-session transport failures |
 | SDK conformance | `test-harness/tests/function_baseline_replay.rs` | 2 | Captured function baselines replayed against the mock |
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
+| SDK conformance | `test-harness/tests/setup_provider.rs` | 10 | Provider discovery, spawn/deadline/oversize, and response classification against the stub provider |
 | Client simulator | `tools/client-simulator/src/**` | 26 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
 | C# sample | `samples/csharp-sample/test` | 88 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
@@ -233,12 +235,12 @@ touch real DSNs. There is no UI automation; a manual 64-bit `odbcad32.exe`
 smoke is documented and opt-in.
 
 Unit tests by file: `config.rs` (29), `ipc/frame.rs` (8), `odbc/convert/` (60),
-`setup/` (49: dsn 23, registry 14, schema 12),
+`setup/` (54: dsn 23, registry 14, schema 12, provider 5),
 `odbc/attributes.rs` (9), `odbc/descriptor.rs` (16), `odbc/diag.rs` (3),
 `odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/parameters.rs` (6),
 `odbc/type_info.rs` (6), `odbc/ffi/` (32: common 2, diagnostics 2, env 2,
 strings 26), `odbc/handles/` (19: registry 12, statement 7),
-`odbc/result_set.rs` (15), `platform.rs` (8), `sidecar.rs` (11).
+`odbc/result_set.rs` (15), `platform.rs` (10), `sidecar.rs` (11).
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`
 write a temporary `driver.properties`, set `FLEX_ODBC_CONFIG`, provide the ODBC
