@@ -24,10 +24,8 @@ public final class Main {
             return;
         }
 
-        System.err.println("Java sidecar started. Waiting for commands...");
         InputStream input = new BufferedInputStream(System.in);
         OutputStream output = new BufferedOutputStream(System.out);
         SidecarServer.serve(input, output, backend);
-        System.err.println("Java sidecar exiting.");
     }
 }

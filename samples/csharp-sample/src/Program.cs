@@ -22,7 +22,6 @@ namespace FlexOdbc.Sidecar.CSharp
                 return 1;
             }
 
-            Console.Error.WriteLine("C# sidecar started. Waiting for commands...");
             try
             {
                 using var input = Console.OpenStandardInput();
@@ -37,7 +36,6 @@ namespace FlexOdbc.Sidecar.CSharp
                 }
             }
 
-            Console.Error.WriteLine("C# sidecar exiting.");
             return 0;
         }
     }

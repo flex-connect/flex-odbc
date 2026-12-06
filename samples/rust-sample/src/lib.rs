@@ -36,7 +36,6 @@ pub(crate) const PROTOCOL_VERSION: u32 = 1;
 pub fn run() -> io::Result<()> {
     let mut backend =
         CsvBackend::load().map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    eprintln!("rust-sidecar: ready, waiting for frames");
 
     let stdin = io::stdin();
     let mut input = stdin.lock();
