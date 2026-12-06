@@ -292,6 +292,10 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "set_desc_rec_implicit_apd_rec_zero",
         "known capture/host deviation: SQLSRV32 returns 07006 for record 0 on an implicitly allocated APD; the host follows the ODBC 3.5 reference and returns 07009 (docs/deferred.md)",
     ),
+    (
+        "driver_connect_registered_dsn_truncated_output",
+        "DSN resolution and the completed OutConnectionString are not implemented yet (ADR 0005 phase 3a); the raw DSN=replay fits the 16-byte buffer, so the connect is SQL_SUCCESS instead of SQL_SUCCESS_WITH_INFO/01004",
+    ),
 ];
 
 /// Whether the replay policy admits a scenario.
