@@ -148,6 +148,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLGetDescField",
     "SQLGetDescFieldW",
     "SQLGetDescRec",
+    "SQLGetDescRecW",
     "SQLGetStmtAttr",
     "SQLSetStmtAttr",
     "SQLBindParameter",
@@ -256,6 +257,30 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     ),
     (
         "get_desc_rec_negative_buffer_length",
+        "known capture/host deviation: SQLSRV32/the Driver Manager returns HY009 for a negative BufferLength; the host follows the SQLGetDescField parity rule and returns HY090 (docs/deferred.md)",
+    ),
+    (
+        "get_desc_rec_w_ird_metadata_after_execute",
+        "known capture/host deviation: SQLSRV32 returns SQL_DESC_LENGTH (10) for LengthPtr on the IRD; the host returns SQL_DESC_OCTET_LENGTH (4) per the reference, matching SQLGetDescField (docs/deferred.md)",
+    ),
+    (
+        "get_desc_rec_w_ird_datetime_subtype",
+        "known capture/host deviation: SQLSRV32 returns SQL_DESC_LENGTH (23) for LengthPtr on the IRD; the host returns SQL_DESC_OCTET_LENGTH (16) per the reference, matching SQLGetDescField (docs/deferred.md)",
+    ),
+    (
+        "get_desc_rec_w_ird_after_prepared_close_cursor",
+        "known capture/host deviation: SQLSRV32 returns SQL_DESC_LENGTH (10) for LengthPtr on the IRD; the host returns SQL_DESC_OCTET_LENGTH (4) per the reference, matching SQLGetDescField (docs/deferred.md)",
+    ),
+    (
+        "get_desc_rec_w_ird_before_prepare",
+        "known capture/host deviation: SQLSRV32 returns SQL_NO_DATA with no SQLSTATE for an unpopulated IRD; the host follows the reference and SQLGetDescField and returns HY007 (docs/deferred.md)",
+    ),
+    (
+        "get_desc_rec_w_ird_after_close_cursor",
+        "known capture/host deviation: SQLSRV32 returns SQL_NO_DATA with no SQLSTATE for an unpopulated IRD; the host follows the reference and SQLGetDescField and returns HY007 (docs/deferred.md)",
+    ),
+    (
+        "get_desc_rec_w_negative_buffer_length",
         "known capture/host deviation: SQLSRV32/the Driver Manager returns HY009 for a negative BufferLength; the host follows the SQLGetDescField parity rule and returns HY090 (docs/deferred.md)",
     ),
     (
