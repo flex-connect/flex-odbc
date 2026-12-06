@@ -1,0 +1,25 @@
+[package]
+name = "flex-odbc-setup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "ODBC setup DLL exposing ConfigDSN and ConfigDSNW for flex-odbc"
+
+[lib]
+name = "flex_odbc_setup"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+flex-odbc = { path = "../sdk" }
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -97,6 +97,7 @@ dependencies = [
 name = "flex-odbc-abi-tests"
 version = "0.1.0"
 dependencies = [
+ "flex-odbc-setup",
  "libloading",
  "tempfile",
 ]
@@ -119,11 +120,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "flex-odbc-setup"
+version = "0.1.0"
+dependencies = [
+ "flex-odbc",
+ "tempfile",
+ "thiserror",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "flex-odbc-test-harness"
 version = "0.1.0"
 dependencies = [
  "flex-odbc",
  "flex-odbc-proto",
+ "flex-odbc-setup",
  "libloading",
  "prost",
  "serde",

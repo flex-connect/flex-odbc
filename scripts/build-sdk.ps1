@@ -28,6 +28,27 @@ try {
         throw "flex_odbc.dll was not produced by the build."
     }
 
+    Write-Host "Building the setup DLL..." -ForegroundColor Cyan
+    cargo build --release -p flex-odbc-setup
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build --release -p flex-odbc-setup failed with exit code $LASTEXITCODE"
+    }
+
+    $SetupDll = Join-Path $RepoRoot "target\release\flex_odbc_setup.dll"
+    if (-not (Test-Path $SetupDll)) {
+        $SetupDll = Get-ChildItem (Join-Path $RepoRoot "target\release\build\flex-odbc-setup") `
+            -Recurse -Filter "flex_odbc_setup.dll" -ErrorAction SilentlyContinue |
+            Select-Object -First 1 -ExpandProperty FullName
+    }
+    if (-not $SetupDll) {
+        throw "flex_odbc_setup.dll was not produced by the build."
+    }
+    if ((Split-Path -Parent $SetupDll) -ne (Split-Path -Parent $Dll)) {
+        Copy-Item -Path $SetupDll `
+            -Destination (Join-Path (Split-Path -Parent $Dll) "flex_odbc_setup.dll") -Force
+    }
+    Write-Host "Built $SetupDll"
+
     # Stage a configuration beside the DLL. The repository default names its
     # sidecar relative to the repository root, which does not resolve from the
     # staged location, so write an absolute command instead.

@@ -30,10 +30,14 @@ compile time with a clear error.
 ```powershell
 cargo build --release -p flex-odbc
 # -> target\release\flex_odbc.dll
+
+cargo build --release -p flex-odbc-setup
+# -> target\release\flex_odbc_setup.dll (stage beside flex_odbc.dll)
 ```
 
-or use the helper, which also builds the Rust sample sidecar and stages a
-configuration pointing at it beside the DLL:
+or use the helper, which also builds the Rust sample sidecar, builds and stages
+the setup DLL beside the driver DLL, and stages a configuration pointing at the
+sidecar:
 
 ```powershell
 .\scripts\build-sdk.ps1

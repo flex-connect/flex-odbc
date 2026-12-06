@@ -37,3 +37,7 @@ windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_Threading",
 ] }
+
+[dev-dependencies]
+flex-odbc-setup = { path = "../setup" }
+
