@@ -26,25 +26,25 @@ ledger/docs updates, the first DM compatibility findings (#57), the
 `client-simulator` tool and Power BI Import fixture (#58), and the rename to
 `client-simulator` (#59).
 
-**Implemented surface:** 81 exports — lifecycle, connect/disconnect (including
+**Implemented surface:** 82 exports — lifecycle, connect/disconnect (including
 the wide `SQLDriverConnectW` and `SQLConnectW`), `SQLSetEnvAttr`, `SQLPrepare`, `SQLPrepareW`, `SQLExecDirect`, `SQLExecDirectW`, `SQLExecute`, `SQLFetch`,
 `SQLBindCol`, `SQLBindParameter`, `SQLGetData`, `SQLNumResultCols`,
 `SQLDescribeCol`, `SQLDescribeColW`, `SQLColAttribute`, `SQLColAttributeW`, `SQLRowCount`, `SQLNumParams`,
-`SQLGetDescField`, `SQLGetDescFieldW`, `SQLGetDescRec`, `SQLSetDescField`, `SQLSetDescFieldW`, `SQLSetDescRec`, `SQLCopyDesc`, `SQLGetTypeInfoW`, `SQLTables`, `SQLTablesW`, `SQLColumns`, `SQLColumnsW`, `SQLColumnPrivileges`, `SQLPrimaryKeys`, `SQLPrimaryKeysW`, `SQLForeignKeys`, `SQLForeignKeysW`, `SQLStatistics`, `SQLStatisticsW`, `SQLProcedures`, `SQLProcedureColumns`, `SQLProcedureColumnsW`, `SQLProceduresW`, `SQLTablePrivileges`, `SQLTablePrivilegesW`, `SQLCloseCursor`, `SQLSetCursorName`, `SQLSetCursorNameW`, `SQLGetCursorName`, `SQLGetCursorNameW`, `SQLNativeSql`, `SQLNativeSqlW`, `SQLFreeStmt`,
+`SQLGetDescField`, `SQLGetDescFieldW`, `SQLGetDescRec`, `SQLSetDescField`, `SQLSetDescFieldW`, `SQLSetDescRec`, `SQLCopyDesc`, `SQLGetTypeInfoW`, `SQLTables`, `SQLTablesW`, `SQLColumns`, `SQLColumnsW`, `SQLColumnPrivileges`, `SQLColumnPrivilegesW`, `SQLPrimaryKeys`, `SQLPrimaryKeysW`, `SQLForeignKeys`, `SQLForeignKeysW`, `SQLStatistics`, `SQLStatisticsW`, `SQLProcedures`, `SQLProcedureColumns`, `SQLProcedureColumnsW`, `SQLProceduresW`, `SQLTablePrivileges`, `SQLTablePrivilegesW`, `SQLCloseCursor`, `SQLSetCursorName`, `SQLSetCursorNameW`, `SQLGetCursorName`, `SQLGetCursorNameW`, `SQLNativeSql`, `SQLNativeSqlW`, `SQLFreeStmt`,
 `SQLCancel`, `SQLCancelHandle`, `SQLSetStmtAttr`,
 `SQLGetStmtAttr`, `SQLSetConnectAttr`, `SQLGetConnectAttr`, `SQLSetStmtAttrW`,
 `SQLGetStmtAttrW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLGetDiagField`,
 `SQLGetDiagFieldW`, diagnostics. ANSI
-entrypoints plus the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLStatisticsW`, `SQLProceduresW`, `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, `SQLGetDescFieldW`, `SQLSetDescFieldW`, `SQLGetDescRecW`, `SQLProcedureColumnsW`, and `SQLTablePrivilegesW`; `SQL_C_WCHAR` is a supported C
+entrypoints plus the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLStatisticsW`, `SQLProceduresW`, `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, `SQLGetDescFieldW`, `SQLSetDescFieldW`, `SQLGetDescRecW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW`, and `SQLColumnPrivilegesW`; `SQL_C_WCHAR` is a supported C
 target. Phases 0–4 are **done** in the roadmap ledger; the ANSI attributes
-landed and twenty-eight Phase 5 wide entrypoints (`SQLDriverConnectW`, `SQLConnectW`,
+landed and twenty-nine Phase 5 wide entrypoints (`SQLDriverConnectW`, `SQLConnectW`,
 `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`,
 `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`,
 `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`,
 `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`,
-`SQLStatisticsW`, `SQLProceduresW`, `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, `SQLGetDescFieldW`, `SQLSetDescFieldW`, `SQLGetDescRecW`, `SQLProcedureColumnsW`, and `SQLTablePrivilegesW`) are in place; the remaining wide
-export is the column privilege catalog form (`SQLColumnPrivilegesW`); the
-descriptor record form `SQLSetDescRec` has no wide form. Bound input parameters execute end to end: the host
+`SQLStatisticsW`, `SQLProceduresW`, `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, `SQLGetDescFieldW`, `SQLSetDescFieldW`, `SQLGetDescRecW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW`, and `SQLColumnPrivilegesW`) are in place; the
+reference W-list is complete, and the descriptor record form `SQLSetDescRec`
+has no wide form. Bound input parameters execute end to end: the host
 snapshots the APD, converts each value to its bound SQL type, and sends
 `repeated Parameter` with `SQLExecDirect`/`SQLExecute` (ADR 0004); the mock and
 all three CSV samples substitute each marker. The function replay against the
@@ -53,10 +53,8 @@ capture/host deviations recorded in `docs/deferred.md`.
 
 **Not implemented / explicitly deferred:**
 - `SQLMoreResults`.
-- The remaining reference W-list function (Phase 5) beyond the wide attribute
-  forms just landed — `SQLColumnPrivilegesW`; direct replay normalizes W→ANSI.
-  `SQLSetDescRec` has no wide form (no reference W page, no `odbc32.dll`
-  export).
+- `SQLSetDescRec` has no wide form (no reference W page, no `odbc32.dll`
+  export); direct replay normalizes W→ANSI.
 - Output parameters, data-at-execution, character-to-timestamp/decimal
   conversions, and date/time SQL parameter targets (`HYC00`).
 - Row-wise/array binding, bind offsets, descriptor field API, DML row counts,

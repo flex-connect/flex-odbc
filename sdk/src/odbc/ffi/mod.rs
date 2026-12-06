@@ -34,13 +34,13 @@ pub use diagnostics::{SQLGetDiagField, SQLGetDiagFieldW, SQLGetDiagRec, SQLGetDi
 pub use env::{SQLAllocEnv, SQLFreeEnv, SQLSetEnvAttr};
 pub use statement::{
     SQLBindCol, SQLBindParameter, SQLCloseCursor, SQLColAttribute, SQLColAttributeW,
-    SQLColumnPrivileges, SQLColumns, SQLColumnsW, SQLCopyDesc, SQLDescribeCol, SQLDescribeColW,
-    SQLDescribeParam, SQLExecDirect, SQLExecDirectW, SQLExecute, SQLFetch, SQLForeignKeys,
-    SQLForeignKeysW, SQLFreeStmt, SQLGetCursorName, SQLGetCursorNameW, SQLGetData, SQLGetDescField,
-    SQLGetDescFieldW, SQLGetDescRec, SQLGetDescRecW, SQLGetStmtAttr, SQLGetStmtAttrW,
-    SQLGetTypeInfo, SQLGetTypeInfoW, SQLNumParams, SQLNumResultCols, SQLPrepare, SQLPrepareW,
-    SQLPrimaryKeys, SQLPrimaryKeysW, SQLProcedureColumns, SQLProcedureColumnsW, SQLProcedures,
-    SQLProceduresW, SQLRowCount, SQLSetCursorName, SQLSetCursorNameW, SQLSetDescField,
-    SQLSetDescFieldW, SQLSetDescRec, SQLSetStmtAttr, SQLSetStmtAttrW, SQLStatistics,
-    SQLStatisticsW, SQLTablePrivileges, SQLTablePrivilegesW, SQLTables, SQLTablesW,
+    SQLColumnPrivileges, SQLColumnPrivilegesW, SQLColumns, SQLColumnsW, SQLCopyDesc,
+    SQLDescribeCol, SQLDescribeColW, SQLDescribeParam, SQLExecDirect, SQLExecDirectW, SQLExecute,
+    SQLFetch, SQLForeignKeys, SQLForeignKeysW, SQLFreeStmt, SQLGetCursorName, SQLGetCursorNameW,
+    SQLGetData, SQLGetDescField, SQLGetDescFieldW, SQLGetDescRec, SQLGetDescRecW, SQLGetStmtAttr,
+    SQLGetStmtAttrW, SQLGetTypeInfo, SQLGetTypeInfoW, SQLNumParams, SQLNumResultCols, SQLPrepare,
+    SQLPrepareW, SQLPrimaryKeys, SQLPrimaryKeysW, SQLProcedureColumns, SQLProcedureColumnsW,
+    SQLProcedures, SQLProceduresW, SQLRowCount, SQLSetCursorName, SQLSetCursorNameW,
+    SQLSetDescField, SQLSetDescFieldW, SQLSetDescRec, SQLSetStmtAttr, SQLSetStmtAttrW,
+    SQLStatistics, SQLStatisticsW, SQLTablePrivileges, SQLTablePrivilegesW, SQLTables, SQLTablesW,
 };

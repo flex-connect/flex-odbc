@@ -3434,6 +3434,10 @@ pub unsafe extern "system" fn SQLTablePrivilegesW(
 
 /// Return the column privileges that match the four catalog filters.
 ///
+/// Shared by `SQLColumnPrivileges` (ANSI) and `SQLColumnPrivilegesW`: `wide`
+/// selects the `SQLWCHAR`-unit reader, while the rest of the behavior is
+/// identical.
+///
 /// This is sidecar-backed: the host forwards the filters verbatim in a
 /// `get_column_privileges` request and installs the returned `Result`/first
 /// `Page` like a query execution, so `SQLFetch`/`SQLGetData`/
@@ -3453,11 +3457,12 @@ pub unsafe extern "system" fn SQLTablePrivilegesW(
 ///
 /// # Safety
 ///
-/// Each non-null filter pointer must be readable for its length (ANSI bytes),
-/// or NUL-terminated when its length is `SQL_NTS`.
+/// Each non-null filter pointer must be readable for its length (ANSI bytes or
+/// wide units), or NUL-terminated when its length is `SQL_NTS`.
 unsafe fn column_privileges(
     statement_handle: SQLHSTMT,
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
+    wide: bool,
 ) -> SQLRETURN {
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
@@ -3497,8 +3502,10 @@ unsafe fn column_privileges(
     // unconstrained; a negative length other than SQL_NTS is invalid.
     // SAFETY: the caller guarantees each non-null buffer is readable for its
     // length, or NUL-terminated for SQL_NTS.
-    let read = |pointer: *const std::ffi::c_void, length: SQLSMALLINT| unsafe {
-        read_filter(pointer.cast::<SQLCHAR>(), length)
+    let read: fn(*const std::ffi::c_void, SQLSMALLINT) -> Result<Option<String>, ()> = if wide {
+        |pointer, length| unsafe { read_wide_filter(pointer.cast::<SQLWCHAR>(), length) }
+    } else {
+        |pointer, length| unsafe { read_filter(pointer.cast::<SQLCHAR>(), length) }
     };
     let catalog = match read(catalog_name, name_length1) {
         Ok(catalog) => catalog,
@@ -3624,6 +3631,44 @@ pub unsafe extern "system" fn SQLColumnPrivileges(
                     (table_name.cast(), name_length3),
                     (column_name.cast(), name_length4),
                 ],
+                false,
+            )
+        }
+    })
+}
+
+/// Return the column privileges that match the four wide catalog filters.
+///
+/// The four name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..4`
+/// count `SQLWCHAR` units, not bytes. `CatalogName`, `SchemaName`, and
+/// `TableName` are literal value arguments and `TableName` is required;
+/// `ColumnName` is a string search pattern. A null catalog, schema, or column
+/// pointer leaves that dimension unconstrained and its length is ignored. See
+/// [`column_privileges`] for the shared behavior.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLColumnPrivilegesW(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+    column_name: *mut SQLWCHAR,
+    name_length4: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            column_privileges(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                    (column_name.cast(), name_length4),
+                ],
+                true,
             )
         }
     })
