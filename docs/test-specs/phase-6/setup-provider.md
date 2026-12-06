@@ -284,7 +284,11 @@ does not accept a command from a DSN, HKCU, `argv`, or the environment.
    read on the caller.
 5. Wait for the child. On deadline expiry, kill and reap, then return
    `Timeout`. On exceeding the cap, stop reading, kill and reap, then return
-   `ResponseTooLarge`. Every path reaps the child; no zombie survives.
+   `ResponseTooLarge`. Every path reaps the child; no zombie survives. The
+   deadline covers the whole invocation, including the post-exit pipe reads:
+   a helper the provider leaves holding stdin or stdout open must not extend
+   the call past the deadline, and the host must not join a thread that is
+   still blocked on such a pipe.
 
 Failure precedence is fixed, first match wins:
 
@@ -328,7 +332,7 @@ mode it behaves as `ok`. Every mode reads stdin to EOF first. Modes:
 | `unknown-action` | Write a valid-contract response with `action: "explode"`, exit 0. |
 | `exit-3` | Write a valid `ok` response, then exit 3. |
 | `slow` | Sleep 5000 ms, then write a valid `ok` response. |
-| `oversize` | Write `MAX_PROVIDER_RESPONSE_BYTES + 1` bytes of `x`, exit 0. |
+| `oversize` | Stream 64 KiB chunks of `x` indefinitely, flushing each, so the host must stop at the cap and kill the process; a reader that waited for EOF would never return. |
 | `empty` | Exit 0 with no stdout. |
 | `stderr` | Write one line to stderr, then a valid `ok` response to stdout, exit 0. |
 
@@ -374,8 +378,9 @@ the test file needs no `EnvGuard`.
 6. `malformed` is `Malformed`; `empty` is `Malformed`; `wrong-contract` is
    `Contract { found }`; `unknown-action` is `Malformed`.
 7. `exit-3` is `Exit { code: Some(3) }`.
-8. `oversize` is `ResponseTooLarge`, after a bounded read (the test finishes
-   without buffering the whole stream).
+8. `oversize` is `ResponseTooLarge`: the stub streams without end, so the
+   test returning at all proves the reader stopped at the cap and the host
+   killed the process rather than buffering or waiting for EOF.
 9. `slow` with `.with_timeout(Duration::from_millis(200))` is `Timeout`, and
    the call returns without waiting 5 s.
 10. `stderr` succeeds: stderr is not parsed and does not corrupt stdout.
