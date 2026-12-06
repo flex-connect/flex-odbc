@@ -1397,6 +1397,23 @@ behavior to resolve an item silently.
 - Needed: define the driver's identifier limit and enforce `22001`, or capture
   the case first. Deferred until a fixture covers it; no behavior change now.
 
+### 2026-12-06 — SQLSetDescField accepts only the captured field set — open
+- Found by: odbc-coder, while implementing `SQLSetDescField` (Phase 5)
+- Observed: only `SQL_DESC_CONCISE_TYPE`/`TYPE`, `OCTET_LENGTH`, the
+  data/indicator/octet-length pointers, IPD `SQL_DESC_NAME`, and the header
+  fields are writable. Other reference R/W record fields (for example
+  `SQL_DESC_PRECISION`, `SQL_DESC_SCALE`, and `SQL_DESC_NULLABLE`) return
+  `HY091`. No capture or spec scenario covers them.
+- Needed: add capture scenarios and extend the descriptor field model. The
+  host follows the captured contract for now.
+
+### 2026-12-06 — SQLSetDescField does not run the DATA_PTR consistency check (`HY021`) — open
+- Found by: odbc-coder, while implementing `SQLSetDescField` (Phase 5)
+- Observed: the reference runs a descriptor consistency check when
+  `SQL_DESC_DATA_PTR` is set and returns `HY021` on a mismatch. The host
+  stores the pointer without a check; no capture exercises `HY021`.
+- Needed: capture the mismatch case and implement the check; deferred.
+
 ## Statement and connection attributes (Phase 5)
 
 ### 2026-12-05 — `.claude/rules` are stale after SQLForeignKeys and SQLForeignKeysW — open
