@@ -1,4 +1,4 @@
-# Conformance matrix: the 65 exports
+# Conformance matrix: the 66 exports
 
 Compiled from `.claude/rules/odbc-behavior.md`, the per-function specs in
 `docs/test-specs/`, the captured baselines in `test-data/expected/`, and the
@@ -17,8 +17,10 @@ Legend:
 A row that names only Replay relies on captured scenarios rather than a
 dedicated argument test. A Replay wildcard can include a scenario recorded in
 `PENDING_REPLAY` (`set_env_attr_invalid_attribute`, `connect_empty_connection_string`,
-`diag_rec_iteration`, `set_stmt_attr_app_descriptor_assignment`, and
-`get_desc_field_character_truncation`); the row does not claim those as verified.
+`diag_rec_iteration`, `set_stmt_attr_app_descriptor_assignment`,
+`get_desc_field_character_truncation`, `set_desc_field_ipd_name_character`, and
+`set_desc_field_rows_processed_ptr_ird`); the row does not claim those as
+verified.
 
 | Export | Host-verified behavior | Test of record |
 |---|---|---|
@@ -50,8 +52,8 @@ dedicated argument test. A Replay wildcard can include a scenario recorded in
 | `SQLBindParameter` | Number below 1 `07009`; output/streamed kinds `HYC00`; bad kind `HY105`; C type `HY003`; SQL type `HY004`; null indicator `HY009`; negative length `HY090`; size/digits `HY104`; execution snapshots the APD and converts to the bound SQL type (deferred `HYC00`, no defined pair `07006`, non-literal `22018`, truncation `22001`, range `22003`, default `07S01`) | SDK `statement_bind_parameter`, `statement_parameter_execution`; ABI `bind_parameter_through_the_dll` |
 | `SQLGetData` | State `24000`/`HY010`; column `07009`; target `HY003`/`HYC00`/`07006`; range `22003`/`01S07`; truncation `01004`; buffer `HY090`, null target `HY009`; per-(column, type) read state; a NULL cell consumes the read | SDK `statement_get_data`; ABI `get_data_c_targets_through_the_dll`; Replay `get_data_*` |
 | `SQLGetDescField` | Host-local ANSI reads over explicit and statement-owned implicit descriptors: `ALLOC_TYPE` (auto/user), header `COUNT`, `ARRAY_SIZE` 1, `BIND_TYPE` 0, and null pointer headers; IRD record metadata and names (the `SQLColAttribute` derivation); ARD/APD binding fields (`CONCISE_TYPE`/`TYPE`, `OCTET_LENGTH`, data/indicator/octet-length pointers); IPD `PARAMETER_TYPE`. A header read past the count is `SQL_NO_DATA`; an IRD read with no prepared/executed statement is `SQL_NO_DATA`/`HY007`; record 0 on the IRD/IPD and a negative record are `07009`; an unknown field and the IPD rows-processed pointer are `HY091`; a negative character buffer is `HY090`; truncation is `SQL_SUCCESS_WITH_INFO`/`01004` with the untruncated ANSI byte count. Diagnostics post on the descriptor | ABI `get_desc_field_through_the_dll`; Replay `get_desc_field_*` (two scenarios pending); unit `descriptor.rs` |
-| `SQLNumParams` | `HY010` before a successful prepare; reports the prepared text's `?` marker count (literals, identifiers, and comments skipped) | SDK `statement_bind_parameter`; ABI `bind_parameter_through_the_dll` |
-| `SQLDescribeParam` | `HY010` before prepare; `07009` below 1 and past the markers; sidecar states; malformed record `HY000`; transport `08S01` | SDK `statement_bind_parameter::describe_param_*`; ABI `bind_parameter_through_the_dll`; SDK `run_ok_path` against the mock and the CSV samples |
+| `SQLSetDescField` | Host-local ANSI descriptor writes over explicit and statement-owned implicit descriptors. An integer field's value travels in `ValuePtr` itself and `BufferLength` is ignored; a character field reads `BufferLength` ANSI bytes, and a negative length other than `SQL_NTS` is `HY090`. Header fields ignore `RecNumber`: `COUNT` grows or truncates the record list (a negative count is `07009`), and `ARRAY_SIZE`/`BIND_TYPE`/`ARRAY_STATUS_PTR`/`BIND_OFFSET_PTR`/`ROWS_PROCESSED_PTR` are stored and read back. Record `CONCISE_TYPE`/`TYPE`, `OCTET_LENGTH`, and the data/indicator/octet-length pointers are stored and read back (an explicit descriptor has no binding; an ARD/APD override wins over its binding), and a record write grows `SQL_DESC_COUNT`. The IPD `SQL_DESC_NAME` is R/W per the reference; an IRD rejects every field except `ARRAY_STATUS_PTR` and `ROWS_PROCESSED_PTR` with `HY016`, and the IRD rows-processed pointer is R/W per the reference. Record 0 and a negative record are `07009`; `ALLOC_TYPE` is read-only `HY091`; an unknown identifier is `HY091`. Diagnostics post on the descriptor | ABI `exports_all_entrypoints`; Replay `set_desc_field_*` (two scenarios pending); unit `descriptor.rs` |
+| `SQLNumParams` | `HY010` before a successful prepare; reports the prepared text's `?` marker count (literals, identifiers, and comments skipped) | SDK `statement_bind_parameter`; ABI `bind_parameter_through_the_dll` || `SQLDescribeParam` | `HY010` before prepare; `07009` below 1 and past the markers; sidecar states; malformed record `HY000`; transport `08S01` | SDK `statement_bind_parameter::describe_param_*`; ABI `bind_parameter_through_the_dll`; SDK `run_ok_path` against the mock and the CSV samples |
 | `SQLNumResultCols` | `HY010` when neither prepared nor executed; prepared IRD restored after cursor close; null pointer guarded | SDK `statement_num_result_cols`; ABI `num_result_cols_through_the_dll`; Replay `num_result_cols_*` |
 | `SQLDescribeCol` | `HY010`; non-query `07005`; column `07009`; negative length `HY090`; truncation `01004`; null name guarded | SDK `statement_describe_col`; ABI `describe_col_through_the_dll`; Replay `describe_col_*` |
 | `SQLDescribeColW` | Wide form of `SQLDescribeCol`: UTF-16LE `ColumnName`, `SQLWCHAR`-counted `BufferLength`/`NameLengthPtr` (the full untruncated unit count), `ColumnSizePtr` staying a character count, pair-safe truncation with `SQL_SUCCESS_WITH_INFO`/`01004`, the same `HY010`/`07005`/`07009`/`HY090` order, and null name/null output-pointer guards. Reference-derived; no capture exists | ABI `describe_col_w_through_the_dll`; unit `strings.rs::wide_*` |

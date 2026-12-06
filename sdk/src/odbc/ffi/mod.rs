@@ -39,5 +39,5 @@ pub use statement::{
     SQLGetCursorNameW, SQLGetData, SQLGetDescField, SQLGetStmtAttr, SQLGetStmtAttrW,
     SQLGetTypeInfo, SQLGetTypeInfoW, SQLNumParams, SQLNumResultCols, SQLPrepare, SQLPrepareW,
     SQLPrimaryKeys, SQLPrimaryKeysW, SQLRowCount, SQLSetCursorName, SQLSetCursorNameW,
-    SQLSetStmtAttr, SQLSetStmtAttrW, SQLTables, SQLTablesW,
+    SQLSetDescField, SQLSetStmtAttr, SQLSetStmtAttrW, SQLTables, SQLTablesW,
 };

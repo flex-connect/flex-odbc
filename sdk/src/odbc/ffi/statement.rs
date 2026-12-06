@@ -11,7 +11,8 @@ use crate::odbc::attributes::{AttributeSet, AttributeValue};
 use crate::odbc::convert::parameter;
 use crate::odbc::convert::types::{is_known_c_type, is_known_sql_type};
 use crate::odbc::descriptor::{
-    ColumnBinding, DescriptorKind, ParameterBinding, ParameterMetadata, is_header_field,
+    ColumnBinding, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
+    DescriptorSetError, ParameterBinding, ParameterMetadata, is_header_field, set_field_value_kind,
 };
 use crate::odbc::handles;
 use crate::odbc::parameters;
@@ -3524,9 +3525,15 @@ unsafe fn get_desc_field(
             desc.diags.set("07009", 0, "Invalid descriptor index");
             return SQL_ERROR;
         }
-        // The reference says a header field ignores RecNumber, but the capture
-        // answers SQL_NO_DATA once it is past the record count.
-        if record_number as usize > desc.record_count() {
+        // The reference says a header field ignores RecNumber. The capture
+        // answers SQL_NO_DATA once an application descriptor's RecNumber is
+        // past the record count; the implementation descriptors keep the
+        // reference rule, so an IPD header set at record 1 reads back.
+        let implementation = matches!(
+            desc.kind(),
+            Some(DescriptorKind::Ird) | Some(DescriptorKind::Ipd)
+        );
+        if !implementation && record_number as usize > desc.record_count() {
             return SQL_NO_DATA;
         }
         if let Some(value) = desc.header_numeric(field) {
@@ -3604,6 +3611,100 @@ unsafe fn get_desc_field(
     desc.diags
         .set("HY091", 0, "Invalid descriptor field identifier");
     SQL_ERROR
+}
+
+/// `SQLSetDescField` (ANSI): write one header or record field of a descriptor.
+///
+/// Host-local: the descriptor is host state and no sidecar frame is sent. An
+/// integer field's value travels in `ValuePtr` itself (not a pointer to it) and
+/// `BufferLength` is ignored. A character field reads `BufferLength` ANSI bytes
+/// from `ValuePtr`; a null `ValuePtr` is an empty string. Diagnostics are posted
+/// on the descriptor handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLSetDescField(
+    descriptor_handle: SQLHDESC,
+    rec_number: SQLSMALLINT,
+    field_identifier: SQLSMALLINT,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+        // SAFETY: the caller guarantees the input buffer.
+        unsafe {
+            set_desc_field(
+                descriptor_handle,
+                rec_number,
+                field_identifier,
+                value_pointer,
+                buffer_length,
+            )
+        }
+    })
+}
+
+/// Shared body of `SQLSetDescField`.
+///
+/// # Safety
+///
+/// For a character field, `value_pointer` must be null or readable for
+/// `buffer_length` bytes (or NUL-terminated when `buffer_length` is `SQL_NTS`).
+unsafe fn set_desc_field(
+    descriptor_handle: SQLHDESC,
+    rec_number: SQLSMALLINT,
+    field_identifier: SQLSMALLINT,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+) -> SQLRETURN {
+    let Some(desc_id) = handles::from_handle(descriptor_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(desc) = handles::get_desc(desc_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    desc.diags.clear();
+
+    let field = field_identifier as SQLUSMALLINT;
+    let Some(value_kind) = set_field_value_kind(field) else {
+        desc.diags
+            .set("HY091", 0, "Invalid descriptor field identifier");
+        return SQL_ERROR;
+    };
+
+    let value = match value_kind {
+        // An integer field's value is the `ValuePtr` value itself.
+        DescriptorFieldValueKind::Integer => DescriptorFieldValue::Integer(value_pointer as isize),
+        DescriptorFieldValueKind::Pointer => DescriptorFieldValue::Pointer(value_pointer as usize),
+        DescriptorFieldValueKind::Text => {
+            if buffer_length < 0 && buffer_length != SQLINTEGER::from(SQL_NTS) {
+                desc.diags
+                    .set("HY090", 0, "Invalid string or buffer length");
+                return SQL_ERROR;
+            }
+            // SAFETY: forwarded from the caller; `read_string` validates the
+            // length and bounds a `SQL_NTS` scan.
+            match unsafe { read_string(value_pointer.cast::<SQLCHAR>(), buffer_length) } {
+                Ok(text) => DescriptorFieldValue::Text(text),
+                Err(_) => {
+                    desc.diags
+                        .set("HY090", 0, "Invalid string or buffer length");
+                    return SQL_ERROR;
+                }
+            }
+        }
+    };
+
+    match desc.set_field(i32::from(rec_number), field, value) {
+        Ok(()) => SQL_SUCCESS,
+        Err(error) => {
+            set_descriptor_set_error(&desc.diags, error);
+            SQL_ERROR
+        }
+    }
+}
+
+/// Post the diagnostic a rejected descriptor write reports.
+fn set_descriptor_set_error(diags: &crate::odbc::diag::DiagSink, error: DescriptorSetError) {
+    diags.set(error.sql_state(), 0, error.message());
 }
 
 /// The C width an integer descriptor field's documented type names.
