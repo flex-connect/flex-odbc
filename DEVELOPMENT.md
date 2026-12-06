@@ -199,7 +199,7 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 74 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 70 | Envelope routing, `CsvBackend`, and parameter substitution |
 
-`docs/conformance-matrix.md` maps each of the 64 exports to the SQLSTATEs and
+`docs/conformance-matrix.md` maps each of the 65 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
 The setup tiers are added by ADR 0005: unit tests under `sdk/src/setup/**`

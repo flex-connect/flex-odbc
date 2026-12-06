@@ -107,6 +107,18 @@ pub fn alloc_dbc(env_id: usize, connection_id: u64) -> Option<usize> {
 pub fn alloc_stmt(dbc_id: usize) -> Option<usize> {
     let dbc = get_dbc(dbc_id)?;
     let id = register_with(|id| HandleObject::Stmt(Arc::new(Statement::new(id, dbc_id))));
+    let stmt = get_stmt(id)?;
+    // The four implicit descriptors share the statement's objects but get their
+    // own stable registry tokens, so an application can reach them through
+    // SQLGetStmtAttr and SQLGetDescField. They are owned by the statement and
+    // are never inserted into the connection's explicit-descriptor set.
+    let handles = [
+        register(HandleObject::Desc(stmt.ard.clone())),
+        register(HandleObject::Desc(stmt.apd.clone())),
+        register(HandleObject::Desc(stmt.ird.clone())),
+        register(HandleObject::Desc(stmt.ipd.clone())),
+    ];
+    stmt.set_descriptor_handles(handles);
     lock(&dbc.statements).insert(id);
     Some(id)
 }
@@ -131,9 +143,18 @@ pub fn free_statements(dbc_id: usize) {
         let mut statements = lock(&dbc.statements);
         statements.drain().collect()
     };
+    let implicit: Vec<usize> = ids
+        .iter()
+        .filter_map(|id| get_stmt(*id))
+        .flat_map(|stmt| stmt.descriptor_handles())
+        .filter(|handle| *handle != 0)
+        .collect();
     let mut registry = registry();
     for id in ids {
         registry.remove(&id);
+    }
+    for handle in implicit {
+        registry.remove(&handle);
     }
 }
 
@@ -203,14 +224,34 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
             SQL_SUCCESS
         }
         (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)) => {
+            let implicit = stmt.descriptor_handles();
             if let Some(dbc) = get_dbc(stmt.connection) {
                 lock(&dbc.statements).remove(&id);
             }
-            registry().remove(&id);
+            {
+                let mut registry = registry();
+                registry.remove(&id);
+                for handle in implicit {
+                    if handle != 0 {
+                        registry.remove(&handle);
+                    }
+                }
+            }
             drop(stmt);
             SQL_SUCCESS
         }
         (SQL_HANDLE_DESC, HandleObject::Desc(desc)) => {
+            // An implicit descriptor is owned by its statement; freeing it
+            // through SQLFreeHandle is invalid use of an automatically
+            // allocated handle, and it stays live.
+            if desc.kind().is_some() {
+                desc.diags.set(
+                    "HY017",
+                    0,
+                    "Invalid use of an automatically allocated descriptor handle",
+                );
+                return SQL_ERROR;
+            }
             if let Some(dbc) = get_dbc(desc.parent()) {
                 lock(&dbc.descriptors).remove(&id);
             }

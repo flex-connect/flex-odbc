@@ -64,6 +64,12 @@ namespace FlexOdbc.Sidecar.CSharp.Model
                     return new QuerySpec(QueryKind.NullableValue, NullableResult());
                 case "select customer_id from customers where 1 = 0":
                     return new QuerySpec(QueryKind.NoRows, CustomerIdResult());
+                // The descriptor-field probes read record 1 only; the empty
+                // `where 1 = 0` page keeps the metadata work to that record.
+                case "select name from customers where 1 = 0":
+                    return new QuerySpec(QueryKind.NoRows, NameResult());
+                case "select customer_id, name, country, credit_limit, active, created_at, rating from customers where 1 = 0":
+                    return new QuerySpec(QueryKind.NoRows, CustomerIdResult());
                 case "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id":
                     return new QuerySpec(QueryKind.CustomerTypes, CustomerTypesResult());
                 case "select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id":

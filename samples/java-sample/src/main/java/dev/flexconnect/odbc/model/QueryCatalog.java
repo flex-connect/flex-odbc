@@ -69,6 +69,12 @@ public final class QueryCatalog {
                 return new Spec(Kind.NULLABLE_VALUE, nullableResult());
             case "select customer_id from customers where 1 = 0":
                 return new Spec(Kind.NO_ROWS, customerIdResult());
+            // The descriptor-field probes read record 1 only; the empty
+            // `where 1 = 0` page keeps the metadata work to that record.
+            case "select name from customers where 1 = 0":
+                return new Spec(Kind.NO_ROWS, nameResult());
+            case "select customer_id, name, country, credit_limit, active, created_at, rating from customers where 1 = 0":
+                return new Spec(Kind.NO_ROWS, customerIdResult());
             case "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id":
                 return new Spec(Kind.CUSTOMER_TYPES, customerTypesResult());
             case "select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id":

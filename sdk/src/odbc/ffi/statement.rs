@@ -10,7 +10,9 @@ use flex_odbc_proto::{
 use crate::odbc::attributes::{AttributeSet, AttributeValue};
 use crate::odbc::convert::parameter;
 use crate::odbc::convert::types::{is_known_c_type, is_known_sql_type};
-use crate::odbc::descriptor::{ColumnBinding, ParameterBinding, ParameterMetadata};
+use crate::odbc::descriptor::{
+    ColumnBinding, DescriptorKind, ParameterBinding, ParameterMetadata, is_header_field,
+};
 use crate::odbc::handles;
 use crate::odbc::parameters;
 use crate::odbc::result_set::{CursorStep, ResultSet};
@@ -21,8 +23,8 @@ use super::common::{
     guard_with_handle, handle_operation, set_attribute_error, write_attribute_output,
 };
 use super::strings::{
-    read_string, read_wide_string, write_output_string, write_wide_output_string,
-    write_wide_output_string_bytes,
+    read_string, read_wide_string, write_output_string, write_output_string_whole_chars,
+    write_wide_output_string, write_wide_output_string_bytes,
 };
 
 /// Best-effort `free_stmt` notification for a statement that is being dropped.
@@ -777,19 +779,20 @@ pub unsafe extern "system" fn SQLBindParameter(
             }
         }
 
-        stmt.apd.bind_parameter(
-            parameter_number,
-            ParameterBinding {
-                value_type,
-                parameter_type,
-                parameter_kind: input_output_type,
-                value: parameter_value_ptr as usize,
-                buffer_length,
-                indicator: str_len_or_ind_ptr as usize,
-                column_size,
-                decimal_digits: SQLLEN::from(decimal_digits),
-            },
-        );
+        let binding = ParameterBinding {
+            value_type,
+            parameter_type,
+            parameter_kind: input_output_type,
+            value: parameter_value_ptr as usize,
+            buffer_length,
+            indicator: str_len_or_ind_ptr as usize,
+            column_size,
+            decimal_digits: SQLLEN::from(decimal_digits),
+        };
+        stmt.apd.bind_parameter(parameter_number, binding);
+        // The IPD mirrors the parameter's SQL description. Its record carries
+        // the parameter type and kind; the count follows the same number.
+        stmt.ipd.bind_parameter(parameter_number, binding);
         SQL_SUCCESS
     })
 }
@@ -3213,6 +3216,7 @@ pub unsafe extern "system" fn SQLFreeStmt(
             // succeeds. `SQL_DESC_COUNT` of the APD returns to 0.
             SQL_RESET_PARAMS => {
                 stmt.apd.clear_parameters();
+                stmt.ipd.clear_parameters();
                 SQL_SUCCESS
             }
             SQL_DROP => {
@@ -3284,6 +3288,18 @@ unsafe fn set_stmt_attr(
         return SQL_INVALID_HANDLE;
     }
     stmt.diags.clear();
+
+    // The implementation descriptors are read-only: they are allocated and
+    // owned by the statement, so binding one is invalid use of an
+    // automatically allocated descriptor handle.
+    if matches!(attribute, SQL_ATTR_IMP_ROW_DESC | SQL_ATTR_IMP_PARAM_DESC) {
+        stmt.diags.set(
+            "HY017",
+            0,
+            "Invalid use of an automatically allocated descriptor handle",
+        );
+        return SQL_ERROR;
+    }
 
     // The reference forbids changing these cursor-shaping attributes while
     // a cursor is open (`24000`) or a statement is prepared (`HY011`). The
@@ -3415,7 +3431,11 @@ unsafe fn get_stmt_attr(
     }
     stmt.diags.clear();
 
-    let value = if attribute == SQL_ATTR_ROW_NUMBER {
+    let value = if let Some(handle) = stmt.descriptor_handle(attribute) {
+        // The four implicit descriptors are reachable through a stable token,
+        // written at SQLULEN width.
+        AttributeValue::Integer(handle as isize)
+    } else if attribute == SQL_ATTR_ROW_NUMBER {
         AttributeValue::Integer(stmt.row_number() as isize)
     } else {
         match stmt.attributes.get(attribute) {
@@ -3435,6 +3455,233 @@ unsafe fn get_stmt_attr(
             false,
         )
     }
+}
+
+// -------------------------------------------------------------------------
+// Descriptor field access
+// -------------------------------------------------------------------------
+
+/// `SQLGetDescField` (ANSI): read one header or record field of a descriptor.
+///
+/// Host-local: the descriptor is host state and no sidecar frame is sent. A
+/// header field's `RecNumber` is ignored unless it exceeds the record count
+/// (the capture answers `SQL_NO_DATA` there). Record fields are addressed by a
+/// 1-based `RecNumber`; 0 is the bookmark record, which this driver rejects on
+/// the IRD and IPD. Diagnostics are posted on the descriptor handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLGetDescField(
+    descriptor_handle: SQLHDESC,
+    rec_number: SQLSMALLINT,
+    field_identifier: SQLSMALLINT,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+    string_length_pointer: *mut SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+        // SAFETY: the caller guarantees the output buffers.
+        unsafe {
+            get_desc_field(
+                descriptor_handle,
+                rec_number,
+                field_identifier,
+                value_pointer,
+                buffer_length,
+                string_length_pointer,
+            )
+        }
+    })
+}
+
+/// Shared body of `SQLGetDescField`.
+///
+/// # Safety
+///
+/// `value_pointer` must be null or writable for the field's documented width
+/// (or `buffer_length` bytes for a character field), and
+/// `string_length_pointer` must be null or writable.
+#[allow(clippy::too_many_arguments)]
+unsafe fn get_desc_field(
+    descriptor_handle: SQLHDESC,
+    rec_number: SQLSMALLINT,
+    field_identifier: SQLSMALLINT,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+    string_length_pointer: *mut SQLINTEGER,
+) -> SQLRETURN {
+    let Some(desc_id) = handles::from_handle(descriptor_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(desc) = handles::get_desc(desc_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    desc.diags.clear();
+
+    let field = field_identifier as SQLUSMALLINT;
+    let record_number = i32::from(rec_number);
+
+    if is_header_field(field) {
+        if record_number < 0 {
+            desc.diags.set("07009", 0, "Invalid descriptor index");
+            return SQL_ERROR;
+        }
+        // The reference says a header field ignores RecNumber, but the capture
+        // answers SQL_NO_DATA once it is past the record count.
+        if record_number as usize > desc.record_count() {
+            return SQL_NO_DATA;
+        }
+        if let Some(value) = desc.header_numeric(field) {
+            // SAFETY: forwarded from the caller.
+            return unsafe { write_descriptor_integer(field, value, value_pointer) };
+        }
+        if let Some(pointer) = desc.header_pointer(field) {
+            // SAFETY: forwarded from the caller.
+            return unsafe { write_descriptor_pointer(value_pointer, pointer) };
+        }
+        desc.diags
+            .set("HY091", 0, "Invalid descriptor field identifier");
+        return SQL_ERROR;
+    }
+
+    if record_number < 0 {
+        desc.diags.set("07009", 0, "Invalid descriptor index");
+        return SQL_ERROR;
+    }
+    // Record 0 is the bookmark record; bookmarks are off for the IRD and IPD.
+    if record_number == 0 {
+        desc.diags.set("07009", 0, "Invalid descriptor index");
+        return SQL_ERROR;
+    }
+    // An IRD read needs a prepared or executed statement. A directly executed
+    // statement returns to idle on SQLCloseCursor, so it also reports HY007.
+    // The state check precedes the record-count check: an empty IRD before
+    // prepare reports HY007 rather than a bare SQL_NO_DATA.
+    if desc.kind() == Some(DescriptorKind::Ird) {
+        let prepared_or_executed = handles::get_stmt(desc.parent())
+            .is_some_and(|stmt| stmt.is_prepared() || stmt.row_count().is_some());
+        if !prepared_or_executed {
+            desc.diags
+                .set("HY007", 0, "Associated statement is not prepared");
+            return SQL_NO_DATA;
+        }
+    }
+    if record_number as usize > desc.record_count() {
+        return SQL_NO_DATA;
+    }
+
+    let Some(record) = desc.record(record_number as SQLUSMALLINT) else {
+        return SQL_NO_DATA;
+    };
+    let kind = desc.kind();
+    if let Some(value) = record.descriptor_numeric(kind, field) {
+        // SAFETY: forwarded from the caller.
+        return unsafe { write_descriptor_integer(field, value, value_pointer) };
+    }
+    if let Some(pointer) = record.descriptor_pointer(kind, field) {
+        // SAFETY: forwarded from the caller.
+        return unsafe { write_descriptor_pointer(value_pointer, pointer) };
+    }
+    if let Some(text) = record.character_attribute(field) {
+        if buffer_length < 0 {
+            desc.diags
+                .set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+        // SAFETY: forwarded from the caller.
+        let return_code = unsafe {
+            write_output_string_whole_chars(
+                value_pointer.cast::<SQLCHAR>(),
+                buffer_length,
+                &text,
+                string_length_pointer,
+            )
+        };
+        if return_code == SQL_SUCCESS_WITH_INFO {
+            desc.diags.set("01004", 0, "String data, right truncated");
+        }
+        return return_code;
+    }
+
+    desc.diags
+        .set("HY091", 0, "Invalid descriptor field identifier");
+    SQL_ERROR
+}
+
+/// The C width an integer descriptor field's documented type names.
+fn descriptor_field_width(field: SQLUSMALLINT) -> usize {
+    match field {
+        SQL_DESC_ALLOC_TYPE
+        | SQL_DESC_COUNT
+        | SQL_DESC_CONCISE_TYPE
+        | SQL_DESC_TYPE
+        | SQL_DESC_PRECISION
+        | SQL_DESC_SCALE
+        | SQL_DESC_NULLABLE
+        | SQL_DESC_UNSIGNED
+        | SQL_DESC_SEARCHABLE
+        | SQL_DESC_FIXED_PREC_SCALE
+        | SQL_DESC_UNNAMED
+        | SQL_DESC_PARAMETER_TYPE => std::mem::size_of::<SQLUSMALLINT>(),
+        SQL_DESC_BIND_TYPE
+        | SQL_DESC_AUTO_UNIQUE_VALUE
+        | SQL_DESC_CASE_SENSITIVE
+        | SQL_DESC_DISPLAY_SIZE
+        | SQL_DESC_NUM_PREC_RADIX
+        | SQL_DESC_UPDATABLE => std::mem::size_of::<SQLUINTEGER>(),
+        _ => std::mem::size_of::<SQLULEN>(),
+    }
+}
+
+/// Write an integer descriptor field at the documented C width.
+///
+/// # Safety
+///
+/// `value_pointer` must be null or writable for the field's documented width.
+unsafe fn write_descriptor_integer(
+    field: SQLUSMALLINT,
+    value: SQLLEN,
+    value_pointer: SQLPOINTER,
+) -> SQLRETURN {
+    if !value_pointer.is_null() {
+        // SAFETY: the caller supplies a buffer of the documented width;
+        // unaligned writes tolerate buffers that are not naturally aligned.
+        unsafe {
+            match descriptor_field_width(field) {
+                width if width == std::mem::size_of::<SQLUSMALLINT>() => {
+                    value_pointer
+                        .cast::<SQLUSMALLINT>()
+                        .write_unaligned(value as SQLUSMALLINT);
+                }
+                width if width == std::mem::size_of::<SQLUINTEGER>() => {
+                    value_pointer
+                        .cast::<SQLUINTEGER>()
+                        .write_unaligned(value as SQLUINTEGER);
+                }
+                _ => {
+                    value_pointer
+                        .cast::<SQLULEN>()
+                        .write_unaligned(value as SQLULEN);
+                }
+            }
+        }
+    }
+    SQL_SUCCESS
+}
+
+/// Write a pointer descriptor field.
+///
+/// # Safety
+///
+/// `value_pointer` must be null or writable for a `SQLPOINTER`.
+unsafe fn write_descriptor_pointer(value_pointer: SQLPOINTER, value: usize) -> SQLRETURN {
+    if !value_pointer.is_null() {
+        // SAFETY: the caller supplies a writable pointer-sized buffer.
+        unsafe {
+            value_pointer
+                .cast::<SQLPOINTER>()
+                .write_unaligned(value as SQLPOINTER);
+        }
+    }
+    SQL_SUCCESS
 }
 
 #[cfg(test)]

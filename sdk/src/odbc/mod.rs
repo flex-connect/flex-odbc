@@ -190,6 +190,23 @@ pub const SQL_DESC_NULLABLE: SQLUSMALLINT = 1008;
 pub const SQL_DESC_UNNAMED: SQLUSMALLINT = 1012;
 pub const SQL_DESC_OCTET_LENGTH: SQLUSMALLINT = 1013;
 
+/// Descriptor header field identifiers and the allocation-type values.
+pub const SQL_DESC_ARRAY_SIZE: SQLUSMALLINT = 20;
+pub const SQL_DESC_ARRAY_STATUS_PTR: SQLUSMALLINT = 21;
+pub const SQL_DESC_BIND_OFFSET_PTR: SQLUSMALLINT = 24;
+pub const SQL_DESC_BIND_TYPE: SQLUSMALLINT = 25;
+pub const SQL_DESC_ROWS_PROCESSED_PTR: SQLUSMALLINT = 26;
+pub const SQL_DESC_ALLOC_TYPE: SQLUSMALLINT = 1099;
+pub const SQL_DESC_ALLOC_AUTO: SQLSMALLINT = 1;
+pub const SQL_DESC_ALLOC_USER: SQLSMALLINT = 2;
+
+/// Descriptor record field identifiers exposed only through the descriptor
+/// field API (`SQLColAttribute` reports the IRD subset).
+pub const SQL_DESC_PARAMETER_TYPE: SQLUSMALLINT = 33;
+pub const SQL_DESC_INDICATOR_PTR: SQLUSMALLINT = 1009;
+pub const SQL_DESC_DATA_PTR: SQLUSMALLINT = 1010;
+pub const SQL_DESC_OCTET_LENGTH_PTR: SQLUSMALLINT = 1014;
+
 /// `SQLColAttribute` character field identifiers.
 pub const SQL_DESC_TYPE_NAME: SQLUSMALLINT = 14;
 pub const SQL_DESC_TABLE_NAME: SQLUSMALLINT = 15;

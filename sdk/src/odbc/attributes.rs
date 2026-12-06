@@ -97,9 +97,13 @@ pub enum AttributeError {
 /// and the quiet-mode window handle is a pointer.
 pub fn value_width(attribute: SQLINTEGER) -> usize {
     match attribute {
-        SQL_ATTR_MAX_ROWS | SQL_ATTR_ROW_ARRAY_SIZE | SQL_ATTR_ROW_NUMBER => {
-            std::mem::size_of::<SQLULEN>()
-        }
+        SQL_ATTR_MAX_ROWS
+        | SQL_ATTR_ROW_ARRAY_SIZE
+        | SQL_ATTR_ROW_NUMBER
+        | SQL_ATTR_APP_ROW_DESC
+        | SQL_ATTR_APP_PARAM_DESC
+        | SQL_ATTR_IMP_ROW_DESC
+        | SQL_ATTR_IMP_PARAM_DESC => std::mem::size_of::<SQLULEN>(),
         SQL_ATTR_QUIET_MODE => std::mem::size_of::<SQLPOINTER>(),
         _ => std::mem::size_of::<SQLUINTEGER>(),
     }

@@ -27,19 +27,23 @@ use crate::odbc::convert::types::{
     SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_CHAR, SQL_DATETIME, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT,
     SQL_INTEGER, SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT,
     SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR,
-    SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR,
+    SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR, c_type_size,
 };
 use crate::odbc::diag::DiagSink;
 use crate::odbc::handles::lock;
 use crate::odbc::{
-    SQL_COLUMN_LENGTH, SQL_COLUMN_PRECISION, SQL_COLUMN_SCALE, SQL_DESC_AUTO_UNIQUE_VALUE,
-    SQL_DESC_BASE_COLUMN_NAME, SQL_DESC_BASE_TABLE_NAME, SQL_DESC_CASE_SENSITIVE,
-    SQL_DESC_CATALOG_NAME, SQL_DESC_CONCISE_TYPE, SQL_DESC_DISPLAY_SIZE, SQL_DESC_FIXED_PREC_SCALE,
-    SQL_DESC_LABEL, SQL_DESC_LENGTH, SQL_DESC_LITERAL_PREFIX, SQL_DESC_LITERAL_SUFFIX,
-    SQL_DESC_LOCAL_TYPE_NAME, SQL_DESC_NAME, SQL_DESC_NULLABLE, SQL_DESC_NUM_PREC_RADIX,
-    SQL_DESC_OCTET_LENGTH, SQL_DESC_PRECISION, SQL_DESC_SCALE, SQL_DESC_SCHEMA_NAME,
-    SQL_DESC_SEARCHABLE, SQL_DESC_TABLE_NAME, SQL_DESC_TYPE, SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED,
-    SQL_DESC_UNSIGNED, SQL_DESC_UPDATABLE, SQL_NULLABLE, SQLLEN, SQLSMALLINT, SQLUSMALLINT,
+    SQL_COLUMN_LENGTH, SQL_COLUMN_PRECISION, SQL_COLUMN_SCALE, SQL_DESC_ALLOC_AUTO,
+    SQL_DESC_ALLOC_TYPE, SQL_DESC_ALLOC_USER, SQL_DESC_ARRAY_SIZE, SQL_DESC_ARRAY_STATUS_PTR,
+    SQL_DESC_AUTO_UNIQUE_VALUE, SQL_DESC_BASE_COLUMN_NAME, SQL_DESC_BASE_TABLE_NAME,
+    SQL_DESC_BIND_OFFSET_PTR, SQL_DESC_BIND_TYPE, SQL_DESC_CASE_SENSITIVE, SQL_DESC_CATALOG_NAME,
+    SQL_DESC_CONCISE_TYPE, SQL_DESC_COUNT, SQL_DESC_DATA_PTR, SQL_DESC_DISPLAY_SIZE,
+    SQL_DESC_FIXED_PREC_SCALE, SQL_DESC_INDICATOR_PTR, SQL_DESC_LABEL, SQL_DESC_LENGTH,
+    SQL_DESC_LITERAL_PREFIX, SQL_DESC_LITERAL_SUFFIX, SQL_DESC_LOCAL_TYPE_NAME, SQL_DESC_NAME,
+    SQL_DESC_NULLABLE, SQL_DESC_NUM_PREC_RADIX, SQL_DESC_OCTET_LENGTH, SQL_DESC_OCTET_LENGTH_PTR,
+    SQL_DESC_PARAMETER_TYPE, SQL_DESC_PRECISION, SQL_DESC_ROWS_PROCESSED_PTR, SQL_DESC_SCALE,
+    SQL_DESC_SCHEMA_NAME, SQL_DESC_SEARCHABLE, SQL_DESC_TABLE_NAME, SQL_DESC_TYPE,
+    SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED, SQL_DESC_UNSIGNED, SQL_DESC_UPDATABLE, SQL_NULLABLE,
+    SQLLEN, SQLSMALLINT, SQLUSMALLINT,
 };
 
 /// The role a descriptor plays. Only the four implicit statement descriptors
@@ -271,6 +275,91 @@ impl DescriptorRecord {
         Some(value)
     }
 
+    /// The numeric value a descriptor field read reports for this record,
+    /// including the ARD/APD/IPD binding-derived fields. `kind` selects the
+    /// role: an ARD record overrides `CONCISE_TYPE`/`TYPE` and `OCTET_LENGTH`
+    /// from its application binding, an APD record from its parameter binding,
+    /// and an IPD record reports `PARAMETER_TYPE`. A field the record does not
+    /// represent falls through to the column-derived metadata.
+    pub fn descriptor_numeric(
+        &self,
+        kind: Option<DescriptorKind>,
+        field: SQLUSMALLINT,
+    ) -> Option<SQLLEN> {
+        match kind {
+            Some(DescriptorKind::Ard) => {
+                if let Some(binding) = self.binding {
+                    match field {
+                        SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE => {
+                            return Some(SQLLEN::from(binding.target_type));
+                        }
+                        SQL_DESC_OCTET_LENGTH => return Some(binding.buffer_length),
+                        _ => {}
+                    }
+                }
+            }
+            Some(DescriptorKind::Apd) => {
+                if let Some(parameter) = self.parameter {
+                    match field {
+                        SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE => {
+                            return Some(SQLLEN::from(parameter.value_type));
+                        }
+                        SQL_DESC_OCTET_LENGTH => {
+                            let size = c_type_size(parameter.value_type)
+                                .map_or(parameter.buffer_length, |size| size as SQLLEN);
+                            return Some(size);
+                        }
+                        SQL_DESC_PARAMETER_TYPE => {
+                            return Some(SQLLEN::from(parameter.parameter_kind));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some(DescriptorKind::Ipd) => {
+                if let Some(parameter) = self.parameter {
+                    match field {
+                        SQL_DESC_PARAMETER_TYPE => {
+                            return Some(SQLLEN::from(parameter.parameter_kind));
+                        }
+                        SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE => {
+                            return Some(SQLLEN::from(parameter.parameter_type));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            None | Some(DescriptorKind::Ird) => {}
+        }
+        self.numeric_attribute(field)
+    }
+
+    /// The pointer value a descriptor field read reports for this record. Only
+    /// the application descriptors carry application buffers; a field that is
+    /// not a pointer record field is `None`.
+    pub fn descriptor_pointer(
+        &self,
+        kind: Option<DescriptorKind>,
+        field: SQLUSMALLINT,
+    ) -> Option<usize> {
+        let (value, indicator) = match kind {
+            Some(DescriptorKind::Ard) => {
+                let binding = self.binding?;
+                (binding.target_value, binding.indicator)
+            }
+            Some(DescriptorKind::Apd) => {
+                let parameter = self.parameter?;
+                (parameter.value, parameter.indicator)
+            }
+            _ => return None,
+        };
+        match field {
+            SQL_DESC_DATA_PTR => Some(value),
+            SQL_DESC_INDICATOR_PTR | SQL_DESC_OCTET_LENGTH_PTR => Some(indicator),
+            _ => None,
+        }
+    }
+
     /// `SQL_DESC_PRECISION`: the column size for character and numeric types,
     /// the fractional seconds for datetime types.
     fn precision(&self, _type_code: SQLSMALLINT, family: ColumnFamily) -> SQLLEN {
@@ -420,6 +509,53 @@ impl Descriptor {
         self.parent
     }
 
+    /// `SQL_DESC_ALLOC_TYPE`: automatic for an implicit descriptor, user for an
+    /// explicitly allocated one.
+    pub fn alloc_type(&self) -> SQLSMALLINT {
+        if self.kind.is_some() {
+            SQL_DESC_ALLOC_AUTO
+        } else {
+            SQL_DESC_ALLOC_USER
+        }
+    }
+
+    /// A numeric descriptor header field, or `None` when the field is not a
+    /// header field or is undefined for this descriptor type.
+    pub fn header_numeric(&self, field: SQLUSMALLINT) -> Option<SQLLEN> {
+        match field {
+            SQL_DESC_ALLOC_TYPE => Some(SQLLEN::from(self.alloc_type())),
+            SQL_DESC_COUNT => Some(self.record_count() as SQLLEN),
+            SQL_DESC_ARRAY_SIZE => Some(1),
+            SQL_DESC_BIND_TYPE if self.supports_bind_fields() => Some(0),
+            _ => None,
+        }
+    }
+
+    /// A pointer descriptor header field (all null today), or `None` when the
+    /// field is undefined for this descriptor type. The application descriptors
+    /// own the binding-pointer headers; the IPD rejects
+    /// `SQL_DESC_ROWS_PROCESSED_PTR`.
+    pub fn header_pointer(&self, field: SQLUSMALLINT) -> Option<usize> {
+        match field {
+            SQL_DESC_ARRAY_STATUS_PTR => Some(0),
+            SQL_DESC_BIND_OFFSET_PTR | SQL_DESC_ROWS_PROCESSED_PTR
+                if self.supports_bind_fields() =>
+            {
+                Some(0)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this descriptor takes the application binding headers: the ARD,
+    /// the APD, and an explicit descriptor whose role is not yet assigned.
+    fn supports_bind_fields(&self) -> bool {
+        matches!(
+            self.kind,
+            Some(DescriptorKind::Ard) | Some(DescriptorKind::Apd) | None
+        )
+    }
+
     pub fn records(&self) -> Vec<DescriptorRecord> {
         lock(&self.records).clone()
     }
@@ -538,6 +674,21 @@ impl Descriptor {
             .filter_map(|(index, record)| record.binding.map(|binding| (index + 1, binding)))
             .collect()
     }
+}
+
+/// Whether `field` is a descriptor header field, whose `RecNumber` is ignored
+/// unless it is out of the record range.
+pub fn is_header_field(field: SQLUSMALLINT) -> bool {
+    matches!(
+        field,
+        SQL_DESC_ALLOC_TYPE
+            | SQL_DESC_COUNT
+            | SQL_DESC_ARRAY_SIZE
+            | SQL_DESC_ARRAY_STATUS_PTR
+            | SQL_DESC_BIND_OFFSET_PTR
+            | SQL_DESC_BIND_TYPE
+            | SQL_DESC_ROWS_PROCESSED_PTR
+    )
 }
 
 /// The SQL metadata `SQLDescribeParam` reports for one parameter.

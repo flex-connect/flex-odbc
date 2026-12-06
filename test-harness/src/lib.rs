@@ -323,6 +323,75 @@ impl BoundBuffers {
     }
 }
 
+/// One parameter's retained data buffer and indicator cell.
+type RetainedParameter = (Vec<u8>, Option<Box<SQLLEN>>);
+
+/// Per-driver parameter buffers retained by [`DriverApi::bind_parameter`] so the
+/// APD/IPD pointer fields stay non-null for the whole binding. The driver stores
+/// the raw addresses, so the buffers must outlive the binding.
+#[derive(Default)]
+struct ParamBuffers {
+    parameters: Mutex<HashMap<(usize, SQLUSMALLINT), RetainedParameter>>,
+}
+
+impl ParamBuffers {
+    fn lock(&self) -> MutexGuard<'_, HashMap<(usize, SQLUSMALLINT), RetainedParameter>> {
+        self.parameters
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn store(
+        &self,
+        stmt: SQLHSTMT,
+        parameter: SQLUSMALLINT,
+        data: Vec<u8>,
+        indicator: Option<Box<SQLLEN>>,
+    ) {
+        self.lock()
+            .insert((stmt as usize, parameter), (data, indicator));
+    }
+}
+
+/// Bind one parameter through a driver call, retaining the buffers on success.
+///
+/// # Safety
+///
+/// `bind` must be the driver's `SQLBindParameter`, and `stmt` a live statement
+/// handle. The returned buffers are handed to that driver only.
+#[allow(clippy::too_many_arguments)]
+unsafe fn bind_parameter_retained(
+    buffers: &ParamBuffers,
+    bind: impl FnOnce(*mut std::ffi::c_void, SQLLEN, *mut SQLLEN) -> SQLRETURN,
+    stmt: SQLHSTMT,
+    parameter: SQLUSMALLINT,
+    value_type: SQLSMALLINT,
+    value: bool,
+    indicator: bool,
+) -> SQLRETURN {
+    let mut data = if value {
+        // Fixed targets use their C size; character and other variable targets
+        // get a representative buffer. The value is not read by these captures.
+        vec![0u8; c_type_size(value_type).unwrap_or(256)]
+    } else {
+        Vec::new()
+    };
+    let data_ptr = if value {
+        data.as_mut_ptr().cast()
+    } else {
+        std::ptr::null_mut()
+    };
+    let mut indicator_value: Option<Box<SQLLEN>> = indicator.then(|| Box::new(0));
+    let indicator_ptr = indicator_value
+        .as_mut()
+        .map_or(std::ptr::null_mut(), |value| &mut **value as *mut SQLLEN);
+    let return_code = bind(data_ptr, data.len() as SQLLEN, indicator_ptr);
+    if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
+        buffers.store(stmt, parameter, data, indicator_value);
+    }
+    return_code
+}
+
 /// The data buffer for a C target: the C type's size for fixed targets and
 /// `BufferLength` bytes for character and deferred targets.
 fn bound_buffer(target_type: SQLSMALLINT, buffer_length: SQLLEN) -> Vec<u8> {
@@ -476,6 +545,63 @@ pub trait DriverApi {
     /// `SQLFetch` followed by the bound buffers in column order. Buffers are
     /// reported only for `SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO`.
     fn fetch_bound(&self, stmt: SQLHSTMT) -> (SQLRETURN, Vec<BoundValue>);
+
+    /// `SQLBindParameter`. `value`/`indicator` false pass a null pointer. On
+    /// success the harness retains the buffers so the APD pointer fields stay
+    /// non-null while the binding is in effect.
+    #[allow(clippy::too_many_arguments)]
+    fn bind_parameter(
+        &self,
+        stmt: SQLHSTMT,
+        parameter: SQLUSMALLINT,
+        input_output_type: SQLSMALLINT,
+        value_type: SQLSMALLINT,
+        parameter_type: SQLSMALLINT,
+        column_size: SQLULEN,
+        decimal_digits: SQLSMALLINT,
+        value: bool,
+        indicator: bool,
+    ) -> SQLRETURN;
+
+    /// `SQLGetStmtAttr` with a `SQLHDESC` output buffer: the return code and the
+    /// descriptor token (null on failure).
+    fn get_stmt_attr_handle(&self, stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLHDESC);
+
+    /// `SQLSetStmtAttr` with a descriptor (or null) `ValuePtr`.
+    fn set_stmt_attr_handle(
+        &self,
+        stmt: SQLHSTMT,
+        attribute: SQLINTEGER,
+        value: Option<SQLHDESC>,
+    ) -> SQLRETURN;
+
+    /// `SQLGetDescField` for a numeric field, read into a zeroed pointer-sized
+    /// buffer so a narrower documented width still reads correctly.
+    fn get_desc_field_numeric(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        field: SQLSMALLINT,
+    ) -> (SQLRETURN, SQLLEN);
+
+    /// `SQLGetDescField` for a pointer field: whether the returned pointer is
+    /// non-null.
+    fn get_desc_field_pointer(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        field: SQLSMALLINT,
+    ) -> (SQLRETURN, bool);
+
+    /// `SQLGetDescField` for a character field: the decoded ANSI text (`None`
+    /// for a null buffer) and the untruncated `StringLengthPtr`.
+    fn get_desc_field_character(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        field: SQLSMALLINT,
+        buffer_length: SQLINTEGER,
+    ) -> (SQLRETURN, Option<String>, SQLINTEGER);
 
     /// `SQLNumResultCols`: the return code and the reported column count.
     fn num_result_cols(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT);
@@ -720,6 +846,7 @@ pub trait DriverApi {
 #[derive(Default)]
 pub struct LibraryDriver {
     bound: BoundBuffers,
+    parameters: ParamBuffers,
 }
 
 impl DriverApi for LibraryDriver {
@@ -819,6 +946,87 @@ impl DriverApi for LibraryDriver {
 
     fn fetch_bound(&self, stmt: SQLHSTMT) -> (SQLRETURN, Vec<BoundValue>) {
         fetch_bound_values(&self.bound, fetch(stmt), stmt)
+    }
+
+    fn bind_parameter(
+        &self,
+        stmt: SQLHSTMT,
+        parameter: SQLUSMALLINT,
+        input_output_type: SQLSMALLINT,
+        value_type: SQLSMALLINT,
+        parameter_type: SQLSMALLINT,
+        column_size: SQLULEN,
+        decimal_digits: SQLSMALLINT,
+        value: bool,
+        indicator: bool,
+    ) -> SQLRETURN {
+        // SAFETY: the statement is live and the buffers are owned by this
+        // driver for as long as the binding exists.
+        unsafe {
+            bind_parameter_retained(
+                &self.parameters,
+                |data, buffer_length, indicator_ptr| {
+                    bind_parameter(
+                        stmt,
+                        parameter,
+                        input_output_type,
+                        value_type,
+                        parameter_type,
+                        column_size,
+                        decimal_digits,
+                        data,
+                        buffer_length,
+                        indicator_ptr,
+                    )
+                },
+                stmt,
+                parameter,
+                value_type,
+                value,
+                indicator,
+            )
+        }
+    }
+
+    fn get_stmt_attr_handle(&self, stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLHDESC) {
+        get_stmt_attr_handle(stmt, attribute)
+    }
+
+    fn set_stmt_attr_handle(
+        &self,
+        stmt: SQLHSTMT,
+        attribute: SQLINTEGER,
+        value: Option<SQLHDESC>,
+    ) -> SQLRETURN {
+        set_stmt_attr_handle(stmt, attribute, value)
+    }
+
+    fn get_desc_field_numeric(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        field: SQLSMALLINT,
+    ) -> (SQLRETURN, SQLLEN) {
+        get_desc_field_numeric(desc, rec, field)
+    }
+
+    fn get_desc_field_pointer(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        field: SQLSMALLINT,
+    ) -> (SQLRETURN, bool) {
+        get_desc_field_pointer(desc, rec, field)
+    }
+
+    fn get_desc_field_character(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        field: SQLSMALLINT,
+        buffer_length: SQLINTEGER,
+    ) -> (SQLRETURN, Option<String>, SQLINTEGER) {
+        get_desc_field_character(desc, rec, field, buffer_length)
     }
 
     fn num_result_cols(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT) {
@@ -1207,6 +1415,33 @@ type NativeSqlWFn = unsafe extern "system" fn(
     SQLINTEGER,
     *mut SQLINTEGER,
 ) -> SQLRETURN;
+type BindParameterFn = unsafe extern "system" fn(
+    SQLHSTMT,
+    SQLUSMALLINT,
+    SQLSMALLINT,
+    SQLSMALLINT,
+    SQLSMALLINT,
+    SQLULEN,
+    SQLSMALLINT,
+    SQLPOINTER,
+    SQLLEN,
+    *mut SQLLEN,
+) -> SQLRETURN;
+type StmtAttrFn = unsafe extern "system" fn(
+    SQLHSTMT,
+    SQLINTEGER,
+    SQLPOINTER,
+    SQLINTEGER,
+    *mut SQLINTEGER,
+) -> SQLRETURN;
+type GetDescFieldFn = unsafe extern "system" fn(
+    SQLHDESC,
+    SQLSMALLINT,
+    SQLSMALLINT,
+    SQLPOINTER,
+    SQLINTEGER,
+    *mut SQLINTEGER,
+) -> SQLRETURN;
 type GetDiagFieldFn = unsafe extern "system" fn(
     SQLSMALLINT,
     SQLHANDLE,
@@ -1242,7 +1477,12 @@ pub struct DllDriver {
     execute: ExecuteFn,
     fetch: FetchFn,
     bind_col: BindColFn,
+    bind_parameter: BindParameterFn,
     bound: BoundBuffers,
+    parameters: ParamBuffers,
+    get_stmt_attr: StmtAttrFn,
+    set_stmt_attr: StmtAttrFn,
+    get_desc_field: GetDescFieldFn,
     num_result_cols: NumResultColsFn,
     describe_col: DescribeColFn,
     col_attribute: ColAttributeFn,
@@ -1298,6 +1538,14 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLFetch: {error}"))?;
         let bind_col = *unsafe { library.get::<BindColFn>(b"SQLBindCol\0") }
             .map_err(|error| format!("missing SQLBindCol: {error}"))?;
+        let bind_parameter = *unsafe { library.get::<BindParameterFn>(b"SQLBindParameter\0") }
+            .map_err(|error| format!("missing SQLBindParameter: {error}"))?;
+        let get_stmt_attr = *unsafe { library.get::<StmtAttrFn>(b"SQLGetStmtAttr\0") }
+            .map_err(|error| format!("missing SQLGetStmtAttr: {error}"))?;
+        let set_stmt_attr = *unsafe { library.get::<StmtAttrFn>(b"SQLSetStmtAttr\0") }
+            .map_err(|error| format!("missing SQLSetStmtAttr: {error}"))?;
+        let get_desc_field = *unsafe { library.get::<GetDescFieldFn>(b"SQLGetDescField\0") }
+            .map_err(|error| format!("missing SQLGetDescField: {error}"))?;
         let num_result_cols = *unsafe { library.get::<NumResultColsFn>(b"SQLNumResultCols\0") }
             .map_err(|error| format!("missing SQLNumResultCols: {error}"))?;
         let describe_col = *unsafe { library.get::<DescribeColFn>(b"SQLDescribeCol\0") }
@@ -1357,7 +1605,12 @@ impl DllDriver {
             execute,
             fetch,
             bind_col,
+            bind_parameter,
             bound: BoundBuffers::default(),
+            parameters: ParamBuffers::default(),
+            get_stmt_attr,
+            set_stmt_attr,
+            get_desc_field,
             num_result_cols,
             describe_col,
             col_attribute,
@@ -1548,6 +1801,151 @@ impl DriverApi for DllDriver {
         // SAFETY: the statement handle is live.
         let return_code = unsafe { (self.fetch)(stmt) };
         fetch_bound_values(&self.bound, return_code, stmt)
+    }
+
+    fn bind_parameter(
+        &self,
+        stmt: SQLHSTMT,
+        parameter: SQLUSMALLINT,
+        input_output_type: SQLSMALLINT,
+        value_type: SQLSMALLINT,
+        parameter_type: SQLSMALLINT,
+        column_size: SQLULEN,
+        decimal_digits: SQLSMALLINT,
+        value: bool,
+        indicator: bool,
+    ) -> SQLRETURN {
+        let bind = self.bind_parameter;
+        // SAFETY: the statement is live and the buffers are owned by this
+        // driver for as long as the binding exists.
+        unsafe {
+            bind_parameter_retained(
+                &self.parameters,
+                |data, buffer_length, indicator_ptr| {
+                    bind(
+                        stmt,
+                        parameter,
+                        input_output_type,
+                        value_type,
+                        parameter_type,
+                        column_size,
+                        decimal_digits,
+                        data,
+                        buffer_length,
+                        indicator_ptr,
+                    )
+                },
+                stmt,
+                parameter,
+                value_type,
+                value,
+                indicator,
+            )
+        }
+    }
+
+    fn get_stmt_attr_handle(&self, stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLHDESC) {
+        let mut handle: SQLHDESC = std::ptr::null_mut();
+        // SAFETY: the statement handle is live and the output buffer is valid.
+        let return_code = unsafe {
+            (self.get_stmt_attr)(
+                stmt,
+                attribute,
+                (&mut handle as *mut SQLHDESC).cast(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        (return_code, handle)
+    }
+
+    fn set_stmt_attr_handle(
+        &self,
+        stmt: SQLHSTMT,
+        attribute: SQLINTEGER,
+        value: Option<SQLHDESC>,
+    ) -> SQLRETURN {
+        let pointer = value.map_or(std::ptr::null_mut(), |handle| handle.cast());
+        // SAFETY: the statement handle is live and ValuePtr is a handle or null.
+        unsafe { (self.set_stmt_attr)(stmt, attribute, pointer, 0, std::ptr::null_mut()) }
+    }
+
+    fn get_desc_field_numeric(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        field: SQLSMALLINT,
+    ) -> (SQLRETURN, SQLLEN) {
+        let mut buffer = [0u8; std::mem::size_of::<SQLLEN>()];
+        // SAFETY: the descriptor handle is live and the output buffer is valid.
+        let return_code = unsafe {
+            (self.get_desc_field)(
+                desc,
+                rec,
+                field,
+                buffer.as_mut_ptr().cast(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        (
+            return_code,
+            descriptor_numeric_value(field as SQLUSMALLINT, &buffer),
+        )
+    }
+
+    fn get_desc_field_pointer(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        field: SQLSMALLINT,
+    ) -> (SQLRETURN, bool) {
+        let mut value: SQLPOINTER = std::ptr::null_mut();
+        // SAFETY: the descriptor handle is live and the output buffer is valid.
+        let return_code = unsafe {
+            (self.get_desc_field)(
+                desc,
+                rec,
+                field,
+                (&mut value as *mut SQLPOINTER).cast(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        (return_code, !value.is_null())
+    }
+
+    fn get_desc_field_character(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        field: SQLSMALLINT,
+        buffer_length: SQLINTEGER,
+    ) -> (SQLRETURN, Option<String>, SQLINTEGER) {
+        let mut buffer = vec![0u8; usize::try_from(buffer_length).unwrap_or(0).max(1)];
+        let mut length: SQLINTEGER = 0;
+        // SAFETY: the descriptor handle is live and the buffer is writable for
+        // the non-negative buffer length.
+        let return_code = unsafe {
+            (self.get_desc_field)(
+                desc,
+                rec,
+                field,
+                buffer.as_mut_ptr().cast(),
+                buffer_length,
+                &mut length,
+            )
+        };
+        let text = if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
+            let end = buffer
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(buffer.len());
+            Some(decode_ansi(&buffer[..end]))
+        } else {
+            None
+        };
+        (return_code, text, length)
     }
 
     fn num_result_cols(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT) {
@@ -2324,6 +2722,158 @@ pub fn bind_parameter(
             indicator,
         )
     }
+}
+
+/// `SQLGetStmtAttr` with a `SQLHDESC` output buffer.
+pub fn get_stmt_attr_handle(stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLHDESC) {
+    let mut handle: SQLHDESC = std::ptr::null_mut();
+    // SAFETY: the statement handle is live and the output buffer is valid for
+    // the SQLULEN width the descriptor attributes use.
+    let return_code = unsafe {
+        SQLGetStmtAttr(
+            stmt,
+            attribute,
+            (&mut handle as *mut SQLHDESC).cast(),
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    (return_code, handle)
+}
+
+/// `SQLSetStmtAttr` with a descriptor (or null) `ValuePtr`.
+pub fn set_stmt_attr_handle(
+    stmt: SQLHSTMT,
+    attribute: SQLINTEGER,
+    value: Option<SQLHDESC>,
+) -> SQLRETURN {
+    let pointer = value.map_or(std::ptr::null_mut(), |handle| handle.cast());
+    // SAFETY: the statement handle is live and ValuePtr is a handle or null.
+    unsafe { SQLSetStmtAttr(stmt, attribute, pointer, 0) }
+}
+
+/// The C width an integer descriptor field's documented type names.
+fn descriptor_numeric_width(field: SQLUSMALLINT) -> usize {
+    match field {
+        SQL_DESC_ALLOC_TYPE
+        | SQL_DESC_COUNT
+        | SQL_DESC_CONCISE_TYPE
+        | SQL_DESC_TYPE
+        | SQL_DESC_PRECISION
+        | SQL_DESC_SCALE
+        | SQL_DESC_NULLABLE
+        | SQL_DESC_UNSIGNED
+        | SQL_DESC_SEARCHABLE
+        | SQL_DESC_FIXED_PREC_SCALE
+        | SQL_DESC_UNNAMED
+        | SQL_DESC_PARAMETER_TYPE => std::mem::size_of::<SQLUSMALLINT>(),
+        SQL_DESC_BIND_TYPE
+        | SQL_DESC_AUTO_UNIQUE_VALUE
+        | SQL_DESC_CASE_SENSITIVE
+        | SQL_DESC_DISPLAY_SIZE
+        | SQL_DESC_NUM_PREC_RADIX
+        | SQL_DESC_UPDATABLE => std::mem::size_of::<SQLUINTEGER>(),
+        _ => std::mem::size_of::<SQLULEN>(),
+    }
+}
+
+/// Interpret a zeroed pointer-sized buffer at a descriptor field's documented
+/// width, sign-extending a narrower integer.
+fn descriptor_numeric_value(
+    field: SQLUSMALLINT,
+    buffer: &[u8; std::mem::size_of::<SQLLEN>()],
+) -> SQLLEN {
+    match descriptor_numeric_width(field) {
+        width if width == std::mem::size_of::<SQLUSMALLINT>() => {
+            i16::from_ne_bytes([buffer[0], buffer[1]]) as SQLLEN
+        }
+        width if width == std::mem::size_of::<SQLUINTEGER>() => {
+            i32::from_ne_bytes([buffer[0], buffer[1], buffer[2], buffer[3]]) as SQLLEN
+        }
+        _ => SQLLEN::from_ne_bytes(*buffer),
+    }
+}
+
+/// `SQLGetDescField` for a numeric field, read at its documented width.
+pub fn get_desc_field_numeric(
+    desc: SQLHDESC,
+    rec: SQLSMALLINT,
+    field: SQLSMALLINT,
+) -> (SQLRETURN, SQLLEN) {
+    let mut buffer = [0u8; std::mem::size_of::<SQLLEN>()];
+    // SAFETY: the descriptor handle is live and the output buffer is valid for
+    // a pointer-sized integer.
+    let return_code = unsafe {
+        SQLGetDescField(
+            desc,
+            rec,
+            field,
+            buffer.as_mut_ptr().cast(),
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    (
+        return_code,
+        descriptor_numeric_value(field as SQLUSMALLINT, &buffer),
+    )
+}
+
+/// `SQLGetDescField` for a pointer field: whether the returned pointer is
+/// non-null.
+pub fn get_desc_field_pointer(
+    desc: SQLHDESC,
+    rec: SQLSMALLINT,
+    field: SQLSMALLINT,
+) -> (SQLRETURN, bool) {
+    let mut value: SQLPOINTER = std::ptr::null_mut();
+    // SAFETY: the descriptor handle is live and the output buffer is valid for
+    // a pointer.
+    let return_code = unsafe {
+        SQLGetDescField(
+            desc,
+            rec,
+            field,
+            (&mut value as *mut SQLPOINTER).cast(),
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    (return_code, !value.is_null())
+}
+
+/// `SQLGetDescField` for a character field: the decoded text and the
+/// untruncated `StringLengthPtr`.
+pub fn get_desc_field_character(
+    desc: SQLHDESC,
+    rec: SQLSMALLINT,
+    field: SQLSMALLINT,
+    buffer_length: SQLINTEGER,
+) -> (SQLRETURN, Option<String>, SQLINTEGER) {
+    let mut buffer = vec![0u8; usize::try_from(buffer_length).unwrap_or(0).max(1)];
+    let mut length: SQLINTEGER = 0;
+    // SAFETY: the descriptor handle is live and the buffer is writable for the
+    // non-negative buffer length (a negative length writes nothing).
+    let return_code = unsafe {
+        SQLGetDescField(
+            desc,
+            rec,
+            field,
+            buffer.as_mut_ptr().cast(),
+            buffer_length,
+            &mut length,
+        )
+    };
+    let text = if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
+        let end = buffer
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(buffer.len());
+        Some(decode_ansi(&buffer[..end]))
+    } else {
+        None
+    };
+    (return_code, text, length)
 }
 
 /// `SQLNumParams`: the return code and the reported parameter count.

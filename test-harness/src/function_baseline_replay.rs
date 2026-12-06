@@ -27,18 +27,22 @@ use crate::functions::{
     SQL_FALSE, SQL_TRUE, sql_func_exists,
 };
 use crate::{
-    BoundValue, DriverApi, FilterArg, SQL_CLOSE, SQL_COLUMN_LENGTH, SQL_COLUMN_PRECISION,
-    SQL_COLUMN_SCALE, SQL_DESC_AUTO_UNIQUE_VALUE, SQL_DESC_BASE_COLUMN_NAME,
-    SQL_DESC_BASE_TABLE_NAME, SQL_DESC_CASE_SENSITIVE, SQL_DESC_CATALOG_NAME,
-    SQL_DESC_CONCISE_TYPE, SQL_DESC_COUNT, SQL_DESC_DISPLAY_SIZE, SQL_DESC_FIXED_PREC_SCALE,
+    BoundValue, DriverApi, FilterArg, SQL_ATTR_APP_PARAM_DESC, SQL_ATTR_APP_ROW_DESC,
+    SQL_ATTR_IMP_PARAM_DESC, SQL_ATTR_IMP_ROW_DESC, SQL_CLOSE, SQL_COLUMN_LENGTH,
+    SQL_COLUMN_PRECISION, SQL_COLUMN_SCALE, SQL_DESC_ALLOC_TYPE, SQL_DESC_ARRAY_SIZE,
+    SQL_DESC_ARRAY_STATUS_PTR, SQL_DESC_AUTO_UNIQUE_VALUE, SQL_DESC_BASE_COLUMN_NAME,
+    SQL_DESC_BASE_TABLE_NAME, SQL_DESC_BIND_OFFSET_PTR, SQL_DESC_BIND_TYPE,
+    SQL_DESC_CASE_SENSITIVE, SQL_DESC_CATALOG_NAME, SQL_DESC_CONCISE_TYPE, SQL_DESC_COUNT,
+    SQL_DESC_DATA_PTR, SQL_DESC_DISPLAY_SIZE, SQL_DESC_FIXED_PREC_SCALE, SQL_DESC_INDICATOR_PTR,
     SQL_DESC_LABEL, SQL_DESC_LENGTH, SQL_DESC_LITERAL_PREFIX, SQL_DESC_LITERAL_SUFFIX,
     SQL_DESC_LOCAL_TYPE_NAME, SQL_DESC_NAME, SQL_DESC_NULLABLE, SQL_DESC_NUM_PREC_RADIX,
-    SQL_DESC_OCTET_LENGTH, SQL_DESC_PRECISION, SQL_DESC_SCALE, SQL_DESC_SCHEMA_NAME,
-    SQL_DESC_SEARCHABLE, SQL_DESC_TABLE_NAME, SQL_DESC_TYPE, SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED,
-    SQL_DESC_UNSIGNED, SQL_DESC_UPDATABLE, SQL_DROP, SQL_HANDLE_DBC, SQL_HANDLE_DESC,
-    SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NULL_DATA, SQL_RESET_PARAMS, SQL_SUCCESS,
-    SQL_SUCCESS_WITH_INFO, SQL_UNBIND, SQLHANDLE, SQLHDBC, SQLHDESC, SQLHENV, SQLHSTMT, SQLINTEGER,
-    SQLLEN, SQLRETURN, SQLSMALLINT, SQLUSMALLINT,
+    SQL_DESC_OCTET_LENGTH, SQL_DESC_OCTET_LENGTH_PTR, SQL_DESC_PARAMETER_TYPE, SQL_DESC_PRECISION,
+    SQL_DESC_ROWS_PROCESSED_PTR, SQL_DESC_SCALE, SQL_DESC_SCHEMA_NAME, SQL_DESC_SEARCHABLE,
+    SQL_DESC_TABLE_NAME, SQL_DESC_TYPE, SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED, SQL_DESC_UNSIGNED,
+    SQL_DESC_UPDATABLE, SQL_DROP, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
+    SQL_NULL_DATA, SQL_PARAM_INPUT, SQL_RESET_PARAMS, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO,
+    SQL_UNBIND, SQLHANDLE, SQLHDBC, SQLHDESC, SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLRETURN,
+    SQLSMALLINT, SQLULEN, SQLUSMALLINT,
 };
 
 /// The connection string the replay uses for "default"/"given" connect steps.
@@ -82,6 +86,10 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLNativeSqlW",
     "SQLGetDiagRec",
     "SQLGetDiagField",
+    "SQLGetDescField",
+    "SQLGetStmtAttr",
+    "SQLSetStmtAttr",
+    "SQLBindParameter",
 ];
 
 /// Every call name the capture catalog may contain. A flex/portable scenario
@@ -285,6 +293,10 @@ struct ReplayState {
     stmt: SQLHSTMT,
     stmt2: SQLHSTMT,
     desc: SQLHDESC,
+    ard: SQLHDESC,
+    apd: SQLHDESC,
+    ird: SQLHDESC,
+    ipd: SQLHDESC,
 }
 
 impl ReplayState {
@@ -295,6 +307,10 @@ impl ReplayState {
             "stmt" => Ok(self.stmt),
             "stmt2" => Ok(self.stmt2),
             "desc" => Ok(self.desc),
+            "ard" => Ok(self.ard),
+            "apd" => Ok(self.apd),
+            "ird" => Ok(self.ird),
+            "ipd" => Ok(self.ipd),
             // The capture names null and bogus handles in `dm` scenarios;
             // both go to the driver, which returns SQL_INVALID_HANDLE.
             "null" | "bogus" => Ok(std::ptr::null_mut()),
@@ -348,6 +364,19 @@ impl ReplayState {
             return Err(self.second_allocation("desc"));
         }
         self.desc = desc;
+        Ok(())
+    }
+
+    /// Remember an implicit descriptor token under the captured output name.
+    fn remember_descriptor(&mut self, name: &str, descriptor: SQLHDESC) -> Result<(), String> {
+        let slot = match name {
+            "ard" => &mut self.ard,
+            "apd" => &mut self.apd,
+            "ird" => &mut self.ird,
+            "ipd" => &mut self.ipd,
+            other => return Err(format!("unknown descriptor output name '{other}'")),
+        };
+        *slot = descriptor;
         Ok(())
     }
 
@@ -845,6 +874,130 @@ fn execute_step(
             // resolve the SQLSTATE for every non-success return.
             let sql_state = if return_code != SQL_SUCCESS {
                 resolve_sql_state(driver, SQL_HANDLE_STMT, handle, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
+        }
+        "SQLGetStmtAttr" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let attribute = statement_attribute_code(arg_str(step, "attribute")?)?;
+            let (return_code, descriptor) = driver.get_stmt_attr_handle(handle, attribute);
+            let success = return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO;
+            if success {
+                if let Some(output) = step.args.get("output").and_then(serde_json::Value::as_str) {
+                    state.remember_descriptor(output, descriptor)?;
+                }
+            }
+            let result = success.then(|| {
+                serde_json::json!({
+                    "handle": if descriptor.is_null() { "null" } else { "non-null" }
+                })
+            });
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_STMT, handle, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
+        }
+        "SQLSetStmtAttr" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let attribute = statement_attribute_code(arg_str(step, "attribute")?)?;
+            let value = match arg_str(step, "value")? {
+                "null" => None,
+                "desc" => Some(state.desc),
+                other => {
+                    return Err(format!(
+                        "step '{}': unknown SQLSetStmtAttr value '{other}'",
+                        step.id
+                    ));
+                }
+            };
+            let return_code = driver.set_stmt_attr_handle(handle, attribute, value);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
+        "SQLBindParameter" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let parameter = arg_i64(step, "parameter")?;
+            let parameter = SQLUSMALLINT::try_from(parameter).map_err(|_| {
+                format!(
+                    "step '{}': parameter {parameter} is outside SQLUSMALLINT",
+                    step.id
+                )
+            })?;
+            let input_output_type = parameter_kind_code(arg_str(step, "inputOutputType")?)?;
+            let value_type = bind_target_type_code(arg_str(step, "valueType")?)?;
+            let parameter_type = sql_type_code(arg_str(step, "parameterType")?)?;
+            let column_size = arg_i64(step, "columnSize")?;
+            let column_size = SQLULEN::try_from(column_size).map_err(|_| {
+                format!(
+                    "step '{}': columnSize {column_size} is outside SQLULEN",
+                    step.id
+                )
+            })?;
+            let decimal_digits = arg_i64(step, "decimalDigits")?;
+            let decimal_digits = SQLSMALLINT::try_from(decimal_digits).map_err(|_| {
+                format!(
+                    "step '{}': decimalDigits {decimal_digits} is outside SQLSMALLINT",
+                    step.id
+                )
+            })?;
+            let value = pointer_mode(step, "value")?;
+            let indicator = pointer_mode(step, "indicator")?;
+            let return_code = driver.bind_parameter(
+                handle,
+                parameter,
+                input_output_type,
+                value_type,
+                parameter_type,
+                column_size,
+                decimal_digits,
+                value,
+                indicator,
+            );
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
+        "SQLGetDescField" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let rec = arg_i64(step, "recNumber")?;
+            let rec = SQLSMALLINT::try_from(rec).map_err(|_| {
+                format!("step '{}': recNumber {rec} is outside SQLSMALLINT", step.id)
+            })?;
+            let field = field_identifier_code(step, arg_str(step, "field")?)?;
+            let field_code = field as SQLSMALLINT;
+            let (return_code, result) = if is_character_descriptor_field(field) {
+                let buffer_length = SQLINTEGER::from(output_buffer_length(step)?);
+                let (return_code, text, string_length) =
+                    driver.get_desc_field_character(handle, rec, field_code, buffer_length);
+                let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                    .then(|| serde_json::json!({ "text": text, "stringLength": string_length }));
+                (return_code, result)
+            } else if is_pointer_descriptor_field(field) {
+                let (return_code, set) = driver.get_desc_field_pointer(handle, rec, field_code);
+                let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                    .then(|| serde_json::json!({ "set": set }));
+                (return_code, result)
+            } else {
+                let (return_code, value) = driver.get_desc_field_numeric(handle, rec, field_code);
+                let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                    .then(|| serde_json::json!({ "value": value }));
+                (return_code, result)
+            };
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_DESC, handle, pick)
             } else {
                 None
             };
@@ -1408,6 +1561,79 @@ fn bind_target_type_code(name: &str) -> Result<SQLSMALLINT, String> {
     Ok(target_type)
 }
 
+/// Map a captured statement-attribute symbol onto its identifier. The captures
+/// only use the four implicit-descriptor attributes.
+fn statement_attribute_code(name: &str) -> Result<SQLINTEGER, String> {
+    match name {
+        "SQL_ATTR_APP_ROW_DESC" => Ok(SQL_ATTR_APP_ROW_DESC),
+        "SQL_ATTR_APP_PARAM_DESC" => Ok(SQL_ATTR_APP_PARAM_DESC),
+        "SQL_ATTR_IMP_ROW_DESC" => Ok(SQL_ATTR_IMP_ROW_DESC),
+        "SQL_ATTR_IMP_PARAM_DESC" => Ok(SQL_ATTR_IMP_PARAM_DESC),
+        other => Err(format!("unknown statement attribute '{other}'")),
+    }
+}
+
+/// Map a captured `SQLBindParameter` input/output-type symbol.
+fn parameter_kind_code(name: &str) -> Result<SQLSMALLINT, String> {
+    match name {
+        "SQL_PARAM_INPUT" => Ok(SQL_PARAM_INPUT),
+        other => Err(format!("unknown parameter input/output type '{other}'")),
+    }
+}
+
+/// Map a captured `SQLBindParameter` SQL-type symbol.
+fn sql_type_code(name: &str) -> Result<SQLSMALLINT, String> {
+    match name {
+        "SQL_INTEGER" => Ok(4),
+        "SQL_SMALLINT" => Ok(5),
+        "SQL_TINYINT" => Ok(-6),
+        "SQL_BIGINT" => Ok(-5),
+        "SQL_DECIMAL" => Ok(3),
+        "SQL_NUMERIC" => Ok(2),
+        "SQL_DOUBLE" => Ok(8),
+        "SQL_REAL" => Ok(7),
+        "SQL_FLOAT" => Ok(6),
+        "SQL_BIT" => Ok(-7),
+        "SQL_CHAR" => Ok(1),
+        "SQL_VARCHAR" => Ok(12),
+        "SQL_WCHAR" => Ok(-8),
+        "SQL_WVARCHAR" => Ok(-9),
+        "SQL_TYPE_TIMESTAMP" => Ok(93),
+        other => Err(format!("unknown SQL type '{other}'")),
+    }
+}
+
+/// Whether a descriptor field carries ANSI character data.
+fn is_character_descriptor_field(field: SQLUSMALLINT) -> bool {
+    matches!(
+        field,
+        SQL_DESC_NAME
+            | SQL_DESC_LABEL
+            | SQL_DESC_TYPE_NAME
+            | SQL_DESC_LOCAL_TYPE_NAME
+            | SQL_DESC_SCHEMA_NAME
+            | SQL_DESC_CATALOG_NAME
+            | SQL_DESC_TABLE_NAME
+            | SQL_DESC_BASE_COLUMN_NAME
+            | SQL_DESC_BASE_TABLE_NAME
+            | SQL_DESC_LITERAL_PREFIX
+            | SQL_DESC_LITERAL_SUFFIX
+    )
+}
+
+/// Whether a descriptor field carries a pointer.
+fn is_pointer_descriptor_field(field: SQLUSMALLINT) -> bool {
+    matches!(
+        field,
+        SQL_DESC_DATA_PTR
+            | SQL_DESC_INDICATOR_PTR
+            | SQL_DESC_OCTET_LENGTH_PTR
+            | SQL_DESC_ARRAY_STATUS_PTR
+            | SQL_DESC_BIND_OFFSET_PTR
+            | SQL_DESC_ROWS_PROCESSED_PTR
+    )
+}
+
 /// Whether a captured pointer argument is a real buffer or a null pointer.
 fn pointer_mode(step: &Step, key: &str) -> Result<bool, String> {
     match step.args.get(key).and_then(serde_json::Value::as_str) {
@@ -1729,6 +1955,16 @@ fn field_identifier_code(step: &Step, name: &str) -> Result<SQLUSMALLINT, String
         "SQL_DESC_LITERAL_PREFIX" => SQL_DESC_LITERAL_PREFIX,
         "SQL_DESC_LITERAL_SUFFIX" => SQL_DESC_LITERAL_SUFFIX,
         "SQL_DESC_LOCAL_TYPE_NAME" => SQL_DESC_LOCAL_TYPE_NAME,
+        "SQL_DESC_ALLOC_TYPE" => SQL_DESC_ALLOC_TYPE,
+        "SQL_DESC_ARRAY_SIZE" => SQL_DESC_ARRAY_SIZE,
+        "SQL_DESC_ARRAY_STATUS_PTR" => SQL_DESC_ARRAY_STATUS_PTR,
+        "SQL_DESC_BIND_OFFSET_PTR" => SQL_DESC_BIND_OFFSET_PTR,
+        "SQL_DESC_BIND_TYPE" => SQL_DESC_BIND_TYPE,
+        "SQL_DESC_ROWS_PROCESSED_PTR" => SQL_DESC_ROWS_PROCESSED_PTR,
+        "SQL_DESC_DATA_PTR" => SQL_DESC_DATA_PTR,
+        "SQL_DESC_INDICATOR_PTR" => SQL_DESC_INDICATOR_PTR,
+        "SQL_DESC_OCTET_LENGTH_PTR" => SQL_DESC_OCTET_LENGTH_PTR,
+        "SQL_DESC_PARAMETER_TYPE" => SQL_DESC_PARAMETER_TYPE,
         other => {
             let number = other
                 .strip_prefix("FieldIdentifier(")
@@ -2234,6 +2470,24 @@ mod tests {
                 "get_data_truncation",
                 "get_data_varchar_to_wchar",
                 "get_data_wvarchar_wchar_truncation",
+                "get_desc_field_alloc_type_explicit",
+                "get_desc_field_alloc_type_implicit",
+                "get_desc_field_apd_binding_after_bind_param",
+                "get_desc_field_ard_binding_after_bind_col",
+                "get_desc_field_ard_count_after_bind",
+                "get_desc_field_bookmark_rec_number_ird",
+                "get_desc_field_explicit_descriptor_empty",
+                "get_desc_field_header_defaults",
+                "get_desc_field_header_with_rec_number",
+                "get_desc_field_ipd_parameter_type_after_bind_param",
+                "get_desc_field_ird_after_close_cursor",
+                "get_desc_field_ird_after_prepare",
+                "get_desc_field_ird_before_prepare",
+                "get_desc_field_ird_metadata_after_execute",
+                "get_desc_field_ird_names_after_execute",
+                "get_desc_field_negative_buffer_length",
+                "get_desc_field_negative_rec_number",
+                "get_desc_field_unknown_field_identifier",
                 "get_functions_all",
                 "get_functions_odbc3_all",
                 "get_functions_supported",
@@ -2250,6 +2504,7 @@ mod tests {
                 "get_info_max_concurrent_activities",
                 "get_info_name_truncated",
                 "get_info_null_info_value",
+                "get_stmt_attr_implicit_descriptor_handles",
                 "get_type_info_after_disconnect",
                 "get_type_info_after_prepare",
                 "get_type_info_all_types",
@@ -2357,6 +2612,7 @@ mod tests {
                 "set_env_attr_after_alloc_connect",
                 "set_env_attr_invalid_value",
                 "set_env_attr_valid_odbc3",
+                "set_stmt_attr_implicit_descriptors_read_only",
                 "sql_columns_after_prepare",
                 "sql_columns_all",
                 "sql_columns_column",
