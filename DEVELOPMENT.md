@@ -17,7 +17,7 @@ sdk/                       the driver crate -> flex_odbc.dll
   src/ipc/                 transport trait, framing, pipe implementation
   src/sidecar.rs           child process lifecycle and request/response
   src/config.rs            driver configuration discovery (ODBCINST.INI + properties) and parsing
-  src/setup/               setup engine: property schema, DSN registry, provider contract and process supervision, mode matrix, completion, host validation, provider retry, headless scripted dialog
+  src/setup/               setup engine: property schema, DSN registry, provider contract and process supervision, mode matrix, completion, host validation, provider retry, headless scripted dialog, and the shared dialog model with a thin Win32 adapter (`dialog.rs`)
   src/platform.rs          Windows helpers (module path, command line, registry access)
 crates/flex-odbc-proto/    prost-generated protocol types
 test-harness/              shared harness (lib + CLI) and SDK conformance tests
@@ -28,7 +28,7 @@ tools/sqlserver-baseline/  captures query and function baselines from SQL Server
 tools/client-simulator/ extracts a compact fixture from an ODBC DM trace and
                            replays it against flex-odbc (direct or DM mode)
 sdk/abi-tests/             loads the built DLL and checks the C ABI (SDK)
-setup/                     flex_odbc_setup.dll: ConfigDSN/ConfigDSNW over the SDK setup engine
+setup/                     flex_odbc_setup.dll: ConfigDSN/ConfigDSNW over the SDK setup engine, with the Win32 confirmation adapter
 samples/                   sidecar samples, each with its own source and tests
   rust-sample/src/         Rust sidecar: library + thin binary (MVC layers)
   csharp-sample/           C# sidecar (src/ and test/)
@@ -187,7 +187,7 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 341 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 356 | One module, including private items |
 | Unit | `setup/src/**` (crate `flex-odbc-setup`) | 9 | Attribute grammar, scope resolution |
 | Unit | `samples/rust-sample/src/**` | 95 | CSV backend, data parsing, envelope handling, parameter substitution |
 | Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 59 | The built `flex_odbc.dll`, resolved via `libloading` |
@@ -220,7 +220,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
 | SDK conformance | `test-harness/tests/setup_provider.rs` | 10 | Provider discovery, spawn/deadline/oversize, and response classification against the stub provider |
 | SDK conformance | `test-harness/tests/setup_engine.rs` | 10 | Mode matrix, completion/validation, provider retry, add-only rename, and registry persistence through the engine |
-| SDK conformance | `test-harness/tests/setup_config_dsn.rs` | 20 | `ConfigDSN` add/configure/remove headless layout, scope, request precedence, provider modes, and secrets |
+| SDK conformance | `test-harness/tests/setup_config_dsn.rs` | 34 | `ConfigDSN` add/configure/remove, scope, request precedence, provider modes, secrets, and the non-null-`HWND` dialog with scripted overwrite/remove confirmations |
 | Client simulator | `tools/client-simulator/src/**` | 26 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
 | C# sample | `samples/csharp-sample/test` | 88 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
@@ -231,18 +231,25 @@ argument rules the host enforces and to the test of record that asserts them.
 
 The setup tiers are added by ADR 0005: unit tests under `sdk/src/setup/**`
 (schema, DSN registry, merge/normalize, provider contract, the engine's mode
-matrix/completion/validation/retry), `test-harness/tests/setup_engine.rs` (the
-engine driven by the stub provider), `test-harness/tests/setup_config_dsn.rs`
-(ConfigDSN add/configure/remove with a stub provider and an injected
-`ODBC.INI` root), and
+matrix/completion/validation/retry, and the headless dialog model),
+`test-harness/tests/setup_engine.rs` (the engine driven by the stub provider),
+`test-harness/tests/setup_config_dsn.rs` (ConfigDSN add/configure/remove with a
+stub provider and an injected `ODBC.INI` root, plus the non-null-`HWND` dialog
+and confirmations through the `config_dsn_with` seam), and
 `test-harness/tests/connection_driver_connect_prompt.rs` (the four
 `DriverCompletion` modes, `IM008`, `SQL_NO_DATA`, `01004`, and the unchanged
 no-DSN `NOPROMPT` echo). Setup tests set `FLEX_ODBC_ODBCINI_ROOT` so they never
-touch real DSNs. There is no UI automation; a manual 64-bit `odbcad32.exe`
-smoke is documented and opt-in.
+touch real DSNs. The stub provider's `--expect-hwnd <decimal>` flag asserts the
+`hwnd` request field end to end. There is no UI automation and no sidecar spawn
+when a dialog opens; the `ScriptedDialog`/`ScriptedConfirm` seam exercises the
+dialog and confirmation policy headlessly, and a manual 64-bit `odbcad32.exe`
+smoke is documented and opt-in: build with `.\scripts\build-sdk.ps1`, register
+the setup DLL and a driver/DSN, then Add (tabs, scrolling, masked secrets),
+Save over the existing name and confirm the overwrite, reopen to Configure, and
+Remove with confirmation.
 
 Unit tests by file: `config.rs` (29), `ipc/frame.rs` (8), `odbc/convert/` (60),
-`setup/` (76: dsn 24, registry 14, schema 12, provider 5, engine 21),
+`setup/` (91: dsn 24, dialog 14, registry 14, schema 12, provider 5, engine 22),
 `odbc/attributes.rs` (9), `odbc/descriptor.rs` (16), `odbc/diag.rs` (3),
 `odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/parameters.rs` (6),
 `odbc/type_info.rs` (6), `odbc/ffi/` (32: common 2, diagnostics 2, env 2,

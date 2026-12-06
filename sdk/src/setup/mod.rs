@@ -8,6 +8,8 @@
 //! not spawn a sidecar or cross the FFI boundary. The registry layer and the
 //! engine that uses it are Windows-only.
 
+#[cfg(windows)]
+pub mod dialog;
 pub mod dsn;
 #[cfg(windows)]
 pub mod engine;

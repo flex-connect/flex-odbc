@@ -389,10 +389,12 @@ These are not phases and have no implementation or capture today:
 - **Multiple result sets** — `SQLMoreResults` and multiple-result batches.
 - **Bookmarks** — `SQL_ATTR_USE_BOOKMARKS`, `SQL_C_BOOKMARK`/
   `SQL_C_VARBOOKMARK`, and binding column 0 (currently `07006`).
-- **`SQLDriverConnect` prompting and the setup/DSN dialog** — designed in
-  ADR 0005 and `docs/setup-dialog-plan.md`, not yet implemented. The driver
-  currently ignores `SQL_DRIVER_PROMPT`/`COMPLETE`/`COMPLETE_REQUIRED` and the
-  `HWND`, behaves as no-prompt, and echoes the input string.
+- **`SQLDriverConnect` prompting** — designed in ADR 0005 and
+  `docs/setup-dialog-plan.md`. The setup engine and the setup DLL
+  `ConfigDSN`/`ConfigDSNW` headless and generic-dialog paths (phase 2) are
+  implemented; the driver still ignores `SQL_DRIVER_PROMPT`/`COMPLETE`/
+  `COMPLETE_REQUIRED` and the `HWND`, behaves as no-prompt, and echoes the
+  input string.
 
 ### Driver Manager end-to-end testing (required)
 
@@ -744,6 +746,7 @@ not change the ledger.
 | 3 | done (bind, marker counting, sidecar-backed describe, parameter execution against the mock, and marker parsing plus substitution in the samples) | `main` | `docs/deferred.md` (no capture, HY009 deviation, output parameters, conversion subset, cross-implementation parameter scenario) |
 | 4 | done | `main` (all six catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, and `SQLPrimaryKeys`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 5 | in progress | `main` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, `SQLGetDescFieldW`, `SQLSetDescFieldW`, `SQLStatisticsW`, `SQLProceduresW`, `SQLGetDescRecW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW`, and `SQLColumnPrivilegesW` landed; the ANSI `SQLForeignKeys` catalog function landed; the ANSI `SQLSetCursorName`, `SQLGetCursorName`, and `SQLNativeSql` host-local functions landed (`SQLNativeSql` as a passthrough) and the wide `SQLNativeSqlW` passthrough landed; the ANSI `SQLSetDescField` descriptor write landed host-local (sharing the `SQLGetDescField` model); the ANSI `SQLCopyDesc` descriptor copy landed host-local; the ANSI `SQLGetDescRec` descriptor record read landed host-local and the wide `SQLGetDescRecW` landed; the ANSI `SQLSetDescRec` descriptor record write landed host-local; the ANSI `SQLStatistics` catalog function landed; the ANSI `SQLProcedures` catalog function landed; the ANSI `SQLProcedureColumns` catalog function landed; the ANSI `SQLTablePrivileges` catalog function landed; the ANSI `SQLColumnPrivileges` catalog function landed; the ADR 0002 slice 2a cancellation protocol, capability negotiation, in-flight record, and `SQLCancel`/`SQLCancelHandle` exports landed, with sidecar interruption (slice 2b) still pending; the reference W-list is complete, and the descriptor record form `SQLSetDescRec` has no wide form because the reference defines only the ANSI function and `odbc32.dll` exports no `SQLSetDescRecW`) | `docs/deferred.md` (row-wise/array binding, descriptor field API) |
+| 6 | in progress (ADR 0005) | `main` (setup engine: schema/DSN, ODBC.INI registry, provider contract, mode matrix; setup DLL `ConfigDSN`/`ConfigDSNW` headless path; generic Win32 dialog with tabs, scrolling, masked secrets, provider precedence, and overwrite/remove confirmations). Connect-time DSN resolution, `SQLDriverConnect` prompting, the Test button, and the DM smoke remain | `docs/deferred.md` (Add-name read-only reference conflict, prompting, Test button, DM smoke) |
 
 The Phase 3 entry keeps its three functions in one branch and PR. That is a
 delivery-boundary exception to D18: `SQLBindParameter`, `SQLNumParams`, and

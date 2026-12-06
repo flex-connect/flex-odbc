@@ -11,24 +11,24 @@ use std::time::Duration;
 use flex_odbc::setup::provider::{SETUP_CONTRACT, SetupRequest};
 
 fn main() {
-    let mode = parse_mode();
+    let args = parse_args();
 
     let mut input = Vec::new();
     if let Err(error) = std::io::stdin().read_to_end(&mut input) {
         fail(&format!("failed to read stdin: {error}"));
     }
 
-    match mode.as_str() {
+    match args.mode.as_str() {
         "ok" => {
-            let request = parse_request(&input);
+            let request = parse_request(&input, args.expect_hwnd);
             write_stdout(&echo_response(&request, "ok"));
         }
         "cancel" => {
-            let request = parse_request(&input);
+            let request = parse_request(&input, args.expect_hwnd);
             write_stdout(&echo_response(&request, "cancel"));
         }
         "invalid-first" => {
-            let request = parse_request(&input);
+            let request = parse_request(&input, args.expect_hwnd);
             let mut values = request.values.clone();
             if request.retry.is_none() {
                 values.insert("__invalid".to_owned(), "x".to_owned());
@@ -38,13 +38,13 @@ fn main() {
             write_stdout(&ok_response(values, request.dsn.clone()));
         }
         "always-invalid" => {
-            let request = parse_request(&input);
+            let request = parse_request(&input, args.expect_hwnd);
             let mut values = request.values.clone();
             values.insert("__invalid".to_owned(), "x".to_owned());
             write_stdout(&ok_response(values, request.dsn.clone()));
         }
         "rename" => {
-            let request = parse_request(&input);
+            let request = parse_request(&input, args.expect_hwnd);
             let dsn = request.dsn.as_ref().map(|dsn| format!("{dsn}-new"));
             write_stdout(&ok_response(request.values.clone(), dsn));
         }
@@ -83,20 +83,38 @@ fn main() {
     }
 }
 
-fn parse_mode() -> String {
-    let mut args = std::env::args().skip(1);
-    let mut mode = "ok".to_owned();
-    while let Some(argument) = args.next() {
-        if argument == "--mode"
-            && let Some(value) = args.next()
-        {
-            mode = value;
-        }
-    }
-    mode
+struct Args {
+    mode: String,
+    expect_hwnd: Option<u64>,
 }
 
-fn parse_request(input: &[u8]) -> SetupRequest {
+fn parse_args() -> Args {
+    let mut args = std::env::args().skip(1);
+    let mut mode = "ok".to_owned();
+    let mut expect_hwnd = None;
+    while let Some(argument) = args.next() {
+        match argument.as_str() {
+            "--mode" => {
+                if let Some(value) = args.next() {
+                    mode = value;
+                }
+            }
+            "--expect-hwnd" => {
+                let Some(value) = args.next() else {
+                    fail("--expect-hwnd needs a decimal handle");
+                };
+                match value.parse::<u64>() {
+                    Ok(handle) => expect_hwnd = Some(handle),
+                    Err(_) => fail(&format!("--expect-hwnd is not decimal: {value:?}")),
+                }
+            }
+            _ => {}
+        }
+    }
+    Args { mode, expect_hwnd }
+}
+
+fn parse_request(input: &[u8], expect_hwnd: Option<u64>) -> SetupRequest {
     let request: SetupRequest = match serde_json::from_slice(input) {
         Ok(request) => request,
         Err(error) => fail(&format!("invalid request: {error}")),
@@ -106,6 +124,18 @@ fn parse_request(input: &[u8]) -> SetupRequest {
             "unexpected request contract {:?}",
             request.contract
         ));
+    }
+    if let Some(expected) = expect_hwnd {
+        let actual = request
+            .hwnd
+            .as_deref()
+            .and_then(|hwnd| hwnd.parse::<u64>().ok());
+        if actual != Some(expected) {
+            fail(&format!(
+                "expected hwnd {expected}, request carried {:?}",
+                request.hwnd
+            ));
+        }
     }
     request
 }

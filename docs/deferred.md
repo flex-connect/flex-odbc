@@ -24,15 +24,32 @@ behavior to resolve an item silently.
 
 ## Setup engine
 
-### 2026-12-06 — Non-null `HWND` confirmation and the generic dialog are not implemented — open
+### 2026-12-06 — Non-null `HWND` confirmation and the generic dialog are not implemented — resolved
 - Found by: coder, while implementing `6-setup-configdsn-headless`
 - Observed: `ConfigDSN`/`ConfigDSNW` reject a non-null `HWND` with
   `ODBC_ERROR_REQUEST_FAILED`; there is no overwrite/remove confirmation and no
   masked-secret dialog.
 - Expected: ADR 0005 §8 and `docs/setup-dialog-plan.md` phase 2.
-- Needed: `6-setup-configdsn-dialog` adds the generic Win32 dialog, provider UI,
-  and the non-null-`HWND` success paths. The `.claude/rules` staleness item
-  remains open until writes under `.claude/` are permitted.
+- Resolved: `6-setup-configdsn-dialog` adds the schema-driven dialog model and
+  Win32 adapter, provider precedence for add/configure with the decimal `HWND`,
+  the host-owned overwrite/remove confirmations, and the headless
+  `config_dsn_with` seam. The `.claude/rules` staleness item remains open until
+  writes under `.claude/` are permitted.
+
+### 2026-12-06 — ConfigDSN add dialog: reference says the passed DSN is read-only, ADR 0005 §5 says editable — open
+- Found by: reviewer, while reviewing `6-setup-configdsn-dialog`
+- Observed: `ConfigDSN` requires `DSN=` in `lpszAttributes` for every request,
+  and the phase-2b `DialogModel` makes the Add name field editable per ADR 0005
+  §5 ("DSN add | editable, validated"). A dialog or the stub provider can also
+  return a different DSN, which the engine uses for Add. The ConfigDSN
+  reference's "Adding a Data Source" section says: "If ConfigDSN displays a
+  dialog box, it must display any connection information passed to it in
+  lpszAttributes. In particular, if a data source name was passed to it,
+  ConfigDSN displays that name but does not allow the user to change it."
+- Expected: resolve the reference against ADR 0005 §5; no capture exercises it.
+- Needed: a product decision. The frozen phase-2b behavior (editable Add name)
+  stays until ADR 0005 §5, the phase-2b spec, and the dialog model are changed
+  together. Do not fix in a code-only change.
 
 ### 2026-12-06 — DSN names accept characters `SQLValidDSN` rejects — resolved
 - Found by: reviewer, while reviewing `6-setup-odbcini-config`
@@ -66,7 +83,7 @@ behavior to resolve an item silently.
   `setup::dsn::quote_value` (or move it to a neutral module) when the next
   phase edits `ffi/connection.rs` for DSN resolution. No behavior change.
 
-### 2026-12-06 — Engine `run` does not assert the HWND handoff end to end — open
+### 2026-12-06 — Engine `run` does not assert the HWND handoff end to end — resolved
 - Found by: reviewer, while reviewing `6-setup-engine-core`
 - Observed: `SetupEngine::provider_request` unit-tests a non-empty `hwnd`, and
   `run` passes `RunOptions::hwnd` through to it, but no test proves the
@@ -75,9 +92,10 @@ behavior to resolve an item silently.
   `run`".
 - Expected: a provider-backed assertion that a non-empty `RunOptions::hwnd`
   reaches `SetupRequest::hwnd`.
-- Needed: add a stub mode that exits nonzero unless `request.hwnd` matches, or
-  an injectable provider seam, in a later engine/ConfigDSN slice. No behavior
-  change; the code path is correct by inspection.
+- Resolved: `6-setup-configdsn-dialog` adds the stub provider's
+  `--expect-hwnd <decimal>` flag and a conformance test that configures a
+  provider, calls `config_dsn_with` with a non-null `HWND`, and fails unless the
+  request carries that decimal handle.
 
 ## Task queue (tooling)
 
