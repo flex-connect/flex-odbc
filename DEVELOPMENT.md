@@ -17,7 +17,7 @@ sdk/                       the driver crate -> flex_odbc.dll
   src/ipc/                 transport trait, framing, pipe implementation
   src/sidecar.rs           child process lifecycle and request/response
   src/config.rs            driver configuration discovery (ODBCINST.INI + properties) and parsing
-  src/setup/               setup engine: property schema, DSN registry, provider contract and process supervision, headless dialog
+  src/setup/               setup engine: property schema, DSN registry, provider contract and process supervision, mode matrix, completion, host validation, provider retry, headless scripted dialog
   src/platform.rs          Windows helpers (module path, command line, registry access)
 crates/flex-odbc-proto/    prost-generated protocol types
 test-harness/              shared harness (lib + CLI) and SDK conformance tests
@@ -186,7 +186,7 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 319 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 340 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 95 | CSV backend, data parsing, envelope handling, parameter substitution |
 | Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 59 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
@@ -216,6 +216,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/function_baseline_replay.rs` | 2 | Captured function baselines replayed against the mock |
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
 | SDK conformance | `test-harness/tests/setup_provider.rs` | 10 | Provider discovery, spawn/deadline/oversize, and response classification against the stub provider |
+| SDK conformance | `test-harness/tests/setup_engine.rs` | 10 | Mode matrix, completion/validation, provider retry, add-only rename, and registry persistence through the engine |
 | Client simulator | `tools/client-simulator/src/**` | 26 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
 | C# sample | `samples/csharp-sample/test` | 88 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
@@ -225,9 +226,11 @@ The test tiers are:
 argument rules the host enforces and to the test of record that asserts them.
 
 The setup tiers are added by ADR 0005: unit tests under `sdk/src/setup/**`
-(schema, DSN registry, merge/normalize, provider contract, completion logic),
-`test-harness/tests/setup_config_dsn.rs` (ConfigDSN add/configure/remove with a
-stub provider and an injected `ODBC.INI` root), and
+(schema, DSN registry, merge/normalize, provider contract, the engine's mode
+matrix/completion/validation/retry), `test-harness/tests/setup_engine.rs` (the
+engine driven by the stub provider), `test-harness/tests/setup_config_dsn.rs`
+(ConfigDSN add/configure/remove with a stub provider and an injected
+`ODBC.INI` root), and
 `test-harness/tests/connection_driver_connect_prompt.rs` (the four
 `DriverCompletion` modes, `IM008`, `SQL_NO_DATA`, `01004`, and the unchanged
 no-DSN `NOPROMPT` echo). Setup tests set `FLEX_ODBC_ODBCINI_ROOT` so they never
@@ -235,7 +238,7 @@ touch real DSNs. There is no UI automation; a manual 64-bit `odbcad32.exe`
 smoke is documented and opt-in.
 
 Unit tests by file: `config.rs` (29), `ipc/frame.rs` (8), `odbc/convert/` (60),
-`setup/` (54: dsn 23, registry 14, schema 12, provider 5),
+`setup/` (75: dsn 23, registry 14, schema 12, provider 5, engine 21),
 `odbc/attributes.rs` (9), `odbc/descriptor.rs` (16), `odbc/diag.rs` (3),
 `odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/parameters.rs` (6),
 `odbc/type_info.rs` (6), `odbc/ffi/` (32: common 2, diagnostics 2, env 2,

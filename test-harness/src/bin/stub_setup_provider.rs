@@ -4,6 +4,7 @@
 //! its own argv; every mode reads stdin to EOF first and writes only the
 //! response to stdout.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::time::Duration;
 
@@ -25,6 +26,27 @@ fn main() {
         "cancel" => {
             let request = parse_request(&input);
             write_stdout(&echo_response(&request, "cancel"));
+        }
+        "invalid-first" => {
+            let request = parse_request(&input);
+            let mut values = request.values.clone();
+            if request.retry.is_none() {
+                values.insert("__invalid".to_owned(), "x".to_owned());
+            } else {
+                values.remove("__invalid");
+            }
+            write_stdout(&ok_response(values, request.dsn.clone()));
+        }
+        "always-invalid" => {
+            let request = parse_request(&input);
+            let mut values = request.values.clone();
+            values.insert("__invalid".to_owned(), "x".to_owned());
+            write_stdout(&ok_response(values, request.dsn.clone()));
+        }
+        "rename" => {
+            let request = parse_request(&input);
+            let dsn = request.dsn.as_ref().map(|dsn| format!("{dsn}-new"));
+            write_stdout(&ok_response(request.values.clone(), dsn));
         }
         "malformed" => write_stdout(b"{not json"),
         "wrong-contract" => write_stdout(
@@ -94,6 +116,17 @@ fn echo_response(request: &SetupRequest, action: &str) -> Vec<u8> {
         "action": action,
         "dsn": request.dsn,
         "values": request.values,
+        "diagnostics": [],
+    }))
+    .expect("serialize the stub response")
+}
+
+fn ok_response(values: BTreeMap<String, String>, dsn: Option<String>) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "contract": SETUP_CONTRACT,
+        "action": "ok",
+        "dsn": dsn,
+        "values": values,
         "diagnostics": [],
     }))
     .expect("serialize the stub response")
