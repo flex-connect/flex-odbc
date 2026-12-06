@@ -86,6 +86,8 @@ version = "0.1.0"
 dependencies = [
  "flex-odbc-proto",
  "prost",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "windows-sys 0.59.0",
