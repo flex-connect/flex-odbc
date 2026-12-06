@@ -58,6 +58,19 @@ behavior to resolve an item silently.
 - Needed: apply these edits when writes under `.claude/` are permitted; the
   harness's sensitive-file guard denies them. No code change.
 
+### 2026-12-06 — `/queue next` does not pass a lane — open
+- Found by: reviewer, while adding two-lane queue runs (`5-runner-queue-lanes`)
+- Observed: `.claude/commands/queue.md:17` runs `.\scripts\queue-runner.ps1
+  -Once` and `:27` describes starting the runner without a lane. A run now
+  requires `-QueueNumber 1|2` (`scripts/queue-runner.ps1` line 770), so both
+  invocations fail with the "required to run a lane" error.
+- Expected: the command file's `next` and unattended-loop lines pass a lane
+  (`-QueueNumber 1` or `2`), or document `/queue next <lane>`; `init`, `status`,
+  and `unblock` stay lane-free.
+- Needed: apply the edit when writes under `.claude/` are permitted; the
+  harness's sensitive-file guard denies it. `docs/queue-lanes.md` documents the
+  lane commands until then. No code change.
+
 ## Configuration (issue #3)
 
 ### 2026-12-05 — Database/schema enumeration needs a wire probe — open

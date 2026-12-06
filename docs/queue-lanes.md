@@ -66,8 +66,9 @@ both lanes share them.
 # 5-sqlgetcursornamew - claimed - stage fixture_committed - claimed_at 2026-12-06T...
 ```
 
-`-Plan` is a single planner pass; it is not lane-aware and does not run a
-task. Do not run it while a lane is running.
+`-Plan` is a single planner pass: it instructs the planner to assign lanes and
+validates them afterwards, but it does not select or run a lane. Do not run it
+while a lane is running.
 
 ## Locking contract
 
@@ -84,9 +85,11 @@ queue, and re-reads the file after acquiring it:
 - the initial skeleton create and the post-plan read in `-Plan`.
 
 The lock is never held across `git`, `gh`, or a `claude -p` call. Functions
-called with the lock already held do not take it again. A write is
-temp-file-plus-move, so a reader sees either the previous or the next complete
-file; with the lock, a lost update between the lanes is not possible.
+called with the lock already held do not take it again. Every `Save-Queue`
+write is temp-file-plus-move, so a reader sees either the previous or the next
+complete file; with the lock, a lost update between the lanes is not possible.
+(The one direct write is the initial empty-queue skeleton in `-Plan`, which
+runs under the lock.)
 
 Do not hand-edit `tasks.json`; use `-Checkpoint`, `-SetLane`, and `-Unblock`.
 

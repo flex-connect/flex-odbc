@@ -69,8 +69,8 @@ Do not hand-edit `tasks.json`.
   to the attempt log. A missing or empty array prints nothing.
 - Delivery appends and prints `pr-submitted`, `checks-passed` or
   `checks-failed` (with the failing check names), and `merged`.
-- `-Status` prints status, stage, lane, attempts, and PR only; it does not
-  print history.
+- `-Status` prints status, stage, lane, attempts, PR, and `last_error`; it
+  does not print history.
 
 ## Why the task record and not a separate progress file
 
