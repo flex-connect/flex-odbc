@@ -49,7 +49,7 @@ catalog forms). Bound input parameters execute end to end: the host
 snapshots the APD, converts each value to its bound SQL type, and sends
 `repeated Parameter` with `SQLExecDirect`/`SQLExecute` (ADR 0004); the mock and
 all three CSV samples substitute each marker. The function replay against the
-mock is **452 passed, 12 pending, 0 failed**; the pending entries are known
+mock is **466 passed, 19 pending, 0 failed**; the pending entries are known
 capture/host deviations recorded in `docs/deferred.md`.
 
 **Not implemented / explicitly deferred:**

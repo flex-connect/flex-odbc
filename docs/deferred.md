@@ -1564,7 +1564,7 @@ behavior to resolve an item silently.
   (`get_desc_field_ird_before_prepare`, `get_desc_field_ird_after_close_cursor`)
   return SQL_NO_DATA with HY007.
 - Decision (architect, 2026-12-06): follow the reference and the established
-  SQLGetDescField host rule — SQL_ERROR/`HY007` for an IRD whose statement is
+  SQLGetDescField host rule — SQL_NO_DATA/`HY007` for an IRD whose statement is
   not prepared or executed. Both scenarios are explicit `PENDING_REPLAY`
   entries. A prepared statement's IRD read after its cursor is closed still
   succeeds (conflict 6 in the spec), consistent with SQLGetDescField.
