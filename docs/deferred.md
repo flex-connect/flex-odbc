@@ -34,6 +34,21 @@ behavior to resolve an item silently.
   and the non-null-`HWND` success paths. The `.claude/rules` staleness item
   remains open until writes under `.claude/` are permitted.
 
+### 2026-12-06 — ConfigDSN add dialog: reference says the passed DSN is read-only, ADR 0005 §5 says editable — open
+- Found by: reviewer, while reviewing `6-setup-configdsn-dialog`
+- Observed: `ConfigDSN` requires `DSN=` in `lpszAttributes` for every request,
+  and the phase-2b `DialogModel` makes the Add name field editable per ADR 0005
+  §5 ("DSN add | editable, validated"). A dialog or the stub provider can also
+  return a different DSN, which the engine uses for Add. The ConfigDSN
+  reference's "Adding a Data Source" section says: "If ConfigDSN displays a
+  dialog box, it must display any connection information passed to it in
+  lpszAttributes. In particular, if a data source name was passed to it,
+  ConfigDSN displays that name but does not allow the user to change it."
+- Expected: resolve the reference against ADR 0005 §5; no capture exercises it.
+- Needed: a product decision. The frozen phase-2b behavior (editable Add name)
+  stays until ADR 0005 §5, the phase-2b spec, and the dialog model are changed
+  together. Do not fix in a code-only change.
+
 ### 2026-12-06 — DSN names accept characters `SQLValidDSN` rejects — resolved
 - Found by: reviewer, while reviewing `6-setup-odbcini-config`
 - Observed: `setup::dsn::validate_dsn_name` rejects empty, blank-only,

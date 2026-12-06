@@ -315,8 +315,8 @@ mod win32 {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
         GetMessageW, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindow, MSG,
-        MessageBoxW, MoveWindow, PostQuitMessage, RegisterClassW, SendMessageW, SetWindowLongPtrW,
-        ShowWindow, TranslateMessage, WNDCLASSW,
+        MessageBoxW, MoveWindow, RegisterClassW, SendMessageW, SetWindowLongPtrW, ShowWindow,
+        TranslateMessage, WNDCLASSW,
     };
 
     use super::{DialogModel, DialogOutcome, DialogPlan, HELP_HEIGHT, ROW_HEIGHT};
@@ -458,6 +458,9 @@ mod win32 {
         let class_name = class_name();
         let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
         let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+        // SAFETY: the class and title are NUL-terminated buffers alive for the
+        // call; `owner` is the installer-supplied window handle and no Rust
+        // reference is passed as the creation parameter.
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_DLGMODALFRAME,
@@ -478,6 +481,9 @@ mod win32 {
             return state.model.cancel();
         }
 
+        // SAFETY: `hwnd` is a live window from `CreateWindowExW`; `state` owns
+        // the model and outlives the message loop, and init/show run on this
+        // window's thread.
         unsafe {
             SetWindowLongPtrW(
                 hwnd,
@@ -488,11 +494,14 @@ mod win32 {
             ShowWindow(hwnd, SW_SHOW);
         }
 
+        // SAFETY: `MSG` is plain-old data and all-zero is a valid bit pattern.
         let mut message: MSG = unsafe { std::mem::zeroed() };
         loop {
             if state.done {
                 break;
             }
+            // SAFETY: `message` is a valid out-parameter; a null window filter
+            // retrieves this thread's messages.
             let result = unsafe { GetMessageW(&mut message, ptr::null_mut(), 0, 0) };
             if result <= 0 {
                 break;
@@ -504,16 +513,19 @@ mod win32 {
                 match message.wParam {
                     VK_ESCAPE => {
                         let outcome = state.model.cancel();
+                        // SAFETY: `hwnd` is live and `state` outlives the loop.
                         unsafe { finish(hwnd, &mut state, outcome) };
                         continue;
                     }
                     VK_PRIOR => {
                         let page = state.field_page;
+                        // SAFETY: `hwnd` is live and `state` outlives the loop.
                         unsafe { scroll_by(hwnd, &mut state, -page) };
                         continue;
                     }
                     VK_NEXT => {
                         let page = state.field_page;
+                        // SAFETY: `hwnd` is live and `state` outlives the loop.
                         unsafe { scroll_by(hwnd, &mut state, page) };
                         continue;
                     }
@@ -523,10 +535,13 @@ mod win32 {
             if message.message == WM_MOUSEWHEEL {
                 let delta = (((message.wParam >> 16) & 0xffff) as i16) as i32;
                 let step = -(delta / 120) * ROW_HEIGHT * 3;
+                // SAFETY: `hwnd` is live and `state` outlives the loop.
                 unsafe { scroll_by(hwnd, &mut state, step) };
                 continue;
             }
 
+            // SAFETY: `message` was filled by `GetMessageW` and the dispatch
+            // target is this thread's window whose user data is `state`.
             unsafe {
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
@@ -534,6 +549,8 @@ mod win32 {
         }
 
         let outcome = state.outcome.take().unwrap_or_else(|| state.model.cancel());
+        // SAFETY: `IsWindow` validates the handle; destroying a live window is
+        // the documented teardown and no Rust reference escapes the call.
         unsafe {
             if IsWindow(hwnd) != 0 {
                 DestroyWindow(hwnd);
@@ -549,6 +566,9 @@ mod win32 {
 
     fn register_windows() {
         static REGISTERED: OnceLock<()> = OnceLock::new();
+        // SAFETY: zeroed control/class structs are valid, the class name is a
+        // process-lifetime NUL-terminated string, and `window_proc` matches the
+        // `WNDPROC` ABI.
         REGISTERED.get_or_init(|| unsafe {
             let mut init: INITCOMMONCONTROLSEX = std::mem::zeroed();
             init.dwSize = std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32;
@@ -566,45 +586,60 @@ mod win32 {
         });
     }
 
+    // SAFETY: the caller passes a live window and a `state` that owns the
+    // model; every control created here is parented to that window.
     unsafe fn init_ui(hwnd: HWND, state: &mut DialogState) {
         let tabs = state.model.tabs();
+        // SAFETY: `hwnd` is a live parent and the class/text are NUL-terminated.
         let tab = unsafe { child(hwnd, "SysTabControl32", "", WS_TABSTOP, TERMINAL_ID + 10) };
         state.tab = tab;
         for (index, tab_spec) in tabs.iter().enumerate() {
             let mut text: Vec<u16> = tab_spec.name.encode_utf16().chain(Some(0)).collect();
+            // SAFETY: `TCITEMW` is plain-old data and all-zero is valid.
             let mut item: windows_sys::Win32::UI::Controls::TCITEMW = unsafe { std::mem::zeroed() };
             item.mask = TCIF_TEXT;
             item.pszText = text.as_mut_ptr();
             item.cchTextMax = text.len() as i32;
+            // SAFETY: `tab` is live, `item` points at `text`, and both outlive
+            // the call.
             unsafe {
                 SendMessageW(tab, TCM_INSERTITEMW, index, &item as *const _ as LPARAM);
             }
         }
 
+        // SAFETY: `hwnd` is a live parent and the class is NUL-terminated.
         state.scroll = unsafe { child(hwnd, "SCROLLBAR", "", SBS_VERT, CANCEL_ID + 10) };
 
         if state.model.terminal_label() == "Save" {
+            // SAFETY: `hwnd` is a live parent and the class/text are terminated.
             state.name_label = unsafe { child(hwnd, "STATIC", "Data source name", 0, NAME_ID - 1) };
             let mut style = WS_BORDER | ES_AUTOHSCROLL;
             if !state.model.name_editable() {
                 style |= ES_READONLY;
             }
+            // SAFETY: as above; the text borrows `state.model` for the call.
             state.name_edit = unsafe { child(hwnd, "EDIT", state.model.dsn(), style, NAME_ID) };
         }
 
         let terminal_label = state.model.terminal_label();
+        // SAFETY: `hwnd` is a live parent and the class/text are terminated.
         state.terminal =
             unsafe { child(hwnd, "BUTTON", terminal_label, BS_PUSHBUTTON, TERMINAL_ID) };
+        // SAFETY: as above.
         state.cancel = unsafe { child(hwnd, "BUTTON", "Cancel", BS_PUSHBUTTON, CANCEL_ID) };
 
+        // SAFETY: `hwnd` and `state` are the live pair passed by the caller.
         unsafe {
             rebuild_fields(hwnd, state);
             relayout(hwnd, state);
         }
     }
 
+    // SAFETY: the caller passes a live window and a `state` whose control
+    // handles are either live children of it or null.
     unsafe fn rebuild_fields(hwnd: HWND, state: &mut DialogState) {
         for control in state.controls.drain(..) {
+            // SAFETY: each handle was created by `child` and is destroyed once.
             unsafe {
                 destroy(control.label);
                 destroy(control.help);
@@ -618,14 +653,18 @@ mod win32 {
         };
         for (index, field) in active.fields.iter().enumerate() {
             let id = FIELD_ID_BASE + index as i32;
+            // SAFETY: `hwnd` is a live parent and the class/text are terminated.
             let label = unsafe { child(hwnd, "STATIC", &field.label, 0, id + 1000) };
             let help = match &field.help {
+                // SAFETY: as above.
                 Some(text) => unsafe { child(hwnd, "STATIC", text, 0, id + 2000) },
                 None => ptr::null_mut(),
             };
             let input = match field.kind {
                 PropertyType::Bool => {
+                    // SAFETY: `hwnd` is a live parent and the class is terminated.
                     let input = unsafe { child(hwnd, "BUTTON", "", BS_AUTOCHECKBOX, id) };
+                    // SAFETY: `input` is the live button just created.
                     unsafe {
                         SendMessageW(
                             input,
@@ -637,11 +676,13 @@ mod win32 {
                     input
                 }
                 PropertyType::Enum => {
+                    // SAFETY: `hwnd` is a live parent and the class is terminated.
                     let input = unsafe {
                         child(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST | CBS_HASSTRINGS, id)
                     };
                     for choice in &field.choices {
                         let mut text: Vec<u16> = choice.encode_utf16().chain(Some(0)).collect();
+                        // SAFETY: `input` is live and `text` outlives the call.
                         unsafe {
                             SendMessageW(input, CB_ADDSTRING, 0, text.as_mut_ptr() as LPARAM);
                         }
@@ -652,6 +693,7 @@ mod win32 {
                         .position(|choice| choice == &field.text)
                         .map(|position| position as isize)
                         .unwrap_or(-1);
+                    // SAFETY: `input` is the live combo box.
                     unsafe {
                         SendMessageW(input, CB_SETCURSEL, selected as usize, 0);
                     }
@@ -665,6 +707,8 @@ mod win32 {
                     if field.kind == PropertyType::Int {
                         style |= ES_NUMBER;
                     }
+                    // SAFETY: `hwnd` is a live parent and the class/text are
+                    // terminated.
                     unsafe { child(hwnd, "EDIT", &field.text, style, id) }
                 }
             };
@@ -678,19 +722,25 @@ mod win32 {
                 input,
             });
         }
+        // SAFETY: `hwnd` is live and `state` owns the new controls.
         unsafe {
             relayout(hwnd, state);
         }
     }
 
+    // SAFETY: the caller passes a live window and a `state` whose child
+    // handles are live or null.
     unsafe fn relayout(hwnd: HWND, state: &mut DialogState) {
+        // SAFETY: `RECT` is plain-old data and zero is a valid bit pattern.
         let mut rect: RECT = unsafe { std::mem::zeroed() };
+        // SAFETY: `hwnd` is live and `rect` is a valid out-parameter.
         unsafe {
             GetClientRect(hwnd, &mut rect);
         }
         let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
 
+        // SAFETY: `state.tab` is a live child of `hwnd`.
         unsafe {
             MoveWindow(
                 state.tab,
@@ -703,6 +753,7 @@ mod win32 {
         }
         let mut top = MARGIN + TAB_HEIGHT + MARGIN;
         if !state.name_edit.is_null() {
+            // SAFETY: the name label/edit are live children of `hwnd`.
             unsafe {
                 MoveWindow(state.name_label, MARGIN, top, LABEL_WIDTH, 18, 1);
                 MoveWindow(
@@ -719,6 +770,7 @@ mod win32 {
         state.field_top = top;
         state.field_page = (height - top - BUTTON_HEIGHT - 2 * MARGIN).max(0);
         state.input_width = (width - 2 * MARGIN - LABEL_WIDTH - SCROLL_WIDTH).max(0);
+        // SAFETY: the scrollbar is a live child of `hwnd`.
         unsafe {
             MoveWindow(
                 state.scroll,
@@ -731,6 +783,7 @@ mod win32 {
         }
 
         let button_y = height - MARGIN - BUTTON_HEIGHT;
+        // SAFETY: the terminal and cancel buttons are live children of `hwnd`.
         unsafe {
             MoveWindow(
                 state.terminal,
@@ -749,11 +802,14 @@ mod win32 {
                 1,
             );
         }
+        // SAFETY: `state` owns the controls and `hwnd` is their parent.
         unsafe {
             layout_controls(state);
         }
     }
 
+    // SAFETY: `state` owns live control handles parented to the caller's
+    // window; no handle is used after destruction.
     unsafe fn layout_controls(state: &mut DialogState) {
         let (rows, content) = state.model.layout();
         let offset = state.model.scroll_offset();
@@ -768,6 +824,7 @@ mod win32 {
             let row_top = field_top + y - offset;
             let visible = row_top + height > field_top && row_top < field_top + page;
             let show = if visible { SW_SHOW } else { SW_HIDE };
+            // SAFETY: each handle is a live control owned by `state`.
             unsafe {
                 ShowWindow(control.label, show);
                 if !control.help.is_null() {
@@ -778,6 +835,7 @@ mod win32 {
             if !visible {
                 continue;
             }
+            // SAFETY: each handle is a live control owned by `state`.
             unsafe {
                 MoveWindow(control.label, MARGIN, row_top, LABEL_WIDTH, 18, 1);
                 if control.kind == PropertyType::Bool {
@@ -808,17 +866,23 @@ mod win32 {
         let max = (content - page).clamp(0, 0x7fff);
         let scroll = state.scroll;
         if !scroll.is_null() {
+            // SAFETY: `scroll` is the live scrollbar control; the SBM messages
+            // take plain integers and `SBM_SETPOS` positions it.
             unsafe {
-                SendMessageW(scroll, SBM_SETRANGE, 0, (max as isize) << 16);
+                SendMessageW(scroll, SBM_SETRANGE, 0, max as isize);
                 SendMessageW(scroll, SBM_SETPOS, offset.clamp(0, max) as usize, 1);
                 ShowWindow(scroll, if max > 0 { SW_SHOW } else { SW_HIDE });
             }
         }
     }
 
+    // SAFETY: `parent` is a live window; `class` and `text` are Rust strings
+    // converted to NUL-terminated UTF-16 for the call.
     unsafe fn child(parent: HWND, class: &str, text: &str, style: u32, id: i32) -> HWND {
         let class: Vec<u16> = class.encode_utf16().chain(Some(0)).collect();
         let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: both buffers are NUL-terminated and outlive the call; the id
+        // is passed as the control's menu handle per the Win32 ABI.
         unsafe {
             CreateWindowExW(
                 if class_is_edit(&class) {
@@ -845,27 +909,37 @@ mod win32 {
         class.first() == Some(&(b'E' as u16))
     }
 
+    // SAFETY: `hwnd` is null or a live window owned by the dialog.
     unsafe fn destroy(hwnd: HWND) {
         if !hwnd.is_null() {
+            // SAFETY: the non-null handle is a live child window.
             unsafe {
                 DestroyWindow(hwnd);
             }
         }
     }
 
+    // SAFETY: Win32 calls this with a live window and the message arguments
+    // documented for it; the window's user data is a live `DialogState`.
     unsafe extern "system" fn window_proc(
         hwnd: HWND,
         message: u32,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        // SAFETY: `hwnd` is the live window Win32 is calling for.
         let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut DialogState;
         if state_ptr.is_null() {
+            // SAFETY: no dialog state is attached, so the default handler owns
+            // the message.
             return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
         }
+        // SAFETY: the user data was set to a live `DialogState` that outlives
+        // this window; messages for this window are handled on its thread.
         let state = unsafe { &mut *state_ptr };
         match message {
             WM_COMMAND => {
+                // SAFETY: `hwnd` is live and `state` owns its controls.
                 unsafe {
                     handle_command(hwnd, state, wparam);
                 }
@@ -873,12 +947,17 @@ mod win32 {
             }
             WM_NOTIFY => {
                 let header = lparam as *const windows_sys::Win32::UI::Controls::NMHDR;
+                // SAFETY: a `WM_NOTIFY` lParam points at an `NMHDR` owned by the
+                // sending control; null is checked first.
                 if !header.is_null() && unsafe { (*header).code } == TCN_SELCHANGE {
+                    // SAFETY: `state` owns the live controls and model.
                     unsafe {
                         sync_all(state);
                     }
+                    // SAFETY: the tab control is a live child of `hwnd`.
                     let selected = unsafe { SendMessageW(state.tab, TCM_GETCURSEL, 0, 0) } as usize;
                     state.model.select_tab(selected);
+                    // SAFETY: `hwnd` is live and `state` owns the child handles.
                     unsafe {
                         rebuild_fields(hwnd, state);
                     }
@@ -886,12 +965,14 @@ mod win32 {
                 0
             }
             WM_VSCROLL => {
+                // SAFETY: `hwnd` is live and `state` owns its controls.
                 unsafe {
                     handle_vscroll(hwnd, state, wparam);
                 }
                 0
             }
             WM_SIZE => {
+                // SAFETY: `hwnd` is live and `state` owns its controls.
                 unsafe {
                     relayout(hwnd, state);
                 }
@@ -899,27 +980,30 @@ mod win32 {
             }
             WM_CLOSE => {
                 let outcome = state.model.cancel();
+                // SAFETY: `hwnd` is live and `state` outlives the window.
                 unsafe {
                     finish(hwnd, state, outcome);
                 }
                 0
             }
             WM_DESTROY => {
-                unsafe {
-                    PostQuitMessage(0);
-                }
+                state.done = true;
                 0
             }
+            // SAFETY: unhandled messages belong to the default handler.
             _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
         }
     }
 
+    // SAFETY: `hwnd` is live and `state` owns the controls the command came
+    // from.
     unsafe fn handle_command(hwnd: HWND, state: &mut DialogState, wparam: WPARAM) {
         let id = (wparam & 0xffff) as i32;
         let notification = ((wparam >> 16) & 0xffff) as u32;
         match id {
             TERMINAL_ID => {
                 if notification == BN_CLICKED {
+                    // SAFETY: `hwnd` is live and `state` owns the controls.
                     unsafe {
                         submit(hwnd, state);
                     }
@@ -928,6 +1012,7 @@ mod win32 {
             CANCEL_ID => {
                 if notification == BN_CLICKED {
                     let outcome = state.model.cancel();
+                    // SAFETY: `hwnd` is live and `state` outlives the window.
                     unsafe {
                         finish(hwnd, state, outcome);
                     }
@@ -935,12 +1020,14 @@ mod win32 {
             }
             NAME_ID => {
                 if notification == EN_CHANGE {
+                    // SAFETY: the name edit is a live child of `hwnd`.
                     let text = unsafe { window_text(state.name_edit) };
                     state.model.set_dsn(&text);
                 }
             }
             _ => {
                 if let Some(index) = state.controls.iter().position(|control| control.id == id) {
+                    // SAFETY: the indexed control is live and owned by `state`.
                     unsafe {
                         sync_control(state, index);
                     }
@@ -949,11 +1036,14 @@ mod win32 {
         }
     }
 
+    // SAFETY: `hwnd` is live and `state` owns its controls and model.
     unsafe fn submit(hwnd: HWND, state: &mut DialogState) {
+        // SAFETY: the controls are live children of `hwnd`.
         unsafe {
             sync_all(state);
         }
         match state.model.try_submit() {
+            // SAFETY: `hwnd` is live and `state` outlives the window.
             Some(outcome) => unsafe {
                 finish(hwnd, state, outcome);
             },
@@ -967,6 +1057,8 @@ mod win32 {
                     .join("\n");
                 let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
                 let caption: Vec<u16> = "Invalid setup values\0".encode_utf16().collect();
+                // SAFETY: both strings are NUL-terminated and outlive the call;
+                // `hwnd` is the owning window.
                 unsafe {
                     MessageBoxW(
                         hwnd,
@@ -979,18 +1071,23 @@ mod win32 {
         }
     }
 
+    // SAFETY: every control handle in `state` is live and owned by the dialog.
     unsafe fn sync_all(state: &mut DialogState) {
         for index in 0..state.controls.len() {
+            // SAFETY: the indexed control is live and owned by `state`.
             unsafe {
                 sync_control(state, index);
             }
         }
         if !state.name_edit.is_null() {
+            // SAFETY: the name edit is a live child window.
             let text = unsafe { window_text(state.name_edit) };
             state.model.set_dsn(&text);
         }
     }
 
+    // SAFETY: `index` addresses a control owned by `state`, whose handle is
+    // live.
     unsafe fn sync_control(state: &mut DialogState, index: usize) {
         let (key, kind, choices, input) = {
             let control = &state.controls[index];
@@ -1003,11 +1100,13 @@ mod win32 {
         };
         match kind {
             PropertyType::Bool => {
+                // SAFETY: `input` is the live checkbox control.
                 let checked =
                     unsafe { SendMessageW(input, BM_GETCHECK, 0, 0) } == BST_CHECKED as isize;
                 state.model.set_checked(&key, checked);
             }
             PropertyType::Enum => {
+                // SAFETY: `input` is the live combo box control.
                 let selected = unsafe { SendMessageW(input, CB_GETCURSEL, 0, 0) };
                 if selected >= 0
                     && let Some(choice) = choices.get(selected as usize)
@@ -1016,62 +1115,82 @@ mod win32 {
                 }
             }
             _ => {
+                // SAFETY: `input` is the live edit control.
                 let text = unsafe { window_text(input) };
                 state.model.set_text(&key, &text);
             }
         }
     }
 
+    // SAFETY: `hwnd` is live and `state` owns its controls.
     unsafe fn handle_vscroll(hwnd: HWND, state: &mut DialogState, wparam: WPARAM) {
         let code = wparam & 0xffff;
         let page = state.field_page;
         match code {
+            // SAFETY: `hwnd` is live and `state` outlives the call.
             SB_LINEUP => unsafe { scroll_by(hwnd, state, -ROW_HEIGHT) },
+            // SAFETY: as above.
             SB_LINEDOWN => unsafe { scroll_by(hwnd, state, ROW_HEIGHT) },
+            // SAFETY: as above.
             SB_PAGEUP => unsafe { scroll_by(hwnd, state, -page) },
+            // SAFETY: as above.
             SB_PAGEDOWN => unsafe { scroll_by(hwnd, state, page) },
+            // SAFETY: as above.
             SB_TOP => unsafe { set_offset(hwnd, state, 0) },
+            // SAFETY: as above; the model clamps the maximum.
             SB_BOTTOM => unsafe { set_offset(hwnd, state, i32::MAX) },
             SB_THUMBPOSITION | SB_THUMBTRACK => {
                 let position = (((wparam >> 16) & 0xffff) as i16) as i32;
+                // SAFETY: `hwnd` is live and `state` outlives the call.
                 unsafe { set_offset(hwnd, state, position) };
             }
             _ => {}
         }
     }
 
+    // SAFETY: `state` owns live controls and its model's offset is clamped.
     unsafe fn scroll_by(_hwnd: HWND, state: &mut DialogState, delta: i32) {
         let content = state.model.layout().1;
         let page = state.field_page;
         state.model.scroll_by(delta, content, page);
+        // SAFETY: `state` owns live controls, repositioned from the new offset.
         unsafe {
             layout_controls(state);
         }
     }
 
+    // SAFETY: `state` owns live controls and its model's offset is clamped.
     unsafe fn set_offset(_hwnd: HWND, state: &mut DialogState, offset: i32) {
         let content = state.model.layout().1;
         let page = state.field_page;
         state.model.set_scroll_offset(offset, content, page);
+        // SAFETY: `state` owns live controls, repositioned from the new offset.
         unsafe {
             layout_controls(state);
         }
     }
 
+    // SAFETY: `hwnd` is a live dialog window and `state` outlives it.
     unsafe fn finish(hwnd: HWND, state: &mut DialogState, outcome: DialogOutcome) {
         state.outcome = Some(outcome);
         state.done = true;
+        // SAFETY: `hwnd` is the live dialog window; `WM_DESTROY` sets `done`.
         unsafe {
             DestroyWindow(hwnd);
         }
     }
 
+    // SAFETY: `hwnd` is null or a live control window; the buffer is sized from
+    // the returned text length.
     unsafe fn window_text(hwnd: HWND) -> String {
+        // SAFETY: `hwnd` is the control whose text is read.
         let length = unsafe { GetWindowTextLengthW(hwnd) };
         if length <= 0 {
             return String::new();
         }
         let mut buffer = vec![0u16; length as usize + 1];
+        // SAFETY: `buffer` has room for the returned length plus a terminator,
+        // and `hwnd` is live.
         let copied = unsafe { GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
         String::from_utf16_lossy(&buffer[..copied.max(0) as usize])
     }
