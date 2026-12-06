@@ -658,6 +658,17 @@ If a captured step or the spec is ambiguous or looks wrong, stop and report
 the question instead of guessing; the architect will consult the tester and
 relay the answer. Do not edit the spec or baseline, and never change an
 expectation to make the implementation pass.
+Publish coder sub-stage progress through the runner's locked checkpoint as each
+sub-stage completes. Pass `-QueuePath '<queue path>'` when running in a lane
+worktree:
+`.\scripts\queue-runner.ps1 -Checkpoint <task-id> -Event <slug> -Detail '<one-line text>' -QueuePath '<queue path>'`.
+Slugs in order:
+`sdk-implemented`, `mock-implemented`, `sample-rust`, `sample-csharp`,
+`sample-java`, `gate-start`, `gate-done`; each marks completion, so the
+interval from the previous event is that sub-stage's duration. Host-local
+functions skip the three sample events; wide forms normally skip
+`mock-implemented` and the three sample events. Write `gate-start` right before
+the D3 gate and `gate-done` when it is green. Missing events are valid.
 While iterating, run only the affected tests quietly. Run the D3 gate once
 right before handoff (fmt, clippy, .\scripts\test.ps1) with PowerShell. Do
 not commit. Report in 40 lines or fewer: files changed; commands and

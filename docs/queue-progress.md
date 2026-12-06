@@ -32,6 +32,13 @@ Every entry is one object:
 | `claimed` | runner | the runnable task is claimed for an attempt |
 | `tester-start` | architect | right after spawning `odbc-tester` |
 | `coder-start` | architect | right after spawning `odbc-coder` |
+| `sdk-implemented` | odbc-coder | host FFI, proto/dispatch, and replay wiring are done |
+| `mock-implemented` | odbc-coder | the mock handler and its failure modes are done |
+| `sample-rust` | odbc-coder | the Rust sample dispatcher is updated |
+| `sample-csharp` | odbc-coder | the C# sample dispatcher is updated |
+| `sample-java` | odbc-coder | the Java sample dispatcher is updated |
+| `gate-start` | odbc-coder | right before the D3 gate (`fmt`, `clippy`, `test.ps1`) |
+| `gate-done` | odbc-coder | the D3 gate is green |
 | `reviewer-start` | architect | right after spawning `odbc-reviewer` |
 | `review-fix-start` | architect | right after respawning a coder or reviewer to resolve findings |
 | `pr-submitted` | runner | the PR number is known (created or already open) |
@@ -44,6 +51,31 @@ spawn through the runner's locked checkpoint command. It updates only this
 task's record and never reorders or drops another task's entries. The queue is
 shared by two lane runners, so every write takes the queue lock; see
 `docs/queue-lanes.md`.
+
+## Coder sub-stage events
+
+odbc-coder writes the seven sub-stage events through the same locked command as
+each sub-stage completes (pass `-QueuePath` with the absolute shared queue path
+when the coder runs in a lane worktree):
+
+```powershell
+.\scripts\queue-runner.ps1 -Checkpoint <task-id> -Event <slug> `
+    -Detail '<one-line text>' -QueuePath '<absolute queue path>'
+```
+
+The order is `coder-start` -> `sdk-implemented` -> `mock-implemented` ->
+`sample-rust` -> `sample-csharp` -> `sample-java` -> `gate-start` ->
+`gate-done`. Each slug marks completion of that sub-stage, so the interval from
+the previous event is that sub-stage's duration. Every checkpoint refreshes
+`claimed_at`, so frequent events also keep the stage watchdog alive.
+
+- A host-local function skips the three sample events; it has no sample
+  dispatcher change.
+- A wide form normally reuses the ANSI implementation, mock, and dispatchers, so
+  it skips `mock-implemented` and the three sample events. It still writes
+  `sdk-implemented` for the wide flag and its tests.
+- A sub-stage that does not apply writes nothing. Missing events are valid;
+  the report treats the interval as unavailable rather than zero.
 
 ## Architect checkpoint
 
@@ -72,6 +104,44 @@ Do not hand-edit `tasks.json`.
 - `-Status` prints status, stage, lane, attempts, PR, and `last_error`; it
   does not print history.
 
+## Timing report
+
+`-Progress` prints an offline timing report from the local queue and local git
+history. It does not use the network or `gh`:
+
+```powershell
+.\scripts\queue-runner.ps1 -Progress
+.\scripts\queue-runner.ps1 -Progress -QueueNumber 1
+.\scripts\queue-runner.ps1 -Progress -QueuePath 'C:\src\flex-odbc\target\queue\tasks.json'
+```
+
+For each task it prints status/stage, the PR, `samples=yes|no|unknown`, every
+interval between consecutive progress events, and a summary. `samples` comes
+from the task's merged commit: the PR number in `task.pr` is matched against
+the `(#NNN)` suffix of a local commit subject, and the commit's changed paths
+are checked for `samples/`. A task that is not merged yet, or whose merge commit
+is not in local history, prints `unknown`.
+
+```text
+sample-full  done/merged  pr https://github.com/flex-connect/flex-odbc/pull/149  samples=yes
+  12-06 10:00:00Z  claimed
+  +02:00  tester-start       spawning odbc-tester
+  +10:00  coder-start        fixture frozen; spawning odbc-coder
+  +10:00  sdk-implemented    host FFI, proto/dispatch, replay wiring
+  ...
+  summary: setup 02:00 | fixture 10:00 | coder 36:00 | review 15:00 | delivery 17:00 | coder-events 7/7
+```
+
+The summary groups `setup` (claim to tester start), `fixture` (tester start to
+coder start), `coder` (coder start to `gate-done`, or to reviewer start when
+`gate-done` is absent), `review` (reviewer start to `reviewed`, PR submitted,
+or merged, whichever comes first), and `delivery` (PR submitted to merged).
+`coder-events` counts how many of the seven sub-stage slugs are present. Entries
+are sorted by `at`; an absent event or interval prints `-`. Records without a
+`progress` array print `(no progress events)`, and older slugs
+(`fixture-committed`, `coder-implemented`, `reviewed`) still contribute to the
+printed intervals.
+
 ## Why the task record and not a separate progress file
 
 One source of truth, no extra file to create or clean, and the runner already
@@ -80,8 +150,10 @@ temp-file-plus-move keeps each read valid while the architect writes.
 
 ## Agent files
 
-`.claude/agents/task-architect.md` and `.claude/agents/queue-planner.md` are
-harness-guarded, so the runner brief in `scripts/queue-runner.ps1` carries the
-instruction to the architect and this file is the contract. The pending agent
-file updates (the progress checkpoint, the lane rules, and the stale
-`.claude/queue/tasks.json` path) are recorded in `docs/deferred.md`.
+`.claude/agents/task-architect.md`, `.claude/agents/queue-planner.md`, and
+`.claude/agents/odbc-coder.md` are harness-guarded, so the runner brief in
+`scripts/queue-runner.ps1` and the coder brief in `docs/roadmap.md` carry the
+instruction to the agents, and this file is the contract. The pending agent
+file updates (the progress checkpoint, the coder sub-stage events, the lane
+rules, and the stale `.claude/queue/tasks.json` path) are recorded in
+`docs/deferred.md`.

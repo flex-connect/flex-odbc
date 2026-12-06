@@ -25,13 +25,20 @@ writes a log under `target/queue/logs/`.
 
 Progress is published through each task's optional `progress` array: the
 architect appends an event after every stage transition through `-Checkpoint`,
-and the runner prints new entries during its 15-second poll and appends its own
-delivery events. See docs/queue-progress.md.
+odbc-coder appends its sub-stage events the same way, and the runner prints new
+entries during its 15-second poll and appends its own delivery events. See
+docs/queue-progress.md.
+
+`-Progress` prints an offline timing report: every interval between consecutive
+progress events, the fixture/coder/review/delivery totals, and whether the
+task's merged commit touched `samples/`. It reads the local queue and local git
+history only; no network or `gh`.
 
 .NOTES
 `-QueueNumber 1|2` is required for a run and for `-SetLane`; `-Plan`,
-`-Status`, `-Unblock`, and `-Checkpoint` work without it. `-Status` prints each
-task's lane and `-Status -QueueNumber N` filters to one lane.
+`-Status`, `-Progress`, `-Unblock`, and `-Checkpoint` work without it.
+`-Status` prints each task's lane and `-Status -QueueNumber N` filters to one
+lane; `-Progress -QueueNumber N` filters the report the same way.
 
 Use `-Checkpoint <task-id> [-Event <slug>] [-Detail <text>] [-Stage <stage>]`
 for every queue write outside a run: it takes the shared lock, re-reads the
@@ -61,6 +68,8 @@ it to the task architect.
 .\scripts\queue-runner.ps1 -QueueNumber 2 -Once
 .\scripts\queue-runner.ps1 -Status
 .\scripts\queue-runner.ps1 -Status -QueueNumber 2
+.\scripts\queue-runner.ps1 -Progress
+.\scripts\queue-runner.ps1 -Progress -QueueNumber 1
 .\scripts\queue-runner.ps1 -Unblock 5-sqlgetcursornamew
 .\scripts\queue-runner.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
 .\scripts\queue-runner.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder'
@@ -77,6 +86,7 @@ param(
     [switch]$Plan,
     [switch]$Once,
     [switch]$Status,
+    [switch]$Progress,
     [string]$Unblock,
     [string]$SetLane,
     [string]$Checkpoint,
@@ -87,6 +97,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $script:LogPath = ''
+$script:PrCommitCache = @{}
 $QueuePath = [System.IO.Path]::GetFullPath($QueuePath)
 $script:QueueNumberSet = $PSBoundParameters.ContainsKey('QueueNumber')
 
@@ -632,6 +643,141 @@ function Write-Tail($text, [int]$Lines = 8) {
     ($text -split "`r?`n" | Where-Object { $_ } | Select-Object -Last $Lines) | ForEach-Object { Write-Host "    $_" }
 }
 
+function Format-TimeSpan($Span) {
+    if ($null -eq $Span -or $Span.TotalSeconds -lt 0) { return '-' }
+    $total = [int][Math]::Round($Span.TotalSeconds)
+    $hours = [int][Math]::Floor($total / 3600)
+    $minutes = [int][Math]::Floor(($total % 3600) / 60)
+    $seconds = $total % 60
+    if ($hours -gt 0) { return ('{0}:{1:00}:{2:00}' -f $hours, $minutes, $seconds) }
+    ('{0:00}:{1:00}' -f $minutes, $seconds)
+}
+
+function Get-TaskProgress($Task) {
+    if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return @() }
+    @($Task.progress |
+        Where-Object { $_ -and $_.at -and $_.event } |
+        Sort-Object -Property @{ Expression = { try { ConvertTo-UtcDateTime $_.at } catch { [DateTime]::MaxValue } } })
+}
+
+function Get-ProgressTime($Entry) {
+    ConvertTo-UtcDateTime $Entry.at
+}
+
+function Get-FirstProgressIndex($Entries, [string]$Event) {
+    for ($i = 0; $i -lt $Entries.Count; $i++) {
+        if ([string]$Entries[$i].event -eq $Event) { return $i }
+    }
+    -1
+}
+
+function Get-LastProgressIndex($Entries, [string]$Event) {
+    for ($i = $Entries.Count - 1; $i -ge 0; $i--) {
+        if ([string]$Entries[$i].event -eq $Event) { return $i }
+    }
+    -1
+}
+
+function Get-ProgressInterval($Entries, [int]$FromIndex, [int]$ToIndex) {
+    if ($FromIndex -lt 0 -or $ToIndex -lt 0 -or $ToIndex -le $FromIndex) { return $null }
+    try { return (Get-ProgressTime $Entries[$ToIndex]) - (Get-ProgressTime $Entries[$FromIndex]) } catch { return $null }
+}
+
+function Get-PrCommitHash([string]$Pr) {
+    if ($Pr -notmatch '(\d+)\s*$') { return '' }
+    $number = $Matches[1]
+    if ($script:PrCommitCache.ContainsKey($number)) { return [string]$script:PrCommitCache[$number] }
+    $hash = ''
+    try {
+        $found = & git -C $script:RepoRoot log --all --format='%H' --fixed-strings --grep="(#$number)" 2>$null
+        if ($LASTEXITCODE -eq 0 -and $found) {
+            $hash = [string](@($found | Where-Object { $_ })[0]).Trim()
+        }
+    } catch { }
+    $script:PrCommitCache[$number] = $hash
+    $hash
+}
+
+function Get-TaskSamplesFlag($Task) {
+    if (-not $Task.pr) { return 'unknown' }
+    $hash = Get-PrCommitHash ([string]$Task.pr)
+    if (-not $hash) { return 'unknown' }
+    try {
+        $files = & git -C $script:RepoRoot show --pretty=format: --name-only $hash 2>$null
+        if ($LASTEXITCODE -ne 0) { return 'unknown' }
+        foreach ($file in $files) {
+            if ($file -and ([string]$file).StartsWith('samples/')) { return 'yes' }
+        }
+        return 'no'
+    } catch { return 'unknown' }
+}
+
+function Write-ProgressReport($Tasks, [int]$LaneFilter) {
+    if ($Tasks.Count -eq 0) { Write-Host '(queue is empty)'; return }
+    $coderEvents = @('sdk-implemented', 'mock-implemented', 'sample-rust', 'sample-csharp', 'sample-java', 'gate-start', 'gate-done')
+    $printed = $false
+    foreach ($task in $Tasks) {
+        $lane = Get-TaskLane $task
+        if ($LaneFilter -and $lane -ne $LaneFilter) { continue }
+        $printed = $true
+        $entries = Get-TaskProgress $task
+        $samples = Get-TaskSamplesFlag $task
+        $pr = if ($task.pr) { [string]$task.pr } else { 'none' }
+        Write-Host ''
+        Write-Host ('{0}  {1}/{2}  pr {3}  samples={4}' -f $task.id, $task.status, $task.stage, $pr, $samples)
+        if ($entries.Count -eq 0) { Write-Host '  (no progress events)'; continue }
+
+        for ($i = 0; $i -lt $entries.Count; $i++) {
+            $entry = $entries[$i]
+            try { $at = Get-ProgressTime $entry } catch { continue }
+            if ($i -eq 0) {
+                Write-Host ('  {0}Z  {1}' -f $at.ToString('MM-dd HH:mm:ss'), $entry.event)
+                continue
+            }
+            try { $previous = Get-ProgressTime $entries[$i - 1] } catch { continue }
+            $detail = ([string]$entry.detail -replace '\s+', ' ')
+            if ($detail.Length -gt 60) { $detail = $detail.Substring(0, 57) + '...' }
+            Write-Host ('  +{0}  {1,-18} {2}' -f (Format-TimeSpan ($at - $previous)), $entry.event, $detail)
+        }
+
+        $start = Get-LastProgressIndex $entries 'claimed'
+        if ($start -lt 0) { $start = 0 }
+        $attempt = @($entries[$start..($entries.Count - 1)])
+        $last = $attempt.Count - 1
+        $testerIndex = Get-FirstProgressIndex $attempt 'tester-start'
+        $coderIndex = Get-FirstProgressIndex $attempt 'coder-start'
+        if ($coderIndex -lt 0) { $coderIndex = Get-FirstProgressIndex $attempt 'fixture-committed' }
+        if ($coderIndex -lt 0) { $coderIndex = Get-FirstProgressIndex $attempt 'coder-implemented' }
+        $reviewerIndex = Get-FirstProgressIndex $attempt 'reviewer-start'
+        $reviewedIndex = Get-LastProgressIndex $attempt 'reviewed'
+        $gateDoneIndex = Get-LastProgressIndex $attempt 'gate-done'
+        $prIndex = Get-LastProgressIndex $attempt 'pr-submitted'
+        $mergedIndex = Get-LastProgressIndex $attempt 'merged'
+
+        $coderEnd = -1
+        foreach ($candidate in @($gateDoneIndex, $reviewerIndex, $prIndex, $mergedIndex, $last)) {
+            if ($candidate -gt $coderIndex) { $coderEnd = $candidate; break }
+        }
+        $reviewStart = $reviewerIndex
+        $reviewEnd = -1
+        foreach ($candidate in @($reviewedIndex, $prIndex, $mergedIndex)) {
+            if ($candidate -gt $reviewStart) { $reviewEnd = $candidate; break }
+        }
+        $deliveryEnd = if ($mergedIndex -gt $prIndex) { $mergedIndex } else { -1 }
+
+        $parts = @()
+        $parts += ('setup {0}' -f (Format-TimeSpan (Get-ProgressInterval $attempt 0 $testerIndex)))
+        $parts += ('fixture {0}' -f (Format-TimeSpan (Get-ProgressInterval $attempt $testerIndex $coderIndex)))
+        $parts += ('coder {0}' -f (Format-TimeSpan (Get-ProgressInterval $attempt $coderIndex $coderEnd)))
+        $parts += ('review {0}' -f (Format-TimeSpan (Get-ProgressInterval $attempt $reviewStart $reviewEnd)))
+        $parts += ('delivery {0}' -f (Format-TimeSpan (Get-ProgressInterval $attempt $prIndex $deliveryEnd)))
+        $present = @($attempt | Where-Object { $coderEvents -contains ([string]$_.event) } | ForEach-Object { [string]$_.event } | Sort-Object -Unique).Count
+        $parts += 'coder-events {0}/{1}' -f $present, $coderEvents.Count
+        Write-Host ('  summary: {0}' -f ($parts -join ' | '))
+    }
+    if (-not $printed) { Write-Host '(no tasks in the selected lane)' }
+}
+
 $script:RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $script:ClaudePath = $ClaudePath
 
@@ -703,6 +849,15 @@ if ($Status) {
         $line = ('{0} - {1}/{2} - lane {3} - attempts {4} - pr {5} - {6}' -f $task.id, $task.status, $task.stage, $laneText, $task.attempts, $pr, $task.last_error).TrimEnd(' -')
         Write-Host $line
     }
+    return
+}
+
+if ($Progress) {
+    $laneFilter = 0
+    if ($script:QueueNumberSet) { $laneFilter = $QueueNumber }
+    $queue = Read-Queue
+    Write-Host ('Queue progress: {0}' -f $QueuePath)
+    Write-ProgressReport (Get-Tasks $queue) $laneFilter
     return
 }
 

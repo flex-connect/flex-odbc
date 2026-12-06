@@ -24,6 +24,21 @@ behavior to resolve an item silently.
 
 ## Task queue (tooling)
 
+### 2026-12-06 — `.claude/agents/odbc-coder.md` does not name the coder sub-stage checkpoints — open
+- Found by: coder, while adding coder sub-stage progress events
+  (`5-runner-coder-stages`)
+- Observed: `.claude/agents/odbc-coder.md` does not mention the `progress`
+  array or the runner checkpoint. The roadmap coder brief and
+  `docs/queue-progress.md` carry the instruction instead.
+- Expected: the coder agent file should tell odbc-coder to checkpoint
+  `sdk-implemented`, `mock-implemented`, `sample-rust`, `sample-csharp`,
+  `sample-java`, `gate-start`, and `gate-done` through
+  `.\scripts\queue-runner.ps1 -Checkpoint <task-id> -Event <slug> -QueuePath
+  <absolute path>`, with the host-local and wide skip rules, and must not print
+  progress to stdout.
+- Needed: apply when writes under `.claude/` are permitted; the harness's
+  sensitive-file guard denies them. No code change.
+
 ### 2026-12-06 — The architect and planner agent files do not name the progress contract — open
 - Found by: architect, while implementing runner progress events
   (`5-runner-progress-events`)
