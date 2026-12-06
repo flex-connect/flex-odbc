@@ -1805,3 +1805,36 @@ behavior to resolve an item silently.
 - Resolution: the DLL-only step prints every wave's log first and runs all
   exit checks afterwards, so one failing wave cannot hide the other's output.
 
+## SQLProcedureColumns (Phase 5)
+
+### 2026-12-06 — `.claude/rules` are stale after SQLProcedureColumns — open
+- Found by: coder, while implementing `SQLProcedureColumns` (Phase 5)
+- Observed: `.claude/rules/odbc-behavior.md` still shows 39 supported ids / 55
+  exported symbols and has no `SQLProcedureColumns` bullet;
+  `.claude/rules/wire-protocol.md` omits `get_procedure_columns = 32` and
+  `GetProcedureColumnsRequest` from its envelope and optional-filter lists. The
+  landed branch has 74 exported symbols, 51 supported ids, and twenty-five wide
+  entrypoints; `docs/conformance-matrix.md`, `docs/handoff.md`,
+  `DEVELOPMENT.md`, and `docs/roadmap.md` are updated. This supersedes the
+  older counts and remains open with the other rules-staleness items.
+- Expected: the rule files track the landed surface.
+- Needed: apply the updates when writes under `.claude/` are permitted. The
+  harness's sensitive-file guard denies architect writes to `.claude/`. No code
+  change.
+
+### 2026-12-06 — `SQLProcedureColumns` `CatalogName=""` semantics are uncaptured — open
+- Found by: reviewer, while reviewing `SQLProcedureColumns` (Phase 5)
+- Observed: `test-harness/tests/statement_procedure_columns.rs` asserts that
+  `CatalogName=""` matches nothing, and the mock helper
+  (`catalog_or_schema_matches`) and the three CSV samples treat an empty
+  catalog filter the same way; this mirrors the existing `SQLTables`/
+  `SQLColumns` catalog tier. No SQL Server scenario captures an empty
+  `CatalogName`, and the reference says `""` denotes procedures that do not
+  have catalogs while the samples report a NULL `PROCEDURE_CAT`.
+- Expected: [SQLProcedureColumns reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlprocedurecolumns-function?view=sql-server-ver17),
+  Arguments: an empty `CatalogName` denotes procedures without catalogs.
+- Needed: capture the empty-catalog case and decide whether an empty filter
+  matches NULL-catalog procedures; the host forwards the filter verbatim, so no
+  driver behavior is pinned today. Low severity; backend-specific mock/sample
+  behavior only.
+
