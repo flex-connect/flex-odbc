@@ -308,12 +308,19 @@ function Set-TaskFailure($task, [string]$Message) {
 }
 
 function Get-CheckVerdict($Rollup) {
-    $checks = @($Rollup | Where-Object { $null -ne $_ })
+    if ($null -eq $Rollup) {
+        return [pscustomobject]@{ Ok = $false; Failures = @('no checks in rollup') }
+    }
+    $checks = @($Rollup)
     if ($checks.Count -eq 0) {
         return [pscustomobject]@{ Ok = $false; Failures = @('no checks in rollup') }
     }
     $failures = @()
     foreach ($check in $checks) {
+        if ($null -eq $check) {
+            $failures += 'null check in rollup'
+            continue
+        }
         $name = if ($check.name) { [string]$check.name } else { [string]$check.context }
         if (-not $name) { $name = '(unnamed)' }
         switch ([string]$check.__typename) {
