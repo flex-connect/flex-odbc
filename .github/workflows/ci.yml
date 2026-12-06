@@ -65,10 +65,60 @@ jobs:
       - name: Client simulator tests
         run: cargo test -p client-simulator -- --test-threads=1
 
-  rust-sample:
+  build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Build driver
+        run: cargo build --release -p flex-odbc
+
+      - name: Build harness
+        run: cargo build -p flex-odbc-test-harness
+
+      - name: Stage binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $artifacts = Join-Path "${{ github.workspace }}" "artifacts"
+          New-Item -ItemType Directory -Force -Path $artifacts | Out-Null
+          Copy-Item "${{ github.workspace }}\target\release\flex_odbc.dll" $artifacts
+          Copy-Item "${{ github.workspace }}\target\debug\flex-odbc-test-harness.exe" $artifacts
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: flex-odbc-binaries
+          path: artifacts
+          if-no-files-found: error
+
+  rust-sample:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: flex-odbc-binaries
+          path: artifacts
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@v1
@@ -89,10 +139,59 @@ jobs:
       - name: Test Rust sample (unit)
         run: cargo test -p flex-odbc-rust-sample -- --test-threads=1
 
+      - name: Build Rust sample
+        run: cargo build -p flex-odbc-rust-sample
+
+      - name: Cross-implementation conformance
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $workspace = "${{ github.workspace }}"
+          $harness = Join-Path $workspace "artifacts\flex-odbc-test-harness.exe"
+          $dll = Join-Path $workspace "artifacts\flex_odbc.dll"
+          $sidecar = "`"$(Join-Path $workspace 'target\debug\rust-sidecar.exe')`""
+
+          $modes = @(
+              @{ Name = "library"; ModeArgs = @("--library") },
+              @{ Name = "dll"; ModeArgs = @("--dll", "`"$dll`"") }
+          )
+          $waves = @(
+              @{ Name = "base"; Args = @() },
+              @{ Name = "replay"; Args = @("--replay", "--queries") }
+          )
+
+          foreach ($wave in $waves) {
+              $runs = foreach ($mode in $modes) {
+                  $log = Join-Path $workspace "conformance-$($mode.Name)-$($wave.Name).log"
+                  $harnessArgs = $mode.ModeArgs + $wave.Args + @("--sidecar", $sidecar)
+                  $process = Start-Process -FilePath $harness -ArgumentList $harnessArgs `
+                      -NoNewWindow -PassThru `
+                      -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+                  [pscustomobject]@{ Mode = $mode.Name; Wave = $wave.Name; Process = $process; Log = $log }
+              }
+              foreach ($run in $runs) { $run.Process.WaitForExit() }
+              foreach ($run in $runs) {
+                  Write-Host "===== $($run.Mode) ($($run.Wave)) ====="
+                  Get-Content $run.Log
+                  if (Test-Path "$($run.Log).err") { Get-Content "$($run.Log).err" }
+                  if ($run.Process.ExitCode -ne 0) {
+                      throw "$($run.Mode) $($run.Wave) conformance failed with exit code $($run.Process.ExitCode)"
+                  }
+              }
+          }
+
   csharp-sample:
+    needs: build
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: flex-odbc-binaries
+          path: artifacts
 
       - name: Install .NET
         uses: actions/setup-dotnet@v4
@@ -107,10 +206,59 @@ jobs:
       - name: Build the SQL Server baseline tool
         run: dotnet build tools/sqlserver-baseline/SqlServerBaseline.csproj -c Release --nologo
 
+      - name: Build C# sample
+        run: dotnet build samples/csharp-sample/src/Sidecar.csproj -c Release --nologo
+
+      - name: Cross-implementation conformance
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $workspace = "${{ github.workspace }}"
+          $harness = Join-Path $workspace "artifacts\flex-odbc-test-harness.exe"
+          $dll = Join-Path $workspace "artifacts\flex_odbc.dll"
+          $sidecar = "`"dotnet `"$(Join-Path $workspace 'samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll')`"`""
+
+          $modes = @(
+              @{ Name = "library"; ModeArgs = @("--library") },
+              @{ Name = "dll"; ModeArgs = @("--dll", "`"$dll`"") }
+          )
+          $waves = @(
+              @{ Name = "base"; Args = @() },
+              @{ Name = "replay"; Args = @("--replay", "--queries") }
+          )
+
+          foreach ($wave in $waves) {
+              $runs = foreach ($mode in $modes) {
+                  $log = Join-Path $workspace "conformance-$($mode.Name)-$($wave.Name).log"
+                  $harnessArgs = $mode.ModeArgs + $wave.Args + @("--sidecar", $sidecar)
+                  $process = Start-Process -FilePath $harness -ArgumentList $harnessArgs `
+                      -NoNewWindow -PassThru `
+                      -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+                  [pscustomobject]@{ Mode = $mode.Name; Wave = $wave.Name; Process = $process; Log = $log }
+              }
+              foreach ($run in $runs) { $run.Process.WaitForExit() }
+              foreach ($run in $runs) {
+                  Write-Host "===== $($run.Mode) ($($run.Wave)) ====="
+                  Get-Content $run.Log
+                  if (Test-Path "$($run.Log).err") { Get-Content "$($run.Log).err" }
+                  if ($run.Process.ExitCode -ne 0) {
+                      throw "$($run.Mode) $($run.Wave) conformance failed with exit code $($run.Process.ExitCode)"
+                  }
+              }
+          }
+
   java-sample:
-    runs-on: ubuntu-latest
+    needs: build
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: flex-odbc-binaries
+          path: artifacts
 
       - name: Install Java
         uses: actions/setup-java@v4
@@ -122,96 +270,41 @@ jobs:
       - name: Test Java sample
         run: mvn -B -f samples/java-sample/pom.xml verify
 
-  sample-conformance:
-    name: sample-conformance (${{ matrix.sample }}, ${{ matrix.mode }})
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        sample: [rust, csharp, java]
-        mode: [library, dll]
-        include:
-          - sample: rust
-            launcher: ''
-            program: target\debug\rust-sidecar.exe
-          - sample: csharp
-            launcher: dotnet
-            program: samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll
-          - sample: java
-            launcher: java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar
-            program: samples\java-sample\target\java-sidecar.jar
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-          components: rustfmt, clippy
-
-      - name: Cache Cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
-
-      - name: Install .NET
-        if: matrix.sample == 'csharp'
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 10.0.x
-          cache: true
-          cache-dependency-path: samples/csharp-sample/**/*.csproj
-
-      - name: Install Java
-        if: matrix.sample == 'java'
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-          cache: maven
-
-      - name: Build driver and harness
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $PSNativeCommandUseErrorActionPreference = $true
-          cargo build --release -p flex-odbc
-          cargo build -p flex-odbc-test-harness
-
-      - name: Build Rust sample
-        if: matrix.sample == 'rust'
-        run: cargo build -p flex-odbc-rust-sample
-
-      - name: Build C# sample
-        if: matrix.sample == 'csharp'
-        run: dotnet build samples/csharp-sample/src/Sidecar.csproj -c Release --nologo
-
-      - name: Build Java sample
-        if: matrix.sample == 'java'
-        run: mvn -B -q -f samples/java-sample/pom.xml package -DskipTests
-
       - name: Cross-implementation conformance
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
           $workspace = "${{ github.workspace }}"
-          $program = Join-Path $workspace "${{ matrix.program }}"
-          $sidecar = if ("${{ matrix.launcher }}") {
-            "${{ matrix.launcher }} `"$program`""
-          } else {
-            $program
+          $harness = Join-Path $workspace "artifacts\flex-odbc-test-harness.exe"
+          $dll = Join-Path $workspace "artifacts\flex_odbc.dll"
+          $sidecar = "`"java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar `"$(Join-Path $workspace 'samples\java-sample\target\java-sidecar.jar')`"`""
+
+          $modes = @(
+              @{ Name = "library"; ModeArgs = @("--library") },
+              @{ Name = "dll"; ModeArgs = @("--dll", "`"$dll`"") }
+          )
+          $waves = @(
+              @{ Name = "base"; Args = @() },
+              @{ Name = "replay"; Args = @("--replay", "--queries") }
+          )
+
+          foreach ($wave in $waves) {
+              $runs = foreach ($mode in $modes) {
+                  $log = Join-Path $workspace "conformance-$($mode.Name)-$($wave.Name).log"
+                  $harnessArgs = $mode.ModeArgs + $wave.Args + @("--sidecar", $sidecar)
+                  $process = Start-Process -FilePath $harness -ArgumentList $harnessArgs `
+                      -NoNewWindow -PassThru `
+                      -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+                  [pscustomobject]@{ Mode = $mode.Name; Wave = $wave.Name; Process = $process; Log = $log }
+              }
+              foreach ($run in $runs) { $run.Process.WaitForExit() }
+              foreach ($run in $runs) {
+                  Write-Host "===== $($run.Mode) ($($run.Wave)) ====="
+                  Get-Content $run.Log
+                  if (Test-Path "$($run.Log).err") { Get-Content "$($run.Log).err" }
+                  if ($run.Process.ExitCode -ne 0) {
+                      throw "$($run.Mode) $($run.Wave) conformance failed with exit code $($run.Process.ExitCode)"
+                  }
+              }
           }
-          $modeArgs = if ("${{ matrix.mode }}" -eq "dll") {
-            @("--dll", "$workspace\target\release\flex_odbc.dll")
-          } else {
-            @("--library")
-          }
-          cargo run -p flex-odbc-test-harness -- @modeArgs --sidecar "$sidecar"
-          cargo run -p flex-odbc-test-harness -- @modeArgs --replay --queries --sidecar "$sidecar"

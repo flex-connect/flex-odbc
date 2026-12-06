@@ -324,14 +324,18 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll --quer
 
 - `scripts/test.ps1` adds the two `--queries` invocations after the existing
   lifecycle runs, using the built Rust sample and the release DLL.
-- The CI `sample-conformance` job is a matrix over sample and mode (Rust, C#,
-  and Java x library and DLL). Each leg builds the driver, the harness, and its
-  one sample, then runs the two `cargo run -p flex-odbc-test-harness`
-  invocations for its mode with a single `--sidecar "<command>"` for that
-  sample: a base lifecycle run plus `--replay --queries`. The harness supplies
-  `FLEX_ODBC_SAMPLE_DATA`, so no new CI environment variable is needed.
-- The samples are built before the tier runs (as today). The harness must not
-  link or launch the SQL Server driver.
+- CI's `build` job builds the release DLL and the harness executable and
+  uploads them as the `flex-odbc-binaries` artifact. The `rust-sample`,
+  `csharp-sample`, and `java-sample` jobs each download it, build only their
+  own sidecar, and invoke the downloaded harness directly (no `cargo run`) in
+  both library and DLL modes with one `--sidecar "<command>"` for that sample:
+  a base lifecycle run plus `--replay --queries`. The two modes run
+  concurrently in each job. All three sample jobs run on Windows, so the Java
+  job runs on `windows-latest`; there is no sample-by-mode matrix. The harness
+  supplies `FLEX_ODBC_SAMPLE_DATA`, so no new CI environment variable is
+  needed.
+- The samples are built before the tier runs. The harness must not link or
+  launch the SQL Server driver.
 
 ## Failure cases
 
