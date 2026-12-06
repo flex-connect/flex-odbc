@@ -68,12 +68,13 @@ The setup engine persists DSNs with `sdk/src/setup/registry.rs`: user scope
 `HKCU\SOFTWARE\ODBC\ODBC.INI`, system scope the `HKLM` counterpart, with
 `[ODBC Data Sources]` and `Driver=` bookkeeping. Its injectable test root
 `FLEX_ODBC_ODBCINI_ROOT` maps both scopes beneath a throwaway `HKCU` path. At
-`SQLConnect`/`SQLDriverConnect` the host will resolve a `DSN=` value from
+`SQLConnect`/`SQLDriverConnect` the host resolves a `DSN=` value from
 `HKCU\Software\ODBC\ODBC.INI` and then `HKLM\SOFTWARE\ODBC\ODBC.INI` (explicit
-connection-string values win) and forward the merged keyword set (phase 3).
-`NOPROMPT` with no DSN keeps the raw echo. `ConfigDSN` reads the user/system
-scope with `SQLGetConfigMode` from the ODBC Installer DLL (`odbccp32`), not
-`odbc32`.
+connection-string values win), forwards the merged keyword set, and returns the
+canonical completed string in `OutConnectionString` when a DSN resolves. With
+no usable DSN the raw input is echoed unchanged. `ConfigDSN` reads the
+user/system scope with `SQLGetConfigMode` from the ODBC Installer DLL
+(`odbccp32`), not `odbc32`.
 
 ### Naming conventions
 
@@ -187,7 +188,7 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 356 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 373 | One module, including private items |
 | Unit | `setup/src/**` (crate `flex-odbc-setup`) | 9 | Attribute grammar, scope resolution |
 | Unit | `samples/rust-sample/src/**` | 95 | CSV backend, data parsing, envelope handling, parameter substitution |
 | Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 59 | The built `flex_odbc.dll`, resolved via `libloading` |

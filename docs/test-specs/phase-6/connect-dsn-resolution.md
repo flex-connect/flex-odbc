@@ -460,6 +460,13 @@ message text and native errors stay unmatched.
   `Driver` value; this is how ADR 0005 §9's "the `DRIVER` keyword or the
   resolved DSN's `Driver=` value" ordering reads, and it supersedes a literal
   "`Driver=` comes from the DSN entry" in §6.
+- Reference vs ADR, recorded in `docs/deferred.md` (2026-12-06): the Driver
+  Guidelines also say "If the connection string contains the DRIVER keyword,
+  the driver cannot retrieve information about the data source from the system
+  information." ADR 0005 §6 asks the host to merge the DSN regardless; §A.2
+  keeps that behavior (explicit `DRIVER` wins, the rest of the DSN still
+  fills). Whether an explicit `DRIVER` should suppress the lookup is an open
+  product decision; behavior does not change until it is settled.
 - Phase 3b items (prompting, `IM008`, `SQL_NO_DATA` on cancel,
   `NOPROMPT` missing-required `08001`) remain out of scope and are not
   asserted here.

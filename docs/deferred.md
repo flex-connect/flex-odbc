@@ -24,6 +24,45 @@ behavior to resolve an item silently.
 
 ## Setup engine
 
+### 2026-12-06 — Direct-FFI and conformance connect tests read the real ODBC.INI — open
+- Found by: coder, while implementing `6-setup-dsn-resolution`
+- Observed: `sdk/abi-tests/tests/exports.rs` and the mock-conformance tests
+  connect with `DSN=mock`, `DSN=café`, `DSN=😀`, and `DSN={a;b}}}` and assert
+  the echoed string. With connect-time DSN resolution, each connect now reads
+  HKCU/HKLM ODBC.INI; a developer machine with a user DSN of one of those names
+  would resolve it and fail the raw-echo assertion. CI and a clean registry are
+  green.
+- Expected: direct-FFI tests are hermetic and never observe machine state.
+- Needed: set `FLEX_ODBC_ODBCINI_ROOT` to a fresh empty root beside the
+  `FLEX_ODBC_CONFIG` setup in the ABI and mock-conformance tests (a shared
+  helper), in a test-only PR. Low; no driver behavior change.
+
+### 2026-12-06 — Explicit DRIVER with DSN: reference says no system-information lookup — open
+- Found by: reviewer, while reviewing `6-setup-dsn-resolution`
+- Observed: `setup::dsn::complete_connection_string` merges the DSN entry even
+  when the application supplies an explicit `DRIVER`, with the explicit
+  `DRIVER` winning. The SQLDriverConnect reference's Driver Guidelines say:
+  "If the connection string contains the DRIVER keyword, the driver cannot
+  retrieve information about the data source from the system information."
+- Expected: ADR 0005 §6 asks the host to resolve and merge `DSN=` at connect,
+  and §9 says a connection uses "the `DRIVER` keyword or the resolved DSN's
+  `Driver=` value"; the phase-6 spec freezes explicit values winning and the
+  DSN filling the gaps.
+- Needed: decide whether an explicit `DRIVER` should suppress the DSN lookup
+  (reference-literal) or keep the merge (ADR/current behavior). Current
+  behavior is the ADR/spec one and does not change until the decision. Not
+  captured; escalate with the next setup/connect review.
+
+### 2026-12-06 — Two connection-string `quote_value` implementations — resolved
+- Found by: coder, while implementing `6-setup-schema-dsn`
+- Observed: `sdk/src/setup/dsn.rs` adds `quote_value` with the same
+  brace/`}}` rule as the existing `sdk/src/odbc/ffi/strings.rs::quote_value`;
+  the slice was kept to new files so it did not edit a shared ODBC module.
+- Expected: one quoting rule for connection-string rendering.
+- Resolved: `6-setup-dsn-resolution` widens the rule to the reference grammar's
+  full brace set and makes `odbc::ffi::strings::quote_value` delegate to
+  `setup::dsn::quote_value`, with the FFI-helper test pinning it.
+
 ### 2026-12-06 — Non-null `HWND` confirmation and the generic dialog are not implemented — resolved
 - Found by: coder, while implementing `6-setup-configdsn-headless`
 - Observed: `ConfigDSN`/`ConfigDSNW` reject a non-null `HWND` with
@@ -72,16 +111,6 @@ behavior to resolve an item silently.
 - Expected: the SQLWriteDSNToIni reference.
 - Needed: phase 2 decides whether the `Default` section is written; no capture
   exercises it.
-
-### 2026-12-06 — Two connection-string `quote_value` implementations — open
-- Found by: coder, while implementing `6-setup-schema-dsn`
-- Observed: `sdk/src/setup/dsn.rs` adds `quote_value` with the same
-  brace/`}}` rule as the existing `sdk/src/odbc/ffi/strings.rs::quote_value`;
-  the slice was kept to new files so it did not edit a shared ODBC module.
-- Expected: one quoting rule for connection-string rendering.
-- Needed: make `odbc::ffi::strings::quote_value` delegate to
-  `setup::dsn::quote_value` (or move it to a neutral module) when the next
-  phase edits `ffi/connection.rs` for DSN resolution. No behavior change.
 
 ### 2026-12-06 — Engine `run` does not assert the HWND handoff end to end — resolved
 - Found by: reviewer, while reviewing `6-setup-engine-core`

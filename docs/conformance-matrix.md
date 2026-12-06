@@ -29,10 +29,10 @@ verified.
 | `SQLAllocEnv` / `SQLAllocConnect` | ODBC 2.x wrappers mapped to `SQLAllocHandle` | SDK `process_lifecycle`; ABI `exports_all_entrypoints` |
 | `SQLFreeEnv` / `SQLFreeConnect` | ODBC 2.x wrappers mapped to `SQLFreeHandle` | SDK `process_lifecycle` |
 | `SQLSetEnvAttr` | Unknown attribute `HY092`; bad value `HY024`; set too late `HY010` | ABI `allocates_...`; unit `env.rs`; Replay `set_env_attr_*` |
-| `SQLConnect` | Empty DSN `IM002` | SDK `process_lifecycle`, `run_ok_path` |
-| `SQLConnectW` | Wide form of `SQLConnect`: UTF-16LE `ServerName`/`UserName`/`Authentication`, `SQLWCHAR`-counted `NameLength1`/`NameLength2`/`NameLength3`, the same `DSN`/`UID`/`PWD` build and quoting, no output arguments; shares `IM002`/`HY090`/`08002`/`08001`. Reference-derived; no capture exists | ABI `connect_w_through_the_dll`; unit `strings.rs::wide_*` |
-| `SQLDriverConnect` | Empty connection string `08001`; reconnect while open `08002`; ANSI/UTF-8 round trip; truncation `01004`; transport failure `08001` | SDK `process_lifecycle`; ABI `allocates_...`; Replay `connect_*` |
-| `SQLDriverConnectW` | Wide form of `SQLDriverConnect`: UTF-16LE input and echo, `SQLWCHAR`-counted `StringLength1`/`BufferLength`/`StringLength2Ptr`, pair-safe truncation `01004`; shares `08001`/`08002`/`HY090`/`08S01`/`SQL_INVALID_HANDLE`; a negative output length is `SQL_ERROR` with no diagnostic (ANSI parity). Reference-derived; no capture exists | ABI `driver_connect_w_through_the_dll`; unit `strings.rs::wide_*` |
+| `SQLConnect` | Empty DSN `IM002`; resolves a registered `DSN` from HKCU then HKLM ODBC.INI, merges the `UID`/`PWD` arguments as explicit values, and forwards the merged keyword set; absent/blank DSN forwarded unchanged; no output arguments | SDK `process_lifecycle`, `run_ok_path`; unit `setup::registry::resolve_*`, `setup::dsn::completion_*` |
+| `SQLConnectW` | Wide form of `SQLConnect`: UTF-16LE `ServerName`/`UserName`/`Authentication`, `SQLWCHAR`-counted `NameLength1`/`NameLength2`/`NameLength3`, the same `DSN`/`UID`/`PWD` build and quoting, no output arguments; shares `IM002`/`HY090`/`08002`/`08001` and DSN resolution. Reference-derived; no capture exists | ABI `connect_w_through_the_dll`; unit `strings.rs::wide_*` |
+| `SQLDriverConnect` | Empty connection string `08001`; reconnect while open `08002`; ANSI/UTF-8 round trip; truncation `01004`; transport failure `08001`; resolves a registered `DSN` (HKCU then HKLM, explicit values win), forwards the merged keyword set, and returns the canonical completed string in `OutConnectionString`, with the byte-identical raw echo when no DSN resolves | SDK `process_lifecycle`; ABI `allocates_...`; Replay `connect_*`, `driver_connect_registered_dsn_truncated_output`; unit `setup::registry::resolve_*`, `setup::dsn::completion_*` |
+| `SQLDriverConnectW` | Wide form of `SQLDriverConnect`: UTF-16LE input and echo, `SQLWCHAR`-counted `StringLength1`/`BufferLength`/`StringLength2Ptr`, pair-safe truncation `01004`; shares `08001`/`08002`/`HY090`/`08S01`/`SQL_INVALID_HANDLE` and DSN resolution; a negative output length is `SQL_ERROR` with no diagnostic (ANSI parity). Reference-derived; no capture exists | ABI `driver_connect_w_through_the_dll`; unit `strings.rs::wide_*` |
 | `SQLDisconnect` | Closed `08003`; invalidates live statements and explicit descriptors (D1) | SDK `process_lifecycle`, `descriptor_handles`; ABI `row_count_through_the_dll`, `close_cursor_...`; Replay `disconnect_*` |
 | `SQLPrepare` | Null text `HY009`; bad length `HY090`; open cursor `24000`; transport `08S01`; installs the IRD, keeps ARD | SDK `statement_prepare`; ABI `prepare_through_the_dll`; Replay `prepare_*` |
 | `SQLExecDirect` | Null text `HY009`; bad length `HY090`; sidecar rejection mapped; transport `08S01` | SDK `statement_exec_direct`; ABI path via `execute`; Replay `exec_direct_*` |
@@ -120,6 +120,10 @@ differ from a strict reading or are not exercised by a capture; each is in
   reserves `08S01` for a link failure that occurs before completion.
 - `SQLDriverConnect` with an empty connection string returns `08001`; one
   capture recorded `IM002`.
+- `SQLDriverConnect` keeps merging the DSN entry when the application supplies
+  an explicit `DRIVER` (the explicit value wins); the reference's Driver
+  Guidelines say the driver then cannot read the data source from system
+  information. ADR 0005 §6 keeps the merge; recorded in `docs/deferred.md`.
 - `SQLDescribeParam` after `SQLExecDirect` is `HY010`; the reference permits it.
 - `SQLFetch` returns `HY010` for a successfully executed statement with no
   result set; the reference returns `24000` for that state (no capture yet, see
