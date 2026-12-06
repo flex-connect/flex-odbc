@@ -1043,13 +1043,14 @@ fn execute_step(
                 driver.set_desc_field_character(handle, rec, field_code, &bytes, buffer_length)
             } else if let Some(value) = step.args.get("value").and_then(serde_json::Value::as_str) {
                 // A record or header pointer field: "buffer" is a real address,
-                // "null" is the null pointer.
+                // "null" is the null pointer. The anchor outlives the call
+                // because the host stores the address.
+                let mut anchor = [0u8; std::mem::size_of::<usize>()];
                 let pointer = match value {
                     "buffer" => {
                         // The address only has to be non-null; the field stores
                         // it and SQLGetDescField reports only whether it is set.
-                        let mut buffer = [0u8; std::mem::size_of::<usize>()];
-                        Some(buffer.as_mut_ptr().cast::<std::ffi::c_void>())
+                        Some(anchor.as_mut_ptr().cast::<std::ffi::c_void>())
                     }
                     "null" => None,
                     other => {

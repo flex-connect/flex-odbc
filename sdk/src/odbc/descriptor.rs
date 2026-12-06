@@ -947,6 +947,12 @@ impl Descriptor {
         if field != SQL_DESC_NAME || self.kind != Some(DescriptorKind::Ipd) {
             return Err(DescriptorSetError::InvalidIdentifier);
         }
+        // A `BufferLength` that counts the terminator includes the caller's
+        // trailing NUL; store the name without it.
+        let mut text = text;
+        if text.ends_with('\0') {
+            text.pop();
+        }
         let mut records = lock(&self.records);
         grow_records(&mut records, index);
         records[index].overrides.name = Some(text);
@@ -1715,6 +1721,18 @@ mod tests {
             DescriptorFieldValue::Text("param".to_owned()),
         )
         .expect("name");
+        let record = ipd.record(1).expect("record 1");
+        assert_eq!(
+            record.character_attribute(SQL_DESC_NAME).as_deref(),
+            Some("param")
+        );
+        // A terminator counted by `BufferLength` is not part of the name.
+        ipd.set_field(
+            1,
+            SQL_DESC_NAME,
+            DescriptorFieldValue::Text("param\0".to_owned()),
+        )
+        .expect("name with terminator");
         let record = ipd.record(1).expect("record 1");
         assert_eq!(
             record.character_attribute(SQL_DESC_NAME).as_deref(),
