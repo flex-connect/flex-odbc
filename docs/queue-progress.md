@@ -40,35 +40,25 @@ Every entry is one object:
 | `merged` | runner | the squash merge succeeded |
 
 The architect appends an entry after every stage transition and subagent
-spawn, and saves the queue in place with the same temp-file-plus-move pattern
-as `Save-Queue`, refreshing `claimed_at` in the same write so the stage
-watchdog sees the checkpoint. It writes only this task's record and never
-reorders or drops another task's entries.
+spawn through the runner's locked checkpoint command. It updates only this
+task's record and never reorders or drops another task's entries. The queue is
+shared by two lane runners, so every write takes the queue lock; see
+`docs/queue-lanes.md`.
 
-## Architect snippet
+## Architect checkpoint
 
 ```powershell
-$path = 'target\queue\tasks.json'
-$queue = Get-Content -Raw -LiteralPath $path | ConvertFrom-Json
-$task = $queue.tasks | Where-Object { $_.id -eq '<task-id>' } | Select-Object -First 1
-$now = Get-Date -AsUTC -Format o
-$entry = [pscustomobject]@{
-    at     = $now
-    event  = 'coder-start'
-    detail = 'spawned odbc-coder at stage fixture_committed'
-}
-if ($task.PSObject.Properties['progress'] -and $task.progress) {
-    $task.progress = @($task.progress) + $entry
-} else {
-    $task | Add-Member -NotePropertyName progress -NotePropertyValue @($entry) -Force
-}
-$task.claimed_at = $now
-$queue.updated_at = $now
-$json = $queue | ConvertTo-Json -Depth 20
-$temp = "$path.tmp"
-[System.IO.File]::WriteAllText($temp, $json, [System.Text.UTF8Encoding]::new($false))
-[System.IO.File]::Move($temp, $path, $true)
+.\scripts\queue-runner.ps1 -Checkpoint <task-id> -Event coder-start `
+    -Detail 'spawned odbc-coder at stage fixture_committed' `
+    -Stage fixture_committed
 ```
+
+`-Checkpoint` takes `tasks.json.lock`, re-reads the shared queue, appends one
+`progress` entry when `-Event` is given, refreshes `claimed_at`, sets `stage`
+when given, and saves with the same temp-file-plus-move as `Save-Queue`.
+`-QueuePath` selects the queue when it is not the default. It prints one line
+(`id - status - stage - claimed_at`) and exits; no `-QueueNumber` is needed.
+Do not hand-edit `tasks.json`.
 
 ## Runner behavior
 
@@ -79,8 +69,8 @@ $temp = "$path.tmp"
   to the attempt log. A missing or empty array prints nothing.
 - Delivery appends and prints `pr-submitted`, `checks-passed` or
   `checks-failed` (with the failing check names), and `merged`.
-- `-Status` keeps printing status, stage, attempts, and PR only; it does not
-  print history.
+- `-Status` prints status, stage, lane, attempts, PR, and `last_error`; it
+  does not print history.
 
 ## Why the task record and not a separate progress file
 
@@ -93,4 +83,5 @@ temp-file-plus-move keeps each read valid while the architect writes.
 `.claude/agents/task-architect.md` and `.claude/agents/queue-planner.md` are
 harness-guarded, so the runner brief in `scripts/queue-runner.ps1` carries the
 instruction to the architect and this file is the contract. The pending agent
-file updates are recorded in `docs/deferred.md`.
+file updates (the progress checkpoint, the lane rules, and the stale
+`.claude/queue/tasks.json` path) are recorded in `docs/deferred.md`.

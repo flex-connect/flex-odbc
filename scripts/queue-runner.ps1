@@ -1,7 +1,8 @@
 #requires -Version 7
 <#
 .SYNOPSIS
-Durable, out-of-process driver for the flex-odbc task queue.
+Durable, out-of-process driver for the flex-odbc task queue, in one or two
+lanes.
 
 Each task runs in a fresh `claude -p` process, so the model starts with an
 empty context window. That process holds the architect role for one task and
@@ -9,17 +10,43 @@ spawns only odbc-tester, odbc-coder, and odbc-reviewer: one subagent level,
 never grand-subagents. It stops at `stage: reviewed`; the runner then performs
 the mechanical delivery (push, PR, CI, squash merge).
 
+Every task record carries an integer `queue` lane (1 or 2; an absent field is
+lane 1). A run claims only pending tasks in its own lane and still evaluates
+`depends_on` against the whole queue. Run two lanes from separate worktrees
+and pass the same absolute `-QueuePath`: each worktree has its own `target/`.
+Every queue read-modify-write the runner performs takes `Enter-QueueLock`, so
+the lanes and the architect's `-Checkpoint` calls cannot lose an update. See
+docs/queue-lanes.md.
+
 The queue lives under `target/queue/` because the harness guards `.claude/`
 against writes. A task is killed at `task_timeout_minutes`; a stage that makes
 no queue checkpoint for `stage_timeout_minutes` is killed earlier. Each attempt
 writes a log under `target/queue/logs/`.
 
 Progress is published through each task's optional `progress` array: the
-architect appends an event after every stage transition, and the runner prints
-new entries during its 15-second poll and appends its own delivery events. See
-docs/queue-progress.md.
+architect appends an event after every stage transition through `-Checkpoint`,
+and the runner prints new entries during its 15-second poll and appends its own
+delivery events. See docs/queue-progress.md.
 
 .NOTES
+`-QueueNumber 1|2` is required for a run and for `-SetLane`; `-Plan`,
+`-Status`, `-Unblock`, and `-Checkpoint` work without it. `-Status` prints each
+task's lane and `-Status -QueueNumber N` filters to one lane.
+
+Use `-Checkpoint <task-id> [-Event <slug>] [-Detail <text>] [-Stage <stage>]`
+for every queue write outside a run: it takes the shared lock, re-reads the
+queue, updates only that task, and saves atomically. Do not hand-edit
+`tasks.json`.
+
+Pass the same absolute `-QueuePath` from every lane worktree. It selects the
+shared queue file, its `tasks.json.lock`, and its `logs/` directory; a relative
+path would resolve inside each worktree's own `target/`.
+
+A lane runner creates its branch from `origin/main` (`git fetch origin` then
+`git checkout -b <branch> origin/main`) and never checks out local `main`.
+Delivery merges from the feature branch, then fetches; it leaves the worktree
+on the feature branch, so two worktrees can deliver safely.
+
 The per-machine, git-ignored `.claude/settings.local.json` must allow Agent,
 Skill, repo-scoped Write/Edit, and git add/commit/checkout/fetch/pull. The
 runner itself runs in the user's shell, so its git push and gh calls need no
@@ -30,10 +57,13 @@ it to the task architect.
 
 .EXAMPLE
 .\scripts\queue-runner.ps1 -Plan
-.\scripts\queue-runner.ps1
-.\scripts\queue-runner.ps1 -Once
+.\scripts\queue-runner.ps1 -QueueNumber 1
+.\scripts\queue-runner.ps1 -QueueNumber 2 -Once
 .\scripts\queue-runner.ps1 -Status
+.\scripts\queue-runner.ps1 -Status -QueueNumber 2
 .\scripts\queue-runner.ps1 -Unblock 5-sqlgetcursornamew
+.\scripts\queue-runner.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
+.\scripts\queue-runner.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder'
 #>
 [CmdletBinding()]
 param(
@@ -43,14 +73,41 @@ param(
     [int]$TaskTimeoutMinutes = 0,
     [int]$StageTimeoutMinutes = 0,
     [int]$MaxTasks = 0,
+    [int]$QueueNumber = 0,
     [switch]$Plan,
     [switch]$Once,
     [switch]$Status,
-    [string]$Unblock
+    [string]$Unblock,
+    [string]$SetLane,
+    [string]$Checkpoint,
+    [string]$Event,
+    [string]$Detail,
+    [string]$Stage
 )
 
 $ErrorActionPreference = 'Stop'
 $script:LogPath = ''
+$QueuePath = [System.IO.Path]::GetFullPath($QueuePath)
+$script:QueueNumberSet = $PSBoundParameters.ContainsKey('QueueNumber')
+
+function Assert-QueueNumber([int]$Number) {
+    if ($Number -ne 1 -and $Number -ne 2) {
+        throw "-QueueNumber must be 1 or 2 (got '$Number')."
+    }
+}
+
+function Get-TaskLane($Task) {
+    if (-not $Task.PSObject.Properties['queue'] -or $null -eq $Task.queue) { return 1 }
+    $value = $Task.queue
+    if ($value -is [bool] -or ($value -isnot [int] -and $value -isnot [long])) {
+        throw "Task '$($Task.id)' has invalid queue '$value'; expected 1 or 2."
+    }
+    $lane = [int]$value
+    if ($lane -ne 1 -and $lane -ne 2) {
+        throw "Task '$($Task.id)' has invalid queue '$value'; expected 1 or 2."
+    }
+    $lane
+}
 
 function Get-UtcNow { [DateTime]::UtcNow.ToString('o') }
 
@@ -103,11 +160,16 @@ function Add-TaskProgressEvent($Task, [string]$Event, [string]$Detail) {
 
 function Add-DeliveryProgress([string]$TaskId, [string]$Event, [string]$Detail) {
     try {
-        $queue = Read-Queue
-        $task = Find-Task $queue $TaskId
-        if ($task) {
-            Add-TaskProgressEvent $task $Event $Detail
-            Save-Queue $queue
+        $lock = Enter-QueueLock
+        try {
+            $queue = Read-Queue
+            $task = Find-Task $queue $TaskId
+            if ($task) {
+                Add-TaskProgressEvent $task $Event $Detail
+                Save-Queue $queue
+            }
+        } finally {
+            $lock.Dispose()
         }
     } catch { }
     Write-RunnerLog ("{0} - {1}" -f $Event, $Detail)
@@ -183,7 +245,7 @@ function Get-ClaudePath {
     $cmd.Source
 }
 
-function Enter-QueueLock([int]$TimeoutSeconds = 10) {
+function Enter-QueueLock([int]$TimeoutSeconds = 30) {
     Ensure-QueueDirectory
     $lockPath = "$QueuePath.lock"
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
@@ -329,13 +391,14 @@ function Block-Exhausted($queue) {
     if ($changed) { Save-Queue $queue }
 }
 
-function Get-RunnableTask($queue) {
+function Get-RunnableTask($queue, [int]$Lane) {
     $done = @{}
     foreach ($task in (Get-Tasks $queue)) {
         if ($task.status -eq 'done') { $done[[string]$task.id] = $true }
     }
     foreach ($task in (Get-Tasks $queue)) {
         if ($task.status -ne 'pending') { continue }
+        if ((Get-TaskLane $task) -ne $Lane) { continue }
         if ($task.PSObject.Properties['depends_on'] -and $task.depends_on) {
             $blocked = $false
             foreach ($dep in @($task.depends_on)) {
@@ -349,18 +412,23 @@ function Get-RunnableTask($queue) {
 }
 
 function Set-TaskFailure($task, [string]$Message) {
-    $queue = Read-Queue
-    $current = Find-Task $queue $task.id
-    if (-not $current -or $current.status -eq 'done' -or $current.status -eq 'blocked') { return }
-    $current.claimed_at = $null
-    $current.claimed_by_pid = $null
-    $current.last_error = $Message
-    if ([int]$current.attempts -ge (Get-MaxAttempts $queue)) {
-        $current.status = 'blocked'
-    } else {
-        $current.status = 'pending'
+    $lock = Enter-QueueLock
+    try {
+        $queue = Read-Queue
+        $current = Find-Task $queue $task.id
+        if (-not $current -or $current.status -eq 'done' -or $current.status -eq 'blocked') { return }
+        $current.claimed_at = $null
+        $current.claimed_by_pid = $null
+        $current.last_error = $Message
+        if ([int]$current.attempts -ge (Get-MaxAttempts $queue)) {
+            $current.status = 'blocked'
+        } else {
+            $current.status = 'pending'
+        }
+        Save-Queue $queue
+    } finally {
+        $lock.Dispose()
     }
-    Save-Queue $queue
 }
 
 function Get-CheckVerdict($Rollup) {
@@ -443,10 +511,20 @@ function Invoke-Delivery([string]$TaskId) {
     if (-not $task) { return [pscustomobject]@{ Ok = $false; Message = 'task missing' } }
     $branch = [string]$task.branch
     if ($branch -notmatch '^feat/') {
-        $task.status = 'blocked'
-        $task.last_error = "branch '$branch' is not a feat/ branch"
-        Save-Queue $queue
-        return [pscustomobject]@{ Ok = $false; Message = $task.last_error }
+        $message = "branch '$branch' is not a feat/ branch"
+        $lock = Enter-QueueLock
+        try {
+            $queue = Read-Queue
+            $current = Find-Task $queue $TaskId
+            if ($current) {
+                $current.status = 'blocked'
+                $current.last_error = $message
+                Save-Queue $queue
+            }
+        } finally {
+            $lock.Dispose()
+        }
+        return [pscustomobject]@{ Ok = $false; Message = $message }
     }
 
     Push-Location $script:RepoRoot
@@ -467,6 +545,7 @@ function Invoke-Delivery([string]$TaskId) {
             if ($LASTEXITCODE -eq 0 -and $existing) { $prNumber = ([string]$existing).Trim() }
         }
         $opened = $false
+        $prUrl = ''
         if (-not $prNumber) {
             $body = @"
 $($task.goal)
@@ -475,57 +554,75 @@ Generated by the task queue.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 "@
-            $url = gh pr create --base main --head $branch --title ([string]$task.title) --body $body
+            $prUrl = ([string](gh pr create --base main --head $branch --title ([string]$task.title) --body $body)).Trim()
             if ($LASTEXITCODE -ne 0) { throw 'gh pr create failed' }
-            $prNumber = ([string]$url -replace '^.*/', '').Trim()
-            $task.pr = ([string]$url).Trim()
+            $prNumber = ($prUrl -replace '^.*/', '').Trim()
             $opened = $true
         }
-        $task.stage = 'pr_open'
-        Add-TaskProgressEvent $task 'pr-submitted' ('PR #{0} submitted' -f $prNumber)
-        Save-Queue $queue
+
+        $lock = Enter-QueueLock
+        try {
+            $queue = Read-Queue
+            $current = Find-Task $queue $TaskId
+            if ($current) {
+                if ($prUrl) { $current.pr = $prUrl }
+                $current.stage = 'pr_open'
+                Add-TaskProgressEvent $current 'pr-submitted' ('PR #{0} submitted' -f $prNumber)
+                Save-Queue $queue
+            }
+        } finally {
+            $lock.Dispose()
+        }
         if ($opened) { Write-RunnerLog ('    PR #{0} opened' -f $prNumber) }
         Write-RunnerLog ('pr-submitted - PR #{0} submitted' -f $prNumber)
 
         if (-not (Wait-ForChecks $prNumber $TaskId)) { throw "checks failed for PR #$prNumber" }
 
-        git checkout main
-        if ($LASTEXITCODE -ne 0) { throw 'git checkout main failed' }
         gh pr merge $prNumber --squash --delete-branch
         if ($LASTEXITCODE -ne 0) { throw "merge failed for PR #$prNumber" }
-        git pull
+        git fetch origin
+        if ($LASTEXITCODE -ne 0) { throw 'git fetch origin failed after merge' }
 
-        $queue = Read-Queue
-        $task = Find-Task $queue $TaskId
-        $task.status = 'done'
-        $task.stage = 'merged'
-        $task.last_error = $null
-        $task.claimed_at = $null
-        $task.claimed_by_pid = $null
-        Add-TaskProgressEvent $task 'merged' ('PR #{0} merged' -f $prNumber)
-        Save-Queue $queue
+        $lock = Enter-QueueLock
+        try {
+            $queue = Read-Queue
+            $current = Find-Task $queue $TaskId
+            if ($current) {
+                $current.status = 'done'
+                $current.stage = 'merged'
+                $current.last_error = $null
+                $current.claimed_at = $null
+                $current.claimed_by_pid = $null
+                Add-TaskProgressEvent $current 'merged' ('PR #{0} merged' -f $prNumber)
+                Save-Queue $queue
+            }
+        } finally {
+            $lock.Dispose()
+        }
         Write-RunnerLog ('merged - PR #{0} merged' -f $prNumber)
         return [pscustomobject]@{ Ok = $true; Message = "PR #$prNumber merged" }
     } catch {
-        $queue = Read-Queue
-        $currentTask = Find-Task $queue $TaskId
-        if ($currentTask) {
-            $currentTask.last_error = $_.Exception.Message
-            $currentTask.claimed_at = $null
-            $currentTask.claimed_by_pid = $null
-            if ([int]$currentTask.attempts -ge (Get-MaxAttempts $queue)) {
-                $currentTask.status = 'blocked'
-            } else {
-                $currentTask.status = 'pending'
+        $message = $_.Exception.Message
+        $lock = Enter-QueueLock
+        try {
+            $queue = Read-Queue
+            $current = Find-Task $queue $TaskId
+            if ($current) {
+                $current.last_error = $message
+                $current.claimed_at = $null
+                $current.claimed_by_pid = $null
+                if ([int]$current.attempts -ge (Get-MaxAttempts $queue)) {
+                    $current.status = 'blocked'
+                } else {
+                    $current.status = 'pending'
+                }
+                Save-Queue $queue
             }
-            Save-Queue $queue
+        } finally {
+            $lock.Dispose()
         }
-        return [pscustomobject]@{ Ok = $false; Message = $_.Exception.Message }
+        return [pscustomobject]@{ Ok = $false; Message = $message }
     } finally {
-        $branchNow = (git rev-parse --abbrev-ref HEAD 2>$null)
-        if ($LASTEXITCODE -eq 0 -and $branchNow -and $branchNow.Trim() -ne 'main') {
-            git checkout main 2>$null | Out-Null
-        }
         Pop-Location
     }
 }
@@ -538,23 +635,31 @@ function Write-Tail($text, [int]$Lines = 8) {
 $script:RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $script:ClaudePath = $ClaudePath
 
+if ($script:QueueNumberSet) { Assert-QueueNumber $QueueNumber }
+
 if ($Plan) {
     $planTimer = [System.Diagnostics.Stopwatch]::StartNew()
     Ensure-QueueDirectory
     Ensure-LogDirectory
     $script:LogPath = Join-Path (Get-LogDirectory) ("plan-{0}.log" -f (Get-Date).ToString('yyyyMMdd-HHmmss'))
-    if (-not (Test-Path -LiteralPath $QueuePath)) {
-        [pscustomobject]@{
-            version = 1; updated_at = (Get-UtcNow); lease_minutes = 120
-            task_timeout_minutes = 90; stage_timeout_minutes = 40
-            max_attempts = 3; tasks = @()
-        } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $QueuePath -Encoding utf8
+    $lock = Enter-QueueLock
+    try {
+        if (-not (Test-Path -LiteralPath $QueuePath)) {
+            [pscustomobject]@{
+                version = 1; updated_at = (Get-UtcNow); lease_minutes = 120
+                task_timeout_minutes = 90; stage_timeout_minutes = 40
+                max_attempts = 3; tasks = @()
+            } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $QueuePath -Encoding utf8
+        }
+    } finally {
+        $lock.Dispose()
     }
     $brief = @"
 Read .claude/agents/queue-planner.md and follow it exactly.
 Produce exactly this file and no other: $QueuePath
 Do not write under .claude/ or target/queue-planner/; the queue path above is the only output.
 Write the tasks for the next unlanded work in docs/roadmap.md.
+Assign lanes: every Phase 5 task carries queue: 1; every Phase 6 setup or Driver Manager task carries queue: 2. A task with no queue field means lane 1; always emit the field.
 Do not implement, commit, push, or run builds.
 "@
     Write-RunnerLog '==> planning'
@@ -564,11 +669,18 @@ Do not implement, commit, push, or run builds.
     Write-Tail $result.Stdout
     if ($result.TimedOut) { throw "planner timed out after $timeout minutes. Log: $script:LogPath" }
     if ($result.ExitCode -ne 0) { throw "planner failed (exit $($result.ExitCode)). Log: $script:LogPath" }
-    $queue = Read-Queue
+    $queue = $null
+    $lock = Enter-QueueLock
+    try {
+        $queue = Read-Queue
+    } finally {
+        $lock.Dispose()
+    }
     $tasks = Get-Tasks $queue
     if ($tasks.Count -eq 0) {
         throw "planner produced no tasks; it may have written elsewhere. Queue: $QueuePath"
     }
+    foreach ($task in $tasks) { [void](Get-TaskLane $task) }
     $bad = @($tasks | Where-Object { $_.branch -and ([string]$_.branch) -notmatch '^feat/' })
     if ($bad) { Write-Warning "Planner emitted non-feat/ branches: $($bad.id -join ', ')" }
     Write-Stamped "planned $($tasks.Count) tasks (log: $script:LogPath)"
@@ -578,33 +690,89 @@ Do not implement, commit, push, or run builds.
 }
 
 if ($Status) {
+    $laneFilter = 0
+    if ($script:QueueNumberSet) { $laneFilter = $QueueNumber }
     $queue = Read-Queue
     $tasks = Get-Tasks $queue
     if ($tasks.Count -eq 0) { Write-Host '(queue is empty)'; return }
     foreach ($task in $tasks) {
+        $lane = Get-TaskLane $task
+        if ($laneFilter -and $lane -ne $laneFilter) { continue }
+        $laneText = if ($task.PSObject.Properties['queue'] -and $null -ne $task.queue) { [string]$lane } else { "$lane (absent)" }
         $pr = if ($task.pr) { $task.pr } else { 'none' }
-        $line = ('{0} - {1}/{2} - attempts {3} - pr {4} - {5}' -f $task.id, $task.status, $task.stage, $task.attempts, $pr, $task.last_error).TrimEnd(' -')
+        $line = ('{0} - {1}/{2} - lane {3} - attempts {4} - pr {5} - {6}' -f $task.id, $task.status, $task.stage, $laneText, $task.attempts, $pr, $task.last_error).TrimEnd(' -')
         Write-Host $line
     }
     return
 }
 
 if ($Unblock) {
-    $queue = Read-Queue
-    $task = Find-Task $queue $Unblock
-    if (-not $task) { throw "No task with id '$Unblock'." }
-    $task.status = 'pending'
-    $task.attempts = 0
-    $task.claimed_at = $null
-    $task.claimed_by_pid = $null
-    $task.last_error = $null
-    Save-Queue $queue
+    $lock = Enter-QueueLock
+    try {
+        $queue = Read-Queue
+        $task = Find-Task $queue $Unblock
+        if (-not $task) { throw "No task with id '$Unblock'." }
+        $task.status = 'pending'
+        $task.attempts = 0
+        $task.claimed_at = $null
+        $task.claimed_by_pid = $null
+        $task.last_error = $null
+        Save-Queue $queue
+    } finally {
+        $lock.Dispose()
+    }
     Write-Host "unblocked $Unblock"
     return
 }
 
+if ($SetLane) {
+    if (-not $script:QueueNumberSet) {
+        throw '-QueueNumber 1 or 2 is required with -SetLane.'
+    }
+    $lock = Enter-QueueLock
+    try {
+        $queue = Read-Queue
+        $task = Find-Task $queue $SetLane
+        if (-not $task) { throw "No task with id '$SetLane'." }
+        $old = if ($task.PSObject.Properties['queue'] -and $null -ne $task.queue) { [string]$task.queue } else { '1 (absent)' }
+        if ($task.PSObject.Properties['queue']) {
+            $task.queue = $QueueNumber
+        } else {
+            $task | Add-Member -NotePropertyName queue -NotePropertyValue $QueueNumber -Force
+        }
+        Save-Queue $queue
+    } finally {
+        $lock.Dispose()
+    }
+    Write-Host ("{0}: queue {1} -> {2}" -f $task.id, $old, $QueueNumber)
+    return
+}
+
+if ($Checkpoint) {
+    $now = Get-UtcNow
+    $lock = Enter-QueueLock
+    try {
+        $queue = Read-Queue
+        $task = Find-Task $queue $Checkpoint
+        if (-not $task) { throw "No task with id '$Checkpoint'." }
+        if ($Event) { Add-TaskProgressEvent $task $Event $Detail }
+        if ($Stage) { $task.stage = $Stage }
+        $task.claimed_at = $now
+        Save-Queue $queue
+    } finally {
+        $lock.Dispose()
+    }
+    Write-Host ("{0} - {1} - stage {2} - claimed_at {3}" -f $task.id, $task.status, $task.stage, $task.claimed_at)
+    return
+}
+
+if (-not $script:QueueNumberSet) {
+    throw '-QueueNumber 1 or 2 is required to run a lane. Use -Plan, -Status, -Unblock, -Checkpoint, or -SetLane for the other modes.'
+}
+
 $queue = Read-Queue
 if ((Get-Tasks $queue).Count -eq 0) { throw 'Queue is empty. Run with -Plan or /queue init.' }
+foreach ($task in (Get-Tasks $queue)) { [void](Get-TaskLane $task) }
 $timeout = Get-TaskTimeout $queue
 $stageTimeout = Get-StageTimeout $queue
 $lease = Get-LeaseMinutes $queue
@@ -622,11 +790,12 @@ while ($true) {
     $lock = Enter-QueueLock
     try {
         $queue = Read-Queue
+        foreach ($queued in (Get-Tasks $queue)) { [void](Get-TaskLane $queued) }
         Reset-StaleClaims $queue
         $queue = Read-Queue
         Block-Exhausted $queue
         $queue = Read-Queue
-        $task = Get-RunnableTask $queue
+        $task = Get-RunnableTask $queue $QueueNumber
         if ($task) {
             if ($task.branch -and ([string]$task.branch) -notmatch '^feat/') {
                 $task.status = 'blocked'
@@ -676,10 +845,13 @@ while ($true) {
 
     Write-RunnerLog ('==> {0} attempt {1} at stage {2}' -f $task.id, $task.attempts, $task.stage)
     $brief = @"
-You are the task architect for queued task '$($task.id)'.
-Read .claude/agents/task-architect.md and follow it exactly.
+You are the task architect for queued task '$($task.id)' on queue lane $QueueNumber.
+Read .claude/agents/task-architect.md and follow it, except where this brief overrides it.
 Read and checkpoint the task record at: $QueuePath
-Publish progress per docs/queue-progress.md after every stage transition and subagent spawn: append to this task's progress array and refresh claimed_at in the same queue write.
+Checkpoint with: .\scripts\queue-runner.ps1 -Checkpoint '$($task.id)' -QueuePath '$QueuePath' -Event <slug> -Detail '<one-line text>' [-Stage <stage>]
+Run that from $script:RepoRoot. It takes the shared queue lock and updates only this task. Do not hand-edit tasks.json.
+Create or resume the feature branch without checking out local main: git fetch origin, then git checkout -b '$($task.branch)' origin/main (or git checkout '$($task.branch)' if it already exists). Never run git checkout main or git pull in this worktree.
+Publish progress after every stage transition and subagent spawn through -Checkpoint; it also refreshes claimed_at in the same locked write.
 Do not write under .claude/; the harness guards it.
 Stop at stage 'reviewed'; the runner delivers (push, PR, checks, merge).
 Spawn only odbc-tester, odbc-coder, and odbc-reviewer; do not spawn any other agents.

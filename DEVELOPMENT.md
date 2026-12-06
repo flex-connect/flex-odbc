@@ -559,11 +559,18 @@ process on every machine:
 - `.claude/settings.json` — shared `allow`/`deny` permissions (read-only git,
   cargo, dotnet, mvn, `scripts/*.ps1`, the Microsoft ODBC reference host).
 - `.claude/agents/*.md` — the tester, coder, and reviewer roles from
-  `docs/roadmap.md`, each with its tool list and a `model` alias.
+  `docs/roadmap.md`, each with its tool list and a `model` alias, plus the
+  task-queue architect and planner.
 - `.claude/rules/` and `.claude/skills/` — path-scoped rules and the test
   authoring skill.
+- `scripts/queue-runner.ps1` — the durable task runner, in one or two lanes:
+  `-QueueNumber 1|2`, `-Plan`, `-Status`, `-Unblock`, `-SetLane`, and the
+  locked `-Checkpoint`.
 - `docs/queue-progress.md` — the progress-event contract between the task
   architect and `scripts/queue-runner.ps1`.
+- `docs/queue-lanes.md` — the lane model, the shared absolute `-QueuePath` and
+  queue lock, the branch-from-`origin/main` rule, and delivery without a local
+  `main` checkout.
 
 `.claude/settings.local.json` is per-machine and gitignored. Keep provider and
 model pinning there, never in the checked-in files.
