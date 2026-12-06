@@ -24,6 +24,26 @@ behavior to resolve an item silently.
 
 ## Setup engine
 
+### 2026-12-06 — DSN names accept characters `SQLValidDSN` rejects — open
+- Found by: reviewer, while reviewing `6-setup-odbcini-config`
+- Observed: `setup::dsn::validate_dsn_name` rejects empty, blank-only,
+  leading-blank, backslash, and over-length names, but accepts `[]{}(),;?*=!@`,
+  which the ConfigDSN page's `SQLValidDSN` text rejects. The phase-1a fixture
+  froze the accepted set.
+- Expected: the ConfigDSN reference on `lpszAttributes` and `SQLValidDSN`.
+- Needed: phase 2 (`ConfigDSN`) decides whether to reject those characters;
+  changing the frozen phase-1a helper needs a new fixture commit.
+
+### 2026-12-06 — `SQLWriteDSNToIni` `Default` DSN special case is not modeled — open
+- Found by: reviewer, while reviewing `6-setup-odbcini-config`
+- Observed: the SQLWriteDSNToIni reference also creates the default driver
+  specification section when the data source name is `Default`;
+  `OdbcIni::write_dsn` writes only the `<DSN>` section and the
+  `[ODBC Data Sources]` entry.
+- Expected: the SQLWriteDSNToIni reference.
+- Needed: phase 2 decides whether the `Default` section is written; no capture
+  exercises it.
+
 ### 2026-12-06 — Two connection-string `quote_value` implementations — open
 - Found by: coder, while implementing `6-setup-schema-dsn`
 - Observed: `sdk/src/setup/dsn.rs` adds `quote_value` with the same
