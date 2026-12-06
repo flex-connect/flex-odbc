@@ -794,6 +794,58 @@ class CsvBackendTest {
     }
 
     @Test
+    void getTablePrivilegesReturnsTheSampleCatalog() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().getTablePrivileges(
+            fixture.connectionId(), 1, null, "d%", "customer_", 0);
+
+        assertTrue(response.getSuccess());
+        assertEquals(7, response.getResult().getColumnsCount());
+        List<Row> rows = collectColumns(
+            fixture.backend(), fixture.connectionId(), 1, response);
+        assertEquals(5, rows.size());
+        assertTrue(rows.get(0).getCells(0).getNull());
+        assertEquals("dbo", rows.get(0).getCells(1).getValue().getText());
+        assertEquals("customers", rows.get(0).getCells(2).getValue().getText());
+        assertEquals("dbo", rows.get(0).getCells(3).getValue().getText());
+        assertEquals("dbo", rows.get(0).getCells(4).getValue().getText());
+        assertEquals("DELETE", rows.get(0).getCells(5).getValue().getText());
+        assertEquals("YES", rows.get(0).getCells(6).getValue().getText());
+    }
+
+    @Test
+    void getTablePrivilegesCatalogIsLiteral() {
+        Connected fixture = connected();
+
+        assertTrue(fixture.backend().getTablePrivileges(
+            fixture.connectionId(), 1, "flex_odbc_test", null, null, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getTablePrivileges(
+            fixture.connectionId(), 2, "fl%", null, null, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getTablePrivileges(
+            fixture.connectionId(), 3, "", null, null, 0)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
+    void getTablePrivilegesSchemaAndTableArePatterns() {
+        Connected fixture = connected();
+
+        assertEquals(5, collectColumns(
+            fixture.backend(), fixture.connectionId(), 1,
+            fixture.backend().getTablePrivileges(
+                fixture.connectionId(), 1, null, null, "custom%", 0)).size());
+        assertTrue(fixture.backend().getTablePrivileges(
+            fixture.connectionId(), 2, null, null, "no_such_table_xyz", 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getTablePrivileges(
+            fixture.connectionId(), 3, null, null, "", 0)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
     void getProcedureColumnsReturnsTheSampleCatalog() {
         Connected fixture = connected();
 

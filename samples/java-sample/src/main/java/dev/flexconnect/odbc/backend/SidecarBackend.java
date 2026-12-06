@@ -103,6 +103,14 @@ public interface SidecarBackend {
             String column,
             int maxRows);
 
+    OperationResponse getTablePrivileges(
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            int maxRows);
+
     OperationResponse getForeignKeys(
             long connectionId,
             long statementId,

@@ -41,6 +41,6 @@ pub use statement::{
     SQLGetTypeInfoW, SQLNumParams, SQLNumResultCols, SQLPrepare, SQLPrepareW, SQLPrimaryKeys,
     SQLPrimaryKeysW, SQLProcedureColumns, SQLProcedureColumnsW, SQLProcedures, SQLProceduresW,
     SQLRowCount, SQLSetCursorName, SQLSetCursorNameW, SQLSetDescField, SQLSetDescFieldW,
-    SQLSetDescRec, SQLSetStmtAttr, SQLSetStmtAttrW, SQLStatistics, SQLStatisticsW, SQLTables,
-    SQLTablesW,
+    SQLSetDescRec, SQLSetStmtAttr, SQLSetStmtAttrW, SQLStatistics, SQLStatisticsW,
+    SQLTablePrivileges, SQLTables, SQLTablesW,
 };

@@ -86,6 +86,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLStatistics",
     "SQLProcedures",
     "SQLProcedureColumns",
+    "SQLTablePrivileges",
     "SQLNativeSql",
     "SQLNativeSqlW",
     "SQLGetDiagRec",
@@ -1693,6 +1694,14 @@ fn execute_step(
             let proc = filter_arg(step, "proc")?;
             let column = filter_arg(step, "column")?;
             let return_code = driver.procedure_columns(handle, catalog, schema, proc, column);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
+        "SQLTablePrivileges" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let catalog = filter_arg(step, "catalog")?;
+            let schema = filter_arg(step, "schema")?;
+            let table = filter_arg(step, "table")?;
+            let return_code = driver.table_privileges(handle, catalog, schema, table);
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLGetInfo" => {
@@ -3397,6 +3406,24 @@ mod tests {
                 "sql_statistics_then_fetch",
                 "sql_statistics_then_metadata",
                 "sql_statistics_unique_only",
+                "sql_table_privileges_after_disconnect",
+                "sql_table_privileges_after_prepare",
+                "sql_table_privileges_all",
+                "sql_table_privileges_catalog",
+                "sql_table_privileges_catalog_no_match",
+                "sql_table_privileges_catalog_percent_literal",
+                "sql_table_privileges_combined",
+                "sql_table_privileges_null_vs_empty",
+                "sql_table_privileges_open_cursor",
+                "sql_table_privileges_schema",
+                "sql_table_privileges_schema_no_match",
+                "sql_table_privileges_schema_pattern_percent",
+                "sql_table_privileges_table",
+                "sql_table_privileges_table_no_match",
+                "sql_table_privileges_table_pattern_percent",
+                "sql_table_privileges_table_pattern_underscore",
+                "sql_table_privileges_then_fetch",
+                "sql_table_privileges_then_metadata",
                 "sql_tables_after_prepare",
                 "sql_tables_all",
                 "sql_tables_exact",

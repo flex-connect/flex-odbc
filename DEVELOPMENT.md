@@ -79,7 +79,7 @@ setup-only `SetupSchema`/`SetupProvider` values are HKLM-only.
   `SQLGetTypeInfo`, `SQLGetTypeInfoW`, `SQLTables`, `SQLTablesW`, `SQLColumns`,
   `SQLColumnsW`, `SQLPrimaryKeys`, `SQLPrimaryKeysW`, `SQLForeignKeys`,
   `SQLForeignKeysW`, `SQLStatistics`, `SQLStatisticsW`, `SQLProcedures`,
-  `SQLProcedureColumns`, `SQLProcedureColumnsW`) are
+  `SQLProcedureColumns`, `SQLProcedureColumnsW`, `SQLTablePrivileges`) are
   exported from
   `ffi/statement.rs`; the
   binding storage and `SQLGetData` read state live on
@@ -92,14 +92,15 @@ setup-only `SetupSchema`/`SetupProvider` values are HKLM-only.
   `ffi/statement.rs` and builds its
   basic-type catalog in `odbc/type_info.rs`; `SQLTables` (with its wide
   `SQLTablesW`), `SQLColumns` (with its wide `SQLColumnsW`), `SQLPrimaryKeys`,
-  `SQLForeignKeys`, the ANSI `SQLStatistics`, the ANSI `SQLProcedures`, and
-  `SQLProcedureColumns` (with its wide `SQLProcedureColumnsW`) share
+  `SQLForeignKeys`, the ANSI `SQLStatistics`, the ANSI `SQLProcedures`,
+  `SQLProcedureColumns` (with its wide `SQLProcedureColumnsW`), and the ANSI
+  `SQLTablePrivileges` share
   `ffi/statement.rs`, keep their filter state on the statement
   (`handles/statement.rs`), and leave the catalogs and pattern/literal
   semantics to the sidecar backends (`samples/*/model/table_catalog*`,
   `column_catalog*`, `primary_key_catalog*`, `foreign_key_catalog*`,
-  `statistics_catalog*`, `procedures_catalog*`, and
-  `procedure_columns_catalog*`).
+  `statistics_catalog*`, `procedures_catalog*`,
+  `procedure_columns_catalog*`, and `table_privileges_catalog*`).
 - Exported functions keep the exact ODBC name (`SQLFetch`, `SQLGetData`).
   Internal wrappers and helpers drop the `SQL` prefix and are named for what
   they do (`connect`, `release_connection`, `alloc_env`).
@@ -209,7 +210,7 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 85 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 80 | Envelope routing, `CsvBackend`, and parameter substitution |
 
-`docs/conformance-matrix.md` maps each of the 78 exports to the SQLSTATEs and
+`docs/conformance-matrix.md` maps each of the 79 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
 The setup tiers are added by ADR 0005: unit tests under `sdk/src/setup/**`

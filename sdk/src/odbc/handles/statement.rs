@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use flex_odbc_proto::{
     Column, GetColumnsRequest, GetForeignKeysRequest, GetPrimaryKeysRequest,
-    GetProcedureColumnsRequest, GetProceduresRequest, GetStatisticsRequest, GetTablesRequest, Page,
-    Result as ResultMeta,
+    GetProcedureColumnsRequest, GetProceduresRequest, GetStatisticsRequest,
+    GetTablePrivilegesRequest, GetTablesRequest, Page, Result as ResultMeta,
 };
 
 use super::connection::Connection;
@@ -229,6 +229,38 @@ impl ProcedureColumnFilters {
             schema: self.schema.clone(),
             proc: self.proc.clone(),
             column: self.column.clone(),
+            max_rows,
+        }
+    }
+}
+
+/// The three `SQLTablePrivileges` filter arguments as forwarded to the sidecar.
+///
+/// `None` is the application's null pointer (unconstrained); `Some` carries the
+/// application's text, including a valid zero-length string. The catalog is a
+/// literal value while the schema and table names are string search patterns;
+/// the host does not interpret either, and the backend owns the semantics.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TablePrivilegeFilters {
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub table: Option<String>,
+}
+
+impl TablePrivilegeFilters {
+    /// Build the wire request for one catalog call.
+    pub fn request(
+        &self,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+    ) -> GetTablePrivilegesRequest {
+        GetTablePrivilegesRequest {
+            connection_id,
+            statement_id,
+            catalog: self.catalog.clone(),
+            schema: self.schema.clone(),
+            table: self.table.clone(),
             max_rows,
         }
     }

@@ -5,7 +5,7 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|primary-keys-fail|close|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|stall-after-alloc-connect|slow|cancel-hang`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|procedure-columns-fail|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|stall-after-alloc-connect|slow|cancel-hang`
 //!
 //! `hang` serves the handshake and `alloc_env`, then reads each later request
 //! and never replies; `stall-after-alloc-connect` serves the handshake,
@@ -22,7 +22,8 @@
 //!   `tables-fail` rejects every `get_tables`, `columns-fail` rejects every
 //!   `get_columns`, `primary-keys-fail` rejects every `get_primary_keys`,
 //!   `statistics-fail` rejects every `get_statistics`, `procedures-fail`
-//!   rejects every `get_procedures`, `procedure-columns-fail` rejects every
+//!   rejects every `get_procedures`, `table-privileges-fail` rejects every
+//!   `get_table_privileges`, `procedure-columns-fail` rejects every
 //!   `get_procedure_columns`, `fetch-batches` splits a result
 //!   set across an `exec_direct` batch and a `fetch` batch so the host's
 //!   `FetchRequest` path is exercised, `exec-malformed-cell` answers a modeled
@@ -167,6 +168,13 @@ const SAMPLE_PROCEDURES: &[SampleProcedure] = &[
         procedure_type: 2,
     },
 ];
+
+/// The sample catalog's table privileges: each table is granted the five
+/// reference privileges by and to `dbo`, grantable.
+const SAMPLE_TABLE_PRIVILEGES: [&str; 2] = ["customers", "orders"];
+const SAMPLE_PRIVILEGES: [&str; 5] = ["DELETE", "INSERT", "REFERENCES", "SELECT", "UPDATE"];
+const SAMPLE_GRANTEE: &str = "dbo";
+const SAMPLE_IS_GRANTABLE: &str = "YES";
 
 /// The default page size when a request leaves `max_rows` at zero.
 const DEFAULT_PAGE_ROWS: u32 = 100;
@@ -813,6 +821,7 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::GetStatistics(_) => "get_statistics",
         request::Body::GetProcedures(_) => "get_procedures",
         request::Body::GetProcedureColumns(_) => "get_procedure_columns",
+        request::Body::GetTablePrivileges(_) => "get_table_privileges",
         request::Body::DescribeParam(_) => "describe_param",
         request::Body::ExecDirect(_) => "exec_direct",
         request::Body::Prepare(_) => "prepare",
@@ -1413,6 +1422,71 @@ fn filtered_procedures(
         .filter(|procedure| table_name_matches(schema, procedure.schema))
         .filter(|procedure| table_name_matches(proc, procedure.name))
         .map(procedure_row)
+        .collect()
+}
+
+/// The seven reference columns of a `SQLTablePrivileges` result set. The five
+/// name columns are `SQL_WVARCHAR`, and `PRIVILEGE`/`IS_GRANTABLE` are
+/// `SQL_VARCHAR`.
+fn table_privileges_result() -> ResultMeta {
+    let column = |name: &str, type_code: i32, column_size: u64, nullable: bool| Column {
+        name: name.to_owned(),
+        type_code,
+        column_size,
+        decimal_digits: 0,
+        nullable,
+    };
+    ResultMeta {
+        columns: vec![
+            column("TABLE_CAT", SQL_WVARCHAR, 128, true),
+            column("TABLE_SCHEM", SQL_WVARCHAR, 128, true),
+            column("TABLE_NAME", SQL_WVARCHAR, 128, false),
+            column("GRANTOR", SQL_WVARCHAR, 128, true),
+            column("GRANTEE", SQL_WVARCHAR, 128, false),
+            column("PRIVILEGE", SQL_VARCHAR, 32, false),
+            column("IS_GRANTABLE", SQL_VARCHAR, 3, true),
+        ],
+    }
+}
+
+/// One table-privilege row: NULL catalog, the sample schema and table, `dbo`
+/// as both grantor and grantee, the privilege, and `IS_GRANTABLE` "YES".
+fn table_privilege_row(table: &str, privilege: &str) -> Row {
+    Row {
+        cells: vec![
+            null_cell(),
+            text_cell("dbo"),
+            text_cell(table),
+            text_cell(SAMPLE_GRANTEE),
+            text_cell(SAMPLE_GRANTEE),
+            text_cell(privilege),
+            text_cell(SAMPLE_IS_GRANTABLE),
+        ],
+    }
+}
+
+/// Apply the `SQLTablePrivileges` filters to the sample catalog.
+///
+/// The catalog is a literal value; the sample has no catalog, so only a null
+/// filter matches. The schema and table names are search patterns: a null
+/// filter is unconstrained and an empty pattern matches only the empty name.
+/// Rows are ordered by table, then privilege.
+fn filtered_table_privileges(
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &Option<String>,
+) -> Vec<Row> {
+    if !catalog_or_schema_matches(catalog) || !table_name_matches(schema, "dbo") {
+        return Vec::new();
+    }
+    SAMPLE_TABLE_PRIVILEGES
+        .iter()
+        .filter(|name| table_name_matches(table, name))
+        .flat_map(|name| {
+            SAMPLE_PRIVILEGES
+                .iter()
+                .map(move |privilege| table_privilege_row(name, privilege))
+        })
         .collect()
 }
 
@@ -2926,6 +3000,60 @@ fn main() {
                     }
                 }
             }
+            request::Body::GetTablePrivileges(privileges) => {
+                match session.connections.get(&privileges.connection_id) {
+                    None => operation(
+                        request_id,
+                        false,
+                        "HY000",
+                        "unknown connection id",
+                        privileges.connection_id,
+                        None,
+                    ),
+                    Some(false) => operation(
+                        request_id,
+                        false,
+                        "08003",
+                        "connection not open",
+                        privileges.connection_id,
+                        None,
+                    ),
+                    Some(true) if mode == "table-privileges-fail" => {
+                        let state =
+                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+                        let message = env_var("MOCK_SIDECAR_MESSAGE")
+                            .unwrap_or_else(|| "mock get_table_privileges failure".to_owned());
+                        operation(
+                            request_id,
+                            false,
+                            &state,
+                            &message,
+                            privileges.connection_id,
+                            None,
+                        )
+                    }
+                    Some(true) => {
+                        // A catalog call replaces the statement's query state.
+                        let key = (privileges.connection_id, privileges.statement_id);
+                        session.pending_fetch.remove(&key);
+                        session.prepared.remove(&key);
+                        let rows = filtered_table_privileges(
+                            &privileges.catalog,
+                            &privileges.schema,
+                            &privileges.table,
+                        );
+                        let mut cursor = CatalogCursor { rows, next: 0 };
+                        let page = cursor.take_page(privileges.max_rows);
+                        session.catalog_cursors.insert(key, cursor);
+                        result_operation(
+                            request_id,
+                            privileges.connection_id,
+                            table_privileges_result(),
+                            page,
+                        )
+                    }
+                }
+            }
             request::Body::GetProcedureColumns(columns) => {
                 match session.connections.get(&columns.connection_id) {
                     None => operation(
@@ -3969,6 +4097,107 @@ mod tests {
         assert_eq!(integer_cell_value(&cells[5]), Some(-1));
         assert!(cells[6].null, "REMARKS is NULL");
         assert_eq!(integer_cell_value(&cells[7]), Some(2));
+    }
+
+    #[test]
+    fn table_privileges_result_has_the_seven_reference_columns() {
+        let columns = table_privileges_result().columns;
+        let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "TABLE_CAT",
+                "TABLE_SCHEM",
+                "TABLE_NAME",
+                "GRANTOR",
+                "GRANTEE",
+                "PRIVILEGE",
+                "IS_GRANTABLE",
+            ]
+        );
+    }
+
+    fn table_privilege_names(rows: &[Row]) -> Vec<&str> {
+        rows.iter()
+            .map(|row| text_cell_value(&row.cells[2]).expect("TABLE_NAME is not NULL"))
+            .collect()
+    }
+
+    #[test]
+    fn table_privileges_filters_are_literal_and_pattern_values() {
+        let names = table_privilege_names;
+
+        // The catalog is literal; the sample has no catalog, so only a null
+        // filter matches.
+        assert_eq!(
+            names(&filtered_table_privileges(&None, &None, &None)),
+            [
+                "customers",
+                "customers",
+                "customers",
+                "customers",
+                "customers",
+                "orders",
+                "orders",
+                "orders",
+                "orders",
+                "orders",
+            ]
+        );
+        assert!(
+            filtered_table_privileges(&Some("flex_odbc_test".to_owned()), &None, &None).is_empty()
+        );
+        assert!(filtered_table_privileges(&Some("fl%".to_owned()), &None, &None).is_empty());
+        assert!(filtered_table_privileges(&Some(String::new()), &None, &None).is_empty());
+
+        // The schema and table names are search patterns.
+        assert_eq!(
+            names(&filtered_table_privileges(
+                &None,
+                &Some("d%".to_owned()),
+                &None
+            )),
+            [
+                "customers",
+                "customers",
+                "customers",
+                "customers",
+                "customers",
+                "orders",
+                "orders",
+                "orders",
+                "orders",
+                "orders",
+            ]
+        );
+        assert_eq!(
+            names(&filtered_table_privileges(
+                &None,
+                &None,
+                &Some("customer_".to_owned())
+            )),
+            [
+                "customers",
+                "customers",
+                "customers",
+                "customers",
+                "customers",
+            ]
+        );
+        assert_eq!(
+            names(&filtered_table_privileges(
+                &None,
+                &None,
+                &Some("custom%".to_owned())
+            ))
+            .len(),
+            5
+        );
+        assert!(
+            filtered_table_privileges(&None, &None, &Some("no_such_table_xyz".to_owned()))
+                .is_empty()
+        );
+        assert!(filtered_table_privileges(&None, &None, &Some(String::new())).is_empty());
     }
 
     #[test]
