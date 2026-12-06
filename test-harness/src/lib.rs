@@ -55,18 +55,26 @@ pub const SIDECAR_COMMANDS_ENV: &str = "FLEX_ODBC_CONFORMANCE_SIDECARS";
 /// Environment variable naming the directory the samples read source CSVs from.
 pub const SAMPLE_DATA_ENV: &str = "FLEX_ODBC_SAMPLE_DATA";
 
+/// Split newline-separated sidecar command lines into individual commands.
+///
+/// Each line is trimmed, and lines that are empty after trimming are dropped.
+pub fn parse_sidecar_commands(value: &str) -> Vec<String> {
+    value
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Read the sidecar commands configured for this run.
+///
+/// `SIDECAR_COMMANDS_ENV` holds newline-separated command lines; an unset
+/// variable yields no commands.
 pub fn configured_sidecar_commands() -> Vec<String> {
     std::env::var(SIDECAR_COMMANDS_ENV)
         .ok()
-        .map(|value| {
-            value
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
+        .map(|value| parse_sidecar_commands(&value))
         .unwrap_or_default()
 }
 
@@ -4023,10 +4031,46 @@ pub fn run_ok_path(driver: &dyn DriverApi, config: &SidecarConfig, expectations:
 #[cfg(test)]
 mod tests {
     use super::BoundBuffers;
+    use super::parse_sidecar_commands;
     use crate::SQLHSTMT;
 
     fn statement(token: usize) -> SQLHSTMT {
         token as SQLHSTMT
+    }
+
+    #[test]
+    fn sidecar_commands_split_on_newlines() {
+        assert_eq!(
+            parse_sidecar_commands("first\nsecond\nthird"),
+            vec!["first", "second", "third"]
+        );
+    }
+
+    #[test]
+    fn sidecar_commands_drop_blank_lines() {
+        assert_eq!(
+            parse_sidecar_commands("first\n\n   \n\t\nsecond\n"),
+            vec!["first", "second"]
+        );
+    }
+
+    #[test]
+    fn sidecar_commands_trim_surrounding_whitespace() {
+        assert_eq!(
+            parse_sidecar_commands("  first  \n\tsecond\t"),
+            vec!["first", "second"]
+        );
+    }
+
+    #[test]
+    fn sidecar_commands_empty_input_yields_nothing() {
+        assert!(parse_sidecar_commands("").is_empty());
+        assert!(parse_sidecar_commands("  \n\t\n").is_empty());
+    }
+
+    #[test]
+    fn sidecar_commands_single_line_yields_one_command() {
+        assert_eq!(parse_sidecar_commands("only"), vec!["only"]);
     }
 
     #[test]
