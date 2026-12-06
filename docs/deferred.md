@@ -1311,17 +1311,23 @@ behavior to resolve an item silently.
   record is out of range, so `SQL_NO_DATA` is the return.
 - Needed: none.
 
-### 2026-12-05 — IPD rejects SQL_DESC_ROWS_PROCESSED_PTR and SET on IMP_* is HY017 — resolved
-- Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)
+### 2026-12-05 — IPD rejects SQL_DESC_ROWS_PROCESSED_PTR and SET on IMP_* is HY017 — open (IPD conflict resolved; IRD/ARD/APD uncaptured)
+- Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5); corrected
+  by odbc-reviewer
 - Observed: SQLSRV32 returns `HY091` for `SQL_DESC_ROWS_PROCESSED_PTR` on the
   IPD and `HY017` for `SQLSetStmtAttr` on `SQL_ATTR_IMP_ROW_DESC` /
   `SQL_ATTR_IMP_PARAM_DESC`. ADR 0006 had expected a null pointer and
-  `HY092`.
-- Decision (architect): follow the capture and correct ADR 0006. The pointer
-  header fields belong to the application descriptors, and the implicit
-  descriptors are automatically allocated, so `HY017` is the right read-only
-  answer.
-- Needed: none.
+  `HY092`. The reference's field table classifies
+  `SQL_DESC_ROWS_PROCESSED_PTR` as `SQLULEN *` with IRD/IPD R/W (default null)
+  and ARD/APD Unused, so the captured IPD `HY091` is a capture/reference
+  conflict, not a reference-consistent answer.
+- Decision (architect): follow the capture for the IPD (the oracle); ADR 0006
+  records the conflict. `HY017` for SET on the implicit descriptors is
+  separate and stands.
+- Needed: capture `SQL_DESC_ROWS_PROCESSED_PTR` on the IRD, ARD, APD, and an
+  explicit descriptor, then align or defer with `SQLSetDescField`. The host
+  currently accepts it with a null pointer on the ARD, APD, and an explicit
+  descriptor and rejects it on the IRD and IPD; only the IPD is captured.
 
 ### 2026-12-05 — Unknown non-null descriptor handles cannot be captured — open
 - Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)
@@ -1333,6 +1339,20 @@ behavior to resolve an item silently.
 - Expected: undefined behavior in the Driver Manager; the host contract is
   `SQL_INVALID_HANDLE` for a stale or bogus token.
 - Needed: none.
+
+### 2026-12-05 — `.claude/rules` are stale after SQLGetDescField — open
+- Found by: architect, while landing `SQLGetDescField` (Phase 5)
+- Observed: `.claude/rules/odbc-behavior.md` still says 39 supported ids / 55
+  exported symbols and sixteen wide entrypoints, and its descriptor bullet says
+  field access is not implemented. The landed branch has 44 supported ids, 65
+  exported symbols, and twenty-one wide entrypoints;
+  `docs/conformance-matrix.md`, `docs/handoff.md`, `DEVELOPMENT.md`, and
+  `docs/roadmap.md` are updated. `.claude/rules/wire-protocol.md` is unchanged
+  because this function is host-local.
+- Expected: the rule files track the landed surface.
+- Needed: apply the update when writes under `.claude/` are permitted; the
+  harness denies architect writes. No code change. This supersedes the counts
+  in the SQLNativeSqlW item above.
 
 ## Statement and connection attributes (Phase 5)
 

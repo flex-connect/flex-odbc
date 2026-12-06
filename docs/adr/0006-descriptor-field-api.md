@@ -69,7 +69,11 @@ a byte count, `StringLengthPtr` receives the untruncated byte count, and
 truncation is `SQL_SUCCESS_WITH_INFO`/`01004`. Integer fields ignore
 `BufferLength` and write the C width the field's documented type names
 (`SQLSMALLINT` for counts, types, and yes/no fields; `SQLULEN` for pointer and
-array-size fields). Null output pointers are guarded, never dereferenced.
+array-size fields). `SQL_DESC_DISPLAY_SIZE` is written at `SQLINTEGER` width:
+the reference's field table types it `SQLLEN` while its field description says
+`SQLINTEGER`, and the `SQLGetDescField` `ValuePtr` rule permits a driver to
+write only the lower 32 bits, matching `SQLColAttribute`. Null output pointers
+are guarded, never dereferenced.
 
 Header fields ignore `RecNumber`. Record fields are addressed by `RecNumber`,
 whose 0 value is the bookmark record.
@@ -80,9 +84,13 @@ whose 0 value is the bookmark record.
   implicit descriptor, `SQL_DESC_ALLOC_USER` for an explicit one),
   `SQL_DESC_COUNT`, `SQL_DESC_ARRAY_SIZE` (1), `SQL_DESC_BIND_TYPE`
   (`SQL_BIND_BY_COLUMN`), and the null `SQL_DESC_ARRAY_STATUS_PTR`,
-  `SQL_DESC_BIND_OFFSET_PTR`, and `SQL_DESC_ROWS_PROCESSED_PTR`. The pointer
-  header fields belong to the application descriptors: the IPD rejects
-  `SQL_DESC_ROWS_PROCESSED_PTR` with `HY091` (as captured).
+  `SQL_DESC_BIND_OFFSET_PTR`, and `SQL_DESC_ROWS_PROCESSED_PTR`. The reference
+  classifies `SQL_DESC_ROWS_PROCESSED_PTR` as IRD/IPD R/W with ARD/APD Unused,
+  but SQLSRV32 rejects it on the IPD with `HY091`
+  (`get_desc_field_header_defaults`); the capture wins as the oracle. The host
+  accepts it with a null pointer on the ARD, APD, and an explicit descriptor
+  and rejects it on the IRD and IPD; the IRD/ARD/APD/explicit cases are
+  uncaptured and recorded in `docs/deferred.md`.
 - **Record fields.** The fields the IRD already exposes through
   `SQLColAttribute` (`CONCISE_TYPE`, `TYPE`, `LENGTH`, `OCTET_LENGTH`,
   `PRECISION`, `SCALE`, `DISPLAY_SIZE`, `NULLABLE`, `UNSIGNED`, `UPDATABLE`,
