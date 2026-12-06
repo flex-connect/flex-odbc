@@ -974,7 +974,12 @@ mod tests {
 
     #[test]
     fn parse_absolute_rejects_a_relative_or_bare_program() {
-        for raw in [r"relative\provider.exe --flag", "provider.exe"] {
+        for raw in [
+            r"relative\provider.exe --flag",
+            "provider.exe",
+            "C:provider.exe",
+            r"C:relative\provider.exe",
+        ] {
             assert!(
                 matches!(
                     CommandSpec::parse_absolute(raw),

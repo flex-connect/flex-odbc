@@ -64,7 +64,12 @@ fn command_and_default_timeout() {
 
 #[test]
 fn from_command_requires_an_absolute_program() {
-    for raw in [r"relative\provider.exe", "provider.exe"] {
+    for raw in [
+        r"relative\provider.exe",
+        "provider.exe",
+        "C:provider.exe",
+        r"C:relative\provider.exe",
+    ] {
         assert!(
             matches!(
                 SetupProvider::from_command(raw),

@@ -7,7 +7,7 @@
 use std::io::{Read, Write};
 use std::time::Duration;
 
-use flex_odbc::setup::provider::{MAX_PROVIDER_RESPONSE_BYTES, SETUP_CONTRACT, SetupRequest};
+use flex_odbc::setup::provider::{SETUP_CONTRACT, SetupRequest};
 
 fn main() {
     let mode = parse_mode();
@@ -51,7 +51,7 @@ fn main() {
             std::thread::sleep(Duration::from_millis(5000));
             write_stdout(&plain_ok());
         }
-        "oversize" => write_stdout(&vec![b'x'; MAX_PROVIDER_RESPONSE_BYTES + 1]),
+        "oversize" => stream_oversize(),
         "empty" => {}
         "stderr" => {
             eprintln!("flex-odbc-stub-provider: diagnostic line");
@@ -106,6 +106,23 @@ fn plain_ok() -> Vec<u8> {
         "diagnostics": [],
     }))
     .expect("serialize the stub response")
+}
+
+/// Stream past the response cap without ever exiting, so only a reader that
+/// stops at the cap (and kills the process) can classify it as oversize.
+fn stream_oversize() -> ! {
+    let mut stdout = std::io::stdout().lock();
+    let chunk = [b'x'; 64 * 1024];
+    loop {
+        if stdout
+            .write_all(&chunk)
+            .and_then(|()| stdout.flush())
+            .is_err()
+        {
+            // The host kills the process once the response exceeds the cap.
+            std::process::exit(0);
+        }
+    }
 }
 
 fn write_stdout(bytes: &[u8]) {

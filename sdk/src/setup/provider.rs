@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -227,75 +227,95 @@ impl SetupProvider {
             return Err(ProviderError::MissingStdio);
         };
 
-        let writer = thread::spawn(move || write_request(stdin, &payload));
+        // Each pipe gets its own thread and result channel so the deadline
+        // covers the write as well as the read, and neither is joined blindly.
+        let (write_tx, write_rx) = mpsc::channel();
+        let _writer = thread::spawn(move || {
+            let _ = write_tx.send(write_request(stdin, &payload));
+        });
         let (read_tx, read_rx) = mpsc::channel();
-        let reader = thread::spawn(move || {
+        let _reader = thread::spawn(move || {
             let _ = read_tx.send(read_bounded(stdout));
         });
 
         let deadline = Instant::now().checked_add(self.timeout);
         let mut read_result: Option<ReadOutcome> = None;
-        let status: ExitStatus;
+        let mut write_result: Option<std::io::Result<()>> = None;
+        let mut status: Option<ExitStatus> = None;
 
-        loop {
+        // Poll both pipes and the child until all three report. The deadline
+        // is checked first, so a child that exits or a read that becomes
+        // oversize just past it still yields `Timeout`.
+        let outcome = loop {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                break Outcome::TimedOut;
+            }
+
             if read_result.is_none() {
-                match read_rx.recv_timeout(POLL_INTERVAL) {
+                match read_rx.try_recv() {
                     Ok(outcome) => read_result = Some(outcome),
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => {
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => {
                         read_result = Some(ReadOutcome::Failed(std::io::Error::other(
                             "the setup provider reader stopped",
                         )));
                     }
                 }
-            } else {
-                thread::sleep(POLL_INTERVAL);
+            }
+
+            if write_result.is_none() {
+                match write_rx.try_recv() {
+                    Ok(result) => write_result = Some(result),
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => {
+                        write_result = Some(Err(std::io::Error::other(
+                            "the setup provider writer stopped",
+                        )));
+                    }
+                }
+            }
+
+            if status.is_none() {
+                match child.try_wait() {
+                    Ok(Some(exit)) => status = Some(exit),
+                    Ok(None) => {}
+                    Err(error) => break Outcome::WaitFailed(error),
+                }
             }
 
             if matches!(read_result, Some(ReadOutcome::TooLarge)) {
+                break Outcome::TooLarge;
+            }
+
+            if status.is_some() && read_result.is_some() && write_result.is_some() {
+                break Outcome::Complete;
+            }
+
+            thread::sleep(POLL_INTERVAL);
+        };
+
+        // Reap the direct child on failure, but never join a thread still
+        // blocked on a pipe a helper may have inherited; let it detach.
+        match outcome {
+            Outcome::TimedOut => {
                 reap(&mut child);
-                let _ = writer.join();
-                let _ = reader.join();
+                return Err(ProviderError::Timeout);
+            }
+            Outcome::TooLarge => {
+                reap(&mut child);
                 return Err(ProviderError::ResponseTooLarge {
                     limit: MAX_PROVIDER_RESPONSE_BYTES,
                 });
             }
-
-            match child.try_wait() {
-                Ok(Some(exit)) => {
-                    status = exit;
-                    break;
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    reap(&mut child);
-                    let _ = writer.join();
-                    return Err(ProviderError::Read(error));
-                }
-            }
-
-            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            Outcome::WaitFailed(error) => {
                 reap(&mut child);
-                let _ = writer.join();
-                return Err(ProviderError::Timeout);
+                return Err(ProviderError::Read(error));
             }
+            Outcome::Complete => {}
         }
 
-        // The child has exited, so its stdout reaches EOF and the reader ends.
-        if read_result.is_none() {
-            read_result = Some(match read_rx.recv() {
-                Ok(outcome) => outcome,
-                Err(_) => {
-                    ReadOutcome::Failed(std::io::Error::other("the setup provider reader stopped"))
-                }
-            });
-        }
-        let write_result = writer
-            .join()
-            .unwrap_or_else(|_| Err(std::io::Error::other("the setup provider writer panicked")));
-        let _ = reader.join();
-
-        // First match wins: oversize, nonzero exit, write, then decode.
+        // The child exited and both pipes reached EOF. First match wins:
+        // oversize, nonzero exit, write, then decode.
         let bytes = match read_result.expect("a read outcome is present") {
             ReadOutcome::Done(bytes) => bytes,
             ReadOutcome::TooLarge => {
@@ -305,12 +325,13 @@ impl SetupProvider {
             }
             ReadOutcome::Failed(error) => return Err(ProviderError::Read(error)),
         };
+        let status = status.expect("an exit status is present");
         if !status.success() {
             return Err(ProviderError::Exit {
                 code: status.code(),
             });
         }
-        if let Err(error) = write_result {
+        if let Err(error) = write_result.expect("a write result is present") {
             return Err(ProviderError::Write(error));
         }
 
@@ -334,6 +355,13 @@ fn reap(child: &mut Child) {
 fn write_request(mut stdin: std::process::ChildStdin, payload: &[u8]) -> std::io::Result<()> {
     stdin.write_all(payload)?;
     stdin.flush()
+}
+
+enum Outcome {
+    Complete,
+    TooLarge,
+    TimedOut,
+    WaitFailed(std::io::Error),
 }
 
 enum ReadOutcome {
@@ -363,6 +391,13 @@ fn read_bounded(mut stdout: ChildStdout) -> ReadOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_contract_constants_are_pinned() {
+        assert_eq!(SETUP_CONTRACT, "flex-odbc-setup/1");
+        assert_eq!(DEFAULT_PROVIDER_TIMEOUT, Duration::from_secs(30));
+        assert_eq!(MAX_PROVIDER_RESPONSE_BYTES, 1024 * 1024);
+    }
 
     #[test]
     fn new_request_fills_the_defaults() {
