@@ -46,6 +46,10 @@ $script:LogPath = ''
 
 function Get-UtcNow { [DateTime]::UtcNow.ToString('o') }
 
+function Get-Stamp { '[' + (Get-Date).ToString('HH:mm:ss') + ']' }
+
+function Write-Stamped([string]$Text) { Write-Host ("{0} {1}" -f (Get-Stamp), $Text) }
+
 function Ensure-QueueDirectory {
     $dir = Split-Path -Parent $QueuePath
     if ($dir -and -not (Test-Path -LiteralPath $dir)) {
@@ -70,7 +74,7 @@ function Start-TaskLog([string]$TaskId, [int]$Attempt) {
 }
 
 function Write-RunnerLog([string]$Text) {
-    Write-Host $Text
+    Write-Stamped $Text
     if ($script:LogPath) {
         try { Add-Content -LiteralPath $script:LogPath -Value ("{0} {1}" -f (Get-UtcNow), $Text) -Encoding utf8 } catch { }
     }
@@ -416,6 +420,7 @@ $script:RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $script:ClaudePath = $ClaudePath
 
 if ($Plan) {
+    $planTimer = [System.Diagnostics.Stopwatch]::StartNew()
     Ensure-QueueDirectory
     Ensure-LogDirectory
     $script:LogPath = Join-Path (Get-LogDirectory) ("plan-{0}.log" -f (Get-Date).ToString('yyyyMMdd-HHmmss'))
@@ -447,7 +452,9 @@ Do not implement, commit, push, or run builds.
     }
     $bad = @($tasks | Where-Object { $_.branch -and ([string]$_.branch) -notmatch '^feat/' })
     if ($bad) { Write-Warning "Planner emitted non-feat/ branches: $($bad.id -join ', ')" }
-    Write-Host "planned $($tasks.Count) tasks (log: $script:LogPath)"
+    Write-Stamped "planned $($tasks.Count) tasks (log: $script:LogPath)"
+    $planTimer.Stop()
+    Write-Host ("plan elapsed {0}" -f $planTimer.Elapsed.ToString('hh\:mm\:ss'))
     return
 }
 
@@ -490,6 +497,7 @@ if ($lease -le $timeout) {
 }
 
 $ran = 0
+$runTimer = [System.Diagnostics.Stopwatch]::StartNew()
 while ($true) {
     $task = $null
     $lock = Enter-QueueLock
@@ -505,7 +513,7 @@ while ($true) {
                 $task.status = 'blocked'
                 $task.last_error = "branch '$($task.branch)' is not a feat/ branch"
                 Save-Queue $queue
-                Write-Host ('<== {0} blocked: invalid branch {1}' -f $task.id, $task.branch)
+                Write-Stamped ('<== {0} blocked: invalid branch {1}' -f $task.id, $task.branch)
                 $task = $null
                 continue
             }
@@ -526,7 +534,7 @@ while ($true) {
         $pending = @($tasks | Where-Object { $_.status -eq 'pending' }).Count
         $blocked = @($tasks | Where-Object { $_.status -eq 'blocked' }).Count
         $done = @($tasks | Where-Object { $_.status -eq 'done' }).Count
-        Write-Host "queue idle: $done done, $blocked blocked, $pending pending (check depends_on or attempts)"
+        Write-Stamped "queue idle: $done done, $blocked blocked, $pending pending (check depends_on or attempts)"
         break
     }
 
@@ -591,3 +599,6 @@ Spawn only odbc-tester, odbc-coder, and odbc-reviewer; do not spawn any other ag
 
     if ($Once -or ($MaxTasks -gt 0 -and $ran -ge $MaxTasks)) { break }
 }
+
+$runTimer.Stop()
+Write-Host ("total elapsed {0} ({1} tasks processed)" -f $runTimer.Elapsed.ToString('hh\:mm\:ss'), $ran)
