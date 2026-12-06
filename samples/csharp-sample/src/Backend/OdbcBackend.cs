@@ -412,6 +412,29 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 ResultProjection.ToPage(DataPage.Empty));
         }
 
+        public OperationResponse GetColumnPrivileges(
+            ulong connectionId,
+            ulong statementId,
+            string? catalog,
+            string? schema,
+            string table,
+            string? column,
+            uint maxRows)
+        {
+            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+                || connection is null)
+            {
+                return ResponseFactory.Failure("08003", "connection not open");
+            }
+            // The live ODBC catalog is not mapped yet; report the reference's
+            // eight columns with no rows rather than claim the sample catalog.
+            prepared.Remove((connectionId, statementId));
+            return ResponseFactory.Success(
+                connectionId,
+                ResultProjection.ToResult(ColumnPrivilegesCatalog.Schema()),
+                ResultProjection.ToPage(DataPage.Empty));
+        }
+
         public OperationResponse GetForeignKeys(
             ulong connectionId,
             ulong statementId,

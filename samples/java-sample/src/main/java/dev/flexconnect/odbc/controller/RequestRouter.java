@@ -1,6 +1,7 @@
 package dev.flexconnect.odbc.controller;
 
 import dev.flexconnect.odbc.backend.SidecarBackend;
+import dev.flexconnect.odbc.proto.GetColumnPrivilegesRequest;
 import dev.flexconnect.odbc.proto.GetColumnsRequest;
 import dev.flexconnect.odbc.proto.GetForeignKeysRequest;
 import dev.flexconnect.odbc.proto.GetPrimaryKeysRequest;
@@ -171,6 +172,22 @@ public final class RequestRouter {
                         privileges.hasCatalog() ? privileges.getCatalog() : null,
                         privileges.hasSchema() ? privileges.getSchema() : null,
                         privileges.hasTable() ? privileges.getTable() : null,
+                        privileges.getMaxRows()));
+                break;
+            }
+            case GET_COLUMN_PRIVILEGES: {
+                GetColumnPrivilegesRequest privileges =
+                    request.getGetColumnPrivileges();
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    StatementHandler.getColumnPrivileges(
+                        backend,
+                        privileges.getConnectionId(),
+                        privileges.getStatementId(),
+                        privileges.hasCatalog() ? privileges.getCatalog() : null,
+                        privileges.hasSchema() ? privileges.getSchema() : null,
+                        privileges.getTable(),
+                        privileges.hasColumn() ? privileges.getColumn() : null,
                         privileges.getMaxRows()));
                 break;
             }

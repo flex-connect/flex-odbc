@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use flex_odbc_proto::{
-    Column, GetColumnsRequest, GetForeignKeysRequest, GetPrimaryKeysRequest,
-    GetProcedureColumnsRequest, GetProceduresRequest, GetStatisticsRequest,
+    Column, GetColumnPrivilegesRequest, GetColumnsRequest, GetForeignKeysRequest,
+    GetPrimaryKeysRequest, GetProcedureColumnsRequest, GetProceduresRequest, GetStatisticsRequest,
     GetTablePrivilegesRequest, GetTablesRequest, Page, Result as ResultMeta,
 };
 
@@ -261,6 +261,41 @@ impl TablePrivilegeFilters {
             catalog: self.catalog.clone(),
             schema: self.schema.clone(),
             table: self.table.clone(),
+            max_rows,
+        }
+    }
+}
+
+/// The four `SQLColumnPrivileges` filter arguments as forwarded to the sidecar.
+///
+/// `None` is the application's null pointer (unconstrained) for catalog, schema,
+/// and column. `table` is required, so it always carries the application's text
+/// (including a valid zero-length string). The catalog, schema, and table names
+/// are literal values while the column name is a string search pattern; the
+/// host does not interpret either, and the backend owns the semantics.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ColumnPrivilegeFilters {
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub table: String,
+    pub column: Option<String>,
+}
+
+impl ColumnPrivilegeFilters {
+    /// Build the wire request for one catalog call.
+    pub fn request(
+        &self,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+    ) -> GetColumnPrivilegesRequest {
+        GetColumnPrivilegesRequest {
+            connection_id,
+            statement_id,
+            catalog: self.catalog.clone(),
+            schema: self.schema.clone(),
+            table: Some(self.table.clone()),
+            column: self.column.clone(),
             max_rows,
         }
     }

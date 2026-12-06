@@ -916,6 +916,21 @@ pub trait DriverApi {
         table: FilterArg,
     ) -> SQLRETURN;
 
+    /// `SQLColumnPrivileges`: the return code. All four filters carry their
+    /// null/NTS/explicit shape (the null pointer is unconstrained for catalog,
+    /// schema, and column; the required table carries its text). The catalog,
+    /// schema, and table names are literal values and the column name is a
+    /// search pattern the backend interprets. The catalog result set is read
+    /// with the existing metadata and fetch methods.
+    fn column_privileges(
+        &self,
+        stmt: SQLHSTMT,
+        catalog: FilterArg,
+        schema: FilterArg,
+        table: FilterArg,
+        column: FilterArg,
+    ) -> SQLRETURN;
+
     /// `SQLGetInfo`: the return code, the output buffer (read as the
     /// InfoType's C width), and `StringLengthPtr`. `null_value` passes a null
     /// `InfoValuePtr`.
@@ -1570,6 +1585,17 @@ impl DriverApi for LibraryDriver {
         table_privileges(stmt, catalog, schema, table)
     }
 
+    fn column_privileges(
+        &self,
+        stmt: SQLHSTMT,
+        catalog: FilterArg,
+        schema: FilterArg,
+        table: FilterArg,
+        column: FilterArg,
+    ) -> SQLRETURN {
+        column_privileges(stmt, catalog, schema, table, column)
+    }
+
     fn get_info(
         &self,
         dbc: SQLHDBC,
@@ -1823,6 +1849,17 @@ type TablePrivilegesFn = unsafe extern "system" fn(
     *mut SQLCHAR,
     SQLSMALLINT,
 ) -> SQLRETURN;
+type ColumnPrivilegesFn = unsafe extern "system" fn(
+    SQLHSTMT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+) -> SQLRETURN;
 type ProcedureColumnsFn = unsafe extern "system" fn(
     SQLHSTMT,
     *mut SQLCHAR,
@@ -2048,6 +2085,7 @@ pub struct DllDriver {
     statistics: StatisticsFn,
     procedures: ProceduresFn,
     table_privileges: TablePrivilegesFn,
+    column_privileges: ColumnPrivilegesFn,
     procedure_columns: ProcedureColumnsFn,
     get_info: GetInfoFn,
     get_functions: GetFunctionsFn,
@@ -2144,6 +2182,9 @@ impl DllDriver {
         let table_privileges =
             *unsafe { library.get::<TablePrivilegesFn>(b"SQLTablePrivileges\0") }
                 .map_err(|error| format!("missing SQLTablePrivileges: {error}"))?;
+        let column_privileges =
+            *unsafe { library.get::<ColumnPrivilegesFn>(b"SQLColumnPrivileges\0") }
+                .map_err(|error| format!("missing SQLColumnPrivileges: {error}"))?;
         let procedure_columns =
             *unsafe { library.get::<ProcedureColumnsFn>(b"SQLProcedureColumns\0") }
                 .map_err(|error| format!("missing SQLProcedureColumns: {error}"))?;
@@ -2214,6 +2255,7 @@ impl DllDriver {
             statistics,
             procedures,
             table_privileges,
+            column_privileges,
             procedure_columns,
             get_info,
             get_functions,
@@ -3215,6 +3257,35 @@ impl DriverApi for DllDriver {
                 schema_len,
                 table_ptr,
                 table_len,
+            )
+        }
+    }
+
+    fn column_privileges(
+        &self,
+        stmt: SQLHSTMT,
+        mut catalog: FilterArg,
+        mut schema: FilterArg,
+        mut table: FilterArg,
+        mut column: FilterArg,
+    ) -> SQLRETURN {
+        let (catalog_ptr, catalog_len) = catalog.pointer_length();
+        let (schema_ptr, schema_len) = schema.pointer_length();
+        let (table_ptr, table_len) = table.pointer_length();
+        let (column_ptr, column_len) = column.pointer_length();
+        // SAFETY: the statement handle is live and each non-null filter buffer
+        // is readable for its length (or NUL-terminated for SQL_NTS).
+        unsafe {
+            (self.column_privileges)(
+                stmt,
+                catalog_ptr,
+                catalog_len,
+                schema_ptr,
+                schema_len,
+                table_ptr,
+                table_len,
+                column_ptr,
+                column_len,
             )
         }
     }
@@ -4611,6 +4682,38 @@ pub fn table_privileges(
             schema_len,
             table_ptr,
             table_len,
+        )
+    }
+}
+
+/// `SQLColumnPrivileges`: the catalog result set is read with the existing
+/// metadata and fetch methods. All four filters carry their null/NTS/explicit
+/// shape; the catalog, schema, and table names are literal values and the
+/// column name is a pattern the backend interprets.
+pub fn column_privileges(
+    stmt: SQLHSTMT,
+    mut catalog: FilterArg,
+    mut schema: FilterArg,
+    mut table: FilterArg,
+    mut column: FilterArg,
+) -> SQLRETURN {
+    let (catalog_ptr, catalog_len) = catalog.pointer_length();
+    let (schema_ptr, schema_len) = schema.pointer_length();
+    let (table_ptr, table_len) = table.pointer_length();
+    let (column_ptr, column_len) = column.pointer_length();
+    // SAFETY: the statement handle is live and each non-null filter buffer
+    // is readable for its length (or NUL-terminated for SQL_NTS).
+    unsafe {
+        SQLColumnPrivileges(
+            stmt,
+            catalog_ptr,
+            catalog_len,
+            schema_ptr,
+            schema_len,
+            table_ptr,
+            table_len,
+            column_ptr,
+            column_len,
         )
     }
 }

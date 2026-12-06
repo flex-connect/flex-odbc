@@ -11,8 +11,9 @@ use flex_odbc_proto::{Request, Response, request, response};
 use crate::PROTOCOL_VERSION;
 use crate::backend::Backend;
 use crate::model::{
-    ColumnFilters, ForeignKeyFilters, PrimaryKeyFilters, ProcedureColumnFilters, ProceduresFilters,
-    StatisticsFilters, TableFilters, TablePrivilegeFilters,
+    ColumnFilters, ColumnPrivilegeFilters, ForeignKeyFilters, PrimaryKeyFilters,
+    ProcedureColumnFilters, ProceduresFilters, StatisticsFilters, TableFilters,
+    TablePrivilegeFilters,
 };
 use crate::view::ResponseFactory;
 
@@ -211,6 +212,20 @@ impl RequestRouter {
                         catalog: privileges.catalog,
                         schema: privileges.schema,
                         table: privileges.table,
+                    },
+                    privileges.max_rows,
+                )
+            }
+            request::Body::GetColumnPrivileges(privileges) => {
+                StatementHandler::get_column_privileges(
+                    backend,
+                    privileges.connection_id,
+                    privileges.statement_id,
+                    &ColumnPrivilegeFilters {
+                        catalog: privileges.catalog,
+                        schema: privileges.schema,
+                        table: privileges.table.unwrap_or_default(),
+                        column: privileges.column,
                     },
                     privileges.max_rows,
                 )

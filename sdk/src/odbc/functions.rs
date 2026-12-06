@@ -116,7 +116,7 @@ function_table! {
     SQL_API_SQLSTATISTICS = 53, "SQL_API_SQLSTATISTICS", true;
     SQL_API_SQLTABLES = 54, "SQL_API_SQLTABLES", true;
     SQL_API_SQLBROWSECONNECT = 55, "SQL_API_SQLBROWSECONNECT", false;
-    SQL_API_SQLCOLUMNPRIVILEGES = 56, "SQL_API_SQLCOLUMNPRIVILEGES", false;
+    SQL_API_SQLCOLUMNPRIVILEGES = 56, "SQL_API_SQLCOLUMNPRIVILEGES", true;
     // The Driver Manager implements SQLDataSources and SQLDrivers, so the
     // reference requires reporting them as supported even though they are not
     // exported by the driver DLL.
@@ -280,6 +280,7 @@ mod tests {
             "SQL_API_SQLGETINFO",
             "SQL_API_SQLGETTYPEINFO",
             "SQL_API_SQLCOLUMNS",
+            "SQL_API_SQLCOLUMNPRIVILEGES",
             "SQL_API_SQLTABLES",
             "SQL_API_SQLPRIMARYKEYS",
             "SQL_API_SQLFOREIGNKEYS",

@@ -139,6 +139,18 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                             request.GetTablePrivileges.HasSchema ? request.GetTablePrivileges.Schema : null,
                             request.GetTablePrivileges.HasTable ? request.GetTablePrivileges.Table : null,
                             request.GetTablePrivileges.MaxRows));
+                case Request.BodyOneofCase.GetColumnPrivileges:
+                    return Operation(
+                        request.RequestId,
+                        StatementHandler.GetColumnPrivileges(
+                            backend,
+                            request.GetColumnPrivileges.ConnectionId,
+                            request.GetColumnPrivileges.StatementId,
+                            request.GetColumnPrivileges.HasCatalog ? request.GetColumnPrivileges.Catalog : null,
+                            request.GetColumnPrivileges.HasSchema ? request.GetColumnPrivileges.Schema : null,
+                            request.GetColumnPrivileges.Table,
+                            request.GetColumnPrivileges.HasColumn ? request.GetColumnPrivileges.Column : null,
+                            request.GetColumnPrivileges.MaxRows));
                 case Request.BodyOneofCase.GetProcedureColumns:
                     return Operation(
                         request.RequestId,

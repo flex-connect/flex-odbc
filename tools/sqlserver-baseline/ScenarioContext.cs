@@ -2184,6 +2184,88 @@ internal sealed class ScenarioContext
         }
     }
 
+    /// <summary>
+    /// Call SQLColumnPrivileges with the four filters. Each filter is a null
+    /// pointer, a NUL-terminated buffer with <c>SQL_NTS</c>, or an explicit
+    /// character length; the step args record the kind and text so a replay can
+    /// rebuild the exact call. CatalogName, SchemaName, and TableName are
+    /// literal values; ColumnName is a string search pattern. SQL_ATTR_METADATA_ID
+    /// is SQL_FALSE by default (and the baseline never sets it), so every name is
+    /// an ordinary argument. On success the helper reads the returned
+    /// column-privilege result set with
+    /// SQLNumResultCols/SQLDescribeCol/SQLFetch/SQLGetData -- outside the
+    /// recorded steps -- and stores a compact, deterministic summary. Those
+    /// values are backend-specific and reference-only; no scenario matches
+    /// <c>result</c>. A scenario that wants to exercise the cursor itself passes
+    /// <paramref name="readResult"/> false so the helper leaves it untouched.
+    /// </summary>
+    internal short GetColumnPrivileges(
+        IntPtr statement,
+        TableFilter catalog,
+        TableFilter schema,
+        TableFilter table,
+        TableFilter column,
+        string[]? match = null,
+        bool readResult = true,
+        string? handleName = null)
+    {
+        IntPtr catalogBuffer = IntPtr.Zero;
+        IntPtr schemaBuffer = IntPtr.Zero;
+        IntPtr tableBuffer = IntPtr.Zero;
+        IntPtr columnBuffer = IntPtr.Zero;
+        bool succeeded = false;
+        try
+        {
+            catalogBuffer = MarshalFilter(catalog);
+            schemaBuffer = MarshalFilter(schema);
+            tableBuffer = MarshalFilter(table);
+            columnBuffer = MarshalFilter(column);
+            Dictionary<string, object?> args = Args(
+                ("handle", handleName ?? NameOf(statement)));
+            AddFilter(args, "catalog", catalog);
+            AddFilter(args, "schema", schema);
+            AddFilter(args, "table", table);
+            AddFilter(args, "column", column);
+            return Run(
+                "sql_column_privileges",
+                "SQLColumnPrivileges",
+                args,
+                "assert",
+                match ?? ["return"],
+                () =>
+                {
+                    short code = Odbc.SQLColumnPrivileges(
+                        statement,
+                        catalogBuffer,
+                        catalog.Length,
+                        schemaBuffer,
+                        schema.Length,
+                        tableBuffer,
+                        table.Length,
+                        columnBuffer,
+                        column.Length);
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                Odbc.SQL_HANDLE_STMT,
+                statement,
+                step =>
+                {
+                    if (readResult && succeeded)
+                    {
+                        step.Result = ColumnPrivilegesResult(statement);
+                    }
+                });
+        }
+        finally
+        {
+            FreeFilter(catalogBuffer);
+            FreeFilter(schemaBuffer);
+            FreeFilter(tableBuffer);
+            FreeFilter(columnBuffer);
+        }
+    }
+
     private static IntPtr MarshalFilter(TableFilter filter)
     {
         if (filter.Text is null)
@@ -2902,6 +2984,91 @@ internal sealed class ScenarioContext
             ["grantee"] = Cell(4),
             ["privilege"] = Cell(5),
             ["isGrantable"] = Cell(6),
+        };
+    }
+
+    /// <summary>
+    /// Read the SQLColumnPrivileges result set. The eight reference columns are
+    /// recorded in full (name, concise type, size, decimal digits,
+    /// nullability) so a driver that reorders or drops a column is visible.
+    /// Every row is counted; only rows for the sample catalog's tables are
+    /// kept, as the eight reference fields as ANSI text. Those values are
+    /// backend-specific and reference-only; the fixture never matches them. A
+    /// failing read records the return symbol instead.
+    /// </summary>
+    private static Dictionary<string, object?> ColumnPrivilegesResult(IntPtr statement)
+    {
+        short countRc = Odbc.SQLNumResultCols(statement, out short columnCount);
+        if (!Succeeded(countRc))
+        {
+            return new Dictionary<string, object?>
+            {
+                ["columnCountReturn"] = ReturnSymbol(countRc),
+            };
+        }
+
+        List<Dictionary<string, object?>> columns = new();
+        for (ushort column = 1; column <= (ushort)columnCount; column++)
+        {
+            columns.Add(CatalogColumn(statement, column));
+        }
+
+        int rowCount = 0;
+        List<Dictionary<string, object?>> rows = new();
+        while (true)
+        {
+            short fetchRc = Odbc.SQLFetch(statement);
+            if (fetchRc == Odbc.SQL_NO_DATA)
+            {
+                break;
+            }
+            if (!Succeeded(fetchRc))
+            {
+                break;
+            }
+            rowCount++;
+            string?[] cells = new string?[columnCount];
+            for (ushort column = 1; column <= (ushort)columnCount; column++)
+            {
+                cells[column - 1] = ReadCatalogCell(statement, column);
+            }
+            // TABLE_NAME is column 3. Rows for other tables (system catalog
+            // views and so on) contribute to rowCount only.
+            if (columnCount >= 8
+                && cells[2] is string tableName
+                && FixtureTables.Contains(tableName))
+            {
+                rows.Add(ColumnPrivilegesRow(cells));
+            }
+        }
+
+        return new Dictionary<string, object?>
+        {
+            ["columnCount"] = (int)columnCount,
+            ["columns"] = columns,
+            ["rowCount"] = rowCount,
+            ["rows"] = rows,
+        };
+    }
+
+    /// <summary>
+    /// Project one SQLColumnPrivileges row onto its eight reference fields.
+    /// Values are read as ANSI text and are reference-only; the fixture never
+    /// matches them.
+    /// </summary>
+    private static Dictionary<string, object?> ColumnPrivilegesRow(string?[] cells)
+    {
+        string? Cell(int index) => index < cells.Length ? cells[index] : null;
+        return new Dictionary<string, object?>
+        {
+            ["tableCat"] = Cell(0),
+            ["tableSchem"] = Cell(1),
+            ["tableName"] = Cell(2),
+            ["columnName"] = Cell(3),
+            ["grantor"] = Cell(4),
+            ["grantee"] = Cell(5),
+            ["privilege"] = Cell(6),
+            ["isGrantable"] = Cell(7),
         };
     }
 

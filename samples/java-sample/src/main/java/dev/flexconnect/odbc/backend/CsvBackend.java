@@ -3,6 +3,8 @@ package dev.flexconnect.odbc.backend;
 import dev.flexconnect.odbc.data.CsvDataSource;
 import dev.flexconnect.odbc.model.ColumnCatalog;
 import dev.flexconnect.odbc.model.ColumnFilters;
+import dev.flexconnect.odbc.model.ColumnPrivilegeFilters;
+import dev.flexconnect.odbc.model.ColumnPrivilegesCatalog;
 import dev.flexconnect.odbc.model.DataPage;
 import dev.flexconnect.odbc.model.ForeignKeyCatalog;
 import dev.flexconnect.odbc.model.ForeignKeyFilters;
@@ -400,6 +402,31 @@ public final class CsvBackend implements SidecarBackend {
         return ResponseFactory.success(
             connectionId,
             ResultProjection.toResult(TablePrivilegesCatalog.schema()),
+            ResultProjection.toPage(page));
+    }
+
+    @Override
+    public OperationResponse getColumnPrivileges(
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            String column,
+            int maxRows) {
+        if (!Boolean.TRUE.equals(connections.get(connectionId))) {
+            return ResponseFactory.failure("08003", "connection not open");
+        }
+        // A catalog call replaces the statement's query state.
+        prepared.remove(new Key(connectionId, statementId));
+        RowCursor cursor = new RowCursor(
+            ColumnPrivilegesCatalog.rows(
+                new ColumnPrivilegeFilters(catalog, schema, table, column)));
+        DataPage page = cursor.takePage(maxRows);
+        cursors.put(new Key(connectionId, statementId), cursor);
+        return ResponseFactory.success(
+            connectionId,
+            ResultProjection.toResult(ColumnPrivilegesCatalog.schema()),
             ResultProjection.toPage(page));
     }
 

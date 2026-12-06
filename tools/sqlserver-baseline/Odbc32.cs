@@ -829,6 +829,27 @@ internal static class Odbc
         short nameLength3);
 
     /// <summary>
+    /// Return the columns of a table and their privileges as a standard result
+    /// set on <paramref name="statementHandle"/>. Each filter pointer is
+    /// marshalled by the caller so a null pointer, a NUL-terminated buffer with
+    /// <c>SQL_NTS</c>, and an explicit length can be passed. CatalogName,
+    /// SchemaName, and TableName are literal values; ColumnName is a string
+    /// search pattern. The caller reads the result set with the usual
+    /// metadata/fetch calls.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLColumnPrivileges(
+        IntPtr statementHandle,
+        IntPtr catalogName,
+        short nameLength1,
+        IntPtr schemaName,
+        short nameLength2,
+        IntPtr tableName,
+        short nameLength3,
+        IntPtr columnName,
+        short nameLength4);
+
+    /// <summary>
     /// The byte size of a C target type on Windows (SQLWCHAR is two bytes and
     /// the datetime structs are packed). Variable-length character targets
     /// report their element size; the caller sizes their buffers with

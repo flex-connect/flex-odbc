@@ -3432,6 +3432,203 @@ pub unsafe extern "system" fn SQLTablePrivilegesW(
     })
 }
 
+/// Return the column privileges that match the four catalog filters.
+///
+/// This is sidecar-backed: the host forwards the filters verbatim in a
+/// `get_column_privileges` request and installs the returned `Result`/first
+/// `Page` like a query execution, so `SQLFetch`/`SQLGetData`/
+/// `SQLNumResultCols`/`SQLDescribeCol`/`SQLColAttribute` read it as usual.
+/// `CatalogName`, `SchemaName`, and `TableName` are literal value arguments and
+/// `ColumnName` is a string search pattern, but the host does not interpret any
+/// of them. `TableName` is required: a null pointer is `SQL_ERROR`/`HY009`. A
+/// null catalog, schema, or column pointer is unconstrained; a non-null filter
+/// carries its text (including a zero-length string), and a negative length
+/// other than `SQL_NTS` is `SQL_ERROR`/`HY090`. `SQL_ATTR_METADATA_ID` is not
+/// implemented and defaults to `SQL_FALSE`. An open cursor is
+/// `SQL_ERROR`/`24000` before any state change, and a successful call clears
+/// the statement's prepared state. A stale handle or disconnected connection is
+/// `SQL_INVALID_HANDLE`; a sidecar rejection is mapped from the operation
+/// reply; an unexpected response is `HY000`; and a transport failure is `08S01`
+/// with the sidecar shut down.
+///
+/// # Safety
+///
+/// Each non-null filter pointer must be readable for its length (ANSI bytes),
+/// or NUL-terminated when its length is `SQL_NTS`.
+unsafe fn column_privileges(
+    statement_handle: SQLHSTMT,
+    filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
+) -> SQLRETURN {
+    let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(stmt) = handles::get_stmt(stmt_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        return SQL_INVALID_HANDLE;
+    };
+    // A disconnected connection has no live statement handles; the same
+    // condition SQLDisconnect leaves behind after invalidating them.
+    if !dbc.connected.load(Ordering::Acquire) {
+        return SQL_INVALID_HANDLE;
+    }
+    stmt.diags.clear();
+
+    // The reference does not permit opening a catalog cursor over an open
+    // one; the check comes before any state change.
+    if handles::lock(&stmt.result).is_some() {
+        stmt.diags.set(
+            "24000",
+            0,
+            "Invalid cursor state: the statement has an open cursor",
+        );
+        return SQL_ERROR;
+    }
+
+    let [
+        (catalog_name, name_length1),
+        (schema_name, name_length2),
+        (table_name, name_length3),
+        (column_name, name_length4),
+    ] = filters;
+
+    // Read the filters left to right. The catalog and schema null pointers are
+    // unconstrained; a negative length other than SQL_NTS is invalid.
+    // SAFETY: the caller guarantees each non-null buffer is readable for its
+    // length, or NUL-terminated for SQL_NTS.
+    let read = |pointer: *const std::ffi::c_void, length: SQLSMALLINT| unsafe {
+        read_filter(pointer.cast::<SQLCHAR>(), length)
+    };
+    let catalog = match read(catalog_name, name_length1) {
+        Ok(catalog) => catalog,
+        Err(()) => {
+            stmt.diags
+                .set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+    };
+    let schema = match read(schema_name, name_length2) {
+        Ok(schema) => schema,
+        Err(()) => {
+            stmt.diags
+                .set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+    };
+    // The reference makes TableName a required argument: a null pointer is
+    // HY009, distinct from a valid zero-length name. The check precedes
+    // reading its length.
+    if table_name.is_null() {
+        stmt.diags.set(
+            "HY009",
+            0,
+            "Invalid use of null pointer: TableName is required",
+        );
+        return SQL_ERROR;
+    }
+    let table = match read(table_name, name_length3) {
+        Ok(Some(table)) => table,
+        // A non-null pointer only fails here on an invalid length.
+        _ => {
+            stmt.diags
+                .set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+    };
+    let column = match read(column_name, name_length4) {
+        Ok(column) => column,
+        Err(()) => {
+            stmt.diags
+                .set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+    };
+    let filters = handles::ColumnPrivilegeFilters {
+        catalog,
+        schema,
+        table,
+        column,
+    };
+
+    let Some(env) = handles::get_env(dbc.env) else {
+        stmt.diags
+            .set("08001", 0, "The environment is not available");
+        return SQL_ERROR;
+    };
+
+    // A catalog call replaces the statement's query and result state. A
+    // request failure leaves the statement idle; a validation failure
+    // leaves the previous state unchanged.
+    stmt.begin_catalog_call();
+
+    let request = request::Body::GetColumnPrivileges(filters.request(
+        dbc.connection_id,
+        stmt_id as u64,
+        PAGE_SIZE,
+    ));
+    match env.request(request) {
+        Ok(response::Body::Operation(operation)) if operation.success => {
+            let result = operation.result.unwrap_or_default();
+            // A successful catalog reply always opens a cursor, even when
+            // the filtered privilege list is empty.
+            let page = operation.page.unwrap_or_default();
+            stmt.install_catalog_result(result, page);
+            SQL_SUCCESS
+        }
+        Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+        Ok(_) => {
+            stmt.diags.set(
+                "HY000",
+                0,
+                "The sidecar returned an unexpected response to get_column_privileges",
+            );
+            SQL_ERROR
+        }
+        Err(error) => {
+            stmt.diags
+                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
+            env.shutdown();
+            SQL_ERROR
+        }
+    }
+}
+
+/// Return the column privileges that match the four ANSI catalog filters.
+///
+/// The four name pointers are `SQLCHAR *` and `NameLength1..4` count bytes in
+/// the active code page. `CatalogName`, `SchemaName`, and `TableName` are
+/// literal value arguments and `TableName` is required; `ColumnName` is a
+/// string search pattern. A null catalog, schema, or column pointer leaves that
+/// dimension unconstrained. See [`column_privileges`] for the shared behavior.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLColumnPrivileges(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLCHAR,
+    name_length3: SQLSMALLINT,
+    column_name: *mut SQLCHAR,
+    name_length4: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            column_privileges(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                    (column_name.cast(), name_length4),
+                ],
+            )
+        }
+    })
+}
+
 /// Return the procedure columns that match the four catalog filters.
 ///
 /// Shared by `SQLProcedureColumns` (ANSI) and `SQLProcedureColumnsW`: `wide`

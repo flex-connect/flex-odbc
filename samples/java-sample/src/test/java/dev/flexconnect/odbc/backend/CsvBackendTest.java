@@ -846,6 +846,62 @@ class CsvBackendTest {
     }
 
     @Test
+    void getColumnPrivilegesReturnsTheSampleCatalog() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().getColumnPrivileges(
+            fixture.connectionId(), 1, null, "dbo", "customers", "name", 0);
+
+        assertTrue(response.getSuccess());
+        assertEquals(8, response.getResult().getColumnsCount());
+        List<Row> rows = collectColumns(
+            fixture.backend(), fixture.connectionId(), 1, response);
+        assertEquals(4, rows.size());
+        assertTrue(rows.get(0).getCells(0).getNull());
+        assertEquals("dbo", rows.get(0).getCells(1).getValue().getText());
+        assertEquals("customers", rows.get(0).getCells(2).getValue().getText());
+        assertEquals("name", rows.get(0).getCells(3).getValue().getText());
+        assertEquals("dbo", rows.get(0).getCells(4).getValue().getText());
+        assertEquals("dbo", rows.get(0).getCells(5).getValue().getText());
+        assertEquals("INSERT", rows.get(0).getCells(6).getValue().getText());
+        assertEquals("YES", rows.get(0).getCells(7).getValue().getText());
+
+        // Rows are ordered by TABLE_CAT, TABLE_SCHEM, TABLE_NAME, COLUMN_NAME,
+        // PRIVILEGE: active/INSERT first, rating/UPDATE last.
+        List<Row> all = collectColumns(
+            fixture.backend(), fixture.connectionId(), 2,
+            fixture.backend().getColumnPrivileges(
+                fixture.connectionId(), 2, null, null, "customers", null, 0));
+        assertEquals(28, all.size());
+        assertEquals("active", all.get(0).getCells(3).getValue().getText());
+        assertEquals("INSERT", all.get(0).getCells(6).getValue().getText());
+        assertEquals("rating", all.get(27).getCells(3).getValue().getText());
+        assertEquals("UPDATE", all.get(27).getCells(6).getValue().getText());
+    }
+
+    @Test
+    void getColumnPrivilegesNamesAreLiteralAndColumnIsAPattern() {
+        Connected fixture = connected();
+
+        assertTrue(fixture.backend().getColumnPrivileges(
+            fixture.connectionId(), 1, "fl%", null, "customers", null, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getColumnPrivileges(
+            fixture.connectionId(), 2, null, "d%", "customers", null, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getColumnPrivileges(
+            fixture.connectionId(), 3, null, null, "custom%", null, 0)
+            .getPage().getRowsList().isEmpty());
+        assertEquals(4, collectColumns(
+            fixture.backend(), fixture.connectionId(), 4,
+            fixture.backend().getColumnPrivileges(
+                fixture.connectionId(), 4, null, null, "customers", "cust%", 0)).size());
+        assertTrue(fixture.backend().getColumnPrivileges(
+            fixture.connectionId(), 5, null, null, "customers", "", 0)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
     void getProcedureColumnsReturnsTheSampleCatalog() {
         Connected fixture = connected();
 
