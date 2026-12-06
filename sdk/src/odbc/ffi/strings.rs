@@ -210,6 +210,67 @@ pub(super) unsafe fn write_output_string_whole_chars(
     }
 }
 
+/// Copy the `SQLGetDescRec` `SQL_DESC_NAME` field into an ANSI buffer whose
+/// `BufferLength` and `StringLengthPtr` are `SQLSMALLINT`.
+///
+/// The untruncated byte count is written before any truncation decision. A
+/// null destination writes no text and succeeds. A zero-length buffer writes no
+/// text but warns `SQL_SUCCESS_WITH_INFO` when the field has text (the capture
+/// treats `BufferLength` 0 as truncation), and a short buffer keeps the longest
+/// whole-character prefix that fits in `BufferLength - 1` bytes. A negative
+/// length is `SQL_ERROR`.
+pub(super) unsafe fn write_desc_rec_name(
+    destination: *mut SQLCHAR,
+    buffer_length: SQLSMALLINT,
+    source: &str,
+    length_pointer: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    if buffer_length < 0 {
+        return SQL_ERROR;
+    }
+    let full = encode_ansi(source);
+    if !length_pointer.is_null() {
+        // SAFETY: checked non-null above.
+        unsafe { *length_pointer = full.len().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT };
+    }
+    if destination.is_null() {
+        return SQL_SUCCESS;
+    }
+    if buffer_length == 0 {
+        return if full.is_empty() {
+            SQL_SUCCESS
+        } else {
+            SQL_SUCCESS_WITH_INFO
+        };
+    }
+
+    let capacity = (buffer_length as usize).saturating_sub(1);
+    let mut prefix = String::new();
+    let mut encoded_prefix = Vec::new();
+    let mut fits = true;
+    for character in source.chars() {
+        let mut candidate = prefix.clone();
+        candidate.push(character);
+        let candidate_encoded = encode_ansi(&candidate);
+        if candidate_encoded.len() > capacity {
+            fits = false;
+            break;
+        }
+        prefix = candidate;
+        encoded_prefix = candidate_encoded;
+    }
+    // SAFETY: the caller guarantees `buffer_length` writable bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(encoded_prefix.as_ptr(), destination, encoded_prefix.len());
+        *destination.add(encoded_prefix.len()) = 0;
+    }
+    if fits {
+        SQL_SUCCESS
+    } else {
+        SQL_SUCCESS_WITH_INFO
+    }
+}
+
 /// Copy a wide string into an ODBC output buffer, NUL-terminating it.
 ///
 /// `buffer_length` is a `SQLWCHAR` (16-bit unit) count. The full unit count is
@@ -825,6 +886,37 @@ mod tests {
                     &mut length,
                 )
             },
+            SQL_ERROR
+        );
+    }
+
+    #[test]
+    fn desc_rec_name_truncates_and_zero_length_warns() {
+        let mut buffer = [0u8; 8];
+        let mut length: SQLSMALLINT = 0;
+        assert_eq!(
+            unsafe { write_desc_rec_name(buffer.as_mut_ptr(), 4, "customer_id", &mut length) },
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(&buffer[..4], b"cus\0");
+        assert_eq!(length, 11);
+
+        buffer.fill(0xAA);
+        assert_eq!(
+            unsafe { write_desc_rec_name(buffer.as_mut_ptr(), 0, "customer_id", &mut length) },
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(length, 11);
+        assert!(buffer.iter().all(|&byte| byte == 0xAA));
+
+        assert_eq!(
+            unsafe { write_desc_rec_name(std::ptr::null_mut(), 256, "customer_id", &mut length,) },
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 11);
+
+        assert_eq!(
+            unsafe { write_desc_rec_name(buffer.as_mut_ptr(), -1, "customer_id", &mut length) },
             SQL_ERROR
         );
     }

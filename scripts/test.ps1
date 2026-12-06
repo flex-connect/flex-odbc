@@ -123,6 +123,7 @@ try {
                 'SQLGetData',
                 'SQLGetDescField',
                 'SQLGetDescFieldW',
+                'SQLGetDescRec',
                 'SQLSetDescField',
                 'SQLSetDescFieldW',
                 'SQLNumParams',

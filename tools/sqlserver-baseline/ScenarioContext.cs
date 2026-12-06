@@ -3475,6 +3475,172 @@ internal sealed class ScenarioContext
     }
 
     /// <summary>
+    /// Read the seven record fields SQLGetDescRec returns in one call. Each
+    /// output pointer can be suppressed to exercise the reference's
+    /// null-output rule; the step records only the fields that were actually
+    /// read. <c>Name</c>/<c>BufferLength</c>/<c>StringLengthPtr</c> count ANSI
+    /// characters; <c>LengthPtr</c> is the SQLLEN value the entrypoint returns,
+    /// which the reference maps to SQL_DESC_OCTET_LENGTH and SQLSRV32 fills
+    /// from SQL_DESC_LENGTH on an IRD. Diagnostics are captured through
+    /// SQL_HANDLE_DESC on the descriptor.
+    /// </summary>
+    internal short GetDescRec(
+        IntPtr descriptor,
+        short recNumber,
+        short bufferLength = 256,
+        bool nullName = false,
+        bool nullStringLength = false,
+        bool nullType = false,
+        bool nullSubType = false,
+        bool nullLength = false,
+        bool nullPrecision = false,
+        bool nullScale = false,
+        bool nullNullable = false,
+        string[]? match = null,
+        string? handleName = null,
+        short diagType = Odbc.SQL_HANDLE_DESC,
+        IntPtr? diagHandle = null)
+    {
+        int allocation = Math.Max((int)bufferLength, 1);
+        IntPtr name = nullName ? IntPtr.Zero : Marshal.AllocHGlobal(allocation);
+        IntPtr stringLength = AllocateDescOutput(nullStringLength);
+        IntPtr type = AllocateDescOutput(nullType);
+        IntPtr subType = AllocateDescOutput(nullSubType);
+        IntPtr length = nullLength ? IntPtr.Zero : AllocateZeroed(IntPtr.Size);
+        IntPtr precision = AllocateDescOutput(nullPrecision);
+        IntPtr scale = AllocateDescOutput(nullScale);
+        IntPtr nullable = AllocateDescOutput(nullNullable);
+        short stringLengthValue = 0;
+        short typeValue = 0;
+        short subTypeValue = 0;
+        long lengthValue = 0;
+        short precisionValue = 0;
+        short scaleValue = 0;
+        short nullableValue = 0;
+        bool succeeded = false;
+        try
+        {
+            short rc = Run(
+                "get_desc_rec",
+                "SQLGetDescRec",
+                Args(
+                    ("handle", handleName ?? NameOf(descriptor)),
+                    ("recNumber", (int)recNumber),
+                    ("bufferLength", (int)bufferLength),
+                    ("name", nullName ? "null" : "buffer"),
+                    ("stringLength", nullStringLength ? "null" : "buffer"),
+                    ("type", nullType ? "null" : "buffer"),
+                    ("subType", nullSubType ? "null" : "buffer"),
+                    ("length", nullLength ? "null" : "buffer"),
+                    ("precision", nullPrecision ? "null" : "buffer"),
+                    ("scale", nullScale ? "null" : "buffer"),
+                    ("nullable", nullNullable ? "null" : "buffer")),
+                "assert",
+                match ?? ["return", "result"],
+                () =>
+                {
+                    short code = Odbc.SQLGetDescRec(
+                        descriptor,
+                        recNumber,
+                        name,
+                        bufferLength,
+                        stringLength,
+                        type,
+                        subType,
+                        length,
+                        precision,
+                        scale,
+                        nullable);
+                    stringLengthValue = ReadDescOutput(stringLength);
+                    typeValue = ReadDescOutput(type);
+                    subTypeValue = ReadDescOutput(subType);
+                    lengthValue = length == IntPtr.Zero ? 0 : Marshal.ReadIntPtr(length).ToInt64();
+                    precisionValue = ReadDescOutput(precision);
+                    scaleValue = ReadDescOutput(scale);
+                    nullableValue = ReadDescOutput(nullable);
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                diagType,
+                diagHandle ?? descriptor,
+                step =>
+                {
+                    if (!succeeded)
+                    {
+                        return;
+                    }
+                    Dictionary<string, object?> result = new();
+                    if (name != IntPtr.Zero)
+                    {
+                        int stored = Math.Min(
+                            Math.Max((int)stringLengthValue, 0),
+                            Math.Max(allocation - 1, 0));
+                        byte[] text = new byte[stored];
+                        if (stored > 0)
+                        {
+                            Marshal.Copy(name, text, 0, stored);
+                        }
+                        result["text"] = AnsiString(text, stored);
+                    }
+                    if (stringLength != IntPtr.Zero)
+                    {
+                        result["stringLength"] = stringLengthValue;
+                    }
+                    if (type != IntPtr.Zero)
+                    {
+                        result["type"] = typeValue;
+                    }
+                    if (subType != IntPtr.Zero)
+                    {
+                        result["subType"] = subTypeValue;
+                    }
+                    if (length != IntPtr.Zero)
+                    {
+                        result["length"] = lengthValue;
+                    }
+                    if (precision != IntPtr.Zero)
+                    {
+                        result["precision"] = precisionValue;
+                    }
+                    if (scale != IntPtr.Zero)
+                    {
+                        result["scale"] = scaleValue;
+                    }
+                    if (nullable != IntPtr.Zero)
+                    {
+                        result["nullable"] = nullableValue;
+                    }
+                    step.Result = result;
+                });
+            return rc;
+        }
+        finally
+        {
+            foreach (IntPtr buffer in new[]
+            {
+                name, stringLength, type, subType, length,
+                precision, scale, nullable,
+            })
+            {
+                if (buffer != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+            }
+        }
+    }
+
+    private static IntPtr AllocateDescOutput(bool nullPointer)
+    {
+        return nullPointer ? IntPtr.Zero : AllocateZeroed(sizeof(short));
+    }
+
+    private static short ReadDescOutput(IntPtr buffer)
+    {
+        return buffer == IntPtr.Zero ? (short)0 : Marshal.ReadInt16(buffer);
+    }
+
+    /// <summary>
     /// Set an integer-valued descriptor field with SQLSetDescField. For an
     /// integer field the value is passed in ValuePtr itself (cast to
     /// SQLPOINTER), not through a pointer to it, and BufferLength is ignored;
