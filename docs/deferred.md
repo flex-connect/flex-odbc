@@ -1467,6 +1467,43 @@ behavior to resolve an item silently.
   stores the pointer without a check; no capture exercises `HY021`.
 - Needed: capture the mismatch case and implement the check; deferred.
 
+## SQLSetDescFieldW (Phase 5)
+
+### 2026-12-06 — SQLSetDescFieldW BufferLength is a byte count and the page defines no even rule — resolved (follow the reference and the read precedent)
+- Found by: odbc-tester, while capturing `SQLSetDescFieldW` (Phase 5)
+- Observed: the SQLSetDescField page states "For character string data, this
+  argument should contain the number of bytes in the string" and defines no
+  `SQLWCHAR`-unit or even-length rule for a wide call, unlike
+  `SQLGetDescFieldW` (which requires an even `BufferLength`). SQLSRV32 rejects
+  the only writable character field, IPD `SQL_DESC_NAME`, with `HY092` for
+  every length, so the capture cannot distinguish units from bytes.
+- Expected: `docs/test-specs/phase-5/sql-set-desc-field-w.md` reference digest;
+  `docs/test-specs/phase-5/sql-get-desc-field-w.md` conflict 3 (byte counts).
+- Decision (architect): the wide form counts `BufferLength` in UTF-16LE bytes,
+  consistent with the page's byte wording and `SQLGetDescFieldW`. An odd byte
+  length is a caller-precondition gap the host accepts and floors to whole
+  units, matching the `SQLGetDescFieldW` odd-`BufferLength` decision. The
+  queue's "SQLWCHAR-unit lengths" wording is superseded. Host unit tests cover
+  storage and terminator handling; no `PENDING_REPLAY` entry for this.
+
+### 2026-12-06 — SQLSetDescFieldW rejects wide IPD SQL_DESC_NAME with HY092 — resolved (follow the reference; ANSI precedent)
+- Found by: odbc-tester, while capturing `SQLSetDescFieldW` (Phase 5)
+- Observed: SQLSRV32 returns `SQL_ERROR`/`HY092` for wide IPD
+  `SQL_DESC_NAME` for BMP text, an astral surrogate pair, `SQL_NTS`, an odd
+  byte length, and a length including the terminator. The captured negative
+  `BufferLength` is `HY090`, unaffected.
+- Expected: the reference classifies `SQL_DESC_NAME` as IPD R/W and says it is
+  undefined only if the driver does not support named parameters.
+- Decision (user, 2026-12-06, inherited from `SQLSetDescField`): follow the
+  reference. The host accepts and stores the wide field.
+  `set_desc_field_w_ipd_name_bmp_accent`,
+  `set_desc_field_w_ipd_name_surrogate_pair`, `set_desc_field_w_ipd_name_nts`,
+  `set_desc_field_w_odd_character_buffer_length`, and
+  `set_desc_field_w_character_buffer_length_includes_terminator` are explicit
+  `PENDING_REPLAY` entries whose reasons record the `HY092` capture;
+  `test-data/expected/*` is unchanged. The captured negative-length `HY090`
+  scenario is `flex`/`portable` and replays green under the direct-FFI rule.
+
 ## Statement and connection attributes (Phase 5)
 
 ### 2026-12-05 — `.claude/rules` are stale after SQLForeignKeys and SQLForeignKeysW — open

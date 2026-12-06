@@ -49318,6 +49318,2177 @@
       ]
     },
     {
+      "name": "set_desc_field_w_ipd_name_bmp_accent",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "get_stmt_attr",
+          "call": "SQLGetStmtAttr",
+          "role": "setup",
+          "args": {
+            "handle": "stmt",
+            "attribute": "SQL_ATTR_IMP_PARAM_DESC",
+            "output": "ipd"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "handle": "non-null"
+          }
+        },
+        {
+          "id": "set_desc_field_w",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "ipd",
+            "recNumber": 1,
+            "field": "SQL_DESC_NAME",
+            "text": "caf\u00E9",
+            "bufferLength": 8,
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY092",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC SQL Server Driver]Invalid attribute/option identifier",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY092",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC SQL Server Driver]Invalid attribute/option identifier"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "set_desc_field_w_ipd_name_surrogate_pair",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "get_stmt_attr",
+          "call": "SQLGetStmtAttr",
+          "role": "setup",
+          "args": {
+            "handle": "stmt",
+            "attribute": "SQL_ATTR_IMP_PARAM_DESC",
+            "output": "ipd"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "handle": "non-null"
+          }
+        },
+        {
+          "id": "set_desc_field_w",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "ipd",
+            "recNumber": 1,
+            "field": "SQL_DESC_NAME",
+            "text": "par\uD83D\uDE00am",
+            "bufferLength": 16,
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY092",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC SQL Server Driver]Invalid attribute/option identifier",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY092",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC SQL Server Driver]Invalid attribute/option identifier"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "set_desc_field_w_ipd_name_nts",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "get_stmt_attr",
+          "call": "SQLGetStmtAttr",
+          "role": "setup",
+          "args": {
+            "handle": "stmt",
+            "attribute": "SQL_ATTR_IMP_PARAM_DESC",
+            "output": "ipd"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "handle": "non-null"
+          }
+        },
+        {
+          "id": "set_desc_field_w",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "ipd",
+            "recNumber": 1,
+            "field": "SQL_DESC_NAME",
+            "text": "param",
+            "bufferLength": -3,
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY092",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC SQL Server Driver]Invalid attribute/option identifier",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY092",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC SQL Server Driver]Invalid attribute/option identifier"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "set_desc_field_w_negative_character_buffer_length",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "get_stmt_attr",
+          "call": "SQLGetStmtAttr",
+          "role": "setup",
+          "args": {
+            "handle": "stmt",
+            "attribute": "SQL_ATTR_IMP_PARAM_DESC",
+            "output": "ipd"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "handle": "non-null"
+          }
+        },
+        {
+          "id": "set_desc_field_w",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "ipd",
+            "recNumber": 1,
+            "field": "SQL_DESC_NAME",
+            "text": "param",
+            "bufferLength": -1,
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY090",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC Driver Manager] Invalid string or buffer length",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY090",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC Driver Manager] Invalid string or buffer length"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "set_desc_field_w_odd_character_buffer_length",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "get_stmt_attr",
+          "call": "SQLGetStmtAttr",
+          "role": "setup",
+          "args": {
+            "handle": "stmt",
+            "attribute": "SQL_ATTR_IMP_PARAM_DESC",
+            "output": "ipd"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "handle": "non-null"
+          }
+        },
+        {
+          "id": "set_desc_field_w",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "ipd",
+            "recNumber": 1,
+            "field": "SQL_DESC_NAME",
+            "text": "param",
+            "bufferLength": 7,
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY092",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC SQL Server Driver]Invalid attribute/option identifier",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY092",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC SQL Server Driver]Invalid attribute/option identifier"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "set_desc_field_w_character_buffer_length_includes_terminator",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "get_stmt_attr",
+          "call": "SQLGetStmtAttr",
+          "role": "setup",
+          "args": {
+            "handle": "stmt",
+            "attribute": "SQL_ATTR_IMP_PARAM_DESC",
+            "output": "ipd"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "handle": "non-null"
+          }
+        },
+        {
+          "id": "set_desc_field_w",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "ipd",
+            "recNumber": 1,
+            "field": "SQL_DESC_NAME",
+            "text": "ab",
+            "bufferLength": 6,
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY092",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC SQL Server Driver]Invalid attribute/option identifier",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY092",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC SQL Server Driver]Invalid attribute/option identifier"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "set_desc_field_w_explicit_header_round_trip",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_desc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DESC",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_desc_field_w",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 0,
+            "field": "SQL_DESC_COUNT",
+            "value": 3,
+            "bufferLength": 0
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_desc_field_w_2",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 0,
+            "field": "SQL_DESC_ARRAY_SIZE",
+            "value": 4,
+            "bufferLength": 0
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_desc_field_w_3",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 0,
+            "field": "SQL_DESC_BIND_TYPE",
+            "value": 0,
+            "bufferLength": 0
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_desc_field_w_4",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 0,
+            "field": "SQL_DESC_ARRAY_STATUS_PTR",
+            "value": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_desc_field_w_5",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 0,
+            "field": "SQL_DESC_BIND_OFFSET_PTR",
+            "value": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "get_desc_field_w",
+          "call": "SQLGetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 0,
+            "field": "SQL_DESC_COUNT"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 3
+          }
+        },
+        {
+          "id": "get_desc_field_w_2",
+          "call": "SQLGetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 0,
+            "field": "SQL_DESC_ARRAY_SIZE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 4
+          }
+        },
+        {
+          "id": "get_desc_field_w_3",
+          "call": "SQLGetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 0,
+            "field": "SQL_DESC_BIND_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
+        },
+        {
+          "id": "get_desc_field_w_4",
+          "call": "SQLGetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 0,
+            "field": "SQL_DESC_ARRAY_STATUS_PTR"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "set": true
+          }
+        },
+        {
+          "id": "get_desc_field_w_5",
+          "call": "SQLGetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 0,
+            "field": "SQL_DESC_BIND_OFFSET_PTR"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "set": true
+          }
+        },
+        {
+          "id": "set_desc_field_w_6",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 0,
+            "field": "SQL_DESC_ARRAY_STATUS_PTR",
+            "value": "null"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_desc_field_w_7",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 0,
+            "field": "SQL_DESC_BIND_OFFSET_PTR",
+            "value": "null"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "get_desc_field_w_6",
+          "call": "SQLGetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 0,
+            "field": "SQL_DESC_ARRAY_STATUS_PTR"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "set": false
+          }
+        },
+        {
+          "id": "get_desc_field_w_7",
+          "call": "SQLGetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 0,
+            "field": "SQL_DESC_BIND_OFFSET_PTR"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "set": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "set_desc_field_w_explicit_record_round_trip",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_desc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DESC",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_desc_field_w",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 1,
+            "field": "SQL_DESC_CONCISE_TYPE",
+            "value": 1,
+            "bufferLength": 0
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_desc_field_w_2",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 1,
+            "field": "SQL_DESC_OCTET_LENGTH",
+            "value": 32,
+            "bufferLength": 0
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_desc_field_w_3",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 1,
+            "field": "SQL_DESC_DATA_PTR",
+            "value": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_desc_field_w_4",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 1,
+            "field": "SQL_DESC_INDICATOR_PTR",
+            "value": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_desc_field_w_5",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 1,
+            "field": "SQL_DESC_OCTET_LENGTH_PTR",
+            "value": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "get_desc_field_w",
+          "call": "SQLGetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 1,
+            "field": "SQL_DESC_CONCISE_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 1
+          }
+        },
+        {
+          "id": "get_desc_field_w_2",
+          "call": "SQLGetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 1,
+            "field": "SQL_DESC_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 1
+          }
+        },
+        {
+          "id": "get_desc_field_w_3",
+          "call": "SQLGetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 1,
+            "field": "SQL_DESC_OCTET_LENGTH"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 32
+          }
+        },
+        {
+          "id": "get_desc_field_w_4",
+          "call": "SQLGetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 1,
+            "field": "SQL_DESC_DATA_PTR"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "set": true
+          }
+        },
+        {
+          "id": "get_desc_field_w_5",
+          "call": "SQLGetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 1,
+            "field": "SQL_DESC_INDICATOR_PTR"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "set": true
+          }
+        },
+        {
+          "id": "get_desc_field_w_6",
+          "call": "SQLGetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 1,
+            "field": "SQL_DESC_OCTET_LENGTH_PTR"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "set": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "set_desc_field_w_numeric_ignores_buffer_length",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "get_stmt_attr",
+          "call": "SQLGetStmtAttr",
+          "role": "setup",
+          "args": {
+            "handle": "stmt",
+            "attribute": "SQL_ATTR_APP_PARAM_DESC",
+            "output": "apd"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "handle": "non-null"
+          }
+        },
+        {
+          "id": "set_desc_field_w",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "apd",
+            "recNumber": 1,
+            "field": "SQL_DESC_CONCISE_TYPE",
+            "value": -16,
+            "bufferLength": -1
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "get_desc_field_w",
+          "call": "SQLGetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "apd",
+            "recNumber": 1,
+            "field": "SQL_DESC_CONCISE_TYPE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": -16
+          }
+        }
+      ]
+    },
+    {
+      "name": "set_desc_field_w_negative_rec_number",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_desc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DESC",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_desc_field_w",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": -1,
+            "field": "SQL_DESC_CONCISE_TYPE",
+            "value": 1,
+            "bufferLength": 0,
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "07009",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC Driver Manager] Invalid descriptor index",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "07009",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC Driver Manager] Invalid descriptor index"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "set_desc_field_w_read_only_alloc_type",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_desc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DESC",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_desc_field_w",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "desc",
+            "recNumber": 0,
+            "field": "SQL_DESC_ALLOC_TYPE",
+            "value": 1,
+            "bufferLength": 0,
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY091",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC Driver Manager] Descriptor type out of range",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY091",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC Driver Manager] Descriptor type out of range"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "set_desc_field_w_ird_read_only",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "setup",
+          "args": {
+            "handle": "stmt",
+            "sql": "select name from customers where 1 = 0"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "get_stmt_attr",
+          "call": "SQLGetStmtAttr",
+          "role": "setup",
+          "args": {
+            "handle": "stmt",
+            "attribute": "SQL_ATTR_IMP_ROW_DESC",
+            "output": "ird"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "handle": "non-null"
+          }
+        },
+        {
+          "id": "set_desc_field_w",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "ird",
+            "recNumber": 1,
+            "field": "SQL_DESC_CONCISE_TYPE",
+            "value": 1,
+            "bufferLength": 0,
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY016",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC SQL Server Driver]Cannot modify an implementation row descriptor",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY016",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC SQL Server Driver]Cannot modify an implementation row descriptor"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "set_desc_field_w_invalid_handle",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "dm",
+      "steps": [
+        {
+          "id": "set_desc_field_w",
+          "call": "SQLSetDescFieldW",
+          "role": "assert",
+          "args": {
+            "handle": "null",
+            "recNumber": 0,
+            "field": "SQL_DESC_COUNT",
+            "value": 1,
+            "bufferLength": 0
+          },
+          "return": "SQL_INVALID_HANDLE",
+          "returnCode": -2,
+          "origin": "dm",
+          "match": [
+            "return",
+            "sql_state"
+          ]
+        }
+      ]
+    },
+    {
       "name": "bind_col_char_target",
       "phase": 2,
       "replay": "flex",

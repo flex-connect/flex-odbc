@@ -456,6 +456,22 @@ internal static class Odbc
         int bufferLength);
 
     /// <summary>
+    /// Wide form of <see cref="SQLSetDescField"/>. For a character field the
+    /// caller marshals a UTF-16LE buffer. The reference counts a character
+    /// <c>BufferLength</c> in bytes and defines no even-length rule for this
+    /// entrypoint, so the caller passes the length through unchanged to capture
+    /// SQL_NTS, odd, and negative values as the Driver Manager and driver answer
+    /// them.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLSetDescFieldW(
+        IntPtr descriptorHandle,
+        short recNumber,
+        short fieldIdentifier,
+        IntPtr valuePtr,
+        int bufferLength);
+
+    /// <summary>
     /// Read a statement attribute. The four descriptor attributes write an
     /// SQLULEN handle; the caller sizes <c>ValuePtr</c> to a pointer. The
     /// integer output attributes ignore <c>BufferLength</c>.

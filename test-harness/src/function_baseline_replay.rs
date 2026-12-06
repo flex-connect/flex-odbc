@@ -143,6 +143,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLBindParameter",
     // The descriptor write path is likewise known but not mapped yet.
     "SQLSetDescField",
+    "SQLSetDescFieldW",
 ];
 
 /// Every `SQLGetData` target type symbol the capture catalog may contain. A
@@ -197,6 +198,26 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     (
         "set_desc_field_rows_processed_ptr_ird",
         "known capture/host deviation: SQLSRV32 rejects IRD SQL_DESC_ROWS_PROCESSED_PTR with HY016; the host follows the ODBC 3.5 reference and accepts the R/W field (docs/deferred.md)",
+    ),
+    (
+        "set_desc_field_w_ipd_name_bmp_accent",
+        "known capture/host deviation: SQLSRV32 rejects wide IPD SQL_DESC_NAME with HY092; the host follows the ODBC 3.5 reference and stores the UTF-16LE BMP text (docs/deferred.md)",
+    ),
+    (
+        "set_desc_field_w_ipd_name_surrogate_pair",
+        "known capture/host deviation: SQLSRV32 rejects wide IPD SQL_DESC_NAME with HY092; the host follows the ODBC 3.5 reference and stores the UTF-16LE surrogate pair (docs/deferred.md)",
+    ),
+    (
+        "set_desc_field_w_ipd_name_nts",
+        "known capture/host deviation: SQLSRV32 rejects wide IPD SQL_DESC_NAME with HY092; the host follows the ODBC 3.5 reference and accepts SQL_NTS (docs/deferred.md)",
+    ),
+    (
+        "set_desc_field_w_odd_character_buffer_length",
+        "known capture/host deviation: SQLSRV32 rejects wide IPD SQL_DESC_NAME with HY092; the host follows the SQLGetDescFieldW byte-count precedent and accepts an odd byte BufferLength (docs/deferred.md)",
+    ),
+    (
+        "set_desc_field_w_character_buffer_length_includes_terminator",
+        "known capture/host deviation: SQLSRV32 rejects wide IPD SQL_DESC_NAME with HY092; the host follows the ODBC 3.5 reference and counts BufferLength in UTF-16LE bytes including the terminator (docs/deferred.md)",
     ),
 ];
 
