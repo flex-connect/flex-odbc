@@ -212,12 +212,81 @@ impl ConnectionString {
 }
 
 /// Quote a connection-string value when ODBC's grammar requires it.
+///
+/// A value is braced when it has a leading or trailing blank or contains any of
+/// `[]{}(),;?*=!@`, and a literal `}` inside the braces is doubled.
 pub fn quote_value(value: &str) -> String {
-    let needs_braces = value.contains([';', '{', '}', '=']) || value.trim() != value;
+    let needs_braces = value.contains([
+        '[', ']', '{', '}', '(', ')', ',', ';', '?', '*', '=', '!', '@',
+    ]) || value.trim() != value;
     if !needs_braces {
         return value.to_owned();
     }
     format!("{{{}}}", value.replace('}', "}}"))
+}
+
+/// Render the canonical completed connection string for a resolved DSN.
+///
+/// `DSN` comes first, then `DRIVER`, then the application's remaining keywords
+/// in their input order, then the stored DSN values that are not already
+/// present, in registry order. The reserved keywords `DSN`, `DRIVER`, `UID`, and
+/// `PWD` are upper-cased; values keep their case and are brace-quoted per
+/// [`quote_value`].
+///
+/// An application value wins over the stored value for the same keyword, and
+/// the parser has already kept only the first occurrence of a repeated keyword.
+/// An application `DRIVER`/`Driver=` wins over the DSN entry's `Driver` value;
+/// a section without a usable `Driver` emits no `DRIVER`.
+pub fn complete_connection_string<'a>(
+    explicit: &ConnectionString,
+    stored: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> String {
+    let stored: Vec<(&str, &str)> = stored.into_iter().collect();
+
+    let driver = match explicit.get("DRIVER") {
+        Some(value) => Some(value),
+        None => stored
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("Driver"))
+            .map(|(_, value)| *value)
+            .filter(|value| !value.trim().is_empty()),
+    };
+
+    let mut out = String::new();
+    if let Some(name) = explicit.dsn_name() {
+        write_attribute(&mut out, "DSN", name);
+    }
+    if let Some(value) = driver {
+        write_attribute(&mut out, "DRIVER", value);
+    }
+    for (name, value) in explicit.iter() {
+        if name.eq_ignore_ascii_case("DSN") || name.eq_ignore_ascii_case("DRIVER") {
+            continue;
+        }
+        write_attribute(&mut out, name, value);
+    }
+    for (name, value) in &stored {
+        if name.eq_ignore_ascii_case("Driver") || explicit.get(name).is_some() {
+            continue;
+        }
+        write_attribute(&mut out, name, value);
+    }
+    out
+}
+
+fn write_attribute(out: &mut String, name: &str, value: &str) {
+    let name = if ["DSN", "DRIVER", "UID", "PWD"]
+        .iter()
+        .any(|reserved| name.eq_ignore_ascii_case(reserved))
+    {
+        name.to_ascii_uppercase()
+    } else {
+        name.to_owned()
+    };
+    out.push_str(&name);
+    out.push('=');
+    out.push_str(&quote_value(value));
+    out.push(';');
 }
 
 /// Validate a data source name against the `SQLValidDSN` rules.
@@ -568,5 +637,95 @@ mod tests {
             "Server=lo cal;PWD={p;w=d}}x};Empty=;Padded={ x };"
         );
         assert_eq!(ConnectionString::parse(&rendered).unwrap(), cs);
+    }
+
+    #[test]
+    fn completion_orders_dsn_driver_explicit_then_stored() {
+        let explicit = ConnectionString::parse("DSN=Sales;Server=explicit;UID=u").unwrap();
+        let stored = [
+            ("Driver", "Sample Driver"),
+            ("Server", "stored"),
+            ("Database", "db"),
+            ("PWD", "pw"),
+        ];
+        assert_eq!(
+            complete_connection_string(&explicit, stored),
+            "DSN=Sales;DRIVER=Sample Driver;Server=explicit;UID=u;Database=db;PWD=pw;"
+        );
+    }
+
+    #[test]
+    fn completion_keeps_the_first_explicit_occurrence() {
+        let explicit = ConnectionString::parse("DSN=Sales;Server=one;server=two").unwrap();
+        assert_eq!(
+            complete_connection_string(&explicit, [("Driver", "D")]),
+            "DSN=Sales;DRIVER=D;Server=one;"
+        );
+    }
+
+    #[test]
+    fn completion_prefers_an_explicit_driver_over_the_stored_value() {
+        let explicit = ConnectionString::parse("DSN=Sales;Driver=App Driver").unwrap();
+        assert_eq!(
+            complete_connection_string(&explicit, [("Driver", "Stored Driver")]),
+            "DSN=Sales;DRIVER=App Driver;"
+        );
+    }
+
+    #[test]
+    fn completion_uses_the_stored_driver_when_the_application_supplies_none() {
+        let explicit = ConnectionString::parse("DSN=Sales").unwrap();
+        assert_eq!(
+            complete_connection_string(&explicit, [("Driver", "Stored Driver")]),
+            "DSN=Sales;DRIVER=Stored Driver;"
+        );
+    }
+
+    #[test]
+    fn completion_emits_no_driver_when_the_stored_value_is_missing_or_blank() {
+        let explicit = ConnectionString::parse("DSN=Sales").unwrap();
+        assert_eq!(
+            complete_connection_string(&explicit, [("Server", "s")]),
+            "DSN=Sales;Server=s;"
+        );
+        assert_eq!(
+            complete_connection_string(&explicit, [("Driver", "   "), ("Server", "s")]),
+            "DSN=Sales;Server=s;"
+        );
+    }
+
+    #[test]
+    fn completion_uppercases_reserved_keys_and_preserves_values() {
+        let explicit =
+            ConnectionString::parse("dsn=Sales;uid=User;Pwd={p;w=d}}x};server=Host").unwrap();
+        assert_eq!(
+            complete_connection_string(&explicit, [("Driver", "D")]),
+            "DSN=Sales;DRIVER=D;UID=User;PWD={p;w=d}}x};server=Host;"
+        );
+    }
+
+    #[test]
+    fn completion_quotes_stored_values_per_the_grammar() {
+        let explicit = ConnectionString::parse("DSN=Sales").unwrap();
+        let stored = [("Driver", "D"), ("Database", "a;b"), ("Note", " padded ")];
+        assert_eq!(
+            complete_connection_string(&explicit, stored),
+            "DSN=Sales;DRIVER=D;Database={a;b};Note={ padded };"
+        );
+    }
+
+    #[test]
+    fn quote_value_wraps_the_reference_grammar_characters() {
+        for character in [
+            '[', ']', '{', '}', '(', ')', ',', ';', '?', '*', '=', '!', '@',
+        ] {
+            let value = format!("a{character}b");
+            let expected = if character == '}' {
+                "{a}}b}".to_owned()
+            } else {
+                format!("{{{value}}}")
+            };
+            assert_eq!(quote_value(&value), expected, "{character}");
+        }
     }
 }

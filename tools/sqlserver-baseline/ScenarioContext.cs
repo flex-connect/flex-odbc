@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32;
 
 namespace SqlServerBaseline;
 
@@ -31,6 +32,10 @@ internal sealed class ScenarioContext
     private IntPtr dbc;
     private IntPtr stmt;
     private IntPtr desc;
+    // Whether this scenario created the ODBC.INI key and its Data Sources
+    // subkey, so its temporary user DSN can remove them again.
+    private bool createdDsnIniKey;
+    private bool createdDsnSourcesKey;
 
     internal ScenarioContext(string connectionString)
     {
@@ -270,9 +275,134 @@ internal sealed class ScenarioContext
             DiagnosticSelection.Last);
     }
 
+    /// <summary>
+    /// Create a temporary user DSN from the default connection string so the
+    /// Driver Manager can resolve <c>DSN=</c>. Uid and Pwd stay out of the
+    /// registry and are supplied on the connection string; the scenario
+    /// removes the DSN in a finally block. Values are never recorded.
+    /// </summary>
+    internal void InstallUserDsn(
+        string name,
+        IReadOnlyDictionary<string, string>? overrides = null)
+    {
+        const string iniPath = @"SOFTWARE\ODBC\ODBC.INI";
+        Dictionary<string, string> values = ParseConnectionString(connectionString);
+        using RegistryKey currentUser =
+            RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
+        using (RegistryKey? existing = currentUser.OpenSubKey(iniPath))
+        {
+            createdDsnIniKey = existing is null;
+            using RegistryKey? sources = existing?.OpenSubKey(DATA_SOURCES);
+            createdDsnSourcesKey = sources is null;
+        }
+        using (RegistryKey ini = currentUser.CreateSubKey(iniPath))
+        {
+            using (RegistryKey sources = ini.CreateSubKey(DATA_SOURCES))
+            {
+                sources.SetValue(name, values["Driver"]);
+            }
+            using RegistryKey section = ini.CreateSubKey(name);
+            foreach ((string key, string value) in values)
+            {
+                if (IsSecretKey(key))
+                {
+                    continue;
+                }
+                section.SetValue(key, value);
+            }
+            section.SetValue("Driver", values["Driver"]);
+            if (overrides is not null)
+            {
+                foreach ((string key, string value) in overrides)
+                {
+                    section.SetValue(key, value);
+                }
+            }
+        }
+    }
+
+    /// <summary>Delete a DSN created by <see cref="InstallUserDsn"/>.</summary>
+    internal void RemoveUserDsn(string name)
+    {
+        const string iniPath = @"SOFTWARE\ODBC\ODBC.INI";
+        using RegistryKey currentUser =
+            RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
+        using (RegistryKey? ini = currentUser.OpenSubKey(iniPath, writable: true))
+        {
+            if (ini is null)
+            {
+                return;
+            }
+            ini.DeleteSubKeyTree(name, throwOnMissingSubKey: false);
+            bool sourcesEmpty = false;
+            using (RegistryKey? sources = ini.OpenSubKey(DATA_SOURCES, writable: true))
+            {
+                sources?.DeleteValue(name, throwOnMissingValue: false);
+                sourcesEmpty = sources is not null
+                    && sources.ValueCount == 0
+                    && sources.SubKeyCount == 0;
+            }
+            if (createdDsnSourcesKey && sourcesEmpty)
+            {
+                ini.DeleteSubKeyTree(DATA_SOURCES, throwOnMissingSubKey: false);
+            }
+        }
+        using (RegistryKey? ini = currentUser.OpenSubKey(iniPath, writable: true))
+        {
+            if (createdDsnIniKey
+                && ini is not null
+                && ini.ValueCount == 0
+                && ini.SubKeyCount == 0)
+            {
+                ini.Dispose();
+                currentUser.DeleteSubKeyTree(iniPath, throwOnMissingSubKey: false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A connection string naming the temporary DSN. Credentials come from the
+    /// default string; <paramref name="withServer"/> also restates Server and
+    /// Database so an explicit value can override the DSN entry.
+    /// </summary>
+    internal string DsnConnectString(string name, bool withServer = false)
+    {
+        Dictionary<string, string> values = ParseConnectionString(connectionString);
+        StringBuilder builder = new();
+        builder.Append("DSN=").Append(name).Append(';');
+        if (withServer)
+        {
+            builder.Append("Server=").Append(values["Server"]).Append(';');
+            if (values.TryGetValue("Database", out string? database))
+            {
+                builder.Append("Database=").Append(database).Append(';');
+            }
+            if (values.TryGetValue("TrustServerCertificate", out string? trust))
+            {
+                builder.Append("TrustServerCertificate=").Append(trust).Append(';');
+            }
+        }
+        if (values.TryGetValue("Uid", out string? user))
+        {
+            builder.Append("Uid=").Append(user).Append(';');
+        }
+        if (values.TryGetValue("Pwd", out string? password))
+        {
+            builder.Append("Pwd=").Append(Braced(password)).Append(';');
+        }
+        return builder.ToString();
+    }
+
     internal short SqlConnect(IntPtr connection, string server)
     {
+        return SqlConnect(connection, server, withCredentials: false);
+    }
+
+    internal short SqlConnect(IntPtr connection, string server, bool withCredentials)
+    {
         byte[] serverName = Ansi(server);
+        byte[]? user = withCredentials ? Ansi(ConnectionValue("Uid")) : null;
+        byte[]? auth = withCredentials ? Ansi(ConnectionValue("Pwd")) : null;
         return Run(
             "sql_connect",
             "SQLConnect",
@@ -285,10 +415,10 @@ internal sealed class ScenarioContext
                 connection,
                 serverName,
                 Odbc.SQL_NTS,
-                null!,
-                0,
-                null!,
-                0),
+                user!,
+                user is null ? (short)0 : Odbc.SQL_NTS,
+                auth!,
+                auth is null ? (short)0 : Odbc.SQL_NTS),
             Odbc.SQL_HANDLE_DBC,
             connection);
     }
@@ -5112,6 +5242,85 @@ internal sealed class ScenarioContext
         }
         return args;
     }
+
+    /// <summary>
+    /// Split an ODBC connection string into its keyword values: keys end at
+    /// <c>=</c>, values end at an unbraced <c>;</c>, and braces escape
+    /// <c>}}</c> per the reference grammar. Keys are case-insensitive.
+    /// </summary>
+    private static Dictionary<string, string> ParseConnectionString(string text)
+    {
+        Dictionary<string, string> values = new(StringComparer.OrdinalIgnoreCase);
+        int index = 0;
+        while (index < text.Length)
+        {
+            int equals = text.IndexOf('=', index);
+            if (equals < 0)
+            {
+                break;
+            }
+            string key = text[index..equals].Trim();
+            index = equals + 1;
+            StringBuilder value = new();
+            if (index < text.Length && text[index] == '{')
+            {
+                index++;
+                while (index < text.Length)
+                {
+                    if (text[index] == '}')
+                    {
+                        if (index + 1 < text.Length && text[index + 1] == '}')
+                        {
+                            value.Append('}');
+                            index += 2;
+                            continue;
+                        }
+                        index++;
+                        break;
+                    }
+                    value.Append(text[index]);
+                    index++;
+                }
+            }
+            else
+            {
+                int semicolon = text.IndexOf(';', index);
+                if (semicolon < 0)
+                {
+                    semicolon = text.Length;
+                }
+                value.Append(text[index..semicolon]);
+                index = semicolon;
+            }
+            if (key.Length > 0)
+            {
+                values[key] = value.ToString().TrimEnd();
+            }
+            if (index < text.Length && text[index] == ';')
+            {
+                index++;
+            }
+        }
+        return values;
+    }
+
+    private static bool IsSecretKey(string key)
+    {
+        return key.Equals("Uid", StringComparison.OrdinalIgnoreCase)
+            || key.Equals("Pwd", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string Braced(string value)
+    {
+        return "{" + value.Replace("}", "}}") + "}";
+    }
+
+    private string ConnectionValue(string key)
+    {
+        return ParseConnectionString(connectionString)[key];
+    }
+
+    private const string DATA_SOURCES = "ODBC Data Sources";
 
     private static byte[] Ansi(string value)
     {

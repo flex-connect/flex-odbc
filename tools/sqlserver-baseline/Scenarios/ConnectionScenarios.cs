@@ -350,6 +350,114 @@ internal static partial class Scenarios
             (_, IntPtr dbc) = Setup(context);
             context.NativeSqlW(dbc, NativeSqlEscape, match: ["return"]);
         }),
+        new("driver_connect_dsn_not_found_noprompt", 6, "flex", "dm", context =>
+        {
+            // The Driver Manager resolves DSN=; an absent name is IM002 before
+            // the driver sees the call. The driver forwards the DSN unchanged
+            // (ADR 0005 section 6).
+            (_, IntPtr dbc) = Setup(context, connect: false);
+            string dsn = "flex_abs_" + Guid.NewGuid().ToString("N")[..8];
+            context.Connect(
+                dbc,
+                $"DSN={dsn};",
+                role: "assert",
+                match: ["return", "sql_state"]);
+        }),
+        new("sqlconnect_dsn_not_found", 6, "flex", "dm", context =>
+        {
+            // SQLConnect names an absent DSN; the Driver Manager owns IM002.
+            (_, IntPtr dbc) = Setup(context, connect: false);
+            string dsn = "flex_abs_" + Guid.NewGuid().ToString("N")[..8];
+            context.SqlConnect(dbc, dsn);
+        }),
+        new("driver_connect_registered_dsn_truncated_output", 6, "flex", "portable", context =>
+        {
+            // A resolved DSN produces a completed string; a 16-byte buffer
+            // truncates it with 01004 (ADR 0005 section 6). Without DSN
+            // resolution the raw "DSN=replay;" fits in 16 bytes, so this
+            // scenario distinguishes the two.
+            const string name = "flex_odbc_baseline_dsn";
+            context.InstallUserDsn(name);
+            try
+            {
+                (_, IntPtr dbc) = Setup(context, connect: false);
+                context.Connect(
+                    dbc,
+                    context.DsnConnectString(name),
+                    16,
+                    "assert",
+                    ["return", "sql_state"],
+                    DiagnosticSelection.Last);
+            }
+            finally
+            {
+                context.RemoveUserDsn(name);
+            }
+        }),
+        new("driver_connect_registered_dsn_noprompt", 6, "capture-only", "server", context =>
+        {
+            // The resolved DSN completes and connects; the SQL Server driver's
+            // informational records are server-specific, so this is
+            // reference-only. The completed text is never recorded (credentials).
+            const string name = "flex_odbc_baseline_dsn";
+            context.InstallUserDsn(name);
+            try
+            {
+                (_, IntPtr dbc) = Setup(context, connect: false);
+                context.Connect(
+                    dbc,
+                    context.DsnConnectString(name),
+                    1024,
+                    "assert",
+                    ["return", "sql_state"]);
+            }
+            finally
+            {
+                context.RemoveUserDsn(name);
+            }
+        }),
+        new("driver_connect_registered_dsn_explicit_server_wins", 6, "capture-only", "server", context =>
+        {
+            // The DSN names an unreachable server and the application adds the
+            // reachable one. A successful connect proves the explicit
+            // connection-string value wins over the registry value (ADR 0005
+            // section 6; reference Driver Guidelines). Reference-only because
+            // the sidecar, not SQL Server, decides merge precedence in replay.
+            const string name = "flex_odbc_baseline_dsn";
+            context.InstallUserDsn(
+                name,
+                new Dictionary<string, string> { ["Server"] = "127.0.0.1,1" });
+            try
+            {
+                (_, IntPtr dbc) = Setup(context, connect: false);
+                context.Connect(
+                    dbc,
+                    context.DsnConnectString(name, withServer: true),
+                    1024,
+                    "assert",
+                    ["return", "sql_state"]);
+            }
+            finally
+            {
+                context.RemoveUserDsn(name);
+            }
+        }),
+        new("sqlconnect_registered_dsn", 6, "capture-only", "server", context =>
+        {
+            // SQLConnect resolves the DSN too; SQL Server's informational
+            // records are server-specific and there is no OutConnectionString.
+            const string name = "flex_odbc_baseline_dsn";
+            context.InstallUserDsn(name);
+            try
+            {
+                (_, IntPtr dbc) = Setup(context, connect: false);
+                context.SqlConnect(dbc, name, withCredentials: true);
+            }
+            finally
+            {
+                context.RemoveUserDsn(name);
+            }
+        }),
     ];
 
     internal static IReadOnlyList<ScenarioDefinition> ConnectionTeardown { get; } =

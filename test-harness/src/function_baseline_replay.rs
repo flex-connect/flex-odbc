@@ -51,6 +51,68 @@ use crate::{
 /// assert step checks return code and SQLSTATE, not the string.
 const REPLAY_CONNECTION_STRING: &[u8] = b"DSN=replay;\0";
 
+/// The scenario whose connect needs a registered `replay` user DSN so that
+/// `DSN=replay;` resolves to a completed string longer than its output buffer.
+#[cfg(windows)]
+const REPLAY_DSN_SCENARIO: &str = "driver_connect_registered_dsn_truncated_output";
+
+/// A temporary user DSN seeded under [`ODBCINI_ROOT_ENV`] for one scenario.
+///
+/// The fixture is installed before the scenario runs and restores the previous
+/// root (and removes its registry tree) when it drops, so no other scenario
+/// observes the data source.
+#[cfg(windows)]
+mod dsn_fixture {
+    use std::collections::BTreeMap;
+    use std::ffi::OsString;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use flex_odbc::platform::registry::{self, Root};
+    use flex_odbc::setup::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
+
+    pub const NAME: &str = "replay";
+    const DRIVER: &str = "flex-odbc";
+
+    pub struct Fixture {
+        previous: Option<OsString>,
+        root: String,
+    }
+
+    impl Fixture {
+        pub fn install() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let root = format!(
+                r"SOFTWARE\FlexOdbcTests\replay-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            );
+            let previous = std::env::var_os(ODBCINI_ROOT_ENV);
+            // SAFETY: the replay runner executes one scenario at a time in this
+            // process, and the fixture restores the variable when it drops.
+            unsafe { std::env::set_var(ODBCINI_ROOT_ENV, &root) };
+
+            OdbcIni::from_env()
+                .write_dsn(Scope::User, NAME, DRIVER, &BTreeMap::new())
+                .expect("seed the replay DSN");
+
+            Self { previous, root }
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = registry::delete(Root::CurrentUser, &self.root);
+            // SAFETY: as in `install`.
+            unsafe {
+                match self.previous.take() {
+                    Some(value) => std::env::set_var(ODBCINI_ROOT_ENV, value),
+                    None => std::env::remove_var(ODBCINI_ROOT_ENV),
+                }
+            }
+        }
+    }
+}
+
 /// Calls the runner can execute against today's `DriverApi` surface.
 const SUPPORTED_CALLS: &[&str] = &[
     "SQLAllocHandle",
@@ -513,6 +575,11 @@ impl ReplayState {
 /// fields of each assert step. Handles are torn down afterwards, mirroring
 /// the capture tool's `Cleanup()`.
 pub fn replay_scenario(driver: &dyn DriverApi, scenario: &Scenario) -> Result<(), String> {
+    // The DSN-resolution scenario needs a registered `replay` user DSN; the
+    // fixture restores the environment and registry when the scenario ends.
+    #[cfg(windows)]
+    let _dsn_fixture = (scenario.name == REPLAY_DSN_SCENARIO).then(dsn_fixture::Fixture::install);
+
     let mut state = ReplayState::default();
     let result = (|| {
         for step in &scenario.steps {
@@ -3022,6 +3089,7 @@ mod tests {
                 "disconnect_with_live_desc",
                 "disconnect_with_live_statement",
                 "double_execute_after_prepare",
+                "driver_connect_registered_dsn_truncated_output",
                 "exec_direct_after_prepare",
                 "exec_direct_before_connect",
                 "exec_direct_empty_string",
