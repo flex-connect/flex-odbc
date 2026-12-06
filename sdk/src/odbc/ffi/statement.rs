@@ -3699,23 +3699,57 @@ pub unsafe extern "system" fn SQLSetDescField(
                 field_identifier,
                 value_pointer,
                 buffer_length,
+                DescriptorTextWidth::Ansi,
             )
         }
     })
 }
 
-/// Shared body of `SQLSetDescField`.
+/// `SQLSetDescFieldW`: the wide form of `SQLSetDescField`.
+///
+/// Shares the ANSI field model: an integer field's value travels in `ValuePtr`
+/// itself, a pointer field's address is in `ValuePtr`, and `BufferLength` is
+/// ignored for both. A character field is UTF-16LE and its `BufferLength` is a
+/// byte count: an odd byte count floors to whole units, `SQL_NTS` scans to the
+/// NUL unit, and any other negative length is `HY090`. Diagnostics post on the
+/// descriptor handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLSetDescFieldW(
+    descriptor_handle: SQLHDESC,
+    rec_number: SQLSMALLINT,
+    field_identifier: SQLSMALLINT,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+        // SAFETY: the caller guarantees the input buffer.
+        unsafe {
+            set_desc_field(
+                descriptor_handle,
+                rec_number,
+                field_identifier,
+                value_pointer,
+                buffer_length,
+                DescriptorTextWidth::Wide,
+            )
+        }
+    })
+}
+
+/// Shared body of `SQLSetDescField` and `SQLSetDescFieldW`.
 ///
 /// # Safety
 ///
 /// For a character field, `value_pointer` must be null or readable for
-/// `buffer_length` bytes (or NUL-terminated when `buffer_length` is `SQL_NTS`).
+/// `buffer_length` bytes (ANSI) or UTF-16LE bytes (wide), or NUL-terminated
+/// when `buffer_length` is `SQL_NTS`.
 unsafe fn set_desc_field(
     descriptor_handle: SQLHDESC,
     rec_number: SQLSMALLINT,
     field_identifier: SQLSMALLINT,
     value_pointer: SQLPOINTER,
     buffer_length: SQLINTEGER,
+    text_width: DescriptorTextWidth,
 ) -> SQLRETURN {
     let Some(desc_id) = handles::from_handle(descriptor_handle) else {
         return SQL_INVALID_HANDLE;
@@ -3742,9 +3776,26 @@ unsafe fn set_desc_field(
                     .set("HY090", 0, "Invalid string or buffer length");
                 return SQL_ERROR;
             }
-            // SAFETY: forwarded from the caller; `read_string` validates the
-            // length and bounds a `SQL_NTS` scan.
-            match unsafe { read_string(value_pointer.cast::<SQLCHAR>(), buffer_length) } {
+            let text = match text_width {
+                // SAFETY: forwarded from the caller; `read_string` validates the
+                // length and bounds a `SQL_NTS` scan.
+                DescriptorTextWidth::Ansi => unsafe {
+                    read_string(value_pointer.cast::<SQLCHAR>(), buffer_length)
+                },
+                // `BufferLength` is a UTF-16LE byte count: floor an odd count to
+                // whole units and pass `SQL_NTS` through to the bounded scan.
+                DescriptorTextWidth::Wide => {
+                    let units = if buffer_length == SQLINTEGER::from(SQL_NTS) {
+                        buffer_length
+                    } else {
+                        buffer_length / std::mem::size_of::<SQLWCHAR>() as SQLINTEGER
+                    };
+                    // SAFETY: forwarded from the caller; `read_wide_string`
+                    // validates the unit count and bounds a `SQL_NTS` scan.
+                    unsafe { read_wide_string(value_pointer.cast::<SQLWCHAR>(), units) }
+                }
+            };
+            match text {
                 Ok(text) => DescriptorFieldValue::Text(text),
                 Err(_) => {
                     desc.diags

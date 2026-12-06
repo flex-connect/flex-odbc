@@ -90,6 +90,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLGetDescField",
     "SQLGetDescFieldW",
     "SQLSetDescField",
+    "SQLSetDescFieldW",
     "SQLGetStmtAttr",
     "SQLSetStmtAttr",
     "SQLBindParameter",
@@ -133,15 +134,13 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLGetCursorNameW",
     "SQLNativeSql",
     "SQLNativeSqlW",
-    // Descriptor field access and the implicit-descriptor handles: known but
-    // not mapped yet, so flex/portable scenarios using them auto-pend until the
-    // coder adds the DriverApi methods.
+    // Descriptor field access, the implicit-descriptor handles, and parameter
+    // binding: known call names the catalog may contain.
     "SQLGetDescField",
     "SQLGetDescFieldW",
     "SQLGetStmtAttr",
     "SQLSetStmtAttr",
     "SQLBindParameter",
-    // The descriptor write path is likewise known but not mapped yet.
     "SQLSetDescField",
     "SQLSetDescFieldW",
 ];
@@ -1165,6 +1164,73 @@ fn execute_step(
                     )
                 })?;
                 driver.set_desc_field_numeric(
+                    handle,
+                    rec,
+                    field_code,
+                    value as SQLLEN,
+                    buffer_length,
+                )
+            };
+            Ok(outcome(driver, return_code, SQL_HANDLE_DESC, handle, pick))
+        }
+        "SQLSetDescFieldW" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let rec = arg_i64(step, "recNumber")?;
+            let rec = SQLSMALLINT::try_from(rec).map_err(|_| {
+                format!("step '{}': recNumber {rec} is outside SQLSMALLINT", step.id)
+            })?;
+            let field = field_identifier_code(step, arg_str(step, "field")?)?;
+            let field_code = field as SQLSMALLINT;
+            let return_code = if let Some(text) =
+                step.args.get("text").and_then(serde_json::Value::as_str)
+            {
+                let buffer_length = arg_i64(step, "bufferLength")?;
+                let buffer_length = SQLINTEGER::try_from(buffer_length).map_err(|_| {
+                    format!(
+                        "step '{}': bufferLength {buffer_length} is outside SQLINTEGER",
+                        step.id
+                    )
+                })?;
+                // The wide capture's `bufferLength` is a UTF-16LE byte count and
+                // its text includes the NUL unit.
+                let mut units: Vec<u16> = text.encode_utf16().collect();
+                units.push(0);
+                driver.set_desc_field_character_w(handle, rec, field_code, &units, buffer_length)
+            } else if let Some(value) = step.args.get("value").and_then(serde_json::Value::as_str) {
+                // A record or header pointer field: "buffer" is a real address,
+                // "null" is the null pointer. The anchor outlives the call
+                // because the host stores the address.
+                let mut anchor = [0u8; std::mem::size_of::<usize>()];
+                let pointer = match value {
+                    "buffer" => {
+                        // The address only has to be non-null; the field stores
+                        // it and SQLGetDescField reports only whether it is set.
+                        Some(anchor.as_mut_ptr().cast::<std::ffi::c_void>())
+                    }
+                    "null" => None,
+                    other => {
+                        return Err(format!(
+                            "step '{}': unknown SQLSetDescFieldW value '{other}'",
+                            step.id
+                        ));
+                    }
+                };
+                driver.set_desc_field_pointer_w(handle, rec, field_code, pointer)
+            } else {
+                let value = arg_i64(step, "value")?;
+                let buffer_length = match step.args.get("bufferLength") {
+                    None | Some(serde_json::Value::Null) => 0,
+                    Some(value) => value.as_i64().ok_or_else(|| {
+                        format!("step '{}': bufferLength is not a number", step.id)
+                    })?,
+                };
+                let buffer_length = SQLINTEGER::try_from(buffer_length).map_err(|_| {
+                    format!(
+                        "step '{}': bufferLength {buffer_length} is outside SQLINTEGER",
+                        step.id
+                    )
+                })?;
+                driver.set_desc_field_numeric_w(
                     handle,
                     rec,
                     field_code,
@@ -2804,6 +2870,13 @@ mod tests {
                 "set_desc_field_read_only_alloc_type",
                 "set_desc_field_rows_processed_ptr_ipd",
                 "set_desc_field_unknown_field_identifier",
+                "set_desc_field_w_explicit_header_round_trip",
+                "set_desc_field_w_explicit_record_round_trip",
+                "set_desc_field_w_ird_read_only",
+                "set_desc_field_w_negative_character_buffer_length",
+                "set_desc_field_w_negative_rec_number",
+                "set_desc_field_w_numeric_ignores_buffer_length",
+                "set_desc_field_w_read_only_alloc_type",
                 "set_env_attr_after_alloc_connect",
                 "set_env_attr_invalid_value",
                 "set_env_attr_valid_odbc3",
