@@ -54,6 +54,19 @@ behavior to resolve an item silently.
   `setup::dsn::quote_value` (or move it to a neutral module) when the next
   phase edits `ffi/connection.rs` for DSN resolution. No behavior change.
 
+### 2026-12-06 — Engine `run` does not assert the HWND handoff end to end — open
+- Found by: reviewer, while reviewing `6-setup-engine-core`
+- Observed: `SetupEngine::provider_request` unit-tests a non-empty `hwnd`, and
+  `run` passes `RunOptions::hwnd` through to it, but no test proves the
+  handoff: the headless `run` unit test has no provider, and the `ok` stub
+  does not observe request fields. The spec's required test 21 names "through
+  `run`".
+- Expected: a provider-backed assertion that a non-empty `RunOptions::hwnd`
+  reaches `SetupRequest::hwnd`.
+- Needed: add a stub mode that exits nonzero unless `request.hwnd` matches, or
+  an injectable provider seam, in a later engine/ConfigDSN slice. No behavior
+  change; the code path is correct by inspection.
+
 ## Task queue (tooling)
 
 ### 2026-12-06 — `-Checkpoint` has no `-Notes` option for the architect's gate result — open
