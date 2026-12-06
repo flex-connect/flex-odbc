@@ -22,6 +22,24 @@ Spec-vs-capture conflicts are recorded the same way and escalated to the user
 before any behavior or capture changes. Never change a capture or driver
 behavior to resolve an item silently.
 
+## Task queue (tooling)
+
+### 2026-12-06 — The architect and planner agent files do not name the progress contract — open
+- Found by: architect, while implementing runner progress events
+  (`5-runner-progress-events`)
+- Observed: `.claude/agents/task-architect.md` describes the stage machine
+  without a progress step, and `.claude/agents/queue-planner.md`'s sample task
+  record has no `progress` field. The runner brief in
+  `scripts/queue-runner.ps1` and `docs/queue-progress.md` carry the contract
+  instead.
+- Expected: the architect instructions should say to append a progress event
+  after every stage transition and subagent spawn before waiting, refresh
+  `claimed_at` in the same queue write, and never print progress to stdout;
+  the planner's sample record should show the optional, backward-compatible
+  `progress` array.
+- Needed: apply both edits when writes under `.claude/` are permitted; the
+  harness's sensitive-file guard denies architect writes. No code change.
+
 ## Configuration (issue #3)
 
 ### 2026-12-05 — Database/schema enumeration needs a wire probe — open
