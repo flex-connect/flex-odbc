@@ -47,22 +47,31 @@ artifact rather than the Rust API, so it must run after the driver is built.
 precedence first:
 
 1. `FLEX_ODBC_CONFIG` when set (strict: a missing file is an error).
-2. `HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` (64-bit view), values
-   `SidecarCommand`, `ProtocolType`, and `IpcMode`. The driver name is the fixed
-   constant `flex-odbc`. Only `HKLM` is read.
+2. The resolved `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>` key (64-bit view),
+   values `SidecarCommand`, `ProtocolType`, and `IpcMode`. The key is resolved
+   from an explicit driver identifier (`lpszDriver` or `DRIVER=`) or a DSN's
+   `Driver=` — a registered key name first, then a matching `Driver` DLL path —
+   and falls back to the constant `flex-odbc`. Only `HKLM` is read.
 3. `<dll>\config\driver.properties`, then `<dll>\driver.properties`.
 
 A registry key that omits a value falls through to the property file for that
-value, and `ipc.timeout.ms` stays file-only. The loader takes an injectable
-registry root: production passes `HKLM`, while the unit tests create a throwaway
+value, and `ipc.timeout.ms` stays file-only. The optional setup-only
+`SetupSchema` and `SetupProvider` values come from the resolved key, with
+`setup.schema`/`setup.provider` file fallback; they never satisfy the connection
+configuration. The loader takes an injectable registry root: production passes
+`HKLM`, while the unit tests create a throwaway
 `HKCU\SOFTWARE\FlexOdbcTests\<unique>` key that is deleted on drop.
 
-At `SQLConnect`/`SQLDriverConnect` the host resolves a `DSN=` value from
+The setup engine persists DSNs with `sdk/src/setup/registry.rs`: user scope
+`HKCU\SOFTWARE\ODBC\ODBC.INI`, system scope the `HKLM` counterpart, with
+`[ODBC Data Sources]` and `Driver=` bookkeeping. Its injectable test root
+`FLEX_ODBC_ODBCINI_ROOT` maps both scopes beneath a throwaway `HKCU` path. At
+`SQLConnect`/`SQLDriverConnect` the host will resolve a `DSN=` value from
 `HKCU\Software\ODBC\ODBC.INI` and then `HKLM\SOFTWARE\ODBC\ODBC.INI` (explicit
-connection-string values win) and forwards the merged keyword set. `NOPROMPT`
-with no DSN keeps the raw echo. `ConfigDSN` reads the user/system scope with
-`SQLGetConfigMode` from the ODBC Installer DLL (`odbccp32`), not `odbc32`; the
-setup-only `SetupSchema`/`SetupProvider` values are HKLM-only.
+connection-string values win) and forward the merged keyword set (phase 3).
+`NOPROMPT` with no DSN keeps the raw echo. `ConfigDSN` reads the user/system
+scope with `SQLGetConfigMode` from the ODBC Installer DLL (`odbccp32`), not
+`odbc32`.
 
 ### Naming conventions
 
@@ -176,7 +185,7 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 289 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 312 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 95 | CSV backend, data parsing, envelope handling, parameter substitution |
 | Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 59 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
@@ -223,7 +232,8 @@ no-DSN `NOPROMPT` echo). Setup tests set `FLEX_ODBC_ODBCINI_ROOT` so they never
 touch real DSNs. There is no UI automation; a manual 64-bit `odbcad32.exe`
 smoke is documented and opt-in.
 
-Unit tests by file: `config.rs` (20), `ipc/frame.rs` (8), `odbc/convert/` (60),
+Unit tests by file: `config.rs` (29), `ipc/frame.rs` (8), `odbc/convert/` (60),
+`setup/` (49: dsn 23, registry 14, schema 12),
 `odbc/attributes.rs` (9), `odbc/descriptor.rs` (16), `odbc/diag.rs` (3),
 `odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/parameters.rs` (6),
 `odbc/type_info.rs` (6), `odbc/ffi/` (32: common 2, diagnostics 2, env 2,

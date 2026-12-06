@@ -10,7 +10,8 @@ use crate::error::PlatformError;
 /// Windows registry access used by configuration discovery.
 ///
 /// All Win32 registry FFI lives here so `config.rs` stays discovery, precedence,
-/// and parsing. The only hive production passes is `LocalMachine`; tests inject
+/// and parsing. Production uses `LocalMachine` for the driver key and
+/// `CurrentUser`/`LocalMachine` for user/system ODBC.INI; tests inject
 /// `CurrentUser` with a throwaway key.
 #[cfg(windows)]
 pub mod registry {
