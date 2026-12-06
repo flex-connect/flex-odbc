@@ -2428,6 +2428,8 @@ fn describe_col_through_the_dll() {
         unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
     let get_diag_rec: Symbol<'_, GetDiagRecFn> =
         unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let get_diag_field: Symbol<'_, GetDiagFieldFn> =
+        unsafe { library.get(b"SQLGetDiagField\0") }.expect("SQLGetDiagField");
     let driver_connect: Symbol<'_, DriverConnectFn> =
         unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
     let exec_direct: Symbol<'_, ExecDirectFn> =
@@ -2541,6 +2543,20 @@ fn describe_col_through_the_dll() {
             diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
             *b"01004"
         );
+        let mut return_code: i16 = -1;
+        assert_eq!(
+            get_diag_field(
+                SQL_HANDLE_STMT,
+                stmt,
+                0,
+                SQL_DIAG_RETURNCODE,
+                (&mut return_code as *mut i16).cast(),
+                -1,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
 
         // Bookmark 0 and a column past the end are invalid descriptor indexes.
         assert_eq!(
@@ -3456,6 +3472,8 @@ fn col_attribute_through_the_dll() {
         unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
     let get_diag_rec: Symbol<'_, GetDiagRecFn> =
         unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let get_diag_field: Symbol<'_, GetDiagFieldFn> =
+        unsafe { library.get(b"SQLGetDiagField\0") }.expect("SQLGetDiagField");
     let driver_connect: Symbol<'_, DriverConnectFn> =
         unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
     let exec_direct: Symbol<'_, ExecDirectFn> =
@@ -3585,6 +3603,20 @@ fn col_attribute_through_the_dll() {
             diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
             *b"01004"
         );
+        let mut return_code: i16 = -1;
+        assert_eq!(
+            get_diag_field(
+                SQL_HANDLE_STMT,
+                stmt,
+                0,
+                SQL_DIAG_RETURNCODE,
+                (&mut return_code as *mut i16).cast(),
+                -1,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
 
         // A null character buffer writes no text but still reports the length.
         assert_eq!(
@@ -6072,6 +6104,8 @@ fn get_type_info_through_the_dll() {
         unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
     let get_diag_rec: Symbol<'_, GetDiagRecFn> =
         unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let get_diag_field: Symbol<'_, GetDiagFieldFn> =
+        unsafe { library.get(b"SQLGetDiagField\0") }.expect("SQLGetDiagField");
     let driver_connect: Symbol<'_, DriverConnectFn> =
         unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
     let disconnect: Symbol<'_, DisconnectFn> =
@@ -6179,7 +6213,48 @@ fn get_type_info_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!((indicator, &value[..4]), (4, &4_i32.to_le_bytes()[..]));
+        // A consumed fixed column answers SQL_NO_DATA and records it.
+        assert_eq!(
+            get_data(
+                stmt,
+                2,
+                SQL_C_SLONG,
+                value.as_mut_ptr() as *mut c_void,
+                0,
+                &mut indicator,
+            ),
+            SQL_NO_DATA
+        );
+        let mut return_code: i16 = -1;
+        assert_eq!(
+            get_diag_field(
+                SQL_HANDLE_STMT,
+                stmt,
+                0,
+                SQL_DIAG_RETURNCODE,
+                (&mut return_code as *mut i16).cast(),
+                -1,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(return_code, SQL_NO_DATA);
         assert_eq!(fetch(stmt), SQL_NO_DATA);
+        // A fetch past the end records SQL_NO_DATA as the last return code.
+        let mut return_code: i16 = -1;
+        assert_eq!(
+            get_diag_field(
+                SQL_HANDLE_STMT,
+                stmt,
+                0,
+                SQL_DIAG_RETURNCODE,
+                (&mut return_code as *mut i16).cast(),
+                -1,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(return_code, SQL_NO_DATA);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
         // A valid but unsupported type is an empty 19-column result set.
@@ -13794,6 +13869,45 @@ fn get_diag_field_w_through_the_dll() {
         );
         assert_eq!(state, [0xFFFFu16; 6]);
         assert_eq!(length, -7);
+
+        // Step 3b: a warning-only success records SQL_SUCCESS_WITH_INFO, not
+        // SQL_ERROR. A substituted row-array size warns 01S02.
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 2usize as *mut c_void, 0),
+            SQL_SUCCESS_WITH_INFO
+        );
+        let mut return_code: i16 = -1;
+        assert_eq!(
+            get_diag_field(
+                SQL_HANDLE_STMT,
+                stmt,
+                0,
+                SQL_DIAG_RETURNCODE,
+                (&mut return_code as *mut i16).cast(),
+                -1,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+        let mut return_code: i16 = -1;
+        assert_eq!(
+            get_diag_field_w(
+                SQL_HANDLE_STMT,
+                stmt,
+                0,
+                SQL_DIAG_RETURNCODE,
+                (&mut return_code as *mut i16).cast(),
+                -1,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"01S02"
+        );
 
         // Step 4: an unknown statement attribute records HY092.
         assert_eq!(

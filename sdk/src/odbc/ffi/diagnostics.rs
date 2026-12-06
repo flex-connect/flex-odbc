@@ -139,11 +139,7 @@ pub unsafe extern "system" fn SQLGetDiagField(
                         let Some(return_code) = diag_info.cast::<SQLRETURN>().as_mut() else {
                             return SQL_ERROR;
                         };
-                        *return_code = if records.is_empty() {
-                            SQL_SUCCESS
-                        } else {
-                            SQL_ERROR
-                        };
+                        *return_code = diags.last_return_code();
                         SQL_SUCCESS
                     }
                     _ => {
@@ -242,11 +238,7 @@ pub unsafe extern "system" fn SQLGetDiagFieldW(
                         let Some(return_code) = diag_info.cast::<SQLRETURN>().as_mut() else {
                             return SQL_ERROR;
                         };
-                        *return_code = if records.is_empty() {
-                            SQL_SUCCESS
-                        } else {
-                            SQL_ERROR
-                        };
+                        *return_code = diags.last_return_code();
                         SQL_SUCCESS
                     }
                     _ => {

@@ -436,11 +436,13 @@ therefore a 6-unit/12-byte field when it fits.
   record reachable in the ABI tier (host-validation records and mock sidecar
   failures) stores 0; the mock exposes no native-error override.
 - `SQL_DIAG_RETURNCODE` is implemented by the host (the reference says the
-  Driver Manager normally implements it): it reports `SQL_SUCCESS` when the
-  handle has no records and `SQL_ERROR` when any record exists. This is an
-  approximation of "return code returned by the function" — it does not
-  distinguish `SQL_SUCCESS_WITH_INFO` — and the ABI test pins only the
-  no-record and `SQL_ERROR`-record cases, which are unambiguous.
+  Driver Manager normally implements it): it reports the return code of the
+  last function on the handle — `SQL_SUCCESS` after a clear, `SQL_ERROR` after
+  an error record, `SQL_SUCCESS_WITH_INFO` after a warning record (for example
+  `01004`, `01S02`, `01S07`), and `SQL_NO_DATA` after an end-of-result or
+  consumed-column return. This matches "return code returned by the function"
+  (F14, 2026-12-05, PR #111). The diagnostic read functions themselves do not
+  change the code (they post no diagnostic for themselves).
 
 ### 10. No self-posted diagnostics
 
@@ -556,6 +558,7 @@ sidecar `42S02` record from `select 1 FAIL` with `MOCK_SIDECAR_MESSAGE=ab😀cd`
 | `SQLGetDiagFieldW` | no-record handle, record field `RecNumber` 1 | `SQL_NO_DATA` | — | nothing written |
 | `SQLGetDiagFieldW` | STMT, `SQL_DIAG_NUMBER`, `RecNumber` 0/99/-5, `BufferLength` -1 | `SQL_SUCCESS` | — | 1; `StringLengthPtr` untouched |
 | `SQLGetDiagFieldW` | STMT, `SQL_DIAG_RETURNCODE`, `BufferLength` 7 | `SQL_SUCCESS` | — | `SQLRETURN` `SQL_ERROR`; `BufferLength` ignored |
+| `SQLGetDiagFieldW` | STMT, warning-only `01S02`, `SQL_DIAG_RETURNCODE` | `SQL_SUCCESS` | — | `SQLRETURN` `SQL_SUCCESS_WITH_INFO` (F14) |
 | `SQLGetDiagFieldW` | STMT, `SQL_DIAG_SQLSTATE`, `BufferLength` 12 or 20 | `SQL_SUCCESS` | `HY092` | `HY092` + NUL; length **10** |
 | `SQLGetDiagFieldW` | STMT, `SQL_DIAG_MESSAGE_TEXT`, `BufferLength` 128 | `SQL_SUCCESS` | `HY092` | 41 units + NUL; length **82** |
 | `SQLGetDiagFieldW` | STMT, `SQL_DIAG_NATIVE`, `BufferLength` -1 | `SQL_SUCCESS` | — | `SQLINTEGER` 0 |
@@ -625,6 +628,10 @@ listed order groups by subject, not by literal call order.
    one record, `SQL_DIAG_NUMBER` with `RecNumber` 0, 99, and -5 and
    `BufferLength` -1 returns 1 each time and leaves `StringLengthPtr` untouched;
    `SQL_DIAG_RETURNCODE` with `BufferLength` 7 returns `SQLRETURN` `SQL_ERROR`.
+3b. **Warning-only return code (F14).** `SQLSetStmtAttr(stmt,
+   SQL_ATTR_ROW_ARRAY_SIZE, 2, 0)` -> `SQL_SUCCESS_WITH_INFO`/`01S02`; then
+   `SQL_DIAG_RETURNCODE` through both `SQLGetDiagFieldW` and the ANSI
+   `SQLGetDiagField` returns `SQLRETURN` `SQL_SUCCESS_WITH_INFO`.
 4. **State bytes.** `SQLSetStmtAttr(stmt, 1234, null, 0)` -> `SQL_ERROR`/`HY092`.
    `SQL_DIAG_SQLSTATE` with `BufferLength` 12 -> `SQL_SUCCESS`, cells
    `H,Y,0,9,2,0`, `StringLengthPtr` **10** (not 5); with `BufferLength` 20 ->
