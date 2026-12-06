@@ -93,26 +93,26 @@ When **SQLCopyDesc** is called with a *SourceDescHandle* on one driver and a *Ta
 - `copy_desc_stale_target` - a freed descriptor handle used as the target is SQL_INVALID_HANDLE (Driver Manager).
 
 ## Expected outcomes
-`result` is compared exactly by `step_matches`: `{"value": n}`, `{"set": bool}`, `{"text": "...", "stringLength": n}`, `{"handle": "non-null"|"null"}`. The success copy steps assert only `return`; error steps assert `return` and `sql_state` and read no target field.
+`result` is compared exactly by `step_matches`: `{"value": n}`, `{"set": bool}`, `{"text": "...", "stringLength": n}`, `{"handle": "non-null"|"null"}`. Every captured `SQLCopyDesc` step matches `return` and `sql_state`; a success step's `sql_state` is null (no diagnostic), and error steps assert the reported `sql_state` and read no target field.
 
 | Call | Return | SQLSTATE | Match |
 | --- | --- | --- | --- |
-| `copy_desc_explicit_to_explicit_round_trip`: SQLCopyDesc(src, dst) | SQL_SUCCESS | - | return |
+| `copy_desc_explicit_to_explicit_round_trip`: SQLCopyDesc(src, dst) | SQL_SUCCESS | - | return, sql_state (null) |
 | `copy_desc_explicit_to_explicit_round_trip`: GET ALLOC_TYPE, COUNT, ARRAY_SIZE, BIND_TYPE | SQL_SUCCESS | - | return, result; 2, 2, 4, 0 |
 | `copy_desc_explicit_to_explicit_round_trip`: GET ARRAY_STATUS_PTR, BIND_OFFSET_PTR | SQL_SUCCESS | - | return, result; set true (x2) |
 | `copy_desc_explicit_to_explicit_round_trip`: GET record 1 CONCISE_TYPE, TYPE, OCTET_LENGTH | SQL_SUCCESS | - | return, result; 1, 1, 32 |
 | `copy_desc_explicit_to_explicit_round_trip`: GET record 1 DATA/INDICATOR/OCTET_LENGTH_PTR | SQL_SUCCESS | - | return, result; set true (x3) |
-| `copy_desc_ard_to_apd`: SQLCopyDesc(ard, apd) | SQL_SUCCESS | - | return |
+| `copy_desc_ard_to_apd`: SQLCopyDesc(ard, apd) | SQL_SUCCESS | - | return, sql_state (null) |
 | `copy_desc_ard_to_apd`: GET APD COUNT, CONCISE_TYPE, TYPE, OCTET_LENGTH | SQL_SUCCESS | - | return, result; 1, 1, 1, 32 |
 | `copy_desc_ard_to_apd`: GET APD DATA/INDICATOR/OCTET_LENGTH_PTR | SQL_SUCCESS | - | return, result; set true (x3) |
-| `copy_desc_ird_to_ipd_after_execute`: SQLCopyDesc(ird, ipd) | SQL_SUCCESS | - | return |
+| `copy_desc_ird_to_ipd_after_execute`: SQLCopyDesc(ird, ipd) | SQL_SUCCESS | - | return, sql_state (null) |
 | `copy_desc_ird_to_ipd_after_execute`: GET IPD COUNT, CONCISE_TYPE, TYPE, OCTET_LENGTH | SQL_SUCCESS | - | return, result; 1, -9, -9, 128 |
-| `copy_desc_ard_to_explicit_descriptor`: SQLCopyDesc(ard, desc) | SQL_SUCCESS | - | return |
+| `copy_desc_ard_to_explicit_descriptor`: SQLCopyDesc(ard, desc) | SQL_SUCCESS | - | return, sql_state (null) |
 | `copy_desc_ard_to_explicit_descriptor`: GET target COUNT, CONCISE_TYPE, OCTET_LENGTH | SQL_SUCCESS | - | return, result; 1, 1, 32 |
 | `copy_desc_source_ird_before_prepare`: SQLCopyDesc(ird, desc) | SQL_ERROR | HY007 | return, sql_state |
-| `copy_desc_source_ird_after_prepare`: SQLCopyDesc(ird, desc) | SQL_SUCCESS | - | return |
+| `copy_desc_source_ird_after_prepare`: SQLCopyDesc(ird, desc) | SQL_SUCCESS | - | return, sql_state (null) |
 | `copy_desc_source_ird_after_prepare`: GET target COUNT, CONCISE_TYPE, TYPE | SQL_SUCCESS | - | return, result; 1, -9, -9 |
-| `copy_desc_source_ipd_before_prepare`: SQLCopyDesc(ipd, ipd2) | SQL_SUCCESS | - | return |
+| `copy_desc_source_ipd_before_prepare`: SQLCopyDesc(ipd, ipd2) | SQL_SUCCESS | - | return, sql_state (null) |
 | `copy_desc_source_ipd_before_prepare`: GET target IPD COUNT, record 1 PARAMETER_TYPE | SQL_SUCCESS | - | return, result; 1, 1 |
 | `copy_desc_target_ird`: SQLCopyDesc(desc, ird) | SQL_ERROR | HY016 | return, sql_state |
 | `copy_desc_null_source`: SQLCopyDesc(null, desc) | SQL_INVALID_HANDLE | - | return, sql_state (null) |
