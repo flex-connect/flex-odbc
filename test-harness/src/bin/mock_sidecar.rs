@@ -22,7 +22,8 @@
 //!   `tables-fail` rejects every `get_tables`, `columns-fail` rejects every
 //!   `get_columns`, `primary-keys-fail` rejects every `get_primary_keys`,
 //!   `statistics-fail` rejects every `get_statistics`, `procedures-fail`
-//!   rejects every `get_procedures`, `fetch-batches` splits a result
+//!   rejects every `get_procedures`, `procedure-columns-fail` rejects every
+//!   `get_procedure_columns`, `fetch-batches` splits a result
 //!   set across an `exec_direct` batch and a `fetch` batch so the host's
 //!   `FetchRequest` path is exercised, `exec-malformed-cell` answers a modeled
 //!   query with a text cell where an integer is expected so the host's
@@ -811,6 +812,7 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::GetForeignKeys(_) => "get_foreign_keys",
         request::Body::GetStatistics(_) => "get_statistics",
         request::Body::GetProcedures(_) => "get_procedures",
+        request::Body::GetProcedureColumns(_) => "get_procedure_columns",
         request::Body::DescribeParam(_) => "describe_param",
         request::Body::ExecDirect(_) => "exec_direct",
         request::Body::Prepare(_) => "prepare",
@@ -1411,6 +1413,96 @@ fn filtered_procedures(
         .filter(|procedure| table_name_matches(schema, procedure.schema))
         .filter(|procedure| table_name_matches(proc, procedure.name))
         .map(procedure_row)
+        .collect()
+}
+
+/// The nineteen reference columns of a `SQLProcedureColumns` result set. The six
+/// character columns are `SQL_WVARCHAR` except `REMARKS`/`IS_NULLABLE`
+/// (`SQL_VARCHAR`), the size/position columns are `SQL_INTEGER`, and the
+/// type/nullability columns are `SQL_SMALLINT`.
+fn procedure_columns_result() -> ResultMeta {
+    let column = |name: &str, type_code: i32, column_size: u64, nullable: bool| Column {
+        name: name.to_owned(),
+        type_code,
+        column_size,
+        decimal_digits: 0,
+        nullable,
+    };
+    ResultMeta {
+        columns: vec![
+            column("PROCEDURE_CAT", SQL_WVARCHAR, 128, true),
+            column("PROCEDURE_SCHEM", SQL_WVARCHAR, 128, true),
+            column("PROCEDURE_NAME", SQL_WVARCHAR, 134, false),
+            column("COLUMN_NAME", SQL_WVARCHAR, 128, false),
+            column("COLUMN_TYPE", SQL_SMALLINT, 5, false),
+            column("DATA_TYPE", SQL_SMALLINT, 5, false),
+            column("TYPE_NAME", SQL_WVARCHAR, 128, false),
+            column("COLUMN_SIZE", SQL_INTEGER, 10, true),
+            column("BUFFER_LENGTH", SQL_INTEGER, 10, true),
+            column("DECIMAL_DIGITS", SQL_SMALLINT, 5, true),
+            column("NUM_PREC_RADIX", SQL_SMALLINT, 5, true),
+            column("NULLABLE", SQL_SMALLINT, 5, false),
+            column("REMARKS", SQL_VARCHAR, 254, true),
+            column("COLUMN_DEF", SQL_WVARCHAR, 4000, true),
+            column("SQL_DATA_TYPE", SQL_SMALLINT, 5, false),
+            column("SQL_DATETIME_SUB", SQL_SMALLINT, 5, true),
+            column("CHAR_OCTET_LENGTH", SQL_INTEGER, 10, true),
+            column("ORDINAL_POSITION", SQL_INTEGER, 10, false),
+            column("IS_NULLABLE", SQL_VARCHAR, 254, true),
+        ],
+    }
+}
+
+/// One procedure-column row: NULL catalog, the sample schema and name, the
+/// `@RETURN_VALUE` return-value column (`COLUMN_TYPE` 5), the `int` type
+/// metadata, and `IS_NULLABLE` "NO".
+fn procedure_column_row(procedure: &SampleProcedure) -> Row {
+    Row {
+        cells: vec![
+            null_cell(),
+            text_cell(procedure.schema),
+            text_cell(procedure.name),
+            text_cell("@RETURN_VALUE"),
+            integer_cell(5),
+            integer_cell(4),
+            text_cell("int"),
+            integer_cell(10),
+            integer_cell(4),
+            integer_cell(0),
+            integer_cell(10),
+            integer_cell(0),
+            null_cell(),
+            null_cell(),
+            integer_cell(4),
+            null_cell(),
+            null_cell(),
+            integer_cell(0),
+            text_cell("NO"),
+        ],
+    }
+}
+
+/// Apply the `SQLProcedureColumns` filters to the sample catalog.
+///
+/// The catalog is a literal value; the sample has no catalog, so only a null
+/// filter matches. The schema, procedure, and column names are search patterns:
+/// a null filter is unconstrained and an empty pattern matches only the empty
+/// name. Each sample procedure contributes one `@RETURN_VALUE` column.
+fn filtered_procedure_columns(
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    proc: &Option<String>,
+    column: &Option<String>,
+) -> Vec<Row> {
+    if !catalog_or_schema_matches(catalog) {
+        return Vec::new();
+    }
+    SAMPLE_PROCEDURES
+        .iter()
+        .filter(|procedure| table_name_matches(schema, procedure.schema))
+        .filter(|procedure| table_name_matches(proc, procedure.name))
+        .filter(|_| table_name_matches(column, "@RETURN_VALUE"))
+        .map(procedure_column_row)
         .collect()
 }
 
@@ -2834,6 +2926,61 @@ fn main() {
                     }
                 }
             }
+            request::Body::GetProcedureColumns(columns) => {
+                match session.connections.get(&columns.connection_id) {
+                    None => operation(
+                        request_id,
+                        false,
+                        "HY000",
+                        "unknown connection id",
+                        columns.connection_id,
+                        None,
+                    ),
+                    Some(false) => operation(
+                        request_id,
+                        false,
+                        "08003",
+                        "connection not open",
+                        columns.connection_id,
+                        None,
+                    ),
+                    Some(true) if mode == "procedure-columns-fail" => {
+                        let state =
+                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+                        let message = env_var("MOCK_SIDECAR_MESSAGE")
+                            .unwrap_or_else(|| "mock get_procedure_columns failure".to_owned());
+                        operation(
+                            request_id,
+                            false,
+                            &state,
+                            &message,
+                            columns.connection_id,
+                            None,
+                        )
+                    }
+                    Some(true) => {
+                        // A catalog call replaces the statement's query state.
+                        let key = (columns.connection_id, columns.statement_id);
+                        session.pending_fetch.remove(&key);
+                        session.prepared.remove(&key);
+                        let rows = filtered_procedure_columns(
+                            &columns.catalog,
+                            &columns.schema,
+                            &columns.proc,
+                            &columns.column,
+                        );
+                        let mut cursor = CatalogCursor { rows, next: 0 };
+                        let page = cursor.take_page(columns.max_rows);
+                        session.catalog_cursors.insert(key, cursor);
+                        result_operation(
+                            request_id,
+                            columns.connection_id,
+                            procedure_columns_result(),
+                            page,
+                        )
+                    }
+                }
+            }
             request::Body::ExecDirect(exec) => match session.connections.get(&exec.connection_id) {
                 None => operation(
                     request_id,
@@ -3822,6 +3969,119 @@ mod tests {
         assert_eq!(integer_cell_value(&cells[5]), Some(-1));
         assert!(cells[6].null, "REMARKS is NULL");
         assert_eq!(integer_cell_value(&cells[7]), Some(2));
+    }
+
+    #[test]
+    fn procedure_columns_result_has_the_nineteen_reference_columns() {
+        let columns = procedure_columns_result().columns;
+        let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "PROCEDURE_CAT",
+                "PROCEDURE_SCHEM",
+                "PROCEDURE_NAME",
+                "COLUMN_NAME",
+                "COLUMN_TYPE",
+                "DATA_TYPE",
+                "TYPE_NAME",
+                "COLUMN_SIZE",
+                "BUFFER_LENGTH",
+                "DECIMAL_DIGITS",
+                "NUM_PREC_RADIX",
+                "NULLABLE",
+                "REMARKS",
+                "COLUMN_DEF",
+                "SQL_DATA_TYPE",
+                "SQL_DATETIME_SUB",
+                "CHAR_OCTET_LENGTH",
+                "ORDINAL_POSITION",
+                "IS_NULLABLE",
+            ]
+        );
+    }
+
+    #[test]
+    fn procedure_columns_filters_are_literal_and_pattern_values() {
+        let names = procedure_names;
+
+        // The catalog is literal; the sample has no catalog.
+        assert_eq!(
+            names(&filtered_procedure_columns(&None, &None, &None, &None)),
+            ["usp_customers", "usp_orders"]
+        );
+        assert!(
+            filtered_procedure_columns(&Some("flex_odbc_test".to_owned()), &None, &None, &None)
+                .is_empty()
+        );
+        assert!(
+            filtered_procedure_columns(&Some("fl%".to_owned()), &None, &None, &None).is_empty()
+        );
+
+        // The schema, procedure, and column names are search patterns.
+        assert_eq!(
+            names(&filtered_procedure_columns(
+                &None,
+                &Some("d%".to_owned()),
+                &None,
+                &None
+            )),
+            ["usp_customers", "usp_orders"]
+        );
+        assert_eq!(
+            names(&filtered_procedure_columns(
+                &None,
+                &None,
+                &Some("usp_customer_".to_owned()),
+                &None
+            )),
+            ["usp_customers"]
+        );
+        assert_eq!(
+            names(&filtered_procedure_columns(
+                &None,
+                &None,
+                &None,
+                &Some("@RETURN%".to_owned())
+            )),
+            ["usp_customers", "usp_orders"]
+        );
+        assert_eq!(
+            names(&filtered_procedure_columns(
+                &None,
+                &None,
+                &None,
+                &Some("@RETURN_VALU_".to_owned())
+            )),
+            ["usp_customers", "usp_orders"]
+        );
+        assert!(
+            filtered_procedure_columns(&None, &None, &None, &Some("no_such_column_xyz".to_owned()))
+                .is_empty()
+        );
+        assert!(
+            filtered_procedure_columns(&None, &None, &Some(String::new()), &None).is_empty(),
+            "an empty pattern matches only the empty name"
+        );
+    }
+
+    #[test]
+    fn procedure_columns_rows_carry_the_reference_shape() {
+        let rows =
+            filtered_procedure_columns(&None, &None, &Some("usp_customers".to_owned()), &None);
+        assert_eq!(rows.len(), 1);
+        let cells = &rows[0].cells;
+        assert!(cells[0].null, "PROCEDURE_CAT is NULL");
+        assert_eq!(text_cell_value(&cells[1]), Some("dbo"));
+        assert_eq!(text_cell_value(&cells[2]), Some("usp_customers"));
+        assert_eq!(text_cell_value(&cells[3]), Some("@RETURN_VALUE"));
+        assert_eq!(integer_cell_value(&cells[4]), Some(5));
+        assert_eq!(integer_cell_value(&cells[5]), Some(4));
+        assert_eq!(text_cell_value(&cells[6]), Some("int"));
+        assert_eq!(integer_cell_value(&cells[7]), Some(10));
+        assert_eq!(integer_cell_value(&cells[8]), Some(4));
+        assert_eq!(integer_cell_value(&cells[17]), Some(0));
+        assert_eq!(text_cell_value(&cells[18]), Some("NO"));
     }
 
     #[test]

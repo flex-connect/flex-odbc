@@ -794,6 +794,57 @@ class CsvBackendTest {
     }
 
     @Test
+    void getProcedureColumnsReturnsTheSampleCatalog() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().getProcedureColumns(
+            fixture.connectionId(), 1, null, "d%", "usp_%", "@RETURN%", 0);
+
+        assertTrue(response.getSuccess());
+        assertEquals(19, response.getResult().getColumnsCount());
+        List<Row> rows = collectColumns(
+            fixture.backend(), fixture.connectionId(), 1, response);
+        assertEquals(2, rows.size());
+        assertEquals("dbo", rows.get(0).getCells(1).getValue().getText());
+        assertEquals("usp_customers", rows.get(0).getCells(2).getValue().getText());
+        assertEquals("@RETURN_VALUE", rows.get(0).getCells(3).getValue().getText());
+        assertEquals(5, rows.get(0).getCells(4).getValue().getInteger());
+    }
+
+    @Test
+    void getProcedureColumnsCatalogIsLiteral() {
+        Connected fixture = connected();
+
+        assertTrue(fixture.backend().getProcedureColumns(
+            fixture.connectionId(), 1, "flex_odbc_test", null, null, null, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getProcedureColumns(
+            fixture.connectionId(), 2, "fl%", null, null, null, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getProcedureColumns(
+            fixture.connectionId(), 3, "", null, null, null, 0)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
+    void getProcedureColumnsSchemaProcAndColumnArePatterns() {
+        Connected fixture = connected();
+
+        assertEquals(1, fixture.backend().getProcedureColumns(
+            fixture.connectionId(), 1, null, null, "usp_customer_", null, 0)
+            .getPage().getRowsList().size());
+        assertTrue(fixture.backend().getProcedureColumns(
+            fixture.connectionId(), 2, null, null, "no_such_proc_xyz", null, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getProcedureColumns(
+            fixture.connectionId(), 3, null, null, null, "no_such_column_xyz", 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getProcedureColumns(
+            fixture.connectionId(), 4, null, null, "", null, 0)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
     void getForeignKeysReturnsTheSamplePair() {
         Connected fixture = connected();
 

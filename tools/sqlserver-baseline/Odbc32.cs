@@ -730,6 +730,27 @@ internal static class Odbc
         short nameLength3);
 
     /// <summary>
+    /// Return the parameters and result-set columns of the procedures matching
+    /// the four filters as a standard result set on
+    /// <paramref name="statementHandle"/>. Each filter pointer is marshalled by
+    /// the caller so a null pointer, a NUL-terminated buffer with
+    /// <c>SQL_NTS</c>, and an explicit length can be passed. CatalogName is a
+    /// literal value; SchemaName, ProcName, and ColumnName are string search
+    /// patterns.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLProcedureColumns(
+        IntPtr statementHandle,
+        IntPtr catalogName,
+        short nameLength1,
+        IntPtr schemaName,
+        short nameLength2,
+        IntPtr procName,
+        short nameLength3,
+        IntPtr columnName,
+        short nameLength4);
+
+    /// <summary>
     /// The byte size of a C target type on Windows (SQLWCHAR is two bytes and
     /// the datetime structs are packed). Variable-length character targets
     /// report their element size; the caller sizes their buffers with

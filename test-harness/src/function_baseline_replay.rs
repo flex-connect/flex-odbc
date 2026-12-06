@@ -85,6 +85,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLForeignKeys",
     "SQLStatistics",
     "SQLProcedures",
+    "SQLProcedureColumns",
     "SQLNativeSql",
     "SQLNativeSqlW",
     "SQLGetDiagRec",
@@ -133,6 +134,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLForeignKeys",
     "SQLStatistics",
     "SQLProcedures",
+    "SQLProcedureColumns",
     "SQLSetCursorName",
     "SQLGetCursorName",
     "SQLSetCursorNameW",
@@ -1379,6 +1381,15 @@ fn execute_step(
             let schema = filter_arg(step, "schema")?;
             let proc = filter_arg(step, "proc")?;
             let return_code = driver.procedures(handle, catalog, schema, proc);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
+        "SQLProcedureColumns" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let catalog = filter_arg(step, "catalog")?;
+            let schema = filter_arg(step, "schema")?;
+            let proc = filter_arg(step, "proc")?;
+            let column = filter_arg(step, "column")?;
+            let return_code = driver.procedure_columns(handle, catalog, schema, proc, column);
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLGetInfo" => {
@@ -2989,6 +3000,27 @@ mod tests {
                 "sql_primary_keys_table_wildcard",
                 "sql_primary_keys_then_fetch",
                 "sql_primary_keys_then_metadata",
+                "sql_procedure_columns_after_disconnect",
+                "sql_procedure_columns_after_prepare",
+                "sql_procedure_columns_all",
+                "sql_procedure_columns_catalog",
+                "sql_procedure_columns_catalog_no_match",
+                "sql_procedure_columns_catalog_percent_literal",
+                "sql_procedure_columns_column",
+                "sql_procedure_columns_column_no_match",
+                "sql_procedure_columns_column_pattern_percent",
+                "sql_procedure_columns_column_pattern_underscore",
+                "sql_procedure_columns_null_vs_empty",
+                "sql_procedure_columns_open_cursor",
+                "sql_procedure_columns_proc",
+                "sql_procedure_columns_proc_no_match",
+                "sql_procedure_columns_proc_pattern_percent",
+                "sql_procedure_columns_proc_pattern_underscore",
+                "sql_procedure_columns_schema",
+                "sql_procedure_columns_schema_no_match",
+                "sql_procedure_columns_schema_pattern_percent",
+                "sql_procedure_columns_then_fetch",
+                "sql_procedure_columns_then_metadata",
                 "sql_procedures_after_disconnect",
                 "sql_procedures_after_prepare",
                 "sql_procedures_all",

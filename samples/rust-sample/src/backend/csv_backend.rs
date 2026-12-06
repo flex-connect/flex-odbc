@@ -6,9 +6,10 @@ use flex_odbc_proto::{DescribeParamResponse, GetInfoResponse, OperationResponse,
 use crate::data::CsvDataSource;
 use crate::model::{
     ColumnCatalog, ColumnFilters, ForeignKeyCatalog, ForeignKeyFilters, PrimaryKeyCatalog,
-    PrimaryKeyFilters, ProceduresCatalog, ProceduresFilters, QueryCatalog, QueryEvaluator,
-    QueryKind, QueryNormalizer, RowCursor, SampleData, StatisticsCatalog, StatisticsFilters,
-    TableCatalog, TableFilters, substitute_parameters,
+    PrimaryKeyFilters, ProcedureColumnFilters, ProcedureColumnsCatalog, ProceduresCatalog,
+    ProceduresFilters, QueryCatalog, QueryEvaluator, QueryKind, QueryNormalizer, RowCursor,
+    SampleData, StatisticsCatalog, StatisticsFilters, TableCatalog, TableFilters,
+    substitute_parameters,
 };
 use crate::view::{ResponseFactory, ResultProjection};
 
@@ -362,6 +363,29 @@ impl Backend for CsvBackend {
         )
     }
 
+    fn get_procedure_columns(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        filters: &ProcedureColumnFilters,
+        max_rows: u32,
+    ) -> OperationResponse {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return ResponseFactory::failure("08003", "connection not open");
+        }
+        // A catalog call replaces the statement's query state.
+        self.prepared.remove(&(connection_id, statement_id));
+        let (schema, rows) = ProcedureColumnsCatalog::select(filters);
+        let mut cursor = RowCursor::new(rows);
+        let page = cursor.take_page(max_rows);
+        self.cursors.insert((connection_id, statement_id), cursor);
+        ResponseFactory::success_with_result(
+            connection_id,
+            ResultProjection::result(&schema),
+            ResultProjection::page(&page),
+        )
+    }
+
     fn get_foreign_keys(
         &mut self,
         connection_id: u64,
@@ -414,8 +438,8 @@ mod tests {
     use flex_odbc_proto::{Cell, DecimalValue, Parameter, Value, get_info_response, value};
 
     use super::{
-        Backend, ColumnFilters, ForeignKeyFilters, PrimaryKeyFilters, ProceduresFilters,
-        SQL_ATTR_ODBC_VERSION, StatisticsFilters, TableFilters,
+        Backend, ColumnFilters, ForeignKeyFilters, PrimaryKeyFilters, ProcedureColumnFilters,
+        ProceduresFilters, SQL_ATTR_ODBC_VERSION, StatisticsFilters, TableFilters,
     };
     use crate::test_support::{backend, connected};
 
@@ -1426,6 +1450,51 @@ mod tests {
             id,
             1,
             &ProceduresFilters {
+                catalog: Some("fl%".to_owned()),
+                ..Default::default()
+            },
+            0,
+        );
+        assert!(response.success);
+        assert!(response.page.expect("page").rows.is_empty());
+    }
+
+    #[test]
+    fn get_procedure_columns_returns_the_sample_catalog() {
+        let (mut backend, id) = connected();
+        let response = backend.get_procedure_columns(
+            id,
+            1,
+            &ProcedureColumnFilters {
+                schema: Some("d%".to_owned()),
+                proc: Some("usp_%".to_owned()),
+                column: Some("@RETURN%".to_owned()),
+                ..Default::default()
+            },
+            0,
+        );
+
+        assert!(response.success);
+        let result = response.result.expect("result");
+        assert_eq!(result.columns.len(), 19);
+        let rows = response.page.expect("page").rows;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(kind(&rows[0].cells[1]), value::Kind::Text("dbo".to_owned()));
+        assert_eq!(
+            kind(&rows[0].cells[2]),
+            value::Kind::Text("usp_customers".to_owned())
+        );
+        assert_eq!(
+            kind(&rows[0].cells[3]),
+            value::Kind::Text("@RETURN_VALUE".to_owned())
+        );
+        assert_eq!(kind(&rows[0].cells[4]), value::Kind::Integer(5));
+
+        // The catalog is literal; the sample has no catalog.
+        let response = backend.get_procedure_columns(
+            id,
+            1,
+            &ProcedureColumnFilters {
                 catalog: Some("fl%".to_owned()),
                 ..Default::default()
             },

@@ -38,8 +38,8 @@ pub use statement::{
     SQLExecDirectW, SQLExecute, SQLFetch, SQLForeignKeys, SQLForeignKeysW, SQLFreeStmt,
     SQLGetCursorName, SQLGetCursorNameW, SQLGetData, SQLGetDescField, SQLGetDescFieldW,
     SQLGetStmtAttr, SQLGetStmtAttrW, SQLGetTypeInfo, SQLGetTypeInfoW, SQLNumParams,
-    SQLNumResultCols, SQLPrepare, SQLPrepareW, SQLPrimaryKeys, SQLPrimaryKeysW, SQLProcedures,
-    SQLProceduresW, SQLRowCount, SQLSetCursorName, SQLSetCursorNameW, SQLSetDescField,
-    SQLSetDescFieldW, SQLSetStmtAttr, SQLSetStmtAttrW, SQLStatistics, SQLStatisticsW, SQLTables,
-    SQLTablesW,
+    SQLNumResultCols, SQLPrepare, SQLPrepareW, SQLPrimaryKeys, SQLPrimaryKeysW,
+    SQLProcedureColumns, SQLProcedures, SQLProceduresW, SQLRowCount, SQLSetCursorName,
+    SQLSetCursorNameW, SQLSetDescField, SQLSetDescFieldW, SQLSetStmtAttr, SQLSetStmtAttrW,
+    SQLStatistics, SQLStatisticsW, SQLTables, SQLTablesW,
 };
