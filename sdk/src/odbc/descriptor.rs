@@ -975,7 +975,8 @@ pub enum DescriptorFieldValueKind {
     Integer,
     /// An address stored in `ValuePtr`.
     Pointer,
-    /// ANSI text in the buffer `ValuePtr` points at.
+    /// Text in the buffer `ValuePtr` points at (ANSI bytes or decoded
+    /// UTF-16LE).
     Text,
 }
 
