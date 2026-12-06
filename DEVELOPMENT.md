@@ -186,7 +186,7 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 318 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 319 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 95 | CSV backend, data parsing, envelope handling, parameter substitution |
 | Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 59 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
@@ -235,7 +235,7 @@ touch real DSNs. There is no UI automation; a manual 64-bit `odbcad32.exe`
 smoke is documented and opt-in.
 
 Unit tests by file: `config.rs` (29), `ipc/frame.rs` (8), `odbc/convert/` (60),
-`setup/` (53: dsn 23, registry 14, schema 12, provider 4),
+`setup/` (54: dsn 23, registry 14, schema 12, provider 5),
 `odbc/attributes.rs` (9), `odbc/descriptor.rs` (16), `odbc/diag.rs` (3),
 `odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/parameters.rs` (6),
 `odbc/type_info.rs` (6), `odbc/ffi/` (32: common 2, diagnostics 2, env 2,
