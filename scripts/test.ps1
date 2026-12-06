@@ -146,6 +146,7 @@ try {
                 'SQLColumns',
                 'SQLColumnsW',
                 'SQLColumnPrivileges',
+                'SQLColumnPrivilegesW',
                 'SQLPrimaryKeys',
                 'SQLPrimaryKeysW',
                 'SQLForeignKeys',
