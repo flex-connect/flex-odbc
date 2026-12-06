@@ -638,6 +638,24 @@ pub trait DriverApi {
         null_buffer: bool,
     ) -> (SQLRETURN, Option<String>, SQLINTEGER);
 
+    /// `SQLGetDescRec`: the seven record fields. `None` passes a null output
+    /// pointer; the caller reads the values it supplied.
+    #[allow(clippy::too_many_arguments)]
+    fn get_desc_rec(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        name: Option<&mut [u8]>,
+        buffer_length: SQLSMALLINT,
+        string_length: Option<&mut SQLSMALLINT>,
+        type_: Option<&mut SQLSMALLINT>,
+        sub_type: Option<&mut SQLSMALLINT>,
+        length: Option<&mut SQLLEN>,
+        precision: Option<&mut SQLSMALLINT>,
+        scale: Option<&mut SQLSMALLINT>,
+        nullable: Option<&mut SQLSMALLINT>,
+    ) -> SQLRETURN;
+
     /// `SQLExecDirectW`: UTF-16LE text and a `SQLWCHAR`-unit length.
     fn exec_direct_w(&self, stmt: SQLHSTMT, text: &[u16], length: SQLINTEGER) -> SQLRETURN;
 
@@ -1204,6 +1222,36 @@ impl DriverApi for LibraryDriver {
         get_desc_field_character_w(desc, rec, field, buffer_length, null_buffer)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn get_desc_rec(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        name: Option<&mut [u8]>,
+        buffer_length: SQLSMALLINT,
+        string_length: Option<&mut SQLSMALLINT>,
+        type_: Option<&mut SQLSMALLINT>,
+        sub_type: Option<&mut SQLSMALLINT>,
+        length: Option<&mut SQLLEN>,
+        precision: Option<&mut SQLSMALLINT>,
+        scale: Option<&mut SQLSMALLINT>,
+        nullable: Option<&mut SQLSMALLINT>,
+    ) -> SQLRETURN {
+        get_desc_rec(
+            desc,
+            rec,
+            name,
+            buffer_length,
+            string_length,
+            type_,
+            sub_type,
+            length,
+            precision,
+            scale,
+            nullable,
+        )
+    }
+
     fn exec_direct_w(&self, stmt: SQLHSTMT, text: &[u16], length: SQLINTEGER) -> SQLRETURN {
         exec_direct_w(stmt, text, length)
     }
@@ -1762,6 +1810,19 @@ type GetDescFieldWFn = unsafe extern "system" fn(
     SQLINTEGER,
     *mut SQLINTEGER,
 ) -> SQLRETURN;
+type GetDescRecFn = unsafe extern "system" fn(
+    SQLHDESC,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLSMALLINT,
+    *mut SQLSMALLINT,
+    *mut SQLSMALLINT,
+    *mut SQLLEN,
+    *mut SQLSMALLINT,
+    *mut SQLSMALLINT,
+    *mut SQLSMALLINT,
+) -> SQLRETURN;
 type SetDescFieldFn = unsafe extern "system" fn(
     SQLHDESC,
     SQLSMALLINT,
@@ -1820,6 +1881,7 @@ pub struct DllDriver {
     set_stmt_attr: StmtAttrFn,
     get_desc_field: GetDescFieldFn,
     get_desc_field_w: GetDescFieldWFn,
+    get_desc_rec: GetDescRecFn,
     set_desc_field: SetDescFieldFn,
     set_desc_field_w: SetDescFieldWFn,
     copy_desc: CopyDescFn,
@@ -1893,6 +1955,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLGetDescField: {error}"))?;
         let get_desc_field_w = *unsafe { library.get::<GetDescFieldWFn>(b"SQLGetDescFieldW\0") }
             .map_err(|error| format!("missing SQLGetDescFieldW: {error}"))?;
+        let get_desc_rec = *unsafe { library.get::<GetDescRecFn>(b"SQLGetDescRec\0") }
+            .map_err(|error| format!("missing SQLGetDescRec: {error}"))?;
         let set_desc_field = *unsafe { library.get::<SetDescFieldFn>(b"SQLSetDescField\0") }
             .map_err(|error| format!("missing SQLSetDescField: {error}"))?;
         let set_desc_field_w = *unsafe { library.get::<SetDescFieldWFn>(b"SQLSetDescFieldW\0") }
@@ -1973,6 +2037,7 @@ impl DllDriver {
             set_stmt_attr,
             get_desc_field,
             get_desc_field_w,
+            get_desc_rec,
             set_desc_field,
             set_desc_field_w,
             copy_desc,
@@ -2396,6 +2461,54 @@ impl DriverApi for DllDriver {
             None
         };
         (return_code, text, length)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn get_desc_rec(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        name: Option<&mut [u8]>,
+        buffer_length: SQLSMALLINT,
+        string_length: Option<&mut SQLSMALLINT>,
+        type_: Option<&mut SQLSMALLINT>,
+        sub_type: Option<&mut SQLSMALLINT>,
+        length: Option<&mut SQLLEN>,
+        precision: Option<&mut SQLSMALLINT>,
+        scale: Option<&mut SQLSMALLINT>,
+        nullable: Option<&mut SQLSMALLINT>,
+    ) -> SQLRETURN {
+        let name_pointer = name.map_or(std::ptr::null_mut::<SQLCHAR>(), |buffer| {
+            buffer.as_mut_ptr().cast::<SQLCHAR>()
+        });
+        let string_length_pointer =
+            string_length.map_or(std::ptr::null_mut(), |value| value as *mut SQLSMALLINT);
+        let type_pointer = type_.map_or(std::ptr::null_mut(), |value| value as *mut SQLSMALLINT);
+        let sub_type_pointer =
+            sub_type.map_or(std::ptr::null_mut(), |value| value as *mut SQLSMALLINT);
+        let length_pointer = length.map_or(std::ptr::null_mut(), |value| value as *mut SQLLEN);
+        let precision_pointer =
+            precision.map_or(std::ptr::null_mut(), |value| value as *mut SQLSMALLINT);
+        let scale_pointer = scale.map_or(std::ptr::null_mut(), |value| value as *mut SQLSMALLINT);
+        let nullable_pointer =
+            nullable.map_or(std::ptr::null_mut(), |value| value as *mut SQLSMALLINT);
+        // SAFETY: the descriptor handle is live and every output pointer is
+        // null or writable for its documented width.
+        unsafe {
+            (self.get_desc_rec)(
+                desc,
+                rec,
+                name_pointer,
+                buffer_length,
+                string_length_pointer,
+                type_pointer,
+                sub_type_pointer,
+                length_pointer,
+                precision_pointer,
+                scale_pointer,
+                nullable_pointer,
+            )
+        }
     }
 
     fn exec_direct_w(&self, stmt: SQLHSTMT, text: &[u16], length: SQLINTEGER) -> SQLRETURN {
@@ -3591,6 +3704,52 @@ pub fn get_desc_field_character_w(
         None
     };
     (return_code, text, length)
+}
+
+/// `SQLGetDescRec`: the seven record fields. `None` suppresses an output.
+#[allow(clippy::too_many_arguments)]
+pub fn get_desc_rec(
+    desc: SQLHDESC,
+    rec: SQLSMALLINT,
+    name: Option<&mut [u8]>,
+    buffer_length: SQLSMALLINT,
+    string_length: Option<&mut SQLSMALLINT>,
+    type_: Option<&mut SQLSMALLINT>,
+    sub_type: Option<&mut SQLSMALLINT>,
+    length: Option<&mut SQLLEN>,
+    precision: Option<&mut SQLSMALLINT>,
+    scale: Option<&mut SQLSMALLINT>,
+    nullable: Option<&mut SQLSMALLINT>,
+) -> SQLRETURN {
+    let name_pointer = name.map_or(std::ptr::null_mut::<SQLCHAR>(), |buffer| {
+        buffer.as_mut_ptr().cast::<SQLCHAR>()
+    });
+    let string_length_pointer =
+        string_length.map_or(std::ptr::null_mut(), |value| value as *mut SQLSMALLINT);
+    let type_pointer = type_.map_or(std::ptr::null_mut(), |value| value as *mut SQLSMALLINT);
+    let sub_type_pointer = sub_type.map_or(std::ptr::null_mut(), |value| value as *mut SQLSMALLINT);
+    let length_pointer = length.map_or(std::ptr::null_mut(), |value| value as *mut SQLLEN);
+    let precision_pointer =
+        precision.map_or(std::ptr::null_mut(), |value| value as *mut SQLSMALLINT);
+    let scale_pointer = scale.map_or(std::ptr::null_mut(), |value| value as *mut SQLSMALLINT);
+    let nullable_pointer = nullable.map_or(std::ptr::null_mut(), |value| value as *mut SQLSMALLINT);
+    // SAFETY: the descriptor handle is live and every output pointer is null or
+    // writable for its documented width.
+    unsafe {
+        SQLGetDescRec(
+            desc,
+            rec,
+            name_pointer,
+            buffer_length,
+            string_length_pointer,
+            type_pointer,
+            sub_type_pointer,
+            length_pointer,
+            precision_pointer,
+            scale_pointer,
+            nullable_pointer,
+        )
+    }
 }
 
 /// `SQLExecDirectW`: UTF-16LE text and a `SQLWCHAR`-unit length.

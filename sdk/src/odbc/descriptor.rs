@@ -24,10 +24,11 @@ use std::sync::Mutex;
 use flex_odbc_proto::Column;
 
 use crate::odbc::convert::types::{
-    SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_CHAR, SQL_DATETIME, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT,
-    SQL_INTEGER, SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT,
-    SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR,
-    SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR, c_type_size,
+    SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_DEFAULT, SQL_CHAR, SQL_CODE_DATE, SQL_CODE_TIME,
+    SQL_CODE_TIMESTAMP, SQL_DATETIME, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_INTEGER,
+    SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TINYINT,
+    SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR,
+    SQL_WLONGVARCHAR, SQL_WVARCHAR, c_type_size,
 };
 use crate::odbc::diag::DiagSink;
 use crate::odbc::handles::lock;
@@ -36,14 +37,14 @@ use crate::odbc::{
     SQL_DESC_ALLOC_TYPE, SQL_DESC_ALLOC_USER, SQL_DESC_ARRAY_SIZE, SQL_DESC_ARRAY_STATUS_PTR,
     SQL_DESC_AUTO_UNIQUE_VALUE, SQL_DESC_BASE_COLUMN_NAME, SQL_DESC_BASE_TABLE_NAME,
     SQL_DESC_BIND_OFFSET_PTR, SQL_DESC_BIND_TYPE, SQL_DESC_CASE_SENSITIVE, SQL_DESC_CATALOG_NAME,
-    SQL_DESC_CONCISE_TYPE, SQL_DESC_COUNT, SQL_DESC_DATA_PTR, SQL_DESC_DISPLAY_SIZE,
-    SQL_DESC_FIXED_PREC_SCALE, SQL_DESC_INDICATOR_PTR, SQL_DESC_LABEL, SQL_DESC_LENGTH,
-    SQL_DESC_LITERAL_PREFIX, SQL_DESC_LITERAL_SUFFIX, SQL_DESC_LOCAL_TYPE_NAME, SQL_DESC_NAME,
-    SQL_DESC_NULLABLE, SQL_DESC_NUM_PREC_RADIX, SQL_DESC_OCTET_LENGTH, SQL_DESC_OCTET_LENGTH_PTR,
-    SQL_DESC_PARAMETER_TYPE, SQL_DESC_PRECISION, SQL_DESC_ROWS_PROCESSED_PTR, SQL_DESC_SCALE,
-    SQL_DESC_SCHEMA_NAME, SQL_DESC_SEARCHABLE, SQL_DESC_TABLE_NAME, SQL_DESC_TYPE,
-    SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED, SQL_DESC_UNSIGNED, SQL_DESC_UPDATABLE, SQL_NULLABLE,
-    SQLLEN, SQLSMALLINT, SQLUSMALLINT,
+    SQL_DESC_CONCISE_TYPE, SQL_DESC_COUNT, SQL_DESC_DATA_PTR, SQL_DESC_DATETIME_INTERVAL_CODE,
+    SQL_DESC_DISPLAY_SIZE, SQL_DESC_FIXED_PREC_SCALE, SQL_DESC_INDICATOR_PTR, SQL_DESC_LABEL,
+    SQL_DESC_LENGTH, SQL_DESC_LITERAL_PREFIX, SQL_DESC_LITERAL_SUFFIX, SQL_DESC_LOCAL_TYPE_NAME,
+    SQL_DESC_NAME, SQL_DESC_NULLABLE, SQL_DESC_NUM_PREC_RADIX, SQL_DESC_OCTET_LENGTH,
+    SQL_DESC_OCTET_LENGTH_PTR, SQL_DESC_PARAMETER_TYPE, SQL_DESC_PRECISION,
+    SQL_DESC_ROWS_PROCESSED_PTR, SQL_DESC_SCALE, SQL_DESC_SCHEMA_NAME, SQL_DESC_SEARCHABLE,
+    SQL_DESC_TABLE_NAME, SQL_DESC_TYPE, SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED, SQL_DESC_UNSIGNED,
+    SQL_DESC_UPDATABLE, SQL_NULLABLE, SQLLEN, SQLSMALLINT, SQLUSMALLINT,
 };
 
 /// The role a descriptor plays. Only the four implicit statement descriptors
@@ -610,6 +611,73 @@ impl Descriptor {
             SQL_DESC_ALLOC_AUTO
         } else {
             SQL_DESC_ALLOC_USER
+        }
+    }
+
+    /// A numeric record field `SQLGetDescRec` reports, or `None` when the field
+    /// is not one of the seven fields that call retrieves.
+    ///
+    /// `SQL_DESC_TYPE` reports the effective record type. An application
+    /// descriptor whose record was never written reports its `SQL_C_DEFAULT`
+    /// (99) initialization, while an IRD record reports its column's type.
+    /// `SQL_DESC_OCTET_LENGTH` is the field's byte length on every descriptor
+    /// type (4 for `SQL_INTEGER`, 16 for `SQL_TYPE_TIMESTAMP`), matching
+    /// `SQLGetDescField`.
+    pub fn desc_rec_numeric(
+        &self,
+        record: &DescriptorRecord,
+        field: SQLUSMALLINT,
+    ) -> Option<SQLLEN> {
+        match field {
+            SQL_DESC_TYPE => Some(SQLLEN::from(self.desc_rec_type(record))),
+            SQL_DESC_DATETIME_INTERVAL_CODE => {
+                Some(SQLLEN::from(self.datetime_interval_code(record)))
+            }
+            SQL_DESC_OCTET_LENGTH | SQL_DESC_PRECISION | SQL_DESC_SCALE | SQL_DESC_NULLABLE => {
+                record.descriptor_numeric(self.kind, field)
+            }
+            _ => None,
+        }
+    }
+
+    /// The effective concise type of a record: an application write wins, then
+    /// the role's binding, then the IRD column metadata. A record with no source
+    /// reports `SQL_C_DEFAULT`, the application-descriptor initialization.
+    fn effective_type(&self, record: &DescriptorRecord) -> Option<SQLSMALLINT> {
+        if let Some(type_code) = record.overrides.concise_type {
+            return Some(type_code);
+        }
+        match self.kind {
+            Some(DescriptorKind::Ard) => record.binding.map(|binding| binding.target_type),
+            Some(DescriptorKind::Apd) => record.parameter.map(|parameter| parameter.value_type),
+            Some(DescriptorKind::Ipd) => record.parameter.map(|parameter| parameter.parameter_type),
+            Some(DescriptorKind::Ird) => Some(concise_type(record.column.type_code)),
+            None => None,
+        }
+    }
+
+    /// `SQLGetDescRec`'s `TypePtr`: `SQL_DATETIME` for a datetime record, the
+    /// effective concise type otherwise, and `SQL_C_DEFAULT` when nothing set it.
+    fn desc_rec_type(&self, record: &DescriptorRecord) -> SQLSMALLINT {
+        match self.effective_type(record) {
+            Some(type_code) if ColumnFamily::of(type_code) == ColumnFamily::DateTime => {
+                SQL_DATETIME
+            }
+            Some(type_code) => type_code,
+            None => SQL_C_DEFAULT,
+        }
+    }
+
+    /// `SQLGetDescRec`'s `SubTypePtr`: the `SQL_CODE_*` value for a datetime
+    /// record and 0 for every other type.
+    fn datetime_interval_code(&self, record: &DescriptorRecord) -> SQLSMALLINT {
+        if self.desc_rec_type(record) != SQL_DATETIME {
+            return 0;
+        }
+        match self.effective_type(record) {
+            Some(SQL_TYPE_DATE) => SQL_CODE_DATE,
+            Some(SQL_TYPE_TIME) => SQL_CODE_TIME,
+            _ => SQL_CODE_TIMESTAMP,
         }
     }
 
@@ -1200,6 +1268,9 @@ mod tests {
 
     use super::{
         ColumnBinding, Descriptor, DescriptorFieldValue, DescriptorKind, DescriptorSetError,
+    };
+    use crate::odbc::convert::types::{
+        SQL_C_DEFAULT, SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP, SQL_DATETIME,
     };
     use crate::odbc::*;
 
@@ -1887,6 +1958,132 @@ mod tests {
         assert_eq!(
             record.descriptor_pointer(kind, SQL_DESC_OCTET_LENGTH_PTR),
             Some(0x2000)
+        );
+    }
+
+    #[test]
+    fn get_desc_rec_length_is_octet_length_on_every_descriptor_type() {
+        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        ird.materialize(&[
+            integer(),
+            Column {
+                name: "created_at".to_owned(),
+                type_code: 93,
+                column_size: 23,
+                decimal_digits: 3,
+                nullable: false,
+            },
+        ]);
+
+        let count = ird.record(1).expect("integer record");
+        assert_eq!(ird.desc_rec_numeric(&count, SQL_DESC_OCTET_LENGTH), Some(4));
+        let timestamp = ird.record(2).expect("timestamp record");
+        assert_eq!(
+            ird.desc_rec_numeric(&timestamp, SQL_DESC_OCTET_LENGTH),
+            Some(16)
+        );
+
+        let descriptor = Descriptor::explicit(9);
+        descriptor
+            .set_field(1, SQL_DESC_CONCISE_TYPE, DescriptorFieldValue::Integer(4))
+            .expect("concise type");
+        descriptor
+            .set_field(1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(4))
+            .expect("octet length");
+        let record = descriptor.record(1).expect("explicit record");
+        assert_eq!(
+            descriptor.desc_rec_numeric(&record, SQL_DESC_OCTET_LENGTH),
+            Some(4)
+        );
+    }
+
+    #[test]
+    fn get_desc_rec_type_defaults_and_datetime_subtypes() {
+        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        ird.materialize(&[
+            integer(),
+            Column {
+                name: "created_at".to_owned(),
+                type_code: 93,
+                column_size: 23,
+                decimal_digits: 3,
+                nullable: false,
+            },
+        ]);
+        let integer_record = ird.record(1).expect("integer record");
+        assert_eq!(
+            ird.desc_rec_numeric(&integer_record, SQL_DESC_TYPE),
+            Some(4)
+        );
+        assert_eq!(
+            ird.desc_rec_numeric(&integer_record, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(0)
+        );
+        let timestamp = ird.record(2).expect("timestamp record");
+        assert_eq!(
+            ird.desc_rec_numeric(&timestamp, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_DATETIME))
+        );
+        assert_eq!(
+            ird.desc_rec_numeric(&timestamp, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(SQLLEN::from(SQL_CODE_TIMESTAMP))
+        );
+
+        // An explicit record inside SQL_DESC_COUNT that was never written
+        // reports the application default SQL_C_DEFAULT.
+        let descriptor = Descriptor::explicit(9);
+        descriptor
+            .set_field(0, SQL_DESC_COUNT, DescriptorFieldValue::Integer(2))
+            .expect("count");
+        let unwritten = descriptor.record(2).expect("record 2");
+        assert_eq!(
+            descriptor.desc_rec_numeric(&unwritten, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_C_DEFAULT))
+        );
+
+        // An ARD binding overrides the type; the subtype stays 0.
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 7);
+        ard.bind_column(
+            1,
+            ColumnBinding {
+                target_type: 1,
+                target_value: 0x1000,
+                buffer_length: 32,
+                indicator: 0,
+            },
+        );
+        let bound = ard.record(1).expect("bound record");
+        assert_eq!(ard.desc_rec_numeric(&bound, SQL_DESC_TYPE), Some(1));
+        assert_eq!(
+            ard.desc_rec_numeric(&bound, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn get_desc_rec_datetime_subtype_maps_date_and_time() {
+        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        ird.materialize(&[
+            Column {
+                name: "a_date".to_owned(),
+                type_code: 91,
+                ..Default::default()
+            },
+            Column {
+                name: "a_time".to_owned(),
+                type_code: 92,
+                ..Default::default()
+            },
+        ]);
+        let date = ird.record(1).expect("date record");
+        assert_eq!(
+            ird.desc_rec_numeric(&date, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(SQLLEN::from(SQL_CODE_DATE))
+        );
+        let time = ird.record(2).expect("time record");
+        assert_eq!(
+            ird.desc_rec_numeric(&time, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(SQLLEN::from(SQL_CODE_TIME))
         );
     }
 }

@@ -12,7 +12,8 @@ use crate::odbc::convert::parameter;
 use crate::odbc::convert::types::{is_known_c_type, is_known_sql_type};
 use crate::odbc::descriptor::{
     ColumnBinding, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
-    DescriptorSetError, ParameterBinding, ParameterMetadata, is_header_field, set_field_value_kind,
+    DescriptorRecord, DescriptorSetError, ParameterBinding, ParameterMetadata, is_header_field,
+    set_field_value_kind,
 };
 use crate::odbc::handles;
 use crate::odbc::parameters;
@@ -24,8 +25,8 @@ use super::common::{
     guard_with_handle, handle_operation, set_attribute_error, write_attribute_output,
 };
 use super::strings::{
-    read_string, read_wide_string, write_output_string, write_output_string_whole_chars,
-    write_wide_output_string, write_wide_output_string_bytes,
+    read_string, read_wide_string, write_desc_rec_name, write_output_string,
+    write_output_string_whole_chars, write_wide_output_string, write_wide_output_string_bytes,
     write_wide_output_string_bytes_whole_units,
 };
 
@@ -4271,6 +4272,177 @@ unsafe fn get_desc_field(
     desc.diags
         .set("HY091", 0, "Invalid descriptor field identifier");
     SQL_ERROR
+}
+
+/// `SQLGetDescRec` (ANSI): read the per-record fields of one descriptor record.
+///
+/// Host-local: the descriptor is host state and no sidecar frame is sent. It
+/// reports `SQL_DESC_NAME`, `SQL_DESC_TYPE`, `SQL_DESC_DATETIME_INTERVAL_CODE`,
+/// `SQL_DESC_OCTET_LENGTH`, `SQL_DESC_PRECISION`, `SQL_DESC_SCALE`, and
+/// `SQL_DESC_NULLABLE`; each field is written only when its output pointer is
+/// non-null. `LengthPtr` carries `SQL_DESC_OCTET_LENGTH` on every descriptor
+/// type, matching `SQLGetDescField`.
+///
+/// Record 0 is the bookmark record: it is `07009` on the implicit descriptors
+/// and `SQL_SUCCESS` with default field values on an explicit descriptor. A
+/// negative record is `07009`; a record past `SQL_DESC_COUNT` is `SQL_NO_DATA`.
+/// An IRD whose statement is neither prepared nor executed is
+/// `SQL_NO_DATA`/`HY007`, matching `SQLGetDescField`. A negative character
+/// `BufferLength` is `HY090`, and truncation of the name is
+/// `SQL_SUCCESS_WITH_INFO`/`01004`. Diagnostics post on the descriptor handle.
+///
+/// # Safety
+///
+/// Each output pointer must be null or writable for its documented width, and
+/// `Name` must be null or writable for `BufferLength` bytes.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "system" fn SQLGetDescRec(
+    descriptor_handle: SQLHDESC,
+    rec_number: SQLSMALLINT,
+    name: *mut SQLCHAR,
+    buffer_length: SQLSMALLINT,
+    string_length_pointer: *mut SQLSMALLINT,
+    type_pointer: *mut SQLSMALLINT,
+    sub_type_pointer: *mut SQLSMALLINT,
+    length_pointer: *mut SQLLEN,
+    precision_pointer: *mut SQLSMALLINT,
+    scale_pointer: *mut SQLSMALLINT,
+    nullable_pointer: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+        // SAFETY: the caller guarantees the output buffers.
+        unsafe {
+            get_desc_rec(
+                descriptor_handle,
+                rec_number,
+                name,
+                buffer_length,
+                string_length_pointer,
+                type_pointer,
+                sub_type_pointer,
+                length_pointer,
+                precision_pointer,
+                scale_pointer,
+                nullable_pointer,
+            )
+        }
+    })
+}
+
+/// Shared body of `SQLGetDescRec`.
+///
+/// # Safety
+///
+/// Every output pointer must be null or writable for its documented width.
+#[allow(clippy::too_many_arguments)]
+unsafe fn get_desc_rec(
+    descriptor_handle: SQLHDESC,
+    rec_number: SQLSMALLINT,
+    name: *mut SQLCHAR,
+    buffer_length: SQLSMALLINT,
+    string_length_pointer: *mut SQLSMALLINT,
+    type_pointer: *mut SQLSMALLINT,
+    sub_type_pointer: *mut SQLSMALLINT,
+    length_pointer: *mut SQLLEN,
+    precision_pointer: *mut SQLSMALLINT,
+    scale_pointer: *mut SQLSMALLINT,
+    nullable_pointer: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    let Some(desc_id) = handles::from_handle(descriptor_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(desc) = handles::get_desc(desc_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    desc.diags.clear();
+
+    let record_number = i32::from(rec_number);
+    if record_number < 0 {
+        desc.diags.set("07009", 0, "Invalid descriptor index");
+        return SQL_ERROR;
+    }
+    // Record 0 is the bookmark record. The implicit descriptors reject it;
+    // an explicit descriptor answers SQL_SUCCESS with the default fields.
+    let explicit_bookmark = record_number == 0 && desc.kind().is_none();
+    if record_number == 0 && !explicit_bookmark {
+        desc.diags.set("07009", 0, "Invalid descriptor index");
+        return SQL_ERROR;
+    }
+    // An IRD read needs a prepared or executed statement. A directly executed
+    // statement returns to idle on SQLCloseCursor, so it also reports HY007.
+    // The state check precedes the record-count check.
+    if desc.kind() == Some(DescriptorKind::Ird) {
+        let prepared_or_executed = handles::get_stmt(desc.parent())
+            .is_some_and(|stmt| stmt.is_prepared() || stmt.row_count().is_some());
+        if !prepared_or_executed {
+            desc.diags
+                .set("HY007", 0, "Associated statement is not prepared");
+            return SQL_NO_DATA;
+        }
+    }
+    if record_number as usize > desc.record_count() {
+        return SQL_NO_DATA;
+    }
+
+    let record = if explicit_bookmark {
+        DescriptorRecord::metadata(Column::default())
+    } else {
+        let Some(record) = desc.record(record_number as SQLUSMALLINT) else {
+            return SQL_NO_DATA;
+        };
+        record
+    };
+
+    let mut return_code = SQL_SUCCESS;
+    let name_text = record
+        .character_attribute(SQL_DESC_NAME)
+        .unwrap_or_default();
+    // SAFETY: forwarded from the caller.
+    let name_code =
+        unsafe { write_desc_rec_name(name, buffer_length, &name_text, string_length_pointer) };
+    if name_code == SQL_ERROR {
+        desc.diags
+            .set("HY090", 0, "Invalid string or buffer length");
+        return SQL_ERROR;
+    }
+    if name_code == SQL_SUCCESS_WITH_INFO {
+        desc.diags.set("01004", 0, "String data, right truncated");
+        return_code = SQL_SUCCESS_WITH_INFO;
+    }
+
+    let numeric = |field: SQLUSMALLINT| {
+        desc.desc_rec_numeric(&record, field).unwrap_or_default() as SQLSMALLINT
+    };
+    if !type_pointer.is_null() {
+        // SAFETY: checked non-null above; the output is a SQLSMALLINT.
+        unsafe { *type_pointer = numeric(SQL_DESC_TYPE) };
+    }
+    if !sub_type_pointer.is_null() {
+        // SAFETY: checked non-null above; the output is a SQLSMALLINT.
+        unsafe { *sub_type_pointer = numeric(SQL_DESC_DATETIME_INTERVAL_CODE) };
+    }
+    if !length_pointer.is_null() {
+        // SAFETY: checked non-null above; the output is a SQLLEN.
+        unsafe {
+            *length_pointer = desc
+                .desc_rec_numeric(&record, SQL_DESC_OCTET_LENGTH)
+                .unwrap_or_default();
+        }
+    }
+    if !precision_pointer.is_null() {
+        // SAFETY: checked non-null above; the output is a SQLSMALLINT.
+        unsafe { *precision_pointer = numeric(SQL_DESC_PRECISION) };
+    }
+    if !scale_pointer.is_null() {
+        // SAFETY: checked non-null above; the output is a SQLSMALLINT.
+        unsafe { *scale_pointer = numeric(SQL_DESC_SCALE) };
+    }
+    if !nullable_pointer.is_null() {
+        // SAFETY: checked non-null above; the output is a SQLSMALLINT.
+        unsafe { *nullable_pointer = numeric(SQL_DESC_NULLABLE) };
+    }
+    return_code
 }
 
 /// `SQLSetDescField` (ANSI): write one header or record field of a descriptor.

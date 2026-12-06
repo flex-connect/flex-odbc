@@ -73,7 +73,8 @@ setup-only `SetupSchema`/`SetupProvider` values are HKLM-only.
   `SQLFetch`, `SQLBindCol`, `SQLBindParameter`, `SQLGetData`, `SQLNumParams`,
   `SQLDescribeParam`, `SQLNumResultCols`, `SQLDescribeCol`,
   `SQLColAttribute`, `SQLRowCount`, `SQLFreeStmt`, `SQLCloseCursor`,
-  `SQLGetDescField`, `SQLGetDescFieldW`, `SQLSetDescField`, `SQLSetDescFieldW`,
+  `SQLGetDescField`, `SQLGetDescFieldW`, `SQLGetDescRec`, `SQLSetDescField`,
+  `SQLSetDescFieldW`,
   `SQLCopyDesc`,
   `SQLGetTypeInfo`, `SQLGetTypeInfoW`, `SQLTables`, `SQLTablesW`, `SQLColumns`,
   `SQLColumnsW`, `SQLPrimaryKeys`, `SQLPrimaryKeysW`, `SQLForeignKeys`,
@@ -208,7 +209,7 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 85 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 80 | Envelope routing, `CsvBackend`, and parameter substitution |
 
-`docs/conformance-matrix.md` maps each of the 74 exports to the SQLSTATEs and
+`docs/conformance-matrix.md` maps each of the 75 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
 The setup tiers are added by ADR 0005: unit tests under `sdk/src/setup/**`
