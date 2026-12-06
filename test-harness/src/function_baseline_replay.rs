@@ -185,6 +185,14 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "get_desc_field_character_truncation",
         "SQLSRV32 reports the UTF-16 byte count (16) for a truncated ANSI SQL_DESC_TYPE_NAME; the host follows the reference and SQLColAttribute (8 ANSI bytes) (docs/deferred.md)",
     ),
+    (
+        "set_desc_field_ipd_name_character",
+        "known capture/host deviation: SQLSRV32 rejects IPD SQL_DESC_NAME with HY092; the host follows the ODBC 3.5 reference and accepts the R/W field (docs/deferred.md)",
+    ),
+    (
+        "set_desc_field_rows_processed_ptr_ird",
+        "known capture/host deviation: SQLSRV32 rejects IRD SQL_DESC_ROWS_PROCESSED_PTR with HY016; the host follows the ODBC 3.5 reference and accepts the R/W field (docs/deferred.md)",
+    ),
 ];
 
 /// Whether the replay policy admits a scenario.

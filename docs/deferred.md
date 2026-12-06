@@ -1356,7 +1356,7 @@ behavior to resolve an item silently.
 
 ## SQLSetDescField (Phase 5)
 
-### 2026-12-06 — SQLSetDescField reference/capture conflicts need a decision — open
+### 2026-12-06 — SQLSetDescField reference/capture conflicts — resolved (follow the reference)
 - Found by: odbc-tester, while capturing `SQLSetDescField` (Phase 5)
 - Observed: three writes differ between the reference and SQLSRV32.
   (1) IPD `SQL_DESC_NAME`: the reference classifies it IPD R/W; SQLSRV32
@@ -1372,12 +1372,19 @@ behavior to resolve an item silently.
   (`set_desc_field_rows_processed_ptr_ipd` uses record 1 and does not assert
   record 0).
 - Expected: `docs/test-specs/phase-5/sql-set-desc-field.md` reference digest;
-  ADR 0006 follows the capture for the descriptor API where the two differ.
-- Needed: the architect/user decides each conflict — follow the capture or the
-  reference — and the fixture scenarios are then classified (green,
-  reference-only, or an explicit `PENDING_REPLAY` entry). The queue task is
-  blocked at stage `fixture`; the fixture commit precedes any coding, and the
-  fixture is not frozen.
+  ADR 0006 originally followed the capture for the descriptor API where the
+  two differ.
+- Decision (user, 2026-12-06): follow the ODBC 3.5 reference for all three
+  conflicts. The SQL Server capture is a documented deviation and
+  `test-data/expected/*` is unchanged. The host accepts and stores IPD
+  `SQL_DESC_NAME` with the reference character `BufferLength` rules, accepts
+  IRD `SQL_DESC_ROWS_PROCESSED_PTR`, and ignores `RecNumber` for header fields
+  so IPD `SQL_DESC_ROWS_PROCESSED_PTR` at record 0 succeeds.
+  `set_desc_field_ipd_name_character` and
+  `set_desc_field_rows_processed_ptr_ird` are explicit `PENDING_REPLAY`
+  entries whose reasons record the HY092 and HY016 captures;
+  `set_desc_field_rows_processed_ptr_ipd` stays green and gets a host unit
+  test for the record-0 rule. The fixture is frozen and coding proceeds.
 
 ## Statement and connection attributes (Phase 5)
 
