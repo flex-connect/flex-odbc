@@ -672,6 +672,37 @@ pub trait DriverApi {
         buffer_length: SQLINTEGER,
     ) -> SQLRETURN;
 
+    /// `SQLSetDescFieldW` for an integer field: `value` travels in `ValuePtr`
+    /// itself and `buffer_length` is the recorded `BufferLength`.
+    fn set_desc_field_numeric_w(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        field: SQLSMALLINT,
+        value: SQLLEN,
+        buffer_length: SQLINTEGER,
+    ) -> SQLRETURN;
+
+    /// `SQLSetDescFieldW` for a pointer field; `None` passes a null `ValuePtr`.
+    fn set_desc_field_pointer_w(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        field: SQLSMALLINT,
+        value: Option<SQLPOINTER>,
+    ) -> SQLRETURN;
+
+    /// `SQLSetDescFieldW` for a character field. `text` includes its NUL unit;
+    /// `buffer_length` is the recorded UTF-16LE byte count.
+    fn set_desc_field_character_w(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        field: SQLSMALLINT,
+        text: &[u16],
+        buffer_length: SQLINTEGER,
+    ) -> SQLRETURN;
+
     /// `SQLNumResultCols`: the return code and the reported column count.
     fn num_result_cols(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT);
 
@@ -1163,6 +1194,38 @@ impl DriverApi for LibraryDriver {
         set_desc_field_character(desc, rec, field, text, buffer_length)
     }
 
+    fn set_desc_field_numeric_w(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        field: SQLSMALLINT,
+        value: SQLLEN,
+        buffer_length: SQLINTEGER,
+    ) -> SQLRETURN {
+        set_desc_field_numeric_w(desc, rec, field, value, buffer_length)
+    }
+
+    fn set_desc_field_pointer_w(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        field: SQLSMALLINT,
+        value: Option<SQLPOINTER>,
+    ) -> SQLRETURN {
+        set_desc_field_pointer_w(desc, rec, field, value)
+    }
+
+    fn set_desc_field_character_w(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        field: SQLSMALLINT,
+        text: &[u16],
+        buffer_length: SQLINTEGER,
+    ) -> SQLRETURN {
+        set_desc_field_character_w(desc, rec, field, text, buffer_length)
+    }
+
     fn num_result_cols(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT) {
         num_result_cols(stmt)
     }
@@ -1592,6 +1655,13 @@ type SetDescFieldFn = unsafe extern "system" fn(
     SQLPOINTER,
     SQLINTEGER,
 ) -> SQLRETURN;
+type SetDescFieldWFn = unsafe extern "system" fn(
+    SQLHDESC,
+    SQLSMALLINT,
+    SQLSMALLINT,
+    SQLPOINTER,
+    SQLINTEGER,
+) -> SQLRETURN;
 type GetDiagFieldFn = unsafe extern "system" fn(
     SQLSMALLINT,
     SQLHANDLE,
@@ -1636,6 +1706,7 @@ pub struct DllDriver {
     get_desc_field: GetDescFieldFn,
     get_desc_field_w: GetDescFieldWFn,
     set_desc_field: SetDescFieldFn,
+    set_desc_field_w: SetDescFieldWFn,
     num_result_cols: NumResultColsFn,
     describe_col: DescribeColFn,
     col_attribute: ColAttributeFn,
@@ -1705,6 +1776,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLGetDescFieldW: {error}"))?;
         let set_desc_field = *unsafe { library.get::<SetDescFieldFn>(b"SQLSetDescField\0") }
             .map_err(|error| format!("missing SQLSetDescField: {error}"))?;
+        let set_desc_field_w = *unsafe { library.get::<SetDescFieldWFn>(b"SQLSetDescFieldW\0") }
+            .map_err(|error| format!("missing SQLSetDescFieldW: {error}"))?;
         let num_result_cols = *unsafe { library.get::<NumResultColsFn>(b"SQLNumResultCols\0") }
             .map_err(|error| format!("missing SQLNumResultCols: {error}"))?;
         let describe_col = *unsafe { library.get::<DescribeColFn>(b"SQLDescribeCol\0") }
@@ -1773,6 +1846,7 @@ impl DllDriver {
             get_desc_field,
             get_desc_field_w,
             set_desc_field,
+            set_desc_field_w,
             num_result_cols,
             describe_col,
             col_attribute,
@@ -2241,6 +2315,48 @@ impl DriverApi for DllDriver {
         // length (it includes the NUL terminator).
         unsafe {
             (self.set_desc_field)(desc, rec, field, text.as_ptr() as SQLPOINTER, buffer_length)
+        }
+    }
+
+    fn set_desc_field_numeric_w(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        field: SQLSMALLINT,
+        value: SQLLEN,
+        buffer_length: SQLINTEGER,
+    ) -> SQLRETURN {
+        // The integer value travels in ValuePtr itself.
+        let pointer = value as usize as SQLPOINTER;
+        // SAFETY: the descriptor handle is live and an integer field ignores the
+        // pointer as an address.
+        unsafe { (self.set_desc_field_w)(desc, rec, field, pointer, buffer_length) }
+    }
+
+    fn set_desc_field_pointer_w(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        field: SQLSMALLINT,
+        value: Option<SQLPOINTER>,
+    ) -> SQLRETURN {
+        let pointer = value.unwrap_or(std::ptr::null_mut());
+        // SAFETY: the descriptor handle is live and ValuePtr is an address.
+        unsafe { (self.set_desc_field_w)(desc, rec, field, pointer, 0) }
+    }
+
+    fn set_desc_field_character_w(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        field: SQLSMALLINT,
+        text: &[u16],
+        buffer_length: SQLINTEGER,
+    ) -> SQLRETURN {
+        // SAFETY: the descriptor handle is live and `text` is readable for its
+        // unit length (it includes the NUL unit).
+        unsafe {
+            (self.set_desc_field_w)(desc, rec, field, text.as_ptr() as SQLPOINTER, buffer_length)
         }
     }
 
@@ -3307,6 +3423,47 @@ pub fn set_desc_field_character(
     // SAFETY: the descriptor handle is live and `text` is readable for its
     // length (it includes the NUL terminator).
     unsafe { SQLSetDescField(desc, rec, field, text.as_ptr() as SQLPOINTER, buffer_length) }
+}
+
+/// `SQLSetDescFieldW` for an integer field: the value travels in `ValuePtr`
+/// itself and `buffer_length` is passed through.
+pub fn set_desc_field_numeric_w(
+    desc: SQLHDESC,
+    rec: SQLSMALLINT,
+    field: SQLSMALLINT,
+    value: SQLLEN,
+    buffer_length: SQLINTEGER,
+) -> SQLRETURN {
+    let pointer = value as usize as SQLPOINTER;
+    // SAFETY: the descriptor handle is live and an integer field ignores the
+    // pointer as an address.
+    unsafe { SQLSetDescFieldW(desc, rec, field, pointer, buffer_length) }
+}
+
+/// `SQLSetDescFieldW` for a pointer field: `None` passes a null `ValuePtr`.
+pub fn set_desc_field_pointer_w(
+    desc: SQLHDESC,
+    rec: SQLSMALLINT,
+    field: SQLSMALLINT,
+    value: Option<SQLPOINTER>,
+) -> SQLRETURN {
+    let pointer = value.unwrap_or(std::ptr::null_mut());
+    // SAFETY: the descriptor handle is live and ValuePtr is an address.
+    unsafe { SQLSetDescFieldW(desc, rec, field, pointer, 0) }
+}
+
+/// `SQLSetDescFieldW` for a character field. `text` includes its NUL unit;
+/// `buffer_length` is the recorded UTF-16LE byte count.
+pub fn set_desc_field_character_w(
+    desc: SQLHDESC,
+    rec: SQLSMALLINT,
+    field: SQLSMALLINT,
+    text: &[u16],
+    buffer_length: SQLINTEGER,
+) -> SQLRETURN {
+    // SAFETY: the descriptor handle is live and `text` is readable for its
+    // unit length (it includes the NUL unit).
+    unsafe { SQLSetDescFieldW(desc, rec, field, text.as_ptr() as SQLPOINTER, buffer_length) }
 }
 
 /// `SQLNumParams`: the return code and the reported parameter count.

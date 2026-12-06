@@ -1,4 +1,4 @@
-# Conformance matrix: the 67 exports
+# Conformance matrix: the 68 exports
 
 Compiled from `.claude/rules/odbc-behavior.md`, the per-function specs in
 `docs/test-specs/`, the captured baselines in `test-data/expected/`, and the
@@ -54,6 +54,7 @@ verified.
 | `SQLGetDescField` | Host-local ANSI reads over explicit and statement-owned implicit descriptors: `ALLOC_TYPE` (auto/user), header `COUNT`, `ARRAY_SIZE` 1, `BIND_TYPE` 0, and null pointer headers; IRD record metadata and names (the `SQLColAttribute` derivation); ARD/APD binding fields (`CONCISE_TYPE`/`TYPE`, `OCTET_LENGTH`, data/indicator/octet-length pointers); IPD `PARAMETER_TYPE`. A header read past the count is `SQL_NO_DATA`; an IRD read with no prepared/executed statement is `SQL_NO_DATA`/`HY007`; record 0 on the IRD/IPD and a negative record are `07009`; an unknown field and the IPD rows-processed pointer are `HY091`; a negative character buffer is `HY090`; truncation is `SQL_SUCCESS_WITH_INFO`/`01004` with the untruncated ANSI byte count. Diagnostics post on the descriptor | ABI `get_desc_field_through_the_dll`; Replay `get_desc_field_*` (two scenarios pending); unit `descriptor.rs` |
 | `SQLGetDescFieldW` | Wide form of `SQLGetDescField`: character fields are UTF-16LE with **byte-counted** `BufferLength`/`StringLengthPtr` (an odd length is treated as a byte count and tolerated), `floor((BufferLength - 2) / 2)` whole units on truncation with a possible lone high surrogate (the capture is the oracle), `SQL_SUCCESS_WITH_INFO`/`01004` and the untruncated byte count, a null `ValuePtr` writing no text, numeric/pointer fields ignoring `BufferLength`, and the ANSI header/record rules (`07009`, `HY007`, `HY091`, `HY090`). Diagnostics post on the descriptor | ABI `get_desc_field_w_through_the_dll`; Replay `get_desc_field_w_*` |
 | `SQLSetDescField` | Host-local ANSI descriptor writes over explicit and statement-owned implicit descriptors. An integer field's value travels in `ValuePtr` itself and `BufferLength` is ignored; a character field reads `BufferLength` ANSI bytes, and a negative length other than `SQL_NTS` is `HY090`. Header fields ignore `RecNumber`: `COUNT` grows or truncates the record list (a negative count is `07009`), and `ARRAY_SIZE`/`BIND_TYPE`/`ARRAY_STATUS_PTR`/`BIND_OFFSET_PTR`/`ROWS_PROCESSED_PTR` are stored and read back. Record `CONCISE_TYPE`/`TYPE`, `OCTET_LENGTH`, and the data/indicator/octet-length pointers are stored and read back (an explicit descriptor has no binding; an ARD/APD override wins over its binding), and a record write grows `SQL_DESC_COUNT`. The IPD `SQL_DESC_NAME` is R/W per the reference; an IRD rejects every field except `ARRAY_STATUS_PTR` and `ROWS_PROCESSED_PTR` with `HY016`, and the IRD rows-processed pointer is R/W per the reference. Record 0 and a negative record are `07009`; `ALLOC_TYPE` is read-only `HY091`; an unknown identifier is `HY091`. Diagnostics post on the descriptor | ABI `exports_all_entrypoints`; Replay `set_desc_field_*` (two scenarios pending); unit `descriptor.rs` |
+| `SQLSetDescFieldW` | Wide form of `SQLSetDescField` sharing its field model: an integer field's value travels in `ValuePtr` and a pointer field's address is in `ValuePtr`, both ignoring `BufferLength`; a character field is UTF-16LE with a **byte-counted** `BufferLength` (an odd count floors to whole units, `SQL_NTS` scans to the NUL unit, and any other negative length is `HY090`), and a terminator the count includes is trimmed before storage. The IPD `SQL_DESC_NAME` is R/W per the reference (the capture rejects it with `HY092`, so five character scenarios stay pending). Header/record writes and the `07009`/`HY091`/`HY016` rules match the ANSI form. Diagnostics post on the descriptor | ABI `set_desc_field_w_through_the_dll`; Replay `set_desc_field_w_*` (five scenarios pending); unit `descriptor.rs` |
 | `SQLNumParams` | `HY010` before a successful prepare; reports the prepared text's `?` marker count (literals, identifiers, and comments skipped) | SDK `statement_bind_parameter`; ABI `bind_parameter_through_the_dll` |
 | `SQLDescribeParam` | `HY010` before prepare; `07009` below 1 and past the markers; sidecar states; malformed record `HY000`; transport `08S01` | SDK `statement_bind_parameter::describe_param_*`; ABI `bind_parameter_through_the_dll`; SDK `run_ok_path` against the mock and the CSV samples |
 | `SQLNumResultCols` | `HY010` when neither prepared nor executed; prepared IRD restored after cursor close; null pointer guarded | SDK `statement_num_result_cols`; ABI `num_result_cols_through_the_dll`; Replay `num_result_cols_*` |
@@ -118,17 +119,19 @@ differ from a strict reading or are not exercised by a capture; each is in
 - Catalog replies that are malformed but successful are not yet hardened to
   `HY000`.
 - The remaining wide (`SQL...W`) entrypoints and `SQL_C_WCHAR` in `SQLBindCol`
-  are Phase 5; twenty-two wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
+  are Phase 5; twenty-three wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
   `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`,
   `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`,
   `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`,
   `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`,
   `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSetCursorNameW`,
-  `SQLGetCursorNameW`, `SQLNativeSqlW`, and `SQLGetDescFieldW` — have landed
-  (`SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, and
-  `SQLGetDescFieldW` are captured; the rest are reference-derived
-  without a capture). `SQLColAttributeW`, `SQLGetDiagFieldW`,
-  `SQLGetInfoW`, `SQLGetConnectAttrW`, and `SQLGetDescFieldW` count
+  `SQLGetCursorNameW`, `SQLNativeSqlW`, `SQLGetDescFieldW`, and
+  `SQLSetDescFieldW` — have landed
+  (`SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`,
+  `SQLGetDescFieldW`, and `SQLSetDescFieldW` are captured; the rest are
+  reference-derived without a capture). `SQLColAttributeW`, `SQLGetDiagFieldW`,
+  `SQLGetInfoW`, `SQLGetConnectAttrW`, `SQLGetDescFieldW`, and
+  `SQLSetDescFieldW` count
   `BufferLength`/`StringLengthPtr` in bytes, not `SQLWCHAR` units as
   `SQLDescribeColW`, `SQLGetDiagRecW`, `SQLTablesW`, `SQLColumnsW`,
   `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSetCursorNameW`,
