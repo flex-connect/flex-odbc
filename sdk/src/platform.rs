@@ -421,6 +421,46 @@ impl CommandSpec {
         let program = resolve_program(&program, base_dir)?;
         Ok(Self { program, args })
     }
+
+    /// Parse a command line whose program must be an absolute path.
+    ///
+    /// No shell, no `PATH` lookup, and no current-directory fallback.
+    pub fn parse_absolute(raw: &str) -> Result<Self, PlatformError> {
+        if raw.trim().is_empty() {
+            return Err(PlatformError::CommandLine(
+                "the command line is empty".to_owned(),
+            ));
+        }
+
+        let mut tokens = split_command_line(raw)?;
+        if tokens.is_empty() {
+            return Err(PlatformError::CommandLine(
+                "the command line is empty".to_owned(),
+            ));
+        }
+
+        let program = tokens.remove(0);
+        if program.trim().is_empty() {
+            return Err(PlatformError::CommandLine(
+                "the command line has no program".to_owned(),
+            ));
+        }
+
+        let candidate = Path::new(&program);
+        if !candidate.is_absolute() {
+            return Err(PlatformError::ProgramNotAbsolute { program });
+        }
+        if !candidate.is_file() {
+            return Err(PlatformError::ProgramNotFound {
+                tried: vec![candidate.to_path_buf()],
+            });
+        }
+
+        Ok(Self {
+            program: candidate.to_path_buf(),
+            args: tokens,
+        })
+    }
 }
 
 fn resolve_program(program: &str, base_dir: Option<&Path>) -> Result<PathBuf, PlatformError> {
@@ -930,6 +970,28 @@ mod tests {
         let spec = CommandSpec::parse("definitely-not-installed-xyz --flag", None).expect("spec");
         assert_eq!(spec.program, PathBuf::from("definitely-not-installed-xyz"));
         assert_eq!(spec.args, vec!["--flag".to_owned()]);
+    }
+
+    #[test]
+    fn parse_absolute_rejects_a_relative_or_bare_program() {
+        for raw in [r"relative\provider.exe --flag", "provider.exe"] {
+            assert!(
+                matches!(
+                    CommandSpec::parse_absolute(raw),
+                    Err(PlatformError::ProgramNotAbsolute { .. })
+                ),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_absolute_accepts_an_existing_absolute_program() {
+        let program = std::env::current_exe().expect("current executable path");
+        let raw = format!("\"{}\" --flag value", program.display());
+        let spec = CommandSpec::parse_absolute(&raw).expect("absolute spec");
+        assert_eq!(spec.program, program);
+        assert_eq!(spec.args, vec!["--flag".to_owned(), "value".to_owned()]);
     }
 
     #[test]
