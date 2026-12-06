@@ -71,6 +71,10 @@ pub struct RecordOverrides {
     pub concise_type: Option<SQLSMALLINT>,
     /// `SQL_DESC_OCTET_LENGTH`.
     pub octet_length: Option<SQLLEN>,
+    /// `SQL_DESC_PRECISION`.
+    pub precision: Option<SQLLEN>,
+    /// `SQL_DESC_SCALE`.
+    pub scale: Option<SQLLEN>,
     /// `SQL_DESC_NAME` for an IPD parameter name.
     pub name: Option<String>,
     /// `SQL_DESC_DATA_PTR`.
@@ -203,6 +207,22 @@ impl DescriptorRecord {
         self
     }
 
+    /// Whether the application wrote any state on this record: an ARD/APD
+    /// binding or a field override. A record with none carries only metadata,
+    /// so releasing an application record can trim the trailing empty ones.
+    fn has_application_state(&self) -> bool {
+        self.binding.is_some()
+            || self.parameter.is_some()
+            || self.overrides.concise_type.is_some()
+            || self.overrides.octet_length.is_some()
+            || self.overrides.precision.is_some()
+            || self.overrides.scale.is_some()
+            || self.overrides.name.is_some()
+            || self.overrides.data_ptr.is_some()
+            || self.overrides.indicator_ptr.is_some()
+            || self.overrides.octet_length_ptr.is_some()
+    }
+
     /// The numeric `SQL_DESC_*` field value, or `None` when `field` is not a
     /// numeric descriptor field. `SQL_DESC_COUNT` is a header field on the
     /// descriptor, not a record field.
@@ -332,6 +352,16 @@ impl DescriptorRecord {
         }
         if field == SQL_DESC_OCTET_LENGTH {
             if let Some(value) = self.overrides.octet_length {
+                return Some(value);
+            }
+        }
+        if matches!(field, SQL_DESC_PRECISION | SQL_COLUMN_PRECISION) {
+            if let Some(value) = self.overrides.precision {
+                return Some(value);
+            }
+        }
+        if matches!(field, SQL_DESC_SCALE | SQL_COLUMN_SCALE) {
+            if let Some(value) = self.overrides.scale {
                 return Some(value);
             }
         }
@@ -1071,6 +1101,73 @@ impl Descriptor {
         grow_records(&mut records, index);
         records[index].overrides.name = Some(text);
         Ok(())
+    }
+
+    /// `SQLSetDescRec`: write one record's binding fields in a single call.
+    ///
+    /// The call sets `SQL_DESC_TYPE`/`SQL_DESC_CONCISE_TYPE`,
+    /// `SQL_DESC_OCTET_LENGTH`, `SQL_DESC_PRECISION`, `SQL_DESC_SCALE`, and the
+    /// data, octet-length, and indicator pointers; a record past the count
+    /// grows `SQL_DESC_COUNT` to it. A null `DataPtr` releases the record on an
+    /// ARD or an explicitly allocated descriptor, so the count shrinks; on an
+    /// APD it records a null pointer instead (the reference unbinds only an
+    /// ARD column). A negative record and record 0 are `07009`; an IRD is
+    /// `HY016`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_desc_rec(
+        &self,
+        rec_number: i32,
+        type_code: SQLSMALLINT,
+        _sub_type: SQLSMALLINT,
+        length: SQLLEN,
+        precision: SQLSMALLINT,
+        scale: SQLSMALLINT,
+        data_ptr: Option<usize>,
+        octet_length_ptr: Option<usize>,
+        indicator_ptr: Option<usize>,
+    ) -> Result<(), DescriptorSetError> {
+        // An IRD is read-only; the reference spells this out as HY016.
+        if self.kind == Some(DescriptorKind::Ird) {
+            return Err(DescriptorSetError::ImplementationRow);
+        }
+        // Records are numbered from 1; record 0 is the bookmark, which this
+        // driver does not model (bookmarks are off).
+        if rec_number <= 0 {
+            return Err(DescriptorSetError::InvalidIndex);
+        }
+        let index = (rec_number as usize) - 1;
+        if data_ptr.is_none() && matches!(self.kind, Some(DescriptorKind::Ard) | None) {
+            self.unbind_record(index);
+            return Ok(());
+        }
+        let mut records = lock(&self.records);
+        grow_records(&mut records, index);
+        let record = &mut records[index];
+        record.overrides.concise_type = Some(type_code);
+        record.overrides.octet_length = Some(length);
+        record.overrides.precision = Some(SQLLEN::from(precision));
+        record.overrides.scale = Some(SQLLEN::from(scale));
+        record.overrides.data_ptr = Some(data_ptr.unwrap_or(0));
+        record.overrides.octet_length_ptr = Some(octet_length_ptr.unwrap_or(0));
+        record.overrides.indicator_ptr = Some(indicator_ptr.unwrap_or(0));
+        Ok(())
+    }
+
+    /// Release one record's application state and trim the trailing records
+    /// that no longer carry any, so `SQL_DESC_COUNT` follows.
+    fn unbind_record(&self, index: usize) {
+        let mut records = lock(&self.records);
+        if let Some(record) = records.get_mut(index) {
+            record.binding = None;
+            record.parameter = None;
+            record.overrides = RecordOverrides::default();
+        }
+        while records
+            .last()
+            .is_some_and(|record| !record.has_application_state())
+        {
+            records.pop();
+        }
     }
 }
 
@@ -2084,6 +2181,108 @@ mod tests {
         assert_eq!(
             ird.desc_rec_numeric(&time, SQL_DESC_DATETIME_INTERVAL_CODE),
             Some(SQLLEN::from(SQL_CODE_TIME))
+        );
+    }
+
+    #[test]
+    fn set_desc_rec_writes_the_record_fields_and_grows_the_count() {
+        let descriptor = Descriptor::explicit(3);
+
+        descriptor
+            .set_desc_rec(3, 1, 0, 8, 0, 0, Some(0x1000), Some(0x2000), Some(0x3000))
+            .expect("record 3 write");
+
+        assert_eq!(descriptor.record_count(), 3);
+        let record = descriptor.record(3).expect("record 3");
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_CONCISE_TYPE),
+            Some(1)
+        );
+        assert_eq!(record.descriptor_numeric(None, SQL_DESC_TYPE), Some(1));
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_OCTET_LENGTH),
+            Some(8)
+        );
+        assert_eq!(
+            record.descriptor_pointer(None, SQL_DESC_DATA_PTR),
+            Some(0x1000)
+        );
+        assert_eq!(
+            record.descriptor_pointer(None, SQL_DESC_INDICATOR_PTR),
+            Some(0x3000)
+        );
+        assert_eq!(
+            record.descriptor_pointer(None, SQL_DESC_OCTET_LENGTH_PTR),
+            Some(0x2000)
+        );
+    }
+
+    #[test]
+    fn set_desc_rec_stores_numeric_precision_and_scale() {
+        let descriptor = Descriptor::explicit(3);
+
+        descriptor
+            .set_desc_rec(1, 2, 0, 16, 10, 2, Some(1), Some(2), Some(3))
+            .expect("numeric record");
+
+        let record = descriptor.record(1).expect("record 1");
+        assert_eq!(record.descriptor_numeric(None, SQL_DESC_TYPE), Some(2));
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_OCTET_LENGTH),
+            Some(16)
+        );
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_PRECISION),
+            Some(10)
+        );
+        assert_eq!(record.descriptor_numeric(None, SQL_DESC_SCALE), Some(2));
+    }
+
+    #[test]
+    fn set_desc_rec_null_data_ptr_unbinds_and_drops_the_count() {
+        let descriptor = Descriptor::explicit(3);
+        descriptor
+            .set_desc_rec(1, 1, 0, 32, 0, 0, Some(1), Some(2), Some(3))
+            .expect("bound record");
+        assert_eq!(descriptor.record_count(), 1);
+
+        descriptor
+            .set_desc_rec(1, 1, 0, 32, 0, 0, None, Some(2), Some(3))
+            .expect("unbind record");
+
+        assert_eq!(descriptor.record_count(), 0);
+    }
+
+    #[test]
+    fn set_desc_rec_record_zero_on_an_implicit_apd_is_rejected_for_every_pointer_set() {
+        let apd = Descriptor::implicit(DescriptorKind::Apd, 1);
+        for (data, string_length, indicator) in [(Some(1), Some(2), Some(3)), (None, None, None)] {
+            assert_eq!(
+                apd.set_desc_rec(0, 1, 0, 32, 0, 0, data, string_length, indicator),
+                Err(DescriptorSetError::InvalidIndex)
+            );
+        }
+        assert_eq!(apd.record_count(), 0);
+    }
+
+    #[test]
+    fn set_desc_rec_rejects_bookmark_negative_and_ird_records() {
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        assert_eq!(
+            ipd.set_desc_rec(0, 1, 0, 32, 0, 0, Some(1), Some(2), Some(3)),
+            Err(DescriptorSetError::InvalidIndex)
+        );
+
+        let descriptor = Descriptor::explicit(1);
+        assert_eq!(
+            descriptor.set_desc_rec(-1, 1, 0, 32, 0, 0, Some(1), Some(2), Some(3)),
+            Err(DescriptorSetError::InvalidIndex)
+        );
+
+        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        assert_eq!(
+            ird.set_desc_rec(1, 1, 0, 32, 0, 0, Some(1), Some(2), Some(3)),
+            Err(DescriptorSetError::ImplementationRow)
         );
     }
 }

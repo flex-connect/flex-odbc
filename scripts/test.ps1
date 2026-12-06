@@ -126,6 +126,7 @@ try {
                 'SQLGetDescRec',
                 'SQLSetDescField',
                 'SQLSetDescFieldW',
+                'SQLSetDescRec',
                 'SQLNumParams',
                 'SQLDescribeParam',
                 'SQLNumResultCols',

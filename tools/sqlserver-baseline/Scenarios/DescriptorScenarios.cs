@@ -1808,5 +1808,161 @@ internal static partial class Scenarios
                 match: ["return", "sql_state"],
                 handleName: "stmt");
         }),
+
+        // SQLSetDescRec: the record-write path over the same descriptor model.
+        // Each write is observed by a following SQLGetDescField on the same
+        // record.
+
+        new("set_desc_rec_explicit_record_round_trip", 5, "flex","portable", context =>
+        {
+            // Type, octet length, precision, scale, and the three deferred
+            // pointers written in one call read back from the same explicit
+            // descriptor record. Setting SQL_DESC_TYPE also sets
+            // SQL_DESC_CONCISE_TYPE to the same concise type.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.SetDescRec(desc, 1, Odbc.SQL_C_CHAR, 0, 32, 0, 0);
+            context.GetDescFieldNumeric(desc, 0, Odbc.SQL_DESC_COUNT);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_TYPE);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_CONCISE_TYPE);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_OCTET_LENGTH);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_PRECISION);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_SCALE);
+            context.GetDescFieldPointer(desc, 1, Odbc.SQL_DESC_DATA_PTR);
+            context.GetDescFieldPointer(desc, 1, Odbc.SQL_DESC_INDICATOR_PTR);
+            context.GetDescFieldPointer(desc, 1, Odbc.SQL_DESC_OCTET_LENGTH_PTR);
+        }),
+        new("set_desc_rec_explicit_numeric_precision_scale", 5, "flex","portable", context =>
+        {
+            // Non-zero precision and scale on a numeric type are stored
+            // explicitly, and the record pointer consistency check accepts
+            // them.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.SetDescRec(
+                desc, 1, Odbc.SQL_C_NUMERIC, 0, 16, 10, 2);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_TYPE);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_OCTET_LENGTH);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_PRECISION);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_SCALE);
+        }),
+        new("set_desc_rec_explicit_count_growth", 5, "flex","portable", context =>
+        {
+            // Setting record 3 changes SQL_DESC_COUNT to 3.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.SetDescRec(desc, 3, Odbc.SQL_C_CHAR, 0, 8, 0, 0);
+            context.GetDescFieldNumeric(desc, 0, Odbc.SQL_DESC_COUNT);
+            context.GetDescFieldNumeric(desc, 3, Odbc.SQL_DESC_TYPE);
+        }),
+        new("set_desc_rec_null_pointers", 5, "flex","portable", context =>
+        {
+            // A null DataPtr unbinds the record: after the second call
+            // SQL_DESC_COUNT is 0 and the record field reads SQL_NO_DATA
+            // because the record no longer exists.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.SetDescRec(desc, 1, Odbc.SQL_C_CHAR, 0, 32, 0, 0);
+            context.SetDescRec(
+                desc, 1, Odbc.SQL_C_CHAR, 0, 32, 0, 0,
+                nullDataPtr: true,
+                nullStringLengthPtr: true,
+                nullIndicatorPtr: true);
+            context.GetDescFieldNumeric(desc, 0, Odbc.SQL_DESC_COUNT);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_TYPE);
+            context.GetDescFieldPointer(desc, 1, Odbc.SQL_DESC_DATA_PTR);
+            context.GetDescFieldPointer(desc, 1, Odbc.SQL_DESC_INDICATOR_PTR);
+            context.GetDescFieldPointer(desc, 1, Odbc.SQL_DESC_OCTET_LENGTH_PTR);
+        }),
+        new("set_desc_rec_implicit_ard_round_trip", 5, "flex","portable", context =>
+        {
+            // The statement's implicit ARD accepts a record written through its
+            // handle, growing SQL_DESC_COUNT and reading the fields back.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard", "setup");
+            context.SetDescRec(ard, 1, Odbc.SQL_C_SLONG, 0, 4, 0, 0);
+            context.GetDescFieldNumeric(ard, 0, Odbc.SQL_DESC_COUNT);
+            context.GetDescFieldNumeric(ard, 1, Odbc.SQL_DESC_TYPE);
+            context.GetDescFieldNumeric(ard, 1, Odbc.SQL_DESC_OCTET_LENGTH);
+            context.GetDescFieldPointer(ard, 1, Odbc.SQL_DESC_DATA_PTR);
+            context.GetDescFieldPointer(ard, 1, Odbc.SQL_DESC_INDICATOR_PTR);
+            context.GetDescFieldPointer(ard, 1, Odbc.SQL_DESC_OCTET_LENGTH_PTR);
+        }),
+        new("set_desc_rec_ard_null_data_ptr_unbinds", 5, "flex","portable", context =>
+        {
+            // A null DataPtr on the ARD unbinds the column SQLBindCol bound:
+            // SQL_DESC_COUNT drops to 0 and the record field reads SQL_NO_DATA.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard", "setup");
+            context.SetDescRec(
+                ard, 1, Odbc.SQL_C_CHAR, 0, 32, 0, 0,
+                nullDataPtr: true);
+            context.GetDescFieldNumeric(ard, 0, Odbc.SQL_DESC_COUNT);
+            context.GetDescFieldPointer(ard, 1, Odbc.SQL_DESC_DATA_PTR);
+        }),
+        new("set_desc_rec_implicit_apd_rec_zero", 5, "flex","portable", context =>
+        {
+            // Record 0 on an implicitly allocated APD. The reference says
+            // SQL_ERROR/07009; SQLSRV32 returns SQL_ERROR/07006 for this write
+            // with non-null pointers. The capture keeps the 07006 answer; the
+            // host follows the reference and returns 07009, so the scenario is
+            // an explicit PENDING_REPLAY deviation. An explicitly allocated
+            // application descriptor is not subject to this error.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr apd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, "apd", "setup");
+            context.SetDescRec(
+                apd, 0, Odbc.SQL_C_CHAR, 0, 32, 0, 0,
+                match: ["return", "sql_state"]);
+        }),
+        new("set_desc_rec_negative_rec_number", 5, "flex","portable", context =>
+        {
+            // A negative RecNumber is SQL_ERROR/07009.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.SetDescRec(
+                desc, -1, Odbc.SQL_C_CHAR, 0, 32, 0, 0,
+                match: ["return", "sql_state"]);
+        }),
+        new("set_desc_rec_ipd_bookmark_rec_number", 5, "flex","portable", context =>
+        {
+            // Record 0 on the IPD is the bookmark record: SQL_ERROR/07009.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr ipd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_PARAM_DESC, "ipd", "setup");
+            context.SetDescRec(
+                ipd, 0, Odbc.SQL_C_CHAR, 0, 32, 0, 0,
+                match: ["return", "sql_state"]);
+        }),
+        new("set_desc_rec_ird_handle", 5, "flex","portable", context =>
+        {
+            // SQLSetDescRec must not be called on an IRD:
+            // SQL_ERROR/HY016.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.SetDescRec(
+                ird, 1, Odbc.SQL_C_CHAR, 0, 32, 0, 0,
+                match: ["return", "sql_state"]);
+        }),
+        new("set_desc_rec_invalid_handle", 5, "flex","dm", context =>
+        {
+            // A null descriptor handle is SQL_INVALID_HANDLE (Driver Manager).
+            context.SetDescRec(
+                IntPtr.Zero, 1, Odbc.SQL_C_CHAR, 0, 32, 0, 0,
+                match: ["return", "sql_state"]);
+        }),
+        new("set_desc_rec_wrong_handle_type", 5, "flex","dm", context =>
+        {
+            // A statement handle passed as SQLHDESC is SQL_INVALID_HANDLE.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetDescRec(
+                stmt, 1, Odbc.SQL_C_CHAR, 0, 32, 0, 0,
+                match: ["return", "sql_state"],
+                handleName: "stmt");
+        }),
     ];
 }

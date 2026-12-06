@@ -721,6 +721,23 @@ pub trait DriverApi {
         buffer_length: SQLINTEGER,
     ) -> SQLRETURN;
 
+    /// `SQLSetDescRec`: write one descriptor record's fields. `None` passes a
+    /// null pointer for each of the three deferred pointer arguments.
+    #[allow(clippy::too_many_arguments)]
+    fn set_desc_rec(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        type_code: SQLSMALLINT,
+        sub_type: SQLSMALLINT,
+        length: SQLLEN,
+        precision: SQLSMALLINT,
+        scale: SQLSMALLINT,
+        data_ptr: Option<SQLPOINTER>,
+        string_length_ptr: Option<SQLPOINTER>,
+        indicator_ptr: Option<SQLPOINTER>,
+    ) -> SQLRETURN;
+
     /// `SQLCopyDesc`: copy every field from `source` to `target` except
     /// `SQL_DESC_ALLOC_TYPE`.
     fn copy_desc(&self, source: SQLHDESC, target: SQLHDESC) -> SQLRETURN;
@@ -1320,6 +1337,34 @@ impl DriverApi for LibraryDriver {
         set_desc_field_character_w(desc, rec, field, text, buffer_length)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn set_desc_rec(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        type_code: SQLSMALLINT,
+        sub_type: SQLSMALLINT,
+        length: SQLLEN,
+        precision: SQLSMALLINT,
+        scale: SQLSMALLINT,
+        data_ptr: Option<SQLPOINTER>,
+        string_length_ptr: Option<SQLPOINTER>,
+        indicator_ptr: Option<SQLPOINTER>,
+    ) -> SQLRETURN {
+        set_desc_rec(
+            desc,
+            rec,
+            type_code,
+            sub_type,
+            length,
+            precision,
+            scale,
+            data_ptr,
+            string_length_ptr,
+            indicator_ptr,
+        )
+    }
+
     fn copy_desc(&self, source: SQLHDESC, target: SQLHDESC) -> SQLRETURN {
         copy_desc(source, target)
     }
@@ -1837,6 +1882,18 @@ type SetDescFieldWFn = unsafe extern "system" fn(
     SQLPOINTER,
     SQLINTEGER,
 ) -> SQLRETURN;
+type SetDescRecFn = unsafe extern "system" fn(
+    SQLHDESC,
+    SQLSMALLINT,
+    SQLSMALLINT,
+    SQLSMALLINT,
+    SQLLEN,
+    SQLSMALLINT,
+    SQLSMALLINT,
+    SQLPOINTER,
+    *mut SQLLEN,
+    *mut SQLLEN,
+) -> SQLRETURN;
 type CopyDescFn = unsafe extern "system" fn(SQLHDESC, SQLHDESC) -> SQLRETURN;
 type GetDiagFieldFn = unsafe extern "system" fn(
     SQLSMALLINT,
@@ -1884,6 +1941,7 @@ pub struct DllDriver {
     get_desc_rec: GetDescRecFn,
     set_desc_field: SetDescFieldFn,
     set_desc_field_w: SetDescFieldWFn,
+    set_desc_rec: SetDescRecFn,
     copy_desc: CopyDescFn,
     num_result_cols: NumResultColsFn,
     describe_col: DescribeColFn,
@@ -1961,6 +2019,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLSetDescField: {error}"))?;
         let set_desc_field_w = *unsafe { library.get::<SetDescFieldWFn>(b"SQLSetDescFieldW\0") }
             .map_err(|error| format!("missing SQLSetDescFieldW: {error}"))?;
+        let set_desc_rec = *unsafe { library.get::<SetDescRecFn>(b"SQLSetDescRec\0") }
+            .map_err(|error| format!("missing SQLSetDescRec: {error}"))?;
         let copy_desc = *unsafe { library.get::<CopyDescFn>(b"SQLCopyDesc\0") }
             .map_err(|error| format!("missing SQLCopyDesc: {error}"))?;
         let num_result_cols = *unsafe { library.get::<NumResultColsFn>(b"SQLNumResultCols\0") }
@@ -2040,6 +2100,7 @@ impl DllDriver {
             get_desc_rec,
             set_desc_field,
             set_desc_field_w,
+            set_desc_rec,
             copy_desc,
             num_result_cols,
             describe_col,
@@ -2602,6 +2663,45 @@ impl DriverApi for DllDriver {
         // unit length (it includes the NUL unit).
         unsafe {
             (self.set_desc_field_w)(desc, rec, field, text.as_ptr() as SQLPOINTER, buffer_length)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_desc_rec(
+        &self,
+        desc: SQLHDESC,
+        rec: SQLSMALLINT,
+        type_code: SQLSMALLINT,
+        sub_type: SQLSMALLINT,
+        length: SQLLEN,
+        precision: SQLSMALLINT,
+        scale: SQLSMALLINT,
+        data_ptr: Option<SQLPOINTER>,
+        string_length_ptr: Option<SQLPOINTER>,
+        indicator_ptr: Option<SQLPOINTER>,
+    ) -> SQLRETURN {
+        let data = data_ptr.unwrap_or(std::ptr::null_mut());
+        let string_length = string_length_ptr
+            .unwrap_or(std::ptr::null_mut())
+            .cast::<SQLLEN>();
+        let indicator = indicator_ptr
+            .unwrap_or(std::ptr::null_mut())
+            .cast::<SQLLEN>();
+        // SAFETY: the descriptor handle is live; the pointers are caller-owned
+        // addresses that SQLSetDescRec stores without dereferencing.
+        unsafe {
+            (self.set_desc_rec)(
+                desc,
+                rec,
+                type_code,
+                sub_type,
+                length,
+                precision,
+                scale,
+                data,
+                string_length,
+                indicator,
+            )
         }
     }
 
@@ -3802,6 +3902,46 @@ pub fn set_desc_field_character(
     // SAFETY: the descriptor handle is live and `text` is readable for its
     // length (it includes the NUL terminator).
     unsafe { SQLSetDescField(desc, rec, field, text.as_ptr() as SQLPOINTER, buffer_length) }
+}
+
+/// `SQLSetDescRec`: write one descriptor record's fields; `None` passes a null
+/// pointer for each of the three deferred pointer arguments.
+#[allow(clippy::too_many_arguments)]
+pub fn set_desc_rec(
+    desc: SQLHDESC,
+    rec: SQLSMALLINT,
+    type_code: SQLSMALLINT,
+    sub_type: SQLSMALLINT,
+    length: SQLLEN,
+    precision: SQLSMALLINT,
+    scale: SQLSMALLINT,
+    data_ptr: Option<SQLPOINTER>,
+    string_length_ptr: Option<SQLPOINTER>,
+    indicator_ptr: Option<SQLPOINTER>,
+) -> SQLRETURN {
+    let data = data_ptr.unwrap_or(std::ptr::null_mut());
+    let string_length = string_length_ptr
+        .unwrap_or(std::ptr::null_mut())
+        .cast::<SQLLEN>();
+    let indicator = indicator_ptr
+        .unwrap_or(std::ptr::null_mut())
+        .cast::<SQLLEN>();
+    // SAFETY: the descriptor handle is live; the pointers are caller-owned
+    // addresses that SQLSetDescRec stores without dereferencing.
+    unsafe {
+        SQLSetDescRec(
+            desc,
+            rec,
+            type_code,
+            sub_type,
+            length,
+            precision,
+            scale,
+            data,
+            string_length,
+            indicator,
+        )
+    }
 }
 
 /// `SQLCopyDesc`: copy every descriptor field from `source` to `target`

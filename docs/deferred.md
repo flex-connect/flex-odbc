@@ -1535,6 +1535,42 @@ behavior to resolve an item silently.
 - Needed: capture an execute-after-copy scenario, then map the copied binding
   into the APD's parameter state (and the reverse for IRD-to-IPD); deferred.
 
+## SQLSetDescRec (Phase 5)
+
+### 2026-12-06 — SQLSetDescRec implicit-APD RecNumber 0 returns `07006`, not `07009` — resolved (follow the reference)
+- Found by: odbc-tester, while capturing `SQLSetDescRec` (Phase 5)
+- Observed: the reference's `07009` row says RecNumber 0 on an implicitly
+  allocated APD is `SQL_ERROR`/`07009`, for every pointer combination. SQLSRV32
+  returns `SQL_ERROR`/`07006` ("Restricted data type attribute violation") for
+  a write with non-null data/indicator/octet-length pointers and `SQL_SUCCESS`
+  when all three are null. `set_desc_rec_implicit_apd_rec_zero` keeps the 07006
+  answer (non-null pointers).
+- Decision (architect, 2026-12-06): follow the reference. The host returns
+  `SQL_ERROR`/`07009` for RecNumber 0 on an implicitly allocated APD regardless
+  of the pointers; an explicitly allocated application descriptor is not subject
+  to this error. The capture is unchanged and the scenario is an explicit
+  `PENDING_REPLAY` entry recording the captured `07006` as the documented
+  deviation. The coder implements the rule and its unit tests; no host
+  implementation is added by the fixture.
+
+### 2026-12-06 — SQLSetDescRec SubType, bookmark records, and HY021 are uncaptured — open
+- Found by: odbc-tester (capture) and odbc-reviewer (implicit ARD), while
+  delivering `SQLSetDescRec` (Phase 5)
+- Observed: the fixture covers Type, Length, Precision, Scale, the three
+  deferred pointers, count growth, and the captured error paths. It does not
+  capture the `SQL_DESC_DATETIME_INTERVAL_CODE` write (`Type`
+  SQL_DATETIME/SQL_INTERVAL with a datetime/interval SubType), an explicit
+  descriptor RecNumber 0 (the ADR 0006 record model has no bookmark record),
+  an implicit ARD RecNumber 0, or the `HY021` consistency-check failure. The
+  reference's `07009` row lists RecNumber 0 for an implicitly allocated APD and
+  for an IPD, and a negative record; it does not list an implicit ARD record 0
+  (an ARD bookmark binds the bookmark column) and exempts an explicitly
+  allocated application descriptor. The host currently returns `07009` for
+  every `RecNumber <= 0` because no descriptor kind carries a bookmark record,
+  so the implicit-ARD and explicit-descriptor bookmark writes are unmodeled.
+- Needed: a separate capture and bookmark-record model extension if the
+  architect wants those rules in a later slice; no expectation is asserted now.
+
 ## SQLGetDescRec (Phase 5)
 
 ### 2026-12-06 — SQLGetDescRec `LengthPtr` returns SQL_DESC_LENGTH on the IRD — resolved
