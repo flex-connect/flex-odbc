@@ -204,6 +204,7 @@ impl SetupProvider {
             });
         }
         let payload = serde_json::to_vec(request).map_err(ProviderError::RequestEncoding)?;
+        let deadline = Instant::now().checked_add(self.timeout);
 
         let mut child = Command::new(&self.command.program)
             .args(&self.command.args)
@@ -238,7 +239,6 @@ impl SetupProvider {
             let _ = read_tx.send(read_bounded(stdout));
         });
 
-        let deadline = Instant::now().checked_add(self.timeout);
         let mut read_result: Option<ReadOutcome> = None;
         let mut write_result: Option<std::io::Result<()>> = None;
         let mut status: Option<ExitStatus> = None;
