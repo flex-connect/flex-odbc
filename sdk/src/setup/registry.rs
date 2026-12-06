@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 use crate::platform::registry::{self, Root};
-use crate::setup::dsn::{self, DsnError};
+use crate::setup::dsn::{self, ConnectionString, DsnError};
 
 /// Test/deployment override: a registry path relative to `HKCU`.
 pub const ODBCINI_ROOT_ENV: &str = "FLEX_ODBC_ODBCINI_ROOT";
@@ -189,6 +189,24 @@ impl OdbcIni {
             return Ok(Some(entry));
         }
         self.read_dsn_in(Scope::System, name)
+    }
+
+    /// Resolve the application's `DSN` keyword against ODBC.INI and return the
+    /// canonical completed connection string.
+    ///
+    /// `None` means the input carries no usable `DSN`, names an unregistered
+    /// data source, or the registry cannot be read; the caller forwards and
+    /// echoes the input unchanged in every one of those cases. A blank `DSN`
+    /// is treated as absent. Resolution reads only the parser and the registry:
+    /// it never consults the setup schema.
+    pub fn resolve(&self, input: &str) -> Option<String> {
+        let explicit = ConnectionString::parse(input).ok()?;
+        let name = explicit.dsn_name()?;
+        if name.trim().is_empty() {
+            return None;
+        }
+        let entry = self.read_dsn(name).ok()??;
+        Some(dsn::complete_connection_string(&explicit, entry.values()))
     }
 
     /// Write `name` like `SQLWriteDSNToIni`: replace the whole section, set
@@ -662,5 +680,132 @@ mod tests {
         assert_eq!(sources.len(), 2);
         assert!(sources.contains_key("Sales"));
         assert!(sources.contains_key("Inventory"));
+    }
+
+    fn resolved(ini: &OdbcIni, input: &str) -> ConnectionString {
+        ConnectionString::parse(
+            &ini.resolve(input)
+                .unwrap_or_else(|| panic!("'{input}' should resolve")),
+        )
+        .expect("the completed string parses")
+    }
+
+    #[test]
+    fn resolve_merges_the_registry_entry_and_completes_the_string() {
+        let (ini, _root, _env) = fixture();
+        ini.write_dsn(
+            Scope::User,
+            "Sales",
+            "Sample Driver",
+            &values(&[("Server", "stored"), ("Database", "db")]),
+        )
+        .expect("write");
+
+        let completed = ini.resolve("DSN=Sales;UID=u").expect("resolved");
+        assert!(completed.starts_with("DSN=Sales;DRIVER=Sample Driver;UID=u;"));
+        let parsed = ConnectionString::parse(&completed).expect("parse");
+        assert_eq!(parsed.get("Server"), Some("stored"));
+        assert_eq!(parsed.get("Database"), Some("db"));
+        assert_eq!(parsed.get("UID"), Some("u"));
+    }
+
+    #[test]
+    fn resolve_prefers_explicit_values_and_the_first_occurrence() {
+        let (ini, _root, _env) = fixture();
+        ini.write_dsn(
+            Scope::User,
+            "Sales",
+            "Stored Driver",
+            &values(&[("Server", "stored"), ("UID", "stored"), ("PWD", "stored")]),
+        )
+        .expect("write");
+
+        let parsed = resolved(
+            &ini,
+            "DSN=Sales;Server=explicit;server=ignored;UID=argument",
+        );
+        assert_eq!(parsed.get("Server"), Some("explicit"));
+        assert_eq!(parsed.get("UID"), Some("argument"));
+        assert_eq!(parsed.get("PWD"), Some("stored"));
+        assert_eq!(parsed.get("DRIVER"), Some("Stored Driver"));
+    }
+
+    #[test]
+    fn resolve_prefers_the_user_scope() {
+        let (ini, _root, _env) = fixture();
+        ini.write_dsn(Scope::User, "Sales", "User Driver", &BTreeMap::new())
+            .expect("user");
+        ini.write_dsn(Scope::System, "Sales", "System Driver", &BTreeMap::new())
+            .expect("system");
+
+        assert_eq!(
+            resolved(&ini, "DSN=Sales;").get("DRIVER"),
+            Some("User Driver")
+        );
+    }
+
+    #[test]
+    fn resolve_returns_none_for_absent_blank_or_unregistered_dsns() {
+        let (ini, _root, _env) = fixture();
+        assert_eq!(ini.resolve("Server=stored;"), None);
+        assert_eq!(ini.resolve("DSN=;Server=stored;"), None);
+        assert_eq!(ini.resolve("DSN={   };Server=stored;"), None);
+        assert_eq!(ini.resolve("DSN=Missing;Server=stored;"), None);
+    }
+
+    #[test]
+    fn resolve_treats_a_registry_read_error_as_absent() {
+        let (ini, root, _env) = fixture();
+        let path = format!(r"{}\user\Sales", root.0);
+        let key = registry::create(Root::CurrentUser, &path).expect("create");
+        registry::write_u32(&key, "Driver", 7).expect("write non-string");
+
+        assert_eq!(ini.resolve("DSN=Sales;Server=stored;"), None);
+    }
+
+    #[test]
+    fn resolve_without_a_driver_still_uses_the_other_values() {
+        let (ini, root, _env) = fixture();
+        let path = format!(r"{}\user\Sales", root.0);
+        let key = registry::create(Root::CurrentUser, &path).expect("create");
+        registry::write_string(&key, "Server", "stored").expect("write Server");
+
+        assert_eq!(
+            ini.resolve("DSN=Sales;"),
+            Some("DSN=Sales;Server=stored;".to_owned())
+        );
+    }
+
+    #[test]
+    fn resolve_uses_sqlconnect_arguments_as_explicit_uid_and_pwd() {
+        let (ini, _root, _env) = fixture();
+        ini.write_dsn(
+            Scope::User,
+            "Sales",
+            "Driver",
+            &values(&[("UID", "stored"), ("PWD", "stored")]),
+        )
+        .expect("write");
+
+        let parsed = resolved(&ini, "DSN=Sales;UID=argument;PWD={arg;pw};");
+        assert_eq!(parsed.get("UID"), Some("argument"));
+        assert_eq!(parsed.get("PWD"), Some("arg;pw"));
+    }
+
+    #[test]
+    fn resolve_does_not_require_a_setup_schema() {
+        let (ini, _root, _env) = fixture();
+        ini.write_dsn(
+            Scope::User,
+            "Sales",
+            "Driver",
+            &values(&[("Server", "stored")]),
+        )
+        .expect("write");
+
+        assert_eq!(
+            ini.resolve("DSN=Sales;"),
+            Some("DSN=Sales;DRIVER=Driver;Server=stored;".to_owned())
+        );
     }
 }

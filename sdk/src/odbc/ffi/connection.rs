@@ -78,7 +78,7 @@ pub unsafe extern "system" fn SQLConnect(
             }
         }
 
-        connect(&dbc, &connection_string)
+        connect(&dbc, &connection_string).0
     })
 }
 
@@ -149,7 +149,7 @@ pub unsafe extern "system" fn SQLConnectW(
             }
         }
 
-        connect(&dbc, &connection_string)
+        connect(&dbc, &connection_string).0
     })
 }
 
@@ -187,19 +187,20 @@ pub unsafe extern "system" fn SQLDriverConnect(
                 }
             };
 
-        let return_code = connect(&dbc, &connection_string);
+        // A resolved DSN yields the completed string to echo; without one the
+        // input is echoed unchanged.
+        let (return_code, completed) = connect(&dbc, &connection_string);
         if return_code != SQL_SUCCESS {
             return return_code;
         }
+        let echo = completed.as_deref().unwrap_or(&connection_string);
 
-        // The sidecar does not return a normalised connection string, so echo the
-        // request.
         // SAFETY: the caller owns the output buffer; null is tolerated.
         let write_return = unsafe {
             write_output_string(
                 out_connection_string,
                 string_length_2,
-                &connection_string,
+                echo,
                 string_length_2_ptr,
             )
         };
@@ -213,10 +214,10 @@ pub unsafe extern "system" fn SQLDriverConnect(
 /// `SQLDriverConnectW`: the wide form of `SQLDriverConnect`.
 ///
 /// The connection string arrives as UTF-16LE and is decoded to a Rust `String`
-/// for the shared `connect` path; the echo is re-encoded as UTF-16LE. Length
-/// arguments and `BufferLength` are `SQLWCHAR` (16-bit unit) counts. The
-/// `WindowHandle` and `DriverCompletion` arguments are ignored, as in the ANSI
-/// entrypoint.
+/// for the shared `connect` path; a resolved DSN completes it, and the echo is
+/// re-encoded as UTF-16LE. Length arguments and `BufferLength` are `SQLWCHAR`
+/// (16-bit unit) counts. The `WindowHandle` and `DriverCompletion` arguments are
+/// ignored, as in the ANSI entrypoint.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLDriverConnectW(
     connection_handle: SQLHDBC,
@@ -251,19 +252,20 @@ pub unsafe extern "system" fn SQLDriverConnectW(
                 }
             };
 
-        let return_code = connect(&dbc, &connection_string);
+        // A resolved DSN yields the completed string to echo; without one the
+        // input is echoed unchanged.
+        let (return_code, completed) = connect(&dbc, &connection_string);
         if return_code != SQL_SUCCESS {
             return return_code;
         }
+        let echo = completed.as_deref().unwrap_or(&connection_string);
 
-        // The sidecar does not return a normalised connection string, so echo the
-        // request.
         // SAFETY: the caller owns the output buffer; null is tolerated.
         let write_return = unsafe {
             write_wide_output_string(
                 out_connection_string,
                 string_length_2,
-                &connection_string,
+                echo,
                 string_length_2_ptr,
             )
         };
@@ -638,33 +640,57 @@ pub unsafe extern "system" fn SQLFreeConnect(connection_handle: SQLHDBC) -> SQLR
     guard(|| unsafe { super::allocation::SQLFreeHandle(SQL_HANDLE_DBC, connection_handle) })
 }
 
+/// Resolve the application's `DSN` keyword against ODBC.INI.
+///
+/// Returns the canonical completed connection string when a data source
+/// section resolves, or `None` when the input has no usable `DSN`, names an
+/// unregistered data source, or the registry cannot be read. `None` means the
+/// shared connect path forwards and echoes the input unchanged. Resolution is
+/// the setup parser plus the registry only; it never reads the setup schema.
+#[cfg(windows)]
+fn resolved_connection_string(connection_string: &str) -> Option<String> {
+    crate::setup::registry::OdbcIni::from_env().resolve(connection_string)
+}
+
+#[cfg(not(windows))]
+fn resolved_connection_string(_connection_string: &str) -> Option<String> {
+    None
+}
+
 /// Open the data source on an allocated connection object.
-pub(super) fn connect(dbc: &Connection, connection_string: &str) -> SQLRETURN {
+///
+/// A resolvable `DSN` is merged with the application's keywords and the
+/// completed string is forwarded; the second return value is that completed
+/// string (`None` when the input was forwarded unchanged). A sidecar rejection
+/// is mapped through the operation reply without re-resolving.
+pub(super) fn connect(dbc: &Connection, connection_string: &str) -> (SQLRETURN, Option<String>) {
     if dbc.connected.load(Ordering::Acquire) {
         dbc.diags.set(
             "08002",
             0,
             "Connection name in use: the connection is already open",
         );
-        return SQL_ERROR;
+        return (SQL_ERROR, None);
     }
 
     if connection_string.trim().is_empty() {
         dbc.diags.set("08001", 0, "The connection string is empty");
-        return SQL_ERROR;
+        return (SQL_ERROR, None);
     }
 
     let Some(env) = handles::get_env(dbc.env) else {
         dbc.diags
             .set("08001", 0, "The environment is not available");
-        return SQL_ERROR;
+        return (SQL_ERROR, None);
     };
 
+    let completed = resolved_connection_string(connection_string);
+    let forwarded = completed.as_deref().unwrap_or(connection_string);
     let request = request::Body::Connect(ConnectRequest {
         connection_id: dbc.connection_id,
-        connection_string: connection_string.to_owned(),
+        connection_string: forwarded.to_owned(),
     });
-    match env.request(request) {
+    let return_code = match env.request(request) {
         Ok(response::Body::Operation(operation)) if operation.success => {
             dbc.connected.store(true, Ordering::Release);
             SQL_SUCCESS
@@ -684,7 +710,8 @@ pub(super) fn connect(dbc: &Connection, connection_string: &str) -> SQLRETURN {
             env.shutdown();
             SQL_ERROR
         }
-    }
+    };
+    (return_code, completed)
 }
 
 /// Best-effort release of a connection object before the host forgets it.
