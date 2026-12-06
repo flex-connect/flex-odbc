@@ -125,6 +125,7 @@ internal static class Odbc
     internal const short SQL_DESC_ALLOC_USER = 2;
     internal const int SQL_BIND_BY_COLUMN = 0;
     internal const short SQL_PARAM_INPUT = 1;
+    internal const short SQL_PARAM_INPUT_OUTPUT = 2;
     // The four statement attributes that return implicit descriptor handles.
     internal const int SQL_ATTR_APP_ROW_DESC = 10010;
     internal const int SQL_ATTR_APP_PARAM_DESC = 10011;
@@ -410,6 +411,20 @@ internal static class Odbc
         IntPtr valuePtr,
         int bufferLength,
         out int stringLength);
+
+    /// <summary>
+    /// Write one descriptor field. <c>RecNumber</c> and <c>FieldIdentifier</c>
+    /// are SQLSMALLINT; <c>ValuePtr</c> is marshalled by the caller so an
+    /// integer buffer, a pointer value, or a character buffer can be passed.
+    /// <c>BufferLength</c> is SQLINTEGER.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLSetDescField(
+        IntPtr descriptorHandle,
+        short recNumber,
+        short fieldIdentifier,
+        IntPtr valuePtr,
+        int bufferLength);
 
     /// <summary>
     /// Read a statement attribute. The four descriptor attributes write an

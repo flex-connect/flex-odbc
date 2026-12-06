@@ -2717,6 +2717,125 @@ internal sealed class ScenarioContext
     }
 
     /// <summary>
+    /// Set an integer-valued descriptor field with SQLSetDescField. For an
+    /// integer field the value is passed in ValuePtr itself (cast to
+    /// SQLPOINTER), not through a pointer to it, and BufferLength is ignored;
+    /// <paramref name="bufferLength"/> is recorded so a negative value can
+    /// prove the rule. Diagnostics are captured through SQL_HANDLE_DESC on the
+    /// descriptor handle.
+    /// </summary>
+    internal short SetDescFieldNumeric(
+        IntPtr descriptor,
+        short recNumber,
+        ushort field,
+        long value,
+        int bufferLength = 0,
+        string[]? match = null,
+        string? handleName = null,
+        short diagType = Odbc.SQL_HANDLE_DESC,
+        IntPtr? diagHandle = null)
+    {
+        return Run(
+            "set_desc_field",
+            "SQLSetDescField",
+            Args(
+                ("handle", handleName ?? NameOf(descriptor)),
+                ("recNumber", (int)recNumber),
+                ("field", FieldIdentifierName(field)),
+                ("value", value),
+                ("bufferLength", bufferLength)),
+            "assert",
+            match ?? ["return"],
+            () => Odbc.SQLSetDescField(
+                descriptor, recNumber, (short)field, new IntPtr(value), bufferLength),
+            diagType,
+            diagHandle ?? descriptor);
+    }
+
+    /// <summary>
+    /// Set a pointer-valued descriptor field with SQLSetDescField. A non-null
+    /// value points at a zeroed pointer-sized buffer kept alive for the
+    /// scenario; the address is process-specific, so the step records only
+    /// whether a pointer was passed.
+    /// </summary>
+    internal short SetDescFieldPointer(
+        IntPtr descriptor,
+        short recNumber,
+        ushort field,
+        bool nullPointer = false,
+        string[]? match = null,
+        string? handleName = null,
+        short diagType = Odbc.SQL_HANDLE_DESC,
+        IntPtr? diagHandle = null)
+    {
+        IntPtr buffer = IntPtr.Zero;
+        if (!nullPointer)
+        {
+            buffer = AllocateZeroed(IntPtr.Size);
+            allocations.Add(buffer);
+        }
+        return Run(
+            "set_desc_field",
+            "SQLSetDescField",
+            Args(
+                ("handle", handleName ?? NameOf(descriptor)),
+                ("recNumber", (int)recNumber),
+                ("field", FieldIdentifierName(field)),
+                ("value", nullPointer ? "null" : "buffer")),
+            "assert",
+            match ?? ["return"],
+            () => Odbc.SQLSetDescField(descriptor, recNumber, (short)field, buffer, 0),
+            diagType,
+            diagHandle ?? descriptor);
+    }
+
+    /// <summary>
+    /// Set a character-valued descriptor field with SQLSetDescField. The text
+    /// is encoded in the active ANSI code page including its NUL terminator,
+    /// and BufferLength is the byte length passed to the driver (default: the
+    /// encoded buffer length). A negative <paramref name="bufferLength"/>
+    /// exercises the reference's HY090 rule.
+    /// </summary>
+    internal short SetDescFieldCharacter(
+        IntPtr descriptor,
+        short recNumber,
+        ushort field,
+        string value,
+        int? bufferLength = null,
+        string[]? match = null,
+        string? handleName = null,
+        short diagType = Odbc.SQL_HANDLE_DESC,
+        IntPtr? diagHandle = null)
+    {
+        byte[] text = Ansi(value);
+        int length = bufferLength ?? text.Length;
+        IntPtr buffer = Marshal.AllocHGlobal(text.Length);
+        try
+        {
+            Marshal.Copy(text, 0, buffer, text.Length);
+            return Run(
+                "set_desc_field",
+                "SQLSetDescField",
+                Args(
+                    ("handle", handleName ?? NameOf(descriptor)),
+                    ("recNumber", (int)recNumber),
+                    ("field", FieldIdentifierName(field)),
+                    ("text", value),
+                    ("bufferLength", length)),
+                "assert",
+                match ?? ["return"],
+                () => Odbc.SQLSetDescField(
+                    descriptor, recNumber, (short)field, buffer, length),
+                diagType,
+                diagHandle ?? descriptor);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    /// <summary>
     /// Set a statement attribute. Descriptor attributes take a handle or a null
     /// value, so <paramref name="valueKind"/> records which was passed.
     /// </summary>

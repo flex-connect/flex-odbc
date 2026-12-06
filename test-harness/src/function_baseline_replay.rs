@@ -136,6 +136,8 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLGetStmtAttr",
     "SQLSetStmtAttr",
     "SQLBindParameter",
+    // The descriptor write path is likewise known but not mapped yet.
+    "SQLSetDescField",
 ];
 
 /// Every `SQLGetData` target type symbol the capture catalog may contain. A
