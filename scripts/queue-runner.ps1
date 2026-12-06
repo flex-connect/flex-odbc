@@ -307,6 +307,39 @@ function Set-TaskFailure($task, [string]$Message) {
     Save-Queue $queue
 }
 
+function Get-CheckVerdict($Rollup) {
+    $checks = @($Rollup | Where-Object { $null -ne $_ })
+    if ($checks.Count -eq 0) {
+        return [pscustomobject]@{ Ok = $false; Failures = @('no checks in rollup') }
+    }
+    $failures = @()
+    foreach ($check in $checks) {
+        $name = if ($check.name) { [string]$check.name } else { [string]$check.context }
+        if (-not $name) { $name = '(unnamed)' }
+        switch ([string]$check.__typename) {
+            'CheckRun' {
+                $conclusion = [string]$check.conclusion
+                if ([string]$check.status -ne 'COMPLETED') {
+                    $status = if ($check.status) { $check.status } else { 'status missing' }
+                    $failures += ('{0} {1}' -f $name, $status)
+                } elseif ($conclusion -notin @('SUCCESS', 'SKIPPED', 'NEUTRAL')) {
+                    $failures += ('{0} {1}' -f $name, $(if ($conclusion) { $conclusion } else { 'conclusion missing' }))
+                }
+            }
+            'StatusContext' {
+                $state = [string]$check.state
+                if ($state -ne 'SUCCESS') {
+                    $failures += ('{0} {1}' -f $name, $(if ($state) { $state } else { 'state missing' }))
+                }
+            }
+            default {
+                $failures += ('{0} unknown check type {1}' -f $name, [string]$check.__typename)
+            }
+        }
+    }
+    return [pscustomobject]@{ Ok = ($failures.Count -eq 0); Failures = @($failures) }
+}
+
 function Wait-ForChecks([string]$PrNumber) {
     for ($attempt = 0; $attempt -lt 18; $attempt++) {
         $output = gh pr checks $PrNumber 2>&1
@@ -316,7 +349,22 @@ function Wait-ForChecks([string]$PrNumber) {
             continue
         }
         gh pr checks $PrNumber --watch --interval 30
-        return ($LASTEXITCODE -eq 0)
+        $watchCode = $LASTEXITCODE
+        $json = gh pr view $PrNumber --json statusCheckRollup 2>$null
+        $viewCode = $LASTEXITCODE
+        if ($viewCode -ne 0 -or -not $json) {
+            Write-RunnerLog ('    PR #{0}: could not read the check rollup (gh pr view exit {1})' -f $PrNumber, $viewCode)
+            return $false
+        }
+        $verdict = Get-CheckVerdict (($json | ConvertFrom-Json).statusCheckRollup)
+        if (-not $verdict.Ok) {
+            Write-RunnerLog ('    PR #{0}: checks failed - {1}' -f $PrNumber, ($verdict.Failures -join ', '))
+            return $false
+        }
+        if ($watchCode -ne 0) {
+            Write-RunnerLog ('    PR #{0}: gh pr checks --watch exited {1}' -f $PrNumber, $watchCode)
+        }
+        return $true
     }
     throw "CI checks did not register for PR #$PrNumber"
 }
