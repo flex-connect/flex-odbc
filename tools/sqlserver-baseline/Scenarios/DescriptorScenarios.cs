@@ -1334,5 +1334,479 @@ internal static partial class Scenarios
                 ["return", "sql_state"],
                 targetName: "stale");
         }),
+
+        // SQLGetDescRec: the seven record fields (NAME, TYPE,
+        // DATETIME_INTERVAL_CODE, OCTET_LENGTH, PRECISION, SCALE, NULLABLE) in
+        // one call. A null output pointer suppresses that field (reference);
+        // the scenarios read only the fields the reference defines for the
+        // descriptor type and assert SQL_SUCCESS for the undefined ones. The
+        // captured SQL_DESC_LENGTH values on the IRD become explicit pending
+        // entries: the host returns SQL_DESC_OCTET_LENGTH as the reference
+        // requires, matching SQLGetDescField (spec conflict 1).
+
+        new("get_desc_rec_ird_after_prepare", 5, "flex","portable", context =>
+        {
+            // SQL_DESC_NAME/TYPE/DATETIME_INTERVAL_CODE/OCTET_LENGTH/PRECISION/
+            // SCALE/NULLABLE for record 1 (customer_id INT NOT NULL) after
+            // SQLPrepare. SQLSRV32 fills the IRD from prepare alone. LengthPtr
+            // returns the captured SQL_DESC_LENGTH value (10) on the IRD while
+            // the reference maps LengthPtr to SQL_DESC_OCTET_LENGTH, which the
+            // host reports as 4 (spec conflict 1).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, SelectDescriptorColumns, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescRec(ird, 1);
+        }),
+        new("get_desc_rec_ird_after_execute", 5, "flex","portable", context =>
+        {
+            // The same record 1 fields after SQLExecDirect opens a cursor.
+            // LengthPtr returns the captured SQL_DESC_LENGTH value (10) on the
+            // IRD while the reference maps LengthPtr to SQL_DESC_OCTET_LENGTH,
+            // which the host reports as 4 (spec conflict 1).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectDescriptorColumns, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescRec(ird, 1);
+        }),
+        new("get_desc_rec_ird_datetime_subtype", 5, "flex","portable", context =>
+        {
+            // Record 6 is created_at DATETIME: SubTypePtr carries
+            // SQL_DESC_DATETIME_INTERVAL_CODE (SQL_CODE_TIMESTAMP). LengthPtr
+            // returns the captured SQL_DESC_LENGTH value (23) on the IRD while
+            // the reference maps LengthPtr to SQL_DESC_OCTET_LENGTH, which the
+            // host reports as 16 (spec conflict 1).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectDescriptorColumns, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescRec(ird, 6);
+        }),
+        new("get_desc_rec_ard_after_bind_col", 5, "flex","portable", context =>
+        {
+            // SQLBindCol fills ARD record 1 with the C type and its octet
+            // length. NAME/PRECISION/SCALE/NULLABLE are undefined for an ARD,
+            // so those output pointers are null.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard", "setup");
+            context.GetDescRec(
+                ard, 1,
+                nullName: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true);
+        }),
+        new("get_desc_rec_apd_after_bind_param", 5, "flex","portable", context =>
+        {
+            // SQLBindParameter fills APD record 1 with the C type and its
+            // octet length; the other record fields are undefined for an APD.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0);
+            IntPtr apd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, "apd", "setup");
+            context.GetDescRec(
+                apd, 1,
+                nullName: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true);
+        }),
+        new("get_desc_rec_explicit_round_trip", 5, "flex","portable", context =>
+        {
+            // An explicit descriptor does not yet have a descriptor type, so
+            // SQLSRV32 rejects the implementation-only record fields NAME and
+            // NULLABLE with HY091. The application fields that the landed
+            // SQLSetDescField model writes round trip: CONCISE_TYPE also sets
+            // TYPE and DATETIME_INTERVAL_CODE, and the type defaults supply
+            // PRECISION/SCALE.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.SetDescFieldNumeric(
+                desc, 1, Odbc.SQL_DESC_CONCISE_TYPE, Odbc.SQL_INTEGER);
+            context.SetDescFieldNumeric(
+                desc, 1, Odbc.SQL_DESC_OCTET_LENGTH, 4);
+            context.GetDescRec(
+                desc, 1,
+                nullName: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true);
+        }),
+        new("get_desc_rec_explicit_defaults", 5, "flex","portable", context =>
+        {
+            // Record 2 is inside SQL_DESC_COUNT but was never written. The
+            // reference reports default values for an application descriptor
+            // (SQL_DESC_TYPE is SQL_C_DEFAULT); fields with no default are
+            // undefined, so only TypePtr is read.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.SetDescFieldNumeric(desc, 0, Odbc.SQL_DESC_COUNT, 2);
+            context.GetDescRec(
+                desc, 2,
+                nullName: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true);
+        }),
+        new("get_desc_rec_name_truncation", 5, "flex","portable", context =>
+        {
+            // BufferLength 4 on NAME "customer_id" truncates the text to three
+            // characters plus the NUL and reports the untruncated 11-character
+            // count with SQL_SUCCESS_WITH_INFO/01004.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectDescriptorColumns, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescRec(
+                ird, 1,
+                bufferLength: 4,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true,
+                match: ["return", "sql_state", "result"]);
+        }),
+        new("get_desc_rec_null_output_pointers", 5, "flex","portable", context =>
+        {
+            // Every output pointer is null: the call returns SQL_SUCCESS and
+            // writes nothing.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectDescriptorColumns, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescRec(
+                ird, 1,
+                nullName: true,
+                nullStringLength: true,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true);
+        }),
+        new("get_desc_rec_null_name_returns_length", 5, "flex","portable", context =>
+        {
+            // A null Name pointer suppresses the text but StringLengthPtr still
+            // reports the untruncated character count.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectDescriptorColumns, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescRec(
+                ird, 1,
+                nullName: true,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true);
+        }),
+        new("get_desc_rec_undefined_application_fields", 5, "flex","portable", context =>
+        {
+            // NAME and NULLABLE are undefined for ARD and APD records, but the
+            // reference returns SQL_SUCCESS with an undefined value.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard", "setup");
+            IntPtr apd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, "apd", "setup");
+            string[] returnOnly = ["return"];
+            context.GetDescRec(
+                ard, 1,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                match: returnOnly);
+            context.GetDescRec(
+                apd, 1,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                match: returnOnly);
+        }),
+        new("get_desc_rec_bookmark_rec_number_ird", 5, "flex","portable", context =>
+        {
+            // RecNumber 0 is the bookmark record; with bookmarks off an IRD
+            // record field at record 0 is 07009.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectDescriptorColumns, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescRec(
+                ird, 0,
+                nullName: true,
+                nullStringLength: true,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true,
+                match: ["return", "sql_state"]);
+        }),
+        new("get_desc_rec_bookmark_rec_number_ipd", 5, "flex","portable", context =>
+        {
+            // A record field on the IPD at the bookmark record is 07009.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr ipd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_PARAM_DESC, "ipd", "setup");
+            context.GetDescRec(
+                ipd, 0,
+                nullName: true,
+                nullStringLength: true,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true,
+                match: ["return", "sql_state"]);
+        }),
+        new("get_desc_rec_bookmark_rec_number_application", 5, "flex","portable", context =>
+        {
+            // RecNumber 0 on the application descriptors and on an explicit
+            // descriptor: a populated ARD/APD has a record 0 addressable as
+            // the bookmark record, so the capture pins the answer.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0);
+            IntPtr desc = context.AllocDesc(dbc);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard", "setup");
+            IntPtr apd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, "apd", "setup");
+            string[] probe = ["return", "sql_state"];
+            context.GetDescRec(
+                ard, 0,
+                nullName: true,
+                nullStringLength: true,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true,
+                match: probe);
+            context.GetDescRec(
+                apd, 0,
+                nullName: true,
+                nullStringLength: true,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true,
+                match: probe);
+            context.GetDescRec(
+                desc, 0,
+                nullName: true,
+                nullStringLength: true,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true,
+                match: probe);
+        }),
+        new("get_desc_rec_negative_rec_number", 5, "flex","portable", context =>
+        {
+            // A negative RecNumber is 07009.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.GetDescRec(
+                desc, -1,
+                nullName: true,
+                nullStringLength: true,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true,
+                match: ["return", "sql_state"]);
+        }),
+        new("get_desc_rec_past_count", 5, "flex","portable", context =>
+        {
+            // RecNumber greater than SQL_DESC_COUNT is SQL_NO_DATA: an empty
+            // explicit descriptor (count 0) and an executed IRD (count 1,
+            // asked for record 8).
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.ExecDirect(stmt, SelectDescriptorColumns, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescRec(
+                desc, 5,
+                nullName: true,
+                nullStringLength: true,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true,
+                match: ["return"]);
+            context.GetDescRec(
+                ird, 8,
+                nullName: true,
+                nullStringLength: true,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true,
+                match: ["return"]);
+        }),
+        new("get_desc_rec_ird_before_prepare", 5, "flex","portable", context =>
+        {
+            // The IRD's statement was never prepared or executed: the capture
+            // returns SQL_NO_DATA and posts no SQLSTATE. The reference's HY007
+            // rule is the host behavior (spec conflict 2).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescRec(
+                ird, 1,
+                nullName: true,
+                nullStringLength: true,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true,
+                match: ["return", "sql_state"]);
+        }),
+        new("get_desc_rec_ird_after_close_cursor", 5, "flex","portable", context =>
+        {
+            // A directly executed statement returns to idle on SQLCloseCursor,
+            // so the IRD record read is SQL_NO_DATA; the capture posts no
+            // SQLSTATE, and the reference's HY007 rule is the host behavior
+            // (spec conflict 2).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectDescriptorColumns, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.CloseCursor(stmt, role: "setup");
+            context.GetDescRec(
+                ird, 1,
+                nullName: true,
+                nullStringLength: true,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true,
+                match: ["return", "sql_state"]);
+        }),
+        new("get_desc_rec_ird_after_prepared_close_cursor", 5, "flex","portable", context =>
+        {
+            // Closing an executed prepared statement's cursor restores the
+            // prepared IRD, so the record fields are available again. LengthPtr
+            // returns the captured SQL_DESC_LENGTH value (10) on the IRD while
+            // the reference maps LengthPtr to SQL_DESC_OCTET_LENGTH, which the
+            // host reports as 4 (spec conflict 1).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, SelectDescriptorColumns, role: "setup");
+            context.Execute(stmt, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.CloseCursor(stmt, role: "setup");
+            context.GetDescRec(ird, 1);
+        }),
+        new("get_desc_rec_negative_buffer_length", 5, "flex","portable", context =>
+        {
+            // A negative BufferLength on the character field: the capture
+            // returns SQL_ERROR/HY009. The reference states no rule; the host
+            // follows the SQLGetDescField parity rule and returns HY090 (spec
+            // conflict 3).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectDescriptorColumns, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescRec(
+                ird, 1,
+                bufferLength: -1,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true,
+                match: ["return", "sql_state"]);
+        }),
+        new("get_desc_rec_zero_buffer_length", 5, "flex","portable", context =>
+        {
+            // BufferLength 0: no text is written but StringLengthPtr still
+            // reports the count (the reference's truncation rule at its edge).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectDescriptorColumns, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescRec(
+                ird, 1,
+                bufferLength: 0,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true,
+                match: ["return", "sql_state", "result"]);
+        }),
+        new("get_desc_rec_invalid_handle", 5, "flex","dm", context =>
+        {
+            // A null descriptor handle is SQL_INVALID_HANDLE (Driver Manager).
+            context.GetDescRec(
+                IntPtr.Zero, 1,
+                nullName: true,
+                nullStringLength: true,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true,
+                match: ["return", "sql_state"]);
+        }),
+        new("get_desc_rec_wrong_handle_type", 5, "flex","dm", context =>
+        {
+            // A statement handle passed as SQLHDESC is SQL_INVALID_HANDLE.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.GetDescRec(
+                stmt, 1,
+                nullName: true,
+                nullStringLength: true,
+                nullType: true,
+                nullSubType: true,
+                nullLength: true,
+                nullPrecision: true,
+                nullScale: true,
+                nullNullable: true,
+                match: ["return", "sql_state"],
+                handleName: "stmt");
+        }),
     ];
 }

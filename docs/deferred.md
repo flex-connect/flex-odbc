@@ -1535,6 +1535,52 @@ behavior to resolve an item silently.
 - Needed: capture an execute-after-copy scenario, then map the copied binding
   into the APD's parameter state (and the reverse for IRD-to-IPD); deferred.
 
+## SQLGetDescRec (Phase 5)
+
+### 2026-12-06 — SQLGetDescRec `LengthPtr` returns SQL_DESC_LENGTH on the IRD — resolved
+- Found by: odbc-tester, while capturing `SQLGetDescRec` (Phase 5)
+- Observed: the reference says `LengthPtr` returns SQL_DESC_OCTET_LENGTH, but
+  SQLSRV32 returns SQL_DESC_LENGTH for IRD records (`get_desc_rec_ird_after_prepare`:
+  10 for INT record 1, where SQLGetDescField reports LENGTH 10 and
+  OCTET_LENGTH 4; `get_desc_rec_ird_datetime_subtype`: 23 for DATETIME record 6).
+  On an explicit descriptor the same call returns the SQL_DESC_OCTET_LENGTH that
+  was set (4; its LENGTH is 0), so SQLSRV32 disagrees with itself between IRD
+  and explicit records.
+- Decision (architect, 2026-12-06): follow the reference — the host returns
+  SQL_DESC_OCTET_LENGTH on every descriptor type, matching SQLGetDescField
+  (INT 4, DATETIME 16). The four IRD scenarios
+  (`get_desc_rec_ird_after_prepare`, `get_desc_rec_ird_after_execute`,
+  `get_desc_rec_ird_datetime_subtype`, and
+  `get_desc_rec_ird_after_prepared_close_cursor`) are explicit
+  `PENDING_REPLAY` entries recording the captured SQL_DESC_LENGTH values
+  (10, 10, 23, 10). The capture is unchanged.
+
+### 2026-12-06 — SQLGetDescRec posts no HY007 for an unpopulated IRD — resolved
+- Found by: odbc-tester, while capturing `SQLGetDescRec` (Phase 5)
+- Observed: the reference's SQLSTATE table lists HY007 when the IRD's statement
+  has not been prepared or executed. SQLSRV32 returns SQL_NO_DATA and posts no
+  SQLSTATE for `get_desc_rec_ird_before_prepare` and
+  `get_desc_rec_ird_after_close_cursor`; the analogous SQLGetDescField captures
+  (`get_desc_field_ird_before_prepare`, `get_desc_field_ird_after_close_cursor`)
+  return SQL_NO_DATA with HY007.
+- Decision (architect, 2026-12-06): follow the reference and the established
+  SQLGetDescField host rule — SQL_ERROR/`HY007` for an IRD whose statement is
+  not prepared or executed. Both scenarios are explicit `PENDING_REPLAY`
+  entries. A prepared statement's IRD read after its cursor is closed still
+  succeeds (conflict 6 in the spec), consistent with SQLGetDescField.
+
+### 2026-12-06 — SQLGetDescRec negative `BufferLength` is HY009 — resolved
+- Found by: odbc-tester, while capturing `SQLGetDescRec` (Phase 5)
+- Observed: the SQLGetDescRec page states no rule for a negative `BufferLength`
+  and lists neither HY090 nor HY009. SQLSRV32/the Driver Manager returns
+  SQL_ERROR/HY009 ("Invalid argument value") for `get_desc_rec_negative_buffer_length`
+  (BufferLength -1 on NAME); the companion SQLGetDescField page and its capture
+  use HY090 for the same character-buffer rule.
+- Decision (architect, 2026-12-06): the reference gap is resolved by the
+  SQLGetDescField parity rule — SQL_ERROR/`HY090` for a negative BufferLength on
+  the character NAME. `get_desc_rec_negative_buffer_length` is an explicit
+  `PENDING_REPLAY` entry recording the captured HY009.
+
 ## Statement and connection attributes (Phase 5)
 
 ### 2026-12-05 — `.claude/rules` are stale after SQLForeignKeys and SQLForeignKeysW — open

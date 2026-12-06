@@ -450,6 +450,26 @@ internal static class Odbc
         out int stringLength);
 
     /// <summary>
+    /// Read the seven record fields in one call. <c>RecNumber</c> and
+    /// <c>BufferLength</c> are SQLSMALLINT; every output pointer is marshalled
+    /// by the caller so a null pointer (the reference's suppress-a-field rule)
+    /// can be passed. <c>LengthPtr</c> is SQLLEN; the rest are SQLSMALLINT.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLGetDescRec(
+        IntPtr descriptorHandle,
+        short recNumber,
+        IntPtr name,
+        short bufferLength,
+        IntPtr stringLengthPtr,
+        IntPtr typePtr,
+        IntPtr subTypePtr,
+        IntPtr lengthPtr,
+        IntPtr precisionPtr,
+        IntPtr scalePtr,
+        IntPtr nullablePtr);
+
+    /// <summary>
     /// Write one descriptor field. <c>RecNumber</c> and <c>FieldIdentifier</c>
     /// are SQLSMALLINT; <c>ValuePtr</c> is marshalled by the caller so an
     /// integer buffer, a pointer value, or a character buffer can be passed.
