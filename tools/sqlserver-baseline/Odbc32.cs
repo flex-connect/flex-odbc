@@ -500,6 +500,25 @@ internal static class Odbc
         int bufferLength);
 
     /// <summary>
+    /// Set several descriptor record fields at once. <c>RecNumber</c>,
+    /// <c>Type</c>, <c>SubType</c>, <c>Precision</c>, and <c>Scale</c> are
+    /// SQLSMALLINT; <c>Length</c> is SQLLEN; the three pointers are marshalled
+    /// by the caller so a null pointer can be passed.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLSetDescRec(
+        IntPtr descriptorHandle,
+        short recNumber,
+        short type,
+        short subType,
+        nint length,
+        short precision,
+        short scale,
+        IntPtr dataPtr,
+        IntPtr stringLengthPtr,
+        IntPtr indicatorPtr);
+
+    /// <summary>
     /// Copy every descriptor field except SQL_DESC_ALLOC_TYPE from the source
     /// handle to the target handle. Both arguments are SQLHDESC; the target may
     /// be an application descriptor or an IPD, never an IRD.

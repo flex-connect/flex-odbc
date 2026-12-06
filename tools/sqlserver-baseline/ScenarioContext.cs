@@ -3877,6 +3877,77 @@ internal sealed class ScenarioContext
     }
 
     /// <summary>
+    /// Set a descriptor record's type, length, precision, scale, and the three
+    /// deferred pointers with SQLSetDescRec. Each non-null pointer is a zeroed
+    /// pointer-sized buffer kept alive for the scenario; the addresses are
+    /// process-specific, so the step records only whether each was null.
+    /// </summary>
+    internal short SetDescRec(
+        IntPtr descriptor,
+        short recNumber,
+        short type,
+        short subType,
+        long length,
+        short precision,
+        short scale,
+        bool nullDataPtr = false,
+        bool nullStringLengthPtr = false,
+        bool nullIndicatorPtr = false,
+        string[]? match = null,
+        string? handleName = null,
+        short diagType = Odbc.SQL_HANDLE_DESC,
+        IntPtr? diagHandle = null)
+    {
+        IntPtr dataPtr = IntPtr.Zero;
+        if (!nullDataPtr)
+        {
+            dataPtr = AllocateZeroed(IntPtr.Size);
+            allocations.Add(dataPtr);
+        }
+        IntPtr stringLengthPtr = IntPtr.Zero;
+        if (!nullStringLengthPtr)
+        {
+            stringLengthPtr = AllocateZeroed(IntPtr.Size);
+            allocations.Add(stringLengthPtr);
+        }
+        IntPtr indicatorPtr = IntPtr.Zero;
+        if (!nullIndicatorPtr)
+        {
+            indicatorPtr = AllocateZeroed(IntPtr.Size);
+            allocations.Add(indicatorPtr);
+        }
+        return Run(
+            "set_desc_rec",
+            "SQLSetDescRec",
+            Args(
+                ("handle", handleName ?? NameOf(descriptor)),
+                ("recNumber", (int)recNumber),
+                ("type", TargetTypeName(type)),
+                ("subType", (int)subType),
+                ("length", length),
+                ("precision", (int)precision),
+                ("scale", (int)scale),
+                ("dataPtr", nullDataPtr ? "null" : "buffer"),
+                ("stringLengthPtr", nullStringLengthPtr ? "null" : "buffer"),
+                ("indicatorPtr", nullIndicatorPtr ? "null" : "buffer")),
+            "assert",
+            match ?? ["return"],
+            () => Odbc.SQLSetDescRec(
+                descriptor,
+                recNumber,
+                type,
+                subType,
+                (nint)length,
+                precision,
+                scale,
+                dataPtr,
+                stringLengthPtr,
+                indicatorPtr),
+            diagType,
+            diagHandle ?? descriptor);
+    }
+
+    /// <summary>
     /// Copy every descriptor field except SQL_DESC_ALLOC_TYPE from the source
     /// handle to the target handle with SQLCopyDesc. The call has no value
     /// arguments, so the step records the two handle names. Diagnostics are

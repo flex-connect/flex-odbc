@@ -152,6 +152,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLBindParameter",
     "SQLSetDescField",
     "SQLSetDescFieldW",
+    "SQLSetDescRec",
     "SQLCopyDesc",
 ];
 
@@ -255,6 +256,10 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     (
         "get_desc_rec_negative_buffer_length",
         "known capture/host deviation: SQLSRV32/the Driver Manager returns HY009 for a negative BufferLength; the host follows the SQLGetDescField parity rule and returns HY090 (docs/deferred.md)",
+    ),
+    (
+        "set_desc_rec_implicit_apd_rec_zero",
+        "known capture/host deviation: SQLSRV32 returns 07006 for record 0 on an implicitly allocated APD; the host follows the ODBC 3.5 reference and returns 07009 (docs/deferred.md)",
     ),
 ];
 
