@@ -102,12 +102,12 @@ pub(super) unsafe fn read_wide_string(
 }
 
 /// Quote a connection-string value when ODBC's grammar requires it.
+///
+/// Delegates to [`crate::setup::dsn::quote_value`] so the entrypoints that
+/// build a `DSN`/`UID`/`PWD` string and the DSN completion helper share one
+/// rule: the full reference brace set plus leading/trailing blanks.
 pub(super) fn quote_value(value: &str) -> String {
-    let needs_braces = value.contains([';', '{', '}', '=']) || value.trim() != value;
-    if !needs_braces {
-        return value.to_owned();
-    }
-    format!("{{{}}}", value.replace('}', "}}"))
+    crate::setup::dsn::quote_value(value)
 }
 
 /// Copy a byte string into an ODBC output buffer, NUL-terminating it.
@@ -576,6 +576,16 @@ mod tests {
         assert_eq!(quote_value("a;b"), "{a;b}");
         assert_eq!(quote_value("a}b"), "{a}}b}");
         assert_eq!(quote_value(" padded "), "{ padded }");
+    }
+
+    #[test]
+    fn connection_values_use_the_reference_grammar_through_the_ffi_helper() {
+        // The wider reference set (`[]{}(),;?*=!@`, plus blanks) is shared with
+        // `setup::dsn::quote_value`; `[` and `,` were previously left bare.
+        assert_eq!(quote_value("a[b"), "{a[b}");
+        assert_eq!(quote_value("a,b"), "{a,b}");
+        assert_eq!(quote_value("a!b"), "{a!b}");
+        assert_eq!(quote_value("a@b"), "{a@b}");
     }
 
     #[test]
