@@ -1242,6 +1242,118 @@ behavior to resolve an item silently.
 - Needed: no wide after-free scenario; `native_sql_w_null_handle` pins
   `SQL_INVALID_HANDLE`. Revisit only if a direct-FFI assertion needs it.
 
+## SQLGetDescField (Phase 5)
+
+### 2026-12-05 — Binding an explicit descriptor as APP_ROW_DESC/APP_PARAM_DESC is deferred — open
+- Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)
+- Observed: `SQLSetStmtAttr(SQL_ATTR_APP_ROW_DESC/APP_PARAM_DESC)` with an
+  explicitly allocated descriptor returns `SQL_SUCCESS` from SQLSRV32
+  (`set_stmt_attr_app_descriptor_assignment`), but the host rejects the
+  assignment with `HYC00` because explicit-descriptor binding is not
+  implemented.
+- Expected: the reference allows an explicit descriptor to be assigned as an
+  application descriptor; ADR 0006 scopes that to the `SQLSetStmtAttr` /
+  `SQLSetDescField` work. The scenario is in `PENDING_REPLAY` with this
+  reason, so the replay coverage test still sees it fail.
+- Needed: implement explicit-descriptor assignment (and the
+  `SQLSetDescField`/`SQLSetDescRec` write path) in a later queued task, then
+  remove the `PENDING_REPLAY` entry.
+
+### 2026-12-05 — SQLSRV32 reports UTF-16 byte lengths from ANSI SQLGetDescField — open
+- Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)
+- Observed: `SQLGetDescField` for an IRD `SQL_DESC_TYPE_NAME` truncation
+  (`get_desc_field_character_truncation`, BufferLength 4) writes the ANSI text
+  `"nva"` but returns `StringLengthPtr` 16 for `"nvarchar"` (8 ANSI bytes).
+  `SQLColAttribute` reports 8 for the same field.
+- Expected: [SQLGetDescField
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdescfield-function?view=sql-server-ver17)
+  — `StringLengthPtr` is the total number of bytes available excluding the
+  NUL. This is a reference/capture conflict.
+- Decision (architect): the host follows the reference and reports the ANSI
+  byte count (8), consistent with its `SQLColAttribute`. The captured scenario
+  stays in `PENDING_REPLAY`; the capture is not changed. Escalated to the user
+  in the task handoff.
+- Needed: none unless the user prefers mirroring SQLSRV32; then the host
+  would double the ANSI length for `SQL_DESC_TYPE_NAME` only, which is not
+  recommended.
+
+### 2026-12-05 — Descriptor diagnostics are posted on the descriptor handle — resolved
+- Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)
+- Observed: SQLSRV32 posts `SQLGetDescField` SQLSTATEs on
+  `SQL_HANDLE_DESC`/the descriptor handle; the reference says to read them with
+  `SQL_HANDLE_STMT`/the statement.
+- Decision (architect): follow the capture. The descriptor owns its
+  diagnostics; a standalone explicit descriptor has no statement, so
+  `SQL_HANDLE_DESC` is the only general handle. The reference wording presumes
+  an associated statement.
+- Needed: none; the ABI and replay tests read diagnostics through the
+  descriptor handle.
+
+### 2026-12-05 — Header-field RecNumber is not ignored for the return code — resolved
+- Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)
+- Observed: `SQLGetDescField(ARD, 7, SQL_DESC_COUNT)` returns `SQL_NO_DATA`
+  (`get_desc_field_header_with_rec_number`) although the reference states that
+  `RecNumber` is ignored for header fields; the same reference also returns
+  `SQL_NO_DATA` when `RecNumber` exceeds the record count.
+- Decision (architect): follow the capture. The out-of-range check precedes
+  the header-field read; the value still comes from the header.
+- Needed: none.
+
+### 2026-12-05 — IRD reads before prepare or after close return SQL_NO_DATA with HY007 — resolved
+- Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)
+- Observed: SQLSRV32 returns `SQL_NO_DATA` and posts `HY007` for an IRD record
+  read before prepare (`get_desc_field_ird_before_prepare`) and after a
+  directly executed statement's cursor is closed
+  (`get_desc_field_ird_after_close_cursor`); a prepared statement's IRD reads
+  succeed. The reference's Returns prose and SQLSTATE table overlap.
+- Decision (architect): follow the capture. The host's directly executed
+  statement returns to idle on `SQLCloseCursor`, so `HY007` is accurate; the
+  record is out of range, so `SQL_NO_DATA` is the return.
+- Needed: none.
+
+### 2026-12-05 — IPD rejects SQL_DESC_ROWS_PROCESSED_PTR and SET on IMP_* is HY017 — open (IPD conflict resolved; IRD/ARD/APD uncaptured)
+- Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5); corrected
+  by odbc-reviewer
+- Observed: SQLSRV32 returns `HY091` for `SQL_DESC_ROWS_PROCESSED_PTR` on the
+  IPD and `HY017` for `SQLSetStmtAttr` on `SQL_ATTR_IMP_ROW_DESC` /
+  `SQL_ATTR_IMP_PARAM_DESC`. ADR 0006 had expected a null pointer and
+  `HY092`. The reference's field table classifies
+  `SQL_DESC_ROWS_PROCESSED_PTR` as `SQLULEN *` with IRD/IPD R/W (default null)
+  and ARD/APD Unused, so the captured IPD `HY091` is a capture/reference
+  conflict, not a reference-consistent answer.
+- Decision (architect): follow the capture for the IPD (the oracle); ADR 0006
+  records the conflict. `HY017` for SET on the implicit descriptors is
+  separate and stands.
+- Needed: capture `SQL_DESC_ROWS_PROCESSED_PTR` on the IRD, ARD, APD, and an
+  explicit descriptor, then align or defer with `SQLSetDescField`. The host
+  currently accepts it with a null pointer on the ARD, APD, and an explicit
+  descriptor and rejects it on the IRD and IPD; only the IPD is captured.
+
+### 2026-12-05 — Unknown non-null descriptor handles cannot be captured — open
+- Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)
+- Observed: an unknown non-null `SQLHDESC` access-violates in `odbc32.dll`
+  (`0xC0000005`), so only the null and wrong-type probes are captured
+  (`get_desc_field_invalid_handle`, `get_desc_field_wrong_handle_type`, both
+  `flex`/`dm`). Direct-FFI callers still get `SQL_INVALID_HANDLE` from the
+  host.
+- Expected: undefined behavior in the Driver Manager; the host contract is
+  `SQL_INVALID_HANDLE` for a stale or bogus token.
+- Needed: none.
+
+### 2026-12-05 — `.claude/rules` are stale after SQLGetDescField — open
+- Found by: architect, while landing `SQLGetDescField` (Phase 5)
+- Observed: `.claude/rules/odbc-behavior.md` still says 39 supported ids / 55
+  exported symbols and sixteen wide entrypoints, and its descriptor bullet says
+  field access is not implemented. The landed branch has 44 supported ids, 65
+  exported symbols, and twenty-one wide entrypoints;
+  `docs/conformance-matrix.md`, `docs/handoff.md`, `DEVELOPMENT.md`, and
+  `docs/roadmap.md` are updated. `.claude/rules/wire-protocol.md` is unchanged
+  because this function is host-local.
+- Expected: the rule files track the landed surface.
+- Needed: apply the update when writes under `.claude/` are permitted; the
+  harness denies architect writes. No code change. This supersedes the counts
+  in the SQLNativeSqlW item above.
+
 ## Statement and connection attributes (Phase 5)
 
 ### 2026-12-05 — `.claude/rules` are stale after SQLForeignKeys and SQLForeignKeysW — open

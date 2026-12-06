@@ -103,6 +103,8 @@ type ColAttributeFn = unsafe extern "system" fn(
 ) -> SqlReturn;
 type GetDataFn =
     unsafe extern "system" fn(SqlHandle, u16, i16, *mut c_void, isize, *mut isize) -> SqlReturn;
+type GetDescFieldFn =
+    unsafe extern "system" fn(SqlHandle, i16, u16, *mut c_void, i32, *mut i32) -> SqlReturn;
 type BindColFn =
     unsafe extern "system" fn(SqlHandle, u16, i16, *mut c_void, isize, *mut isize) -> SqlReturn;
 type BindParameterFn = unsafe extern "system" fn(
@@ -245,6 +247,10 @@ const SQL_ATTR_QUERY_TIMEOUT: i32 = 0;
 const SQL_ATTR_CURSOR_TYPE: i32 = 6;
 const SQL_ATTR_CONCURRENCY: i32 = 7;
 const SQL_ATTR_ROW_ARRAY_SIZE: i32 = 27;
+const SQL_ATTR_APP_ROW_DESC: i32 = 10010;
+const SQL_ATTR_APP_PARAM_DESC: i32 = 10011;
+const SQL_ATTR_IMP_ROW_DESC: i32 = 10012;
+const SQL_ATTR_IMP_PARAM_DESC: i32 = 10013;
 const SQL_DIAG_RETURNCODE: i16 = 1;
 const SQL_DIAG_NUMBER: i16 = 2;
 const SQL_DIAG_SQLSTATE: i16 = 4;
@@ -301,6 +307,18 @@ const SQL_DESC_NUM_PREC_RADIX: u16 = 32;
 const SQL_DESC_FIXED_PREC_SCALE: u16 = 9;
 const SQL_DESC_UNNAMED: u16 = 1012;
 const SQL_DESC_NULLABLE: u16 = 1008;
+const SQL_DESC_ALLOC_TYPE: u16 = 1099;
+const SQL_DESC_ALLOC_AUTO: isize = 1;
+const SQL_DESC_ALLOC_USER: isize = 2;
+const SQL_DESC_ARRAY_SIZE: u16 = 20;
+const SQL_DESC_ARRAY_STATUS_PTR: u16 = 21;
+const SQL_DESC_BIND_OFFSET_PTR: u16 = 24;
+const SQL_DESC_BIND_TYPE: u16 = 25;
+const SQL_DESC_ROWS_PROCESSED_PTR: u16 = 26;
+const SQL_DESC_DATA_PTR: u16 = 1010;
+const SQL_DESC_INDICATOR_PTR: u16 = 1009;
+const SQL_DESC_OCTET_LENGTH_PTR: u16 = 1014;
+const SQL_DESC_PARAMETER_TYPE: u16 = 33;
 
 // SQLGetFunctions selectors and answers (`um/sql.h`, `um/sqlext.h`).
 const SQL_API_ALL_FUNCTIONS: u16 = 0;
@@ -317,7 +335,7 @@ const SQL_API_SQLDRIVERS: u16 = 71;
 const SQL_TRUE: u16 = 1;
 const SQL_FALSE: u16 = 0;
 
-const EXPORTED: [&str; 64] = [
+const EXPORTED: [&str; 65] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -349,6 +367,7 @@ const EXPORTED: [&str; 64] = [
     "SQLBindCol",
     "SQLBindParameter",
     "SQLGetData",
+    "SQLGetDescField",
     "SQLNumParams",
     "SQLDescribeParam",
     "SQLNumResultCols",
@@ -16367,6 +16386,521 @@ unsafe fn positioned(exec_direct: ExecDirectFn, fetch: FetchFn, stmt: SqlHandle,
         SQL_SUCCESS
     );
     assert_eq!(unsafe { fetch(stmt) }, SQL_SUCCESS);
+}
+
+/// Descriptor field access through the real DLL: the implicit descriptor
+/// handles, header and record reads, the read-only rule, and the error paths.
+#[test]
+fn get_desc_field_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let bind_col: Symbol<'_, BindColFn> =
+        unsafe { library.get(b"SQLBindCol\0") }.expect("SQLBindCol");
+    let bind_parameter: Symbol<'_, BindParameterFn> =
+        unsafe { library.get(b"SQLBindParameter\0") }.expect("SQLBindParameter");
+    let get_stmt_attr: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetStmtAttr\0") }.expect("SQLGetStmtAttr");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+    let get_desc_field: Symbol<'_, GetDescFieldFn> =
+        unsafe { library.get(b"SQLGetDescField\0") }.expect("SQLGetDescField");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates; every handle is freed
+    // below (the statement before the connection).
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        // The four implicit descriptor attributes return stable non-null
+        // tokens at SQLULEN width.
+        let mut ard: SqlHandle = std::ptr::null_mut();
+        let mut apd: SqlHandle = std::ptr::null_mut();
+        let mut ird: SqlHandle = std::ptr::null_mut();
+        let mut ipd: SqlHandle = std::ptr::null_mut();
+        for (attribute, slot) in [
+            (SQL_ATTR_APP_ROW_DESC, &mut ard as *mut SqlHandle),
+            (SQL_ATTR_APP_PARAM_DESC, &mut apd as *mut SqlHandle),
+            (SQL_ATTR_IMP_ROW_DESC, &mut ird as *mut SqlHandle),
+            (SQL_ATTR_IMP_PARAM_DESC, &mut ipd as *mut SqlHandle),
+        ] {
+            assert_eq!(
+                get_stmt_attr(stmt, attribute, slot.cast(), 0, std::ptr::null_mut()),
+                SQL_SUCCESS
+            );
+            assert!(!(*slot).is_null(), "attribute {attribute} handle");
+        }
+
+        let mut small: i16 = -1;
+        assert_eq!(
+            get_desc_field(
+                ard,
+                0,
+                SQL_DESC_ALLOC_TYPE,
+                (&mut small as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(small, SQL_DESC_ALLOC_AUTO as i16);
+
+        // ARD header defaults.
+        let mut count: i16 = -1;
+        assert_eq!(
+            get_desc_field(
+                ard,
+                0,
+                SQL_DESC_COUNT,
+                (&mut count as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(count, 0);
+        let mut array_size: usize = 0;
+        assert_eq!(
+            get_desc_field(
+                ard,
+                0,
+                SQL_DESC_ARRAY_SIZE,
+                (&mut array_size as *mut usize).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(array_size, 1);
+        let mut bind_type: i32 = -1;
+        assert_eq!(
+            get_desc_field(
+                ard,
+                0,
+                SQL_DESC_BIND_TYPE,
+                (&mut bind_type as *mut i32).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(bind_type, 0);
+        let mut pointer: *mut c_void = std::ptr::null_mut();
+        for (field, slot) in [
+            (SQL_DESC_ARRAY_STATUS_PTR, &mut pointer as *mut *mut c_void),
+            (SQL_DESC_BIND_OFFSET_PTR, &mut pointer as *mut *mut c_void),
+        ] {
+            assert_eq!(
+                get_desc_field(ard, 0, field, slot.cast(), 0, std::ptr::null_mut()),
+                SQL_SUCCESS
+            );
+            assert!((*slot).is_null(), "header pointer {field}");
+        }
+
+        // An explicit descriptor reports the user allocation type.
+        let mut explicit: SqlHandle = std::ptr::null_mut();
+        assert_eq!(alloc(SQL_HANDLE_DESC, dbc, &mut explicit), SQL_SUCCESS);
+        assert_eq!(
+            get_desc_field(
+                explicit,
+                0,
+                SQL_DESC_ALLOC_TYPE,
+                (&mut small as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(small, SQL_DESC_ALLOC_USER as i16);
+        assert_eq!(free(SQL_HANDLE_DESC, explicit), SQL_SUCCESS);
+
+        // The IPD rejects the rows-processed header with HY091.
+        assert_eq!(
+            get_desc_field(
+                ipd,
+                0,
+                SQL_DESC_ROWS_PROCESSED_PTR,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ipd),
+            b"HY091"
+        );
+
+        // The implicit descriptors cannot be freed directly.
+        assert_eq!(free(SQL_HANDLE_DESC, ard), SQL_ERROR);
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ard),
+            b"HY017"
+        );
+        // ...and stay live.
+        assert_eq!(
+            get_desc_field(
+                ard,
+                0,
+                SQL_DESC_COUNT,
+                (&mut count as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+
+        // An empty record list answers SQL_NO_DATA; a past-count header read
+        // and a negative record number follow the captured rules.
+        assert_eq!(
+            get_desc_field(
+                ard,
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                (&mut small as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_NO_DATA
+        );
+        assert_eq!(
+            get_desc_field(
+                ard,
+                7,
+                SQL_DESC_COUNT,
+                (&mut small as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_NO_DATA
+        );
+        assert_eq!(
+            get_desc_field(
+                ard,
+                -1,
+                SQL_DESC_CONCISE_TYPE,
+                (&mut small as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ard),
+            b"07009"
+        );
+
+        // The IRD rejects bookmark record 0 and reports HY007 before prepare.
+        assert_eq!(
+            get_desc_field(
+                ird,
+                0,
+                SQL_DESC_CONCISE_TYPE,
+                (&mut small as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ird),
+            b"07009"
+        );
+        assert_eq!(
+            get_desc_field(
+                ird,
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                (&mut small as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_NO_DATA
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ird),
+            b"HY007"
+        );
+
+        // Bind channel 1 before executing, then read the ARD binding fields.
+        let mut target = [0u8; 32];
+        let mut indicator: isize = 0;
+        assert_eq!(
+            bind_col(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                target.as_mut_ptr().cast(),
+                target.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        let mut octet: isize = -1;
+        assert_eq!(
+            get_desc_field(
+                ard,
+                1,
+                SQL_DESC_OCTET_LENGTH,
+                (&mut octet as *mut isize).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(octet, 32);
+        assert_eq!(
+            get_desc_field(
+                ard,
+                1,
+                SQL_DESC_DATA_PTR,
+                (&mut pointer as *mut *mut c_void).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert!(!pointer.is_null());
+        assert_eq!(
+            get_desc_field(
+                ard,
+                1,
+                SQL_DESC_INDICATOR_PTR,
+                (&mut pointer as *mut *mut c_void).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert!(!pointer.is_null());
+        // An unknown field on a populated record is HY091.
+        assert_eq!(
+            get_desc_field(
+                ard,
+                1,
+                9999,
+                (&mut small as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ard),
+            b"HY091"
+        );
+
+        // Execute a modeled query and read IRD record 1.
+        let mut sql = b"select customer_id, name, country, created_at, credit_limit, active, \
+                        rating from customers order by customer_id\0"
+            .to_vec();
+        assert_eq!(exec_direct(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(
+            get_desc_field(
+                ird,
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                (&mut small as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(small, 4);
+        let mut name = [0u8; 256];
+        let mut name_length: i32 = 0;
+        assert_eq!(
+            get_desc_field(
+                ird,
+                1,
+                SQL_DESC_NAME,
+                name.as_mut_ptr().cast(),
+                name.len() as i32,
+                &mut name_length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&name[..name_length as usize], b"customer_id");
+        assert_eq!(name_length, 11);
+        // A negative character buffer length is HY090.
+        assert_eq!(
+            get_desc_field(
+                ird,
+                1,
+                SQL_DESC_NAME,
+                name.as_mut_ptr().cast(),
+                -1,
+                &mut name_length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ird),
+            b"HY090"
+        );
+
+        // A parameter populates the APD and the IPD.
+        let mut value: i32 = 0;
+        let mut parameter_indicator: isize = 0;
+        assert_eq!(
+            bind_parameter(
+                stmt,
+                1,
+                1,
+                SQL_C_SLONG,
+                4,
+                10usize,
+                0,
+                (&mut value as *mut i32).cast(),
+                4,
+                &mut parameter_indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_desc_field(
+                apd,
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                (&mut small as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(small, SQL_C_SLONG);
+        assert_eq!(
+            get_desc_field(
+                apd,
+                1,
+                SQL_DESC_OCTET_LENGTH,
+                (&mut octet as *mut isize).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(octet, 4);
+        pointer = std::ptr::null_mut();
+        assert_eq!(
+            get_desc_field(
+                apd,
+                1,
+                SQL_DESC_OCTET_LENGTH_PTR,
+                (&mut pointer as *mut *mut c_void).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert!(!pointer.is_null());
+        assert_eq!(
+            get_desc_field(
+                ipd,
+                1,
+                SQL_DESC_PARAMETER_TYPE,
+                (&mut small as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(small, 1);
+
+        // The implementation descriptors are read-only.
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_IMP_ROW_DESC, std::ptr::null_mut(), 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            b"HY017"
+        );
+
+        // Freeing the statement invalidates its implicit tokens.
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(
+            get_desc_field(
+                ird,
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                (&mut small as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_INVALID_HANDLE
+        );
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // SAFETY: cleanup matches the set above.
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
 }
 
 /// C target types through the real DLL: the conversion matrix, fixed

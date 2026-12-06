@@ -157,6 +157,59 @@ pub(super) unsafe fn write_output_string(
     unsafe { write_bytes(destination, buffer_length, &encoded, length_pointer) }
 }
 
+/// Copy an ANSI string into an ODBC output buffer whose length pointer is a
+/// `SQLINTEGER`, keeping whole encoded characters on truncation.
+///
+/// This is the `SQLGetDescField` shape: `buffer_length` counts bytes, the full
+/// untruncated byte count is written to `length_pointer` before any truncation
+/// decision, and the copy keeps the longest prefix of whole characters whose
+/// encoding fits in `buffer_length - 1` bytes. A null destination or a zero
+/// length writes no text, and a negative length is `SQL_ERROR`.
+pub(super) unsafe fn write_output_string_whole_chars(
+    destination: *mut SQLCHAR,
+    buffer_length: SQLINTEGER,
+    source: &str,
+    length_pointer: *mut SQLINTEGER,
+) -> SQLRETURN {
+    if buffer_length < 0 {
+        return SQL_ERROR;
+    }
+    let full = encode_ansi(source);
+    if !length_pointer.is_null() {
+        // SAFETY: checked non-null above.
+        unsafe { *length_pointer = full.len().min(SQLINTEGER::MAX as usize) as SQLINTEGER };
+    }
+    if destination.is_null() || buffer_length == 0 {
+        return SQL_SUCCESS;
+    }
+
+    let capacity = (buffer_length as usize).saturating_sub(1);
+    let mut prefix = String::new();
+    let mut encoded_prefix = Vec::new();
+    let mut fits = true;
+    for character in source.chars() {
+        let mut candidate = prefix.clone();
+        candidate.push(character);
+        let candidate_encoded = encode_ansi(&candidate);
+        if candidate_encoded.len() > capacity {
+            fits = false;
+            break;
+        }
+        prefix = candidate;
+        encoded_prefix = candidate_encoded;
+    }
+    // SAFETY: the caller guarantees `buffer_length` writable bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(encoded_prefix.as_ptr(), destination, encoded_prefix.len());
+        *destination.add(encoded_prefix.len()) = 0;
+    }
+    if fits {
+        SQL_SUCCESS
+    } else {
+        SQL_SUCCESS_WITH_INFO
+    }
+}
+
 /// Copy a wide string into an ODBC output buffer, NUL-terminating it.
 ///
 /// `buffer_length` is a `SQLWCHAR` (16-bit unit) count. The full unit count is

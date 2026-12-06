@@ -74,6 +74,18 @@ impl QueryCatalog {
                 kind: QueryKind::NoRows,
                 schema: customer_id_result(),
             },
+            // The descriptor-field probes read record 1 only; the empty
+            // `where 1 = 0` page keeps the metadata work to that record.
+            "select name from customers where 1 = 0" => QuerySpec {
+                kind: QueryKind::NoRows,
+                schema: name_result(),
+            },
+            "select customer_id, name, country, credit_limit, active, created_at, rating from customers where 1 = 0" => {
+                QuerySpec {
+                    kind: QueryKind::NoRows,
+                    schema: customer_id_result(),
+                }
+            }
             "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id" => {
                 QuerySpec {
                     kind: QueryKind::CustomerTypes,

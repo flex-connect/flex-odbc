@@ -1292,6 +1292,7 @@ fn demo_result(query: &str) -> ResultMeta {
             ("nullable_value", 4, 10, true)
         } else if query.contains("select name from customers where customer_id = ")
             || query.contains("select name from customers order by customer_id")
+            || query.contains("select name from customers where 1 = 0")
         {
             ("name", -9, 64, false)
         } else {
@@ -1547,19 +1548,27 @@ fn result_operation(
 /// does not model the SQL. A prepared unknown statement still succeeds, with
 /// no metadata, to mirror deferred server-side validation.
 fn known_result(query: &str) -> Option<ResultMeta> {
-    golden_case(query).map(|case| ResultMeta {
-        columns: case
-            .columns
-            .iter()
-            .map(|column| Column {
-                name: column.name.to_owned(),
-                type_code: column.type_code,
-                column_size: column.column_size,
-                decimal_digits: column.decimal_digits,
-                nullable: column.nullable,
-            })
-            .collect(),
-    })
+    if let Some(case) = golden_case(query) {
+        return Some(ResultMeta {
+            columns: case
+                .columns
+                .iter()
+                .map(|column| Column {
+                    name: column.name.to_owned(),
+                    type_code: column.type_code,
+                    column_size: column.column_size,
+                    decimal_digits: column.decimal_digits,
+                    nullable: column.nullable,
+                })
+                .collect(),
+        });
+    }
+    // A prepare of the descriptor-field IRD probe still reports its column even
+    // though the empty `where 1 = 0` page is not a golden query case.
+    if normalize_sql(query).contains("select name from customers where 1 = 0") {
+        return Some(demo_result(query));
+    }
+    None
 }
 
 /// Whether the mock models the SQL well enough to execute it. The fallback

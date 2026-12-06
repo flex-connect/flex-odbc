@@ -120,6 +120,7 @@ try {
                 'SQLBindCol',
                 'SQLBindParameter',
                 'SQLGetData',
+                'SQLGetDescField',
                 'SQLNumParams',
                 'SQLDescribeParam',
                 'SQLNumResultCols',

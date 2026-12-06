@@ -1,7 +1,7 @@
 //! Statement handle.
 
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use flex_odbc_proto::{
     Column, GetColumnsRequest, GetForeignKeysRequest, GetPrimaryKeysRequest, GetTablesRequest,
@@ -13,7 +13,10 @@ use super::lock;
 use crate::odbc::descriptor::{Descriptor, DescriptorKind};
 use crate::odbc::diag::DiagSink;
 use crate::odbc::result_set::ResultSet;
-use crate::odbc::{SQL_ERROR, SQL_SUCCESS, SQLLEN, SQLRETURN, SQLSMALLINT};
+use crate::odbc::{
+    SQL_ATTR_APP_PARAM_DESC, SQL_ATTR_APP_ROW_DESC, SQL_ATTR_IMP_PARAM_DESC, SQL_ATTR_IMP_ROW_DESC,
+    SQL_ERROR, SQL_SUCCESS, SQLINTEGER, SQLLEN, SQLRETURN, SQLSMALLINT,
+};
 
 /// The row count reported when the number of affected or returned rows is not
 /// available, as the reference defines it for DML and as the capture reports
@@ -184,13 +187,17 @@ pub struct Statement {
     /// prepared statement's cursor restores the IRD from these columns.
     prepared_columns: Mutex<Vec<Column>>,
     /// Application row descriptor.
-    pub ard: Descriptor,
+    pub ard: Arc<Descriptor>,
     /// Application parameter descriptor.
-    pub apd: Descriptor,
+    pub apd: Arc<Descriptor>,
     /// Implementation row descriptor.
-    pub ird: Descriptor,
+    pub ird: Arc<Descriptor>,
     /// Implementation parameter descriptor.
-    pub ipd: Descriptor,
+    pub ipd: Arc<Descriptor>,
+    /// The registry tokens for the four implicit descriptors, or zero before
+    /// the registry assigns them. They are read by `SQLGetStmtAttr` and removed
+    /// from the registry when the statement goes away.
+    descriptor_handles: [AtomicUsize; 4],
     /// Host-local `SQLSetStmtAttr`/`SQLGetStmtAttr` state.
     pub attributes: crate::odbc::attributes::StatementAttributes,
     /// The cursor name set by `SQLSetCursorName`. It survives prepare,
@@ -215,15 +222,44 @@ impl Statement {
             prepared: AtomicBool::new(false),
             prepared_query: Mutex::new(None),
             prepared_columns: Mutex::new(Vec::new()),
-            ard: Descriptor::implicit(DescriptorKind::Ard, handle),
-            apd: Descriptor::implicit(DescriptorKind::Apd, handle),
-            ird: Descriptor::implicit(DescriptorKind::Ird, handle),
-            ipd: Descriptor::implicit(DescriptorKind::Ipd, handle),
+            ard: Arc::new(Descriptor::implicit(DescriptorKind::Ard, handle)),
+            apd: Arc::new(Descriptor::implicit(DescriptorKind::Apd, handle)),
+            ird: Arc::new(Descriptor::implicit(DescriptorKind::Ird, handle)),
+            ipd: Arc::new(Descriptor::implicit(DescriptorKind::Ipd, handle)),
+            descriptor_handles: std::array::from_fn(|_| AtomicUsize::new(0)),
             attributes: crate::odbc::attributes::StatementAttributes::new(),
             cursor_name: Mutex::new(None),
             generated_cursor_name: generated_cursor_name(handle),
             diags: DiagSink::new(),
         }
+    }
+
+    /// Record the registry tokens for the four implicit descriptors. The
+    /// registry assigns them immediately after the statement is registered.
+    pub fn set_descriptor_handles(&self, handles: [usize; 4]) {
+        for (slot, handle) in self.descriptor_handles.iter().zip(handles) {
+            slot.store(handle, Ordering::Release);
+        }
+    }
+
+    /// The implicit descriptor token for `SQL_ATTR_APP_ROW_DESC`,
+    /// `SQL_ATTR_APP_PARAM_DESC`, `SQL_ATTR_IMP_ROW_DESC`, or
+    /// `SQL_ATTR_IMP_PARAM_DESC`; `None` for any other attribute.
+    pub fn descriptor_handle(&self, attribute: SQLINTEGER) -> Option<usize> {
+        let index = match attribute {
+            SQL_ATTR_APP_ROW_DESC => 0,
+            SQL_ATTR_APP_PARAM_DESC => 1,
+            SQL_ATTR_IMP_ROW_DESC => 2,
+            SQL_ATTR_IMP_PARAM_DESC => 3,
+            _ => return None,
+        };
+        let handle = self.descriptor_handles[index].load(Ordering::Acquire);
+        (handle != 0).then_some(handle)
+    }
+
+    /// Every non-zero implicit descriptor token, for registry teardown.
+    pub fn descriptor_handles(&self) -> [usize; 4] {
+        std::array::from_fn(|index| self.descriptor_handles[index].load(Ordering::Acquire))
     }
 
     /// Mark the statement unexecuted before a new execution starts or when the

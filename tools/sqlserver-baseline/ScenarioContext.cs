@@ -2442,6 +2442,355 @@ internal sealed class ScenarioContext
     }
 
     /// <summary>
+    /// Read a statement attribute that returns a descriptor handle. The output
+    /// handle is recorded by <paramref name="name"/> in the step args so the
+    /// replay runner can remember it and address later SQLGetDescField steps by
+    /// the same name; the handle value itself is opaque and only its presence
+    /// is recorded.
+    /// </summary>
+    internal IntPtr GetStmtAttrDescriptor(
+        IntPtr statement,
+        int attribute,
+        string name,
+        string role = "assert",
+        string[]? match = null)
+    {
+        IntPtr value = IntPtr.Zero;
+        bool succeeded = false;
+        Run(
+            "get_stmt_attr",
+            "SQLGetStmtAttr",
+            Args(
+                ("handle", NameOf(statement)),
+                ("attribute", StmtAttrName(attribute)),
+                ("output", name)),
+            role,
+            match ?? ["return"],
+            () =>
+            {
+                IntPtr buffer = Marshal.AllocHGlobal(IntPtr.Size);
+                try
+                {
+                    Marshal.WriteIntPtr(buffer, IntPtr.Zero);
+                    short code = Odbc.SQLGetStmtAttr(statement, attribute, buffer, 0, out _);
+                    value = Marshal.ReadIntPtr(buffer);
+                    succeeded = Succeeded(code);
+                    return code;
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+            },
+            Odbc.SQL_HANDLE_STMT,
+            statement,
+            step =>
+            {
+                if (succeeded)
+                {
+                    step.Result = new Dictionary<string, object?>
+                    {
+                        ["handle"] = value == IntPtr.Zero ? "null" : "non-null",
+                    };
+                }
+            });
+        if (succeeded && value != IntPtr.Zero)
+        {
+            Remember(value, name);
+        }
+        return value;
+    }
+
+    /// <summary>
+    /// Read an integer descriptor field with SQLGetDescField. Integer fields
+    /// ignore BufferLength; the buffer is pointer-sized and zeroed first because
+    /// a driver may write fewer than SQLLEN bits. Diagnostics are captured
+    /// through SQL_HANDLE_DESC on the descriptor handle; pass
+    /// <paramref name="diagType"/> and <paramref name="diagHandle"/> to read
+    /// them from another handle.
+    /// </summary>
+    internal short GetDescFieldNumeric(
+        IntPtr descriptor,
+        short recNumber,
+        ushort field,
+        string[]? match = null,
+        string? handleName = null,
+        short diagType = Odbc.SQL_HANDLE_DESC,
+        IntPtr? diagHandle = null)
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(IntPtr.Size);
+        try
+        {
+            Marshal.WriteIntPtr(buffer, IntPtr.Zero);
+            long value = 0;
+            bool succeeded = false;
+            short rc = Run(
+                "get_desc_field",
+                "SQLGetDescField",
+                Args(
+                    ("handle", handleName ?? NameOf(descriptor)),
+                    ("recNumber", (int)recNumber),
+                    ("field", FieldIdentifierName(field))),
+                "assert",
+                match ?? ["return", "result"],
+                () =>
+                {
+                    short code = Odbc.SQLGetDescField(
+                        descriptor,
+                        recNumber,
+                        (short)field,
+                        buffer,
+                        0,
+                        out _);
+                    value = DescFieldValueWidth(field) switch
+                    {
+                        DescFieldWidth.Small => Marshal.ReadInt16(buffer),
+                        DescFieldWidth.Integer => Marshal.ReadInt32(buffer),
+                        _ => Marshal.ReadIntPtr(buffer).ToInt64(),
+                    };
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                diagType,
+                diagHandle ?? descriptor,
+                step =>
+                {
+                    if (succeeded)
+                    {
+                        step.Result = new Dictionary<string, object?>
+                        {
+                            ["value"] = value,
+                        };
+                    }
+                });
+            return rc;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    /// <summary>
+    /// Read a pointer-valued descriptor field (SQL_DESC_DATA_PTR,
+    /// SQL_DESC_INDICATOR_PTR, SQL_DESC_OCTET_LENGTH_PTR, and the header pointer
+    /// fields). The address is process-specific, so the step records only
+    /// whether the pointer is null or set; that is what a replay can assert.
+    /// </summary>
+    internal short GetDescFieldPointer(
+        IntPtr descriptor,
+        short recNumber,
+        ushort field,
+        string[]? match = null,
+        string? handleName = null,
+        short diagType = Odbc.SQL_HANDLE_DESC,
+        IntPtr? diagHandle = null)
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(IntPtr.Size);
+        try
+        {
+            Marshal.WriteIntPtr(buffer, IntPtr.Zero);
+            bool isSet = false;
+            bool succeeded = false;
+            short rc = Run(
+                "get_desc_field",
+                "SQLGetDescField",
+                Args(
+                    ("handle", handleName ?? NameOf(descriptor)),
+                    ("recNumber", (int)recNumber),
+                    ("field", FieldIdentifierName(field))),
+                "assert",
+                match ?? ["return", "result"],
+                () =>
+                {
+                    short code = Odbc.SQLGetDescField(
+                        descriptor,
+                        recNumber,
+                        (short)field,
+                        buffer,
+                        0,
+                        out _);
+                    isSet = Marshal.ReadIntPtr(buffer) != IntPtr.Zero;
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                diagType,
+                diagHandle ?? descriptor,
+                step =>
+                {
+                    if (succeeded)
+                    {
+                        step.Result = new Dictionary<string, object?>
+                        {
+                            ["set"] = isSet,
+                        };
+                    }
+                });
+            return rc;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    /// <summary>
+    /// Read a character descriptor field with SQLGetDescField. The step records
+    /// the (possibly truncated) text and the untruncated StringLengthPtr byte
+    /// count. A null ValuePtr is reference-defined: the length is still
+    /// returned and no text is written.
+    /// </summary>
+    internal short GetDescFieldCharacter(
+        IntPtr descriptor,
+        short recNumber,
+        ushort field,
+        short bufferLength = 256,
+        bool nullBuffer = false,
+        string[]? match = null,
+        string? handleName = null,
+        short diagType = Odbc.SQL_HANDLE_DESC,
+        IntPtr? diagHandle = null)
+    {
+        int allocation = Math.Max((int)bufferLength, 1);
+        IntPtr buffer = nullBuffer ? IntPtr.Zero : Marshal.AllocHGlobal(allocation);
+        int stringLength = 0;
+        bool succeeded = false;
+        Dictionary<string, object?> args = Args(
+            ("handle", handleName ?? NameOf(descriptor)),
+            ("recNumber", (int)recNumber),
+            ("field", FieldIdentifierName(field)),
+            ("bufferLength", (int)bufferLength),
+            ("valuePtr", nullBuffer ? "null" : "buffer"));
+        try
+        {
+            short rc = Run(
+                "get_desc_field",
+                "SQLGetDescField",
+                args,
+                "assert",
+                match ?? ["return", "result"],
+                () =>
+                {
+                    short code = Odbc.SQLGetDescField(
+                        descriptor,
+                        recNumber,
+                        (short)field,
+                        buffer,
+                        bufferLength,
+                        out stringLength);
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                diagType,
+                diagHandle ?? descriptor,
+                step =>
+                {
+                    if (!succeeded)
+                    {
+                        return;
+                    }
+                    int stored = nullBuffer
+                        ? 0
+                        : Math.Min(
+                            Math.Max(stringLength, 0),
+                            Math.Max(allocation - 1, 0));
+                    byte[] text = new byte[stored];
+                    if (stored > 0 && buffer != IntPtr.Zero)
+                    {
+                        Marshal.Copy(buffer, text, 0, stored);
+                    }
+                    step.Result = new Dictionary<string, object?>
+                    {
+                        ["text"] = nullBuffer ? null : AnsiString(text, stored),
+                        ["stringLength"] = stringLength,
+                    };
+                });
+            return rc;
+        }
+        finally
+        {
+            if (buffer != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Set a statement attribute. Descriptor attributes take a handle or a null
+    /// value, so <paramref name="valueKind"/> records which was passed.
+    /// </summary>
+    internal short SetStmtAttr(
+        IntPtr statement,
+        int attribute,
+        IntPtr value,
+        string valueKind,
+        string[]? match = null)
+    {
+        return Run(
+            "set_stmt_attr",
+            "SQLSetStmtAttr",
+            Args(
+                ("handle", NameOf(statement)),
+                ("attribute", StmtAttrName(attribute)),
+                ("value", valueKind)),
+            "assert",
+            match ?? ["return", "sql_state"],
+            () => Odbc.SQLSetStmtAttr(statement, attribute, value, 0),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+    }
+
+    /// <summary>
+    /// Bind one input parameter. The value and indicator buffers are zeroed and
+    /// kept alive for the scenario so a later SQLGetDescField can read the APD
+    /// binding pointers. The value buffer is sized for the C target.
+    /// </summary>
+    internal short BindParameter(
+        IntPtr statement,
+        ushort parameterNumber,
+        short valueType,
+        short parameterType,
+        nuint columnSize,
+        short decimalDigits,
+        string[]? match = null)
+    {
+        int valueSize = Odbc.CTypeSize(valueType);
+        IntPtr data = AllocateZeroed(valueSize);
+        allocations.Add(data);
+        IntPtr indicator = AllocateZeroed(IntPtr.Size);
+        allocations.Add(indicator);
+        return Run(
+            "bind_parameter",
+            "SQLBindParameter",
+            Args(
+                ("handle", NameOf(statement)),
+                ("parameter", (int)parameterNumber),
+                ("inputOutputType", "SQL_PARAM_INPUT"),
+                ("valueType", TargetTypeName(valueType)),
+                ("parameterType", DataTypeName(parameterType)),
+                ("columnSize", (long)columnSize),
+                ("decimalDigits", (int)decimalDigits),
+                ("value", "buffer"),
+                ("indicator", "buffer")),
+            "assert",
+            match ?? ["return"],
+            () => Odbc.SQLBindParameter(
+                statement,
+                parameterNumber,
+                Odbc.SQL_PARAM_INPUT,
+                valueType,
+                parameterType,
+                columnSize,
+                decimalDigits,
+                data,
+                (nint)valueSize,
+                indicator),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+    }
+
+    /// <summary>
     /// Fetch the next row. When columns are bound, the step records what the
     /// driver wrote into each bound buffer and its length/indicator value, in
     /// column order. The buffers are undefined on a failed fetch, so the
@@ -3190,7 +3539,60 @@ internal sealed class ScenarioContext
             Odbc.SQL_DESC_LITERAL_SUFFIX => "SQL_DESC_LITERAL_SUFFIX",
             Odbc.SQL_DESC_LOCAL_TYPE_NAME => "SQL_DESC_LOCAL_TYPE_NAME",
             Odbc.SQL_DESC_NUM_PREC_RADIX => "SQL_DESC_NUM_PREC_RADIX",
+            Odbc.SQL_DESC_ALLOC_TYPE => "SQL_DESC_ALLOC_TYPE",
+            Odbc.SQL_DESC_ARRAY_SIZE => "SQL_DESC_ARRAY_SIZE",
+            Odbc.SQL_DESC_ARRAY_STATUS_PTR => "SQL_DESC_ARRAY_STATUS_PTR",
+            Odbc.SQL_DESC_BIND_OFFSET_PTR => "SQL_DESC_BIND_OFFSET_PTR",
+            Odbc.SQL_DESC_BIND_TYPE => "SQL_DESC_BIND_TYPE",
+            Odbc.SQL_DESC_ROWS_PROCESSED_PTR => "SQL_DESC_ROWS_PROCESSED_PTR",
+            Odbc.SQL_DESC_OCTET_LENGTH_PTR => "SQL_DESC_OCTET_LENGTH_PTR",
+            Odbc.SQL_DESC_INDICATOR_PTR => "SQL_DESC_INDICATOR_PTR",
+            Odbc.SQL_DESC_DATA_PTR => "SQL_DESC_DATA_PTR",
+            Odbc.SQL_DESC_PARAMETER_TYPE => "SQL_DESC_PARAMETER_TYPE",
             _ => $"FieldIdentifier({field})",
+        };
+    }
+
+    /// <summary>
+    /// The captured symbol for a statement attribute, so the four descriptor
+    /// attributes are unambiguous in the step args.
+    /// </summary>
+    private static string StmtAttrName(int attribute)
+    {
+        return attribute switch
+        {
+            Odbc.SQL_ATTR_APP_ROW_DESC => "SQL_ATTR_APP_ROW_DESC",
+            Odbc.SQL_ATTR_APP_PARAM_DESC => "SQL_ATTR_APP_PARAM_DESC",
+            Odbc.SQL_ATTR_IMP_ROW_DESC => "SQL_ATTR_IMP_ROW_DESC",
+            Odbc.SQL_ATTR_IMP_PARAM_DESC => "SQL_ATTR_IMP_PARAM_DESC",
+            _ => $"Attribute({attribute})",
+        };
+    }
+
+    private enum DescFieldWidth
+    {
+        Small,
+        Integer,
+        Size,
+    }
+
+    /// <summary>
+    /// The C width a descriptor field's documented type names. SQLGetDescField
+    /// may write only the low 16 or 32 bits of a SQLULEN buffer, so the value is
+    /// read back at the field's own width and sign-extended.
+    /// </summary>
+    private static DescFieldWidth DescFieldValueWidth(ushort field)
+    {
+        return field switch
+        {
+            Odbc.SQL_DESC_ARRAY_SIZE
+                or Odbc.SQL_DESC_LENGTH
+                or Odbc.SQL_DESC_OCTET_LENGTH
+                or Odbc.SQL_DESC_DISPLAY_SIZE => DescFieldWidth.Size,
+            Odbc.SQL_DESC_BIND_TYPE
+                or Odbc.SQL_DESC_AUTO_UNIQUE_VALUE
+                or Odbc.SQL_DESC_NUM_PREC_RADIX => DescFieldWidth.Integer,
+            _ => DescFieldWidth.Small,
         };
     }
 
