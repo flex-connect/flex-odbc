@@ -8,5 +8,6 @@ publish = false
 description = "Loads flex_odbc.dll through libloading and verifies its C ABI"
 
 [dev-dependencies]
+flex-odbc-setup = { path = "../../setup" }
 libloading.workspace = true
 tempfile.workspace = true

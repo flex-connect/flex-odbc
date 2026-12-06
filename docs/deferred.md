@@ -24,15 +24,27 @@ behavior to resolve an item silently.
 
 ## Setup engine
 
-### 2026-12-06 — DSN names accept characters `SQLValidDSN` rejects — open
+### 2026-12-06 — Non-null `HWND` confirmation and the generic dialog are not implemented — open
+- Found by: coder, while implementing `6-setup-configdsn-headless`
+- Observed: `ConfigDSN`/`ConfigDSNW` reject a non-null `HWND` with
+  `ODBC_ERROR_REQUEST_FAILED`; there is no overwrite/remove confirmation and no
+  masked-secret dialog.
+- Expected: ADR 0005 §8 and `docs/setup-dialog-plan.md` phase 2.
+- Needed: `6-setup-configdsn-dialog` adds the generic Win32 dialog, provider UI,
+  and the non-null-`HWND` success paths. The `.claude/rules` staleness item
+  remains open until writes under `.claude/` are permitted.
+
+### 2026-12-06 — DSN names accept characters `SQLValidDSN` rejects — resolved
 - Found by: reviewer, while reviewing `6-setup-odbcini-config`
 - Observed: `setup::dsn::validate_dsn_name` rejects empty, blank-only,
   leading-blank, backslash, and over-length names, but accepts `[]{}(),;?*=!@`,
   which the ConfigDSN page's `SQLValidDSN` text rejects. The phase-1a fixture
   froze the accepted set.
 - Expected: the ConfigDSN reference on `lpszAttributes` and `SQLValidDSN`.
-- Needed: phase 2 (`ConfigDSN`) decides whether to reject those characters;
-  changing the frozen phase-1a helper needs a new fixture commit.
+- Resolved: `6-setup-configdsn-headless` extends the helper with
+  `DsnError::InvalidCharacter` in the frozen check order, so the ConfigDSN
+  character set is rejected. The name rule stays limited to the DSN name;
+  schema-typed values may contain commas and semicolons.
 
 ### 2026-12-06 — `SQLWriteDSNToIni` `Default` DSN special case is not modeled — open
 - Found by: reviewer, while reviewing `6-setup-odbcini-config`

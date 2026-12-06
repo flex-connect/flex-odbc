@@ -234,6 +234,14 @@ pub fn validate_dsn_name(name: &str) -> Result<(), DsnError> {
     if name.contains('\\') {
         return Err(DsnError::Backslash);
     }
+    if let Some(character) = name.chars().find(|character| {
+        matches!(
+            character,
+            '[' | ']' | '{' | '}' | '(' | ')' | ',' | ';' | '?' | '*' | '=' | '!' | '@'
+        )
+    }) {
+        return Err(DsnError::InvalidCharacter { character });
+    }
     let length = name.chars().count();
     if length > MAX_DSN_LENGTH {
         return Err(DsnError::NameTooLong {
@@ -263,6 +271,8 @@ pub enum DsnError {
     LeadingBlank,
     #[error("the DSN name contains a backslash")]
     Backslash,
+    #[error("the DSN name contains the invalid character `{character}`")]
+    InvalidCharacter { character: char },
     #[error("the DSN name is {length} characters long; the maximum is {max}")]
     NameTooLong { length: usize, max: usize },
     #[error("connection-string attribute is missing `=`")]
@@ -329,6 +339,25 @@ mod tests {
         assert_eq!(
             validate_dsn_name("Sales\\DSN").unwrap_err(),
             DsnError::Backslash
+        );
+    }
+
+    #[test]
+    fn dsn_name_rejects_sql_valid_dsn_characters() {
+        for character in [
+            '[', ']', '{', '}', '(', ')', ',', ';', '?', '*', '=', '!', '@',
+        ] {
+            assert_eq!(
+                validate_dsn_name(&format!("Sales{character}Prod")).unwrap_err(),
+                DsnError::InvalidCharacter { character },
+                "{character}"
+            );
+        }
+        let too_long = format!("{};", "a".repeat(MAX_DSN_LENGTH));
+        assert_eq!(
+            validate_dsn_name(&too_long).unwrap_err(),
+            DsnError::InvalidCharacter { character: ';' },
+            "the character check precedes the length check"
         );
     }
 

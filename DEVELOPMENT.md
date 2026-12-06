@@ -28,6 +28,7 @@ tools/sqlserver-baseline/  captures query and function baselines from SQL Server
 tools/client-simulator/ extracts a compact fixture from an ODBC DM trace and
                            replays it against flex-odbc (direct or DM mode)
 sdk/abi-tests/             loads the built DLL and checks the C ABI (SDK)
+setup/                     flex_odbc_setup.dll: ConfigDSN/ConfigDSNW over the SDK setup engine
 samples/                   sidecar samples, each with its own source and tests
   rust-sample/src/         Rust sidecar: library + thin binary (MVC layers)
   csharp-sample/           C# sidecar (src/ and test/)
@@ -186,9 +187,11 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 340 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 341 | One module, including private items |
+| Unit | `setup/src/**` (crate `flex-odbc-setup`) | 9 | Attribute grammar, scope resolution |
 | Unit | `samples/rust-sample/src/**` | 95 | CSV backend, data parsing, envelope handling, parameter substitution |
 | Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 59 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Integration / ABI | `sdk/abi-tests/tests/setup_exports.rs` | 3 | The built `flex_odbc_setup.dll` exports, the request-error post, and the high-code `GENERAL_ERR` fallback |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
 | SDK conformance | `test-harness/tests/connection_attributes.rs` | 1 | Host-local connection attributes, live-value gates, and invalidation |
@@ -217,6 +220,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
 | SDK conformance | `test-harness/tests/setup_provider.rs` | 10 | Provider discovery, spawn/deadline/oversize, and response classification against the stub provider |
 | SDK conformance | `test-harness/tests/setup_engine.rs` | 10 | Mode matrix, completion/validation, provider retry, add-only rename, and registry persistence through the engine |
+| SDK conformance | `test-harness/tests/setup_config_dsn.rs` | 19 | `ConfigDSN` add/configure/remove headless layout, scope, request precedence, provider modes, and secrets |
 | Client simulator | `tools/client-simulator/src/**` | 26 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
 | C# sample | `samples/csharp-sample/test` | 88 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
@@ -238,12 +242,13 @@ touch real DSNs. There is no UI automation; a manual 64-bit `odbcad32.exe`
 smoke is documented and opt-in.
 
 Unit tests by file: `config.rs` (29), `ipc/frame.rs` (8), `odbc/convert/` (60),
-`setup/` (75: dsn 23, registry 14, schema 12, provider 5, engine 21),
+`setup/` (76: dsn 24, registry 14, schema 12, provider 5, engine 21),
 `odbc/attributes.rs` (9), `odbc/descriptor.rs` (16), `odbc/diag.rs` (3),
 `odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/parameters.rs` (6),
 `odbc/type_info.rs` (6), `odbc/ffi/` (32: common 2, diagnostics 2, env 2,
 strings 26), `odbc/handles/` (19: registry 12, statement 7),
 `odbc/result_set.rs` (15), `platform.rs` (10), `sidecar.rs` (11).
+The `flex-odbc-setup` crate adds 9: `attributes.rs` 5, `scope.rs` 4.
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`
 write a temporary `driver.properties`, set `FLEX_ODBC_CONFIG`, provide the ODBC
@@ -485,9 +490,10 @@ SDK-only (mock sidecar).
 
 ```powershell
 cargo test -p flex-odbc --lib                                  # unit only
+cargo build --release -p flex-odbc-setup                       # flex_odbc_setup.dll (setup ABI)
 cargo build -p flex-odbc-test-harness                          # CLI + mock sidecar (ABI needs it)
 cargo test -p flex-odbc-rust-sample -- --test-threads=1        # sample unit tests
-cargo test -p flex-odbc-abi-tests                              # ABI (build the DLL first)
+cargo test -p flex-odbc-abi-tests                              # ABI (build both DLLs first)
 cargo test -p flex-odbc-test-harness -- --test-threads=1       # harness unit + SDK -> mock
 dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj    # C# sample
 mvn -B -f samples\java-sample\pom.xml test                     # Java sample

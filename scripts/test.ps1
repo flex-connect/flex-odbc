@@ -68,6 +68,12 @@ try {
             throw "cargo build --release -p flex-odbc failed with exit code $LASTEXITCODE"
         }
 
+        Write-Host "Building the setup DLL..." -ForegroundColor Cyan
+        cargo build -q --release -p flex-odbc-setup
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo build --release -p flex-odbc-setup failed with exit code $LASTEXITCODE"
+        }
+
         # Build the harness CLI and the mock-sidecar binary. The ABI tests locate
         # the mock in the target directory rather than through Cargo.
         Write-Host "Building the harness and mock sidecar..." -ForegroundColor Cyan
@@ -170,6 +176,23 @@ try {
                 throw "Missing exports: $($missing -join ', ')"
             }
             Write-Host "All $($expected.Count) ODBC exports are present in $Dll." -ForegroundColor Green
+
+            $SetupDll = Join-Path $RepoRoot "target\release\flex_odbc_setup.dll"
+            if (-not (Test-Path $SetupDll)) {
+                $SetupDll = Get-ChildItem (Join-Path $RepoRoot "target\release\build\flex-odbc-setup") `
+                    -Recurse -Filter "flex_odbc_setup.dll" -ErrorAction SilentlyContinue |
+                    Select-Object -First 1 -ExpandProperty FullName
+            }
+            if (-not $SetupDll) {
+                throw "flex_odbc_setup.dll was not produced by the build."
+            }
+            $setupExpected = @('ConfigDSN', 'ConfigDSNW')
+            $setupExports = (& $Dumpbin /nologo /exports $SetupDll) -join "`n"
+            $setupMissing = @($setupExpected | Where-Object { $setupExports -notmatch "\b$_\b" })
+            if ($setupMissing.Count -gt 0) {
+                throw "Missing setup exports: $($setupMissing -join ', ')"
+            }
+            Write-Host "ConfigDSN and ConfigDSNW are present in $SetupDll." -ForegroundColor Green
         }
 
         # The sample is compiled first and driven as an external process: the
