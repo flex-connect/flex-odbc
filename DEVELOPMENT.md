@@ -79,7 +79,7 @@ setup-only `SetupSchema`/`SetupProvider` values are HKLM-only.
   `SQLGetTypeInfo`, `SQLGetTypeInfoW`, `SQLTables`, `SQLTablesW`, `SQLColumns`,
   `SQLColumnsW`, `SQLPrimaryKeys`, `SQLPrimaryKeysW`, `SQLForeignKeys`,
   `SQLForeignKeysW`, `SQLStatistics`, `SQLStatisticsW`, `SQLProcedures`,
-  `SQLProcedureColumns`) are
+  `SQLProcedureColumns`, `SQLProcedureColumnsW`) are
   exported from
   `ffi/statement.rs`; the
   binding storage and `SQLGetData` read state live on
@@ -92,8 +92,8 @@ setup-only `SetupSchema`/`SetupProvider` values are HKLM-only.
   `ffi/statement.rs` and builds its
   basic-type catalog in `odbc/type_info.rs`; `SQLTables` (with its wide
   `SQLTablesW`), `SQLColumns` (with its wide `SQLColumnsW`), `SQLPrimaryKeys`,
-  `SQLForeignKeys`, the ANSI `SQLStatistics`, the ANSI `SQLProcedures`, and the
-  ANSI `SQLProcedureColumns` share
+  `SQLForeignKeys`, the ANSI `SQLStatistics`, the ANSI `SQLProcedures`, and
+  `SQLProcedureColumns` (with its wide `SQLProcedureColumnsW`) share
   `ffi/statement.rs`, keep their filter state on the statement
   (`handles/statement.rs`), and leave the catalogs and pattern/literal
   semantics to the sidecar backends (`samples/*/model/table_catalog*`,
@@ -177,7 +177,7 @@ The test tiers are:
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 230 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 95 | CSV backend, data parsing, envelope handling, parameter substitution |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 54 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 55 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
 | SDK conformance | `test-harness/tests/connection_attributes.rs` | 1 | Host-local connection attributes, live-value gates, and invalidation |
@@ -209,7 +209,7 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 85 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 80 | Envelope routing, `CsvBackend`, and parameter substitution |
 
-`docs/conformance-matrix.md` maps each of the 77 exports to the SQLSTATEs and
+`docs/conformance-matrix.md` maps each of the 78 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
 The setup tiers are added by ADR 0005: unit tests under `sdk/src/setup/**`

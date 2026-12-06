@@ -1,4 +1,4 @@
-# Conformance matrix: the 77 exports
+# Conformance matrix: the 78 exports
 
 Compiled from `.claude/rules/odbc-behavior.md`, the per-function specs in
 `docs/test-specs/`, the captured baselines in `test-data/expected/`, and the
@@ -86,7 +86,8 @@ verified.
 | `SQLStatisticsW` | UTF-16LE filters; `NameLength1..3` count `SQLWCHAR` units; `Unique`/`Reserved` stay `SQLUSMALLINT` numerics forwarded verbatim; all three names are literal values (never patterns); a null `TableName` is `HY009` and a null catalog/schema is the unconstrained filter (`""` denotes the empty catalog/schema); a negative length other than `SQL_NTS` on a non-null pointer is `HY090`; the open-cursor `24000` gate precedes the filter reads and the required check; the identical thirteen-column result set; and the inherited `HYT00`/`HY000`/`08S01` mappings. Reference-derived | ABI `statistics_w_through_the_dll` |
 | `SQLProcedures` | All three filters may be null (unconstrained); `CatalogName` is a literal value and `SchemaName`/`ProcName` are search patterns the backend interprets, a null filter is unconstrained while `""` denotes procedures without a catalog or schema and matches only the empty procedure name, a negative length other than `SQL_NTS` is `HY090`, an open cursor is `24000` before any state change, a successful call clears prepared state, the eight reference columns (`PROCEDURE_CAT` through `PROCEDURE_TYPE`), and the `HYT00`/`HY000`/`08S01` mappings | SDK `statement_procedures`, `function_baseline_replay` (`sql_procedures_*`); ABI `procedures_through_the_dll` |
 | `SQLProceduresW` | Wide form of `SQLProcedures`: UTF-16LE filters, `SQLWCHAR`-counted `NameLength1..3`, a literal `CatalogName` and pattern `SchemaName`/`ProcName` forwarded verbatim, all three names nullable (`HY009` does not apply because `SQL_ATTR_METADATA_ID` is not implemented), a null pointer as the unconstrained filter with its length ignored and `""` matching only the empty name, a negative length other than `SQL_NTS` on a non-null pointer as `HY090` with no `get_procedures` frame, the open-cursor `24000` gate before the filter reads, the identical eight-column result set, and the inherited `HYT00`/`HY000`/`08S01` mapping. Reference-derived | ABI `procedures_w_through_the_dll` |
-| `SQLProcedureColumns` | ANSI only. All four filters may be null (unconstrained); `CatalogName` is a literal value and `SchemaName`/`ProcName`/`ColumnName` are search patterns the backend interprets, a null filter is unconstrained while `""` denotes procedures without a catalog or schema and matches only the empty name, a negative length other than `SQL_NTS` is `HY090`, an open cursor is `24000` before any state change, a successful call clears prepared state, the nineteen reference columns (`PROCEDURE_CAT` through `IS_NULLABLE`), and the `HYT00`/`HY000`/`08S01` mappings | SDK `statement_procedure_columns`, `function_baseline_replay` (`sql_procedure_columns_*`); ABI `procedure_columns_through_the_dll` |
+| `SQLProcedureColumns` | All four filters may be null (unconstrained); `CatalogName` is a literal value and `SchemaName`/`ProcName`/`ColumnName` are search patterns the backend interprets, a null filter is unconstrained while `""` denotes procedures without a catalog or schema and matches only the empty name, a negative length other than `SQL_NTS` is `HY090`, an open cursor is `24000` before any state change, a successful call clears prepared state, the nineteen reference columns (`PROCEDURE_CAT` through `IS_NULLABLE`), and the `HYT00`/`HY000`/`08S01` mappings | SDK `statement_procedure_columns`, `function_baseline_replay` (`sql_procedure_columns_*`); ABI `procedure_columns_through_the_dll` |
+| `SQLProcedureColumnsW` | Wide form of `SQLProcedureColumns`: UTF-16LE filters, `SQLWCHAR`-counted `NameLength1..4`, a literal `CatalogName` and pattern `SchemaName`/`ProcName`/`ColumnName` forwarded verbatim, all four names nullable (`HY009` does not apply because `SQL_ATTR_METADATA_ID` is not implemented), a null pointer as the unconstrained filter with its length ignored and `""` matching only the empty name, a negative length other than `SQL_NTS` on a non-null pointer as `HY090` with no `get_procedure_columns` frame, the open-cursor `24000` gate before the filter reads, the identical nineteen-column result set, and the inherited `HYT00`/`HY000`/`08S01` mapping. Reference-derived | ABI `procedure_columns_w_through_the_dll` |
 | `SQLGetDiagRec` | Record below 1 `SQL_ERROR`; `SQL_NO_DATA` past the end; truncation returns `SQL_SUCCESS_WITH_INFO` with no diagnostic record; negative length `SQL_ERROR` | Unit `diagnostics.rs::diag_rec_rejects_record_zero`; SDK `process_lifecycle`, every `expect_sqlstate` helper; ABI `diagnostic_state`; Replay `diag_rec_*` |
 | `SQLGetDiagRecW` | Wide form of `SQLGetDiagRec`: UTF-16LE `SqlState`/`MessageText`, `SQLWCHAR`-counted `BufferLength`/`TextLengthPtr`, a fixed 6-unit state buffer, pair-safe truncation with `SQL_SUCCESS_WITH_INFO` and **no posted `01004`** (the function does not post for itself), `SQL_ERROR` for record below 1 and negative `BufferLength`, `SQL_NO_DATA` past the end, and `SQL_INVALID_HANDLE`; null output pointers are independently tolerated. Reference-derived; no capture exists | ABI `get_diag_rec_w_through_the_dll`; unit `strings.rs::wide_*` |
 | `SQLGetDiagField` | Record count (`SQL_DIAG_NUMBER`); state/message fields; truncation returns `SQL_SUCCESS_WITH_INFO` with no diagnostic record; invalid buffer length `SQL_ERROR` | Unit `diagnostics.rs::diag_field_reads_number_state_and_message` |
@@ -128,15 +129,15 @@ differ from a strict reading or are not exercised by a capture; each is in
 - Catalog replies that are malformed but successful are not yet hardened to
   `HY000`.
 - The remaining wide (`SQL...W`) entrypoints and `SQL_C_WCHAR` in `SQLBindCol`
-  are Phase 5; twenty-six wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
+  are Phase 5; twenty-seven wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
   `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`,
   `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`,
   `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`,
   `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`,
   `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLStatisticsW`, `SQLProceduresW`,
   `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`,
-  `SQLGetDescFieldW`, `SQLSetDescFieldW`, and
-  `SQLGetDescRecW` — have landed
+  `SQLGetDescFieldW`, `SQLSetDescFieldW`, `SQLGetDescRecW`, and
+  `SQLProcedureColumnsW` — have landed
   (`SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`,
   `SQLGetDescFieldW`, `SQLSetDescFieldW`, and `SQLGetDescRecW` are captured; the
   rest are
@@ -146,8 +147,8 @@ differ from a strict reading or are not exercised by a capture; each is in
   `BufferLength`/`StringLengthPtr` in bytes, not `SQLWCHAR` units as
   `SQLDescribeColW`, `SQLGetDiagRecW`, `SQLTablesW`, `SQLColumnsW`,
   `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLStatisticsW`, `SQLProceduresW`,
-  `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, and
-  `SQLGetDescRecW` do;
+  `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`,
+  `SQLGetDescRecW`, and `SQLProcedureColumnsW` do;
   `SQLSetConnectAttrW.StringLength` is likewise a byte count.
   `SQLGetTypeInfoW` has no `SQLWCHAR` argument and installs the identical
   `SQL_VARCHAR` result set; Unicode access is a `SQL_C_WCHAR` target.

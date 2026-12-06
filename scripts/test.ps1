@@ -152,6 +152,7 @@ try {
                 'SQLStatistics',
                 'SQLStatisticsW',
                 'SQLProcedureColumns',
+                'SQLProcedureColumnsW',
                 'SQLProcedures',
                 'SQLProceduresW',
                 'SQLGetDiagRec', 'SQLGetDiagRecW', 'SQLGetDiagField', 'SQLGetDiagFieldW',

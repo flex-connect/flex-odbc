@@ -3224,7 +3224,11 @@ pub unsafe extern "system" fn SQLProceduresW(
     })
 }
 
-/// Return the procedure columns that match the four ANSI catalog filters.
+/// Return the procedure columns that match the four catalog filters.
+///
+/// Shared by `SQLProcedureColumns` (ANSI) and `SQLProcedureColumnsW`: `wide`
+/// selects the `SQLWCHAR`-unit reader, while the rest of the behavior is
+/// identical.
 ///
 /// This is sidecar-backed: the host forwards the filters verbatim in a
 /// `get_procedure_columns` request and installs the returned `Result`/first
@@ -3244,11 +3248,12 @@ pub unsafe extern "system" fn SQLProceduresW(
 ///
 /// # Safety
 ///
-/// Each non-null filter pointer must be readable for its length (ANSI bytes), or
-/// NUL-terminated when its length is `SQL_NTS`.
+/// Each non-null filter pointer must be readable for its length (ANSI bytes or
+/// wide units), or NUL-terminated when its length is `SQL_NTS`.
 unsafe fn procedure_columns(
     statement_handle: SQLHSTMT,
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 4],
+    wide: bool,
 ) -> SQLRETURN {
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
@@ -3289,13 +3294,24 @@ unsafe fn procedure_columns(
     // SQL_NTS is invalid.
     // SAFETY: the caller guarantees each non-null buffer is readable for its
     // length, or NUL-terminated for SQL_NTS.
-    let read = unsafe {
-        (
-            read_filter(catalog_name.cast::<SQLCHAR>(), name_length1),
-            read_filter(schema_name.cast::<SQLCHAR>(), name_length2),
-            read_filter(proc_name.cast::<SQLCHAR>(), name_length3),
-            read_filter(column_name.cast::<SQLCHAR>(), name_length4),
-        )
+    let read = if wide {
+        unsafe {
+            (
+                read_wide_filter(catalog_name.cast::<SQLWCHAR>(), name_length1),
+                read_wide_filter(schema_name.cast::<SQLWCHAR>(), name_length2),
+                read_wide_filter(proc_name.cast::<SQLWCHAR>(), name_length3),
+                read_wide_filter(column_name.cast::<SQLWCHAR>(), name_length4),
+            )
+        }
+    } else {
+        unsafe {
+            (
+                read_filter(catalog_name.cast::<SQLCHAR>(), name_length1),
+                read_filter(schema_name.cast::<SQLCHAR>(), name_length2),
+                read_filter(proc_name.cast::<SQLCHAR>(), name_length3),
+                read_filter(column_name.cast::<SQLCHAR>(), name_length4),
+            )
+        }
     };
     let filters = match read {
         (Ok(catalog), Ok(schema), Ok(proc), Ok(column)) => handles::ProcedureColumnFilters {
@@ -3384,6 +3400,43 @@ pub unsafe extern "system" fn SQLProcedureColumns(
                     (proc_name.cast(), name_length3),
                     (column_name.cast(), name_length4),
                 ],
+                false,
+            )
+        }
+    })
+}
+
+/// Return the procedure columns that match the four wide catalog filters.
+///
+/// The four name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..4`
+/// count `SQLWCHAR` units, not bytes. `CatalogName` is a literal value and
+/// `SchemaName`/`ProcName`/`ColumnName` are string search patterns; a null
+/// pointer leaves that dimension unconstrained and its length is ignored. See
+/// [`procedure_columns`] for the shared behavior.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLProcedureColumnsW(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    proc_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+    column_name: *mut SQLWCHAR,
+    name_length4: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            procedure_columns(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (proc_name.cast(), name_length3),
+                    (column_name.cast(), name_length4),
+                ],
+                true,
             )
         }
     })
