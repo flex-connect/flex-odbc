@@ -28,5 +28,6 @@ internal static class Catalog
         .. Scenarios.ForeignKeys,
         .. Scenarios.Statistics,
         .. Scenarios.Procedures,
+        .. Scenarios.ProcedureColumns,
     ];
 }

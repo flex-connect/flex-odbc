@@ -2027,6 +2027,87 @@ internal sealed class ScenarioContext
         }
     }
 
+    /// <summary>
+    /// Call SQLProcedureColumns with the four filters. Each filter is a null
+    /// pointer, a NUL-terminated buffer with <c>SQL_NTS</c>, or an explicit
+    /// character length; the step args record the kind and text so a replay can
+    /// rebuild the exact call. CatalogName is a literal value; SchemaName,
+    /// ProcName, and ColumnName are string search patterns, and all four names
+    /// may be null. On success the helper reads the returned procedure-column
+    /// result set with SQLNumResultCols/SQLDescribeCol/SQLFetch/SQLGetData --
+    /// outside the recorded steps -- and stores a compact, deterministic
+    /// summary. Those values are backend-specific and reference-only; no
+    /// scenario matches <c>result</c>. A scenario that wants to exercise the
+    /// cursor itself passes <paramref name="readResult"/> false so the helper
+    /// leaves it untouched.
+    /// </summary>
+    internal short GetProcedureColumns(
+        IntPtr statement,
+        TableFilter catalog,
+        TableFilter schema,
+        TableFilter proc,
+        TableFilter column,
+        string[]? match = null,
+        bool readResult = true,
+        string? handleName = null)
+    {
+        IntPtr catalogBuffer = IntPtr.Zero;
+        IntPtr schemaBuffer = IntPtr.Zero;
+        IntPtr procBuffer = IntPtr.Zero;
+        IntPtr columnBuffer = IntPtr.Zero;
+        bool succeeded = false;
+        try
+        {
+            catalogBuffer = MarshalFilter(catalog);
+            schemaBuffer = MarshalFilter(schema);
+            procBuffer = MarshalFilter(proc);
+            columnBuffer = MarshalFilter(column);
+            Dictionary<string, object?> args = Args(
+                ("handle", handleName ?? NameOf(statement)));
+            AddFilter(args, "catalog", catalog);
+            AddFilter(args, "schema", schema);
+            AddFilter(args, "proc", proc);
+            AddFilter(args, "column", column);
+            return Run(
+                "sql_procedure_columns",
+                "SQLProcedureColumns",
+                args,
+                "assert",
+                match ?? ["return"],
+                () =>
+                {
+                    short code = Odbc.SQLProcedureColumns(
+                        statement,
+                        catalogBuffer,
+                        catalog.Length,
+                        schemaBuffer,
+                        schema.Length,
+                        procBuffer,
+                        proc.Length,
+                        columnBuffer,
+                        column.Length);
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                Odbc.SQL_HANDLE_STMT,
+                statement,
+                step =>
+                {
+                    if (readResult && succeeded)
+                    {
+                        step.Result = ProcedureColumnsResult(statement);
+                    }
+                });
+        }
+        finally
+        {
+            FreeFilter(catalogBuffer);
+            FreeFilter(schemaBuffer);
+            FreeFilter(procBuffer);
+            FreeFilter(columnBuffer);
+        }
+    }
+
     private static IntPtr MarshalFilter(TableFilter filter)
     {
         if (filter.Text is null)
@@ -2661,6 +2742,101 @@ internal sealed class ScenarioContext
             ["numResultSets"] = Cell(5),
             ["remarks"] = Cell(6),
             ["procedureType"] = Cell(7),
+        };
+    }
+
+    /// <summary>
+    /// Read the SQLProcedureColumns result set. The reference's 19 columns are
+    /// recorded in full (name, concise type, size, decimal digits,
+    /// nullability) so a driver that reorders or drops a column is visible.
+    /// Every row is counted; only rows for the sample catalog's procedures are
+    /// kept, as the 19 reference fields as ANSI text. A failing read records
+    /// the return symbol instead.
+    /// </summary>
+    private static Dictionary<string, object?> ProcedureColumnsResult(IntPtr statement)
+    {
+        short countRc = Odbc.SQLNumResultCols(statement, out short columnCount);
+        if (!Succeeded(countRc))
+        {
+            return new Dictionary<string, object?>
+            {
+                ["columnCountReturn"] = ReturnSymbol(countRc),
+            };
+        }
+
+        List<Dictionary<string, object?>> columns = new();
+        for (ushort column = 1; column <= (ushort)columnCount; column++)
+        {
+            columns.Add(CatalogColumn(statement, column));
+        }
+
+        int rowCount = 0;
+        List<Dictionary<string, object?>> rows = new();
+        while (true)
+        {
+            short fetchRc = Odbc.SQLFetch(statement);
+            if (fetchRc == Odbc.SQL_NO_DATA)
+            {
+                break;
+            }
+            if (!Succeeded(fetchRc))
+            {
+                break;
+            }
+            rowCount++;
+            string?[] cells = new string?[columnCount];
+            for (ushort column = 1; column <= (ushort)columnCount; column++)
+            {
+                cells[column - 1] = ReadCatalogCell(statement, column);
+            }
+            // PROCEDURE_NAME is column 3. Rows for other procedures (system
+            // procedures and so on) contribute to rowCount only.
+            if (columnCount >= 19
+                && cells[2] is string procedureName
+                && FixtureProcedures.Contains(procedureName))
+            {
+                rows.Add(ProcedureColumnsRow(cells));
+            }
+        }
+
+        return new Dictionary<string, object?>
+        {
+            ["columnCount"] = (int)columnCount,
+            ["columns"] = columns,
+            ["rowCount"] = rowCount,
+            ["rows"] = rows,
+        };
+    }
+
+    /// <summary>
+    /// Project one SQLProcedureColumns row onto its 19 reference fields. Values
+    /// are read as ANSI text and are reference-only; the fixture never matches
+    /// them.
+    /// </summary>
+    private static Dictionary<string, object?> ProcedureColumnsRow(string?[] cells)
+    {
+        string? Cell(int index) => index < cells.Length ? cells[index] : null;
+        return new Dictionary<string, object?>
+        {
+            ["procedureCat"] = Cell(0),
+            ["procedureSchem"] = Cell(1),
+            ["procedureName"] = Cell(2),
+            ["columnName"] = Cell(3),
+            ["columnType"] = Cell(4),
+            ["dataType"] = Cell(5),
+            ["typeName"] = Cell(6),
+            ["columnSize"] = Cell(7),
+            ["bufferLength"] = Cell(8),
+            ["decimalDigits"] = Cell(9),
+            ["numPrecRadix"] = Cell(10),
+            ["nullable"] = Cell(11),
+            ["remarks"] = Cell(12),
+            ["columnDef"] = Cell(13),
+            ["sqlDataType"] = Cell(14),
+            ["sqlDatetimeSub"] = Cell(15),
+            ["charOctetLength"] = Cell(16),
+            ["ordinalPosition"] = Cell(17),
+            ["isNullable"] = Cell(18),
         };
     }
 
