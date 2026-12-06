@@ -131,6 +131,7 @@ fn connection_get_functions() {
         SQL_API_SQLCANCEL,
         SQL_API_SQLCANCELHANDLE,
         SQL_API_SQLSTATISTICS,
+        SQL_API_SQLPROCEDURES,
     ] {
         assert!(
             sql_func_exists(&bitmap, supported),
@@ -143,13 +144,13 @@ fn connection_get_functions() {
             "SQL_FUNC_EXISTS unexpectedly set for {unsupported}"
         );
     }
-    // The whole bitmap pins the host surface: 71 exported symbols over 47
+    // The whole bitmap pins the host surface: 72 exported symbols over 48
     // supported ids (the twenty-four W symbols share ids 6, 7, 8, 11, 17, 19,
     // 21, 40, 41, 45, 47, 53, 54, 60, 62, 65, 1007, 1008, 1010, 1011, 1014,
     // 1016, 1017, and 1020), plus the two Driver Manager functions
     // SQLDataSources and SQLDrivers.
     let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
-    assert_eq!(set_bits, 49, "the supported-function surface drifted");
+    assert_eq!(set_bits, 50, "the supported-function surface drifted");
     // SQL_API_SQLCANCELHANDLE (1550) is word 96, bit 14, which must be set.
     assert_eq!(bitmap[96] & (1 << 14), 1 << 14);
 
@@ -185,7 +186,7 @@ fn connection_get_functions() {
     }
     // Only the supported ids below 100 are representable in this array.
     let represented = array.iter().filter(|value| **value == SQL_TRUE).count();
-    assert_eq!(represented, 35, "the ODBC2 array surface drifted");
+    assert_eq!(represented, 36, "the ODBC2 array surface drifted");
 
     // --- A null output pointer writes nothing and succeeds ---
     // SAFETY: the connection handle is live and the null output pointer is the

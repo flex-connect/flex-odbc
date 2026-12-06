@@ -747,6 +747,53 @@ class CsvBackendTest {
     }
 
     @Test
+    void getProceduresReturnsTheSampleCatalog() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().getProcedures(
+            fixture.connectionId(), 1, null, "d%", "usp_%", 0);
+
+        assertTrue(response.getSuccess());
+        assertEquals(8, response.getResult().getColumnsCount());
+        List<Row> rows = collectColumns(
+            fixture.backend(), fixture.connectionId(), 1, response);
+        assertEquals(2, rows.size());
+        assertEquals("dbo", rows.get(0).getCells(1).getValue().getText());
+        assertEquals("usp_customers", rows.get(0).getCells(2).getValue().getText());
+        assertEquals(2, rows.get(0).getCells(7).getValue().getInteger());
+    }
+
+    @Test
+    void getProceduresCatalogIsLiteral() {
+        Connected fixture = connected();
+
+        assertTrue(fixture.backend().getProcedures(
+            fixture.connectionId(), 1, "flex_odbc_test", null, null, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getProcedures(
+            fixture.connectionId(), 2, "fl%", null, null, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getProcedures(
+            fixture.connectionId(), 3, "", null, null, 0)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
+    void getProceduresSchemaAndProcArePatterns() {
+        Connected fixture = connected();
+
+        assertEquals(1, fixture.backend().getProcedures(
+            fixture.connectionId(), 1, null, null, "usp_customer_", 0)
+            .getPage().getRowsList().size());
+        assertTrue(fixture.backend().getProcedures(
+            fixture.connectionId(), 2, null, null, "no_such_proc_xyz", 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getProcedures(
+            fixture.connectionId(), 3, null, null, "", 0)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
     void getForeignKeysReturnsTheSamplePair() {
         Connected fixture = connected();
 

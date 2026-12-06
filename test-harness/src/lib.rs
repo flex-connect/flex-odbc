@@ -824,6 +824,19 @@ pub trait DriverApi {
         reserved: SQLUSMALLINT,
     ) -> SQLRETURN;
 
+    /// `SQLProcedures`: the return code. All three filters carry their
+    /// null/NTS/explicit shape (the null pointer is unconstrained); the catalog
+    /// is a literal value and the schema/procedure names are search patterns
+    /// the backend interprets. The catalog result set is read with the existing
+    /// metadata and fetch methods.
+    fn procedures(
+        &self,
+        stmt: SQLHSTMT,
+        catalog: FilterArg,
+        schema: FilterArg,
+        proc: FilterArg,
+    ) -> SQLRETURN;
+
     /// `SQLGetInfo`: the return code, the output buffer (read as the
     /// InfoType's C width), and `StringLengthPtr`. `null_value` passes a null
     /// `InfoValuePtr`.
@@ -1359,6 +1372,16 @@ impl DriverApi for LibraryDriver {
         statistics(stmt, catalog, schema, table, unique, reserved)
     }
 
+    fn procedures(
+        &self,
+        stmt: SQLHSTMT,
+        catalog: FilterArg,
+        schema: FilterArg,
+        proc: FilterArg,
+    ) -> SQLRETURN {
+        procedures(stmt, catalog, schema, proc)
+    }
+
     fn get_info(
         &self,
         dbc: SQLHDBC,
@@ -1594,6 +1617,15 @@ type StatisticsFn = unsafe extern "system" fn(
     SQLUSMALLINT,
     SQLUSMALLINT,
 ) -> SQLRETURN;
+type ProceduresFn = unsafe extern "system" fn(
+    SQLHSTMT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+) -> SQLRETURN;
 type ForeignKeysFn = unsafe extern "system" fn(
     SQLHSTMT,
     *mut SQLCHAR,
@@ -1765,6 +1797,7 @@ pub struct DllDriver {
     primary_keys: PrimaryKeysFn,
     foreign_keys: ForeignKeysFn,
     statistics: StatisticsFn,
+    procedures: ProceduresFn,
     get_info: GetInfoFn,
     get_functions: GetFunctionsFn,
     get_data: GetDataFn,
@@ -1849,6 +1882,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLForeignKeys: {error}"))?;
         let statistics = *unsafe { library.get::<StatisticsFn>(b"SQLStatistics\0") }
             .map_err(|error| format!("missing SQLStatistics: {error}"))?;
+        let procedures = *unsafe { library.get::<ProceduresFn>(b"SQLProcedures\0") }
+            .map_err(|error| format!("missing SQLProcedures: {error}"))?;
         let get_info = *unsafe { library.get::<GetInfoFn>(b"SQLGetInfo\0") }
             .map_err(|error| format!("missing SQLGetInfo: {error}"))?;
         let get_functions = *unsafe { library.get::<GetFunctionsFn>(b"SQLGetFunctions\0") }
@@ -1911,6 +1946,7 @@ impl DllDriver {
             primary_keys,
             foreign_keys,
             statistics,
+            procedures,
             get_info,
             get_functions,
             get_data,
@@ -2697,6 +2733,31 @@ impl DriverApi for DllDriver {
                 table_len,
                 unique,
                 reserved,
+            )
+        }
+    }
+
+    fn procedures(
+        &self,
+        stmt: SQLHSTMT,
+        mut catalog: FilterArg,
+        mut schema: FilterArg,
+        mut proc: FilterArg,
+    ) -> SQLRETURN {
+        let (catalog_ptr, catalog_len) = catalog.pointer_length();
+        let (schema_ptr, schema_len) = schema.pointer_length();
+        let (proc_ptr, proc_len) = proc.pointer_length();
+        // SAFETY: the statement handle is live and each non-null filter buffer
+        // is readable for its length (or NUL-terminated for SQL_NTS).
+        unsafe {
+            (self.procedures)(
+                stmt,
+                catalog_ptr,
+                catalog_len,
+                schema_ptr,
+                schema_len,
+                proc_ptr,
+                proc_len,
             )
         }
     }
@@ -3871,6 +3932,34 @@ pub fn statistics(
             table_len,
             unique,
             reserved,
+        )
+    }
+}
+
+/// `SQLProcedures`: the catalog result set is read with the existing metadata
+/// and fetch methods. All three filters carry their null/NTS/explicit shape;
+/// the catalog is a literal value and the schema/procedure names are patterns
+/// the backend interprets.
+pub fn procedures(
+    stmt: SQLHSTMT,
+    mut catalog: FilterArg,
+    mut schema: FilterArg,
+    mut proc: FilterArg,
+) -> SQLRETURN {
+    let (catalog_ptr, catalog_len) = catalog.pointer_length();
+    let (schema_ptr, schema_len) = schema.pointer_length();
+    let (proc_ptr, proc_len) = proc.pointer_length();
+    // SAFETY: the statement handle is live and each non-null filter buffer is
+    // readable for its length (or NUL-terminated for SQL_NTS).
+    unsafe {
+        SQLProcedures(
+            stmt,
+            catalog_ptr,
+            catalog_len,
+            schema_ptr,
+            schema_len,
+            proc_ptr,
+            proc_len,
         )
     }
 }

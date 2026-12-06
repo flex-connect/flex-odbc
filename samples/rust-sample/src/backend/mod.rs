@@ -6,7 +6,8 @@ mod csv_backend;
 use flex_odbc_proto::{DescribeParamResponse, GetInfoResponse, OperationResponse, Parameter};
 
 use crate::model::{
-    ColumnFilters, ForeignKeyFilters, PrimaryKeyFilters, StatisticsFilters, TableFilters,
+    ColumnFilters, ForeignKeyFilters, PrimaryKeyFilters, ProceduresFilters, StatisticsFilters,
+    TableFilters,
 };
 use crate::view::ResponseFactory;
 
@@ -110,6 +111,16 @@ pub trait Backend {
         connection_id: u64,
         statement_id: u64,
         filters: &StatisticsFilters,
+        max_rows: u32,
+    ) -> OperationResponse;
+
+    /// Return the procedures matching the three catalog filters, replacing the
+    /// statement's query state with the catalog cursor.
+    fn get_procedures(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        filters: &ProceduresFilters,
         max_rows: u32,
     ) -> OperationResponse;
 

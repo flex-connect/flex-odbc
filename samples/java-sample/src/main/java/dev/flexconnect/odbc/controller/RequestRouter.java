@@ -4,6 +4,7 @@ import dev.flexconnect.odbc.backend.SidecarBackend;
 import dev.flexconnect.odbc.proto.GetColumnsRequest;
 import dev.flexconnect.odbc.proto.GetForeignKeysRequest;
 import dev.flexconnect.odbc.proto.GetPrimaryKeysRequest;
+import dev.flexconnect.odbc.proto.GetProceduresRequest;
 import dev.flexconnect.odbc.proto.GetStatisticsRequest;
 import dev.flexconnect.odbc.proto.GetTablesRequest;
 import dev.flexconnect.odbc.proto.Request;
@@ -141,6 +142,20 @@ public final class RequestRouter {
                         statistics.getUnique(),
                         statistics.getReservedOption(),
                         statistics.getMaxRows()));
+                break;
+            }
+            case GET_PROCEDURES: {
+                GetProceduresRequest procedures = request.getGetProcedures();
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    StatementHandler.getProcedures(
+                        backend,
+                        procedures.getConnectionId(),
+                        procedures.getStatementId(),
+                        procedures.hasCatalog() ? procedures.getCatalog() : null,
+                        procedures.hasSchema() ? procedures.getSchema() : null,
+                        procedures.hasProc() ? procedures.getProc() : null,
+                        procedures.getMaxRows()));
                 break;
             }
             case GET_FOREIGN_KEYS: {
