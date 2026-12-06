@@ -1,16 +1,20 @@
-//! The headless `ConfigDSN` request path.
+//! The `ConfigDSN` request path.
 //!
 //! The request is validated in a fixed order and the first failure wins. A
-//! non-null `HWND` is rejected with `ODBC_ERROR_REQUEST_FAILED` in this slice:
-//! the dialog lands later. Add and configure drive the shared setup engine;
-//! remove deletes the DSN without loading a schema.
+//! non-null `HWND` uses the generic dialog and the Win32 confirmer; a null
+//! `HWND` keeps the headless behavior. Add and configure drive the shared setup
+//! engine; remove deletes the DSN without loading a schema and asks the host
+//! to confirm first.
 
 use std::collections::BTreeMap;
 
 use flex_odbc::config::DriverConfig;
 use flex_odbc::error::ConfigError;
 use flex_odbc::setup::dsn;
-use flex_odbc::setup::engine::{EngineError, Mode, Outcome, PWD_KEY, RunOptions, SetupEngine};
+use flex_odbc::setup::engine::{
+    Confirmation, EngineError, Mode, Outcome, PWD_KEY, RunOptions, SetupConfirm, SetupDialog,
+    SetupEngine,
+};
 use flex_odbc::setup::registry::OdbcIni;
 
 use crate::attributes::{Attributes, DRIVER_KEY, DSN_KEY, SCOPE_KEY};
@@ -72,21 +76,42 @@ pub fn request_mode(request: u16) -> Result<Mode, ConfigDsnError> {
     }
 }
 
-/// The headless request path. `hwnd` is `Some` for a non-null handle.
+/// The production request path. A null `hwnd` is the headless behavior; a
+/// non-null `hwnd` uses [`Win32Dialog`] and [`Win32Confirm`].
 pub fn config_dsn(
     hwnd: Option<isize>,
     request: u16,
     driver: Option<&str>,
     attributes: &Attributes,
 ) -> Result<(), ConfigDsnError> {
-    let mode = request_mode(request)?;
-
-    if hwnd.is_some() {
-        return Err(ConfigDsnError::new(
-            ODBC_ERROR_REQUEST_FAILED,
-            "a setup dialog is not available",
-        ));
+    match hwnd {
+        Some(handle) => {
+            let mut dialog = flex_odbc::setup::dialog::Win32Dialog::new(handle);
+            let mut confirm = crate::confirm::Win32Confirm::new(handle);
+            config_dsn_with(
+                hwnd,
+                request,
+                driver,
+                attributes,
+                Some(&mut dialog),
+                Some(&mut confirm),
+            )
+        }
+        None => config_dsn_with(hwnd, request, driver, attributes, None, None),
     }
+}
+
+/// The injectable seam used by conformance tests. `dialog`/`confirm` are used
+/// exactly as supplied; [`config_dsn`] supplies the Win32 implementations.
+pub fn config_dsn_with(
+    hwnd: Option<isize>,
+    request: u16,
+    driver: Option<&str>,
+    attributes: &Attributes,
+    dialog: Option<&mut dyn SetupDialog>,
+    mut confirm: Option<&mut dyn SetupConfirm>,
+) -> Result<(), ConfigDsnError> {
+    let mode = request_mode(request)?;
 
     let Some(name) = attributes
         .get(DSN_KEY)
@@ -125,7 +150,23 @@ pub fn config_dsn(
     };
 
     if mode == Mode::Remove {
-        return OdbcIni::from_env()
+        let ini = OdbcIni::from_env();
+        if hwnd.is_some()
+            && let Some(confirmer) = confirm.as_deref_mut()
+            && ini
+                .read_dsn_in(scope, name)
+                .map_err(|error| {
+                    ConfigDsnError::new(ODBC_ERROR_REMOVE_DSN_FAILED, error.to_string())
+                })?
+                .is_some()
+            && !confirmer.confirm(Confirmation::Remove, name)
+        {
+            return Err(ConfigDsnError::new(
+                ODBC_ERROR_USER_CANCELED,
+                "the remove request was canceled",
+            ));
+        }
+        return ini
             .remove_dsn(scope, name)
             .map(|_| ())
             .map_err(|error| ConfigDsnError::new(ODBC_ERROR_REMOVE_DSN_FAILED, error.to_string()));
@@ -167,7 +208,7 @@ pub fn config_dsn(
     let mut options = RunOptions::new(mode, scope);
     options.dsn = Some(name.to_owned());
     options.explicit = explicit;
-    options.hwnd = None;
+    options.hwnd = hwnd.map(|handle| handle.to_string());
 
     // The engine prefills only declared properties, so an undeclared explicit
     // key is rejected here; the provider sees only declared values.
@@ -182,11 +223,12 @@ pub fn config_dsn(
         ));
     }
 
-    match engine.run(&OdbcIni::from_env(), &options, None) {
+    let confirm = if hwnd.is_some() { confirm } else { None };
+    match engine.run_with_confirm(&OdbcIni::from_env(), &options, dialog, confirm) {
         Ok(Outcome::Saved { .. } | Outcome::Removed { .. }) => Ok(()),
         Ok(Outcome::Cancelled) => Err(ConfigDsnError::new(
             ODBC_ERROR_USER_CANCELED,
-            "the setup provider cancelled the request",
+            "the setup request was canceled",
         )),
         Ok(Outcome::InvalidDsn { source, .. }) => Err(ConfigDsnError::new(
             ODBC_ERROR_INVALID_DSN,

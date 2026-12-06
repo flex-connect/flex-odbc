@@ -9,9 +9,14 @@ use std::ffi::OsString;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flex_odbc::platform::registry as platform_registry;
+use flex_odbc::setup::engine::{
+    Confirmation, DialogOutcome, Mode, ScriptedConfirm, ScriptedDialog,
+};
 use flex_odbc::setup::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
 use flex_odbc_setup::attributes::Attributes;
-use flex_odbc_setup::config_dsn::{ODBC_ADD_DSN, ODBC_CONFIG_DSN, ODBC_REMOVE_DSN, config_dsn};
+use flex_odbc_setup::config_dsn::{
+    ODBC_ADD_DSN, ODBC_CONFIG_DSN, ODBC_REMOVE_DSN, config_dsn, config_dsn_with,
+};
 use flex_odbc_setup::installer::{
     ODBC_ERROR_INVALID_DSN, ODBC_ERROR_INVALID_KEYWORD_VALUE, ODBC_ERROR_INVALID_REQUEST_TYPE,
     ODBC_ERROR_REQUEST_FAILED, ODBC_ERROR_USER_CANCELED,
@@ -32,6 +37,11 @@ const TEST_SCHEMA: &str = r#"{
       {"key": "Authentication", "label": "Authentication", "type": "enum", "choices": ["sql", "windows"], "default": "sql"},
       {"key": "PWD", "label": "Password", "type": "password"},
       {"key": "ApiKey", "label": "API key", "type": "string", "secret": true}
+    ]
+  }, {
+    "name": "Advanced",
+    "properties": [
+      {"key": "Timeout", "label": "Timeout", "type": "int", "default": 30}
     ]
   }]
 }"#;
@@ -105,19 +115,36 @@ struct Fixture {
 
 /// Build a driver configuration in a temp directory and point the host at it.
 fn setup_fixture(mode: &str, schema: Option<&str>, provider: Option<&str>) -> Fixture {
+    let provider_args = provider.map(|provider| format!("--mode {provider}"));
+    build_fixture(
+        mode,
+        schema,
+        provider_args.as_deref(),
+        r"C:\unused\sidecar.exe",
+    )
+}
+
+/// Build a fixture whose provider receives `provider_args` in addition to the
+/// stub path, or whose implementation command is `implementation`.
+fn build_fixture(
+    mode: &str,
+    schema: Option<&str>,
+    provider_args: Option<&str>,
+    implementation: &str,
+) -> Fixture {
     let dir = tempfile::tempdir().expect("a temp directory");
-    let mut properties = String::from(
-        "implementation.cmd=C:\\unused\\sidecar.exe\n\
+    let mut properties = format!(
+        "implementation.cmd={implementation}\n\
          protocol.type=protobuf\n\
-         ipc.mode=pipe\n",
+         ipc.mode=pipe\n"
     );
     if let Some(text) = schema {
         let path = dir.path().join("setup-schema.json");
         std::fs::write(&path, text).expect("write the setup schema");
         properties.push_str(&format!("setup.schema={}\n", path.display()));
     }
-    if let Some(provider) = provider {
-        properties.push_str(&format!("setup.provider=\"{STUB}\" --mode {provider}\n"));
+    if let Some(args) = provider_args {
+        properties.push_str(&format!("setup.provider=\"{STUB}\" {args}\n"));
     }
     let config = dir.path().join("driver.properties");
     std::fs::write(&config, properties).expect("write driver.properties");
@@ -176,6 +203,21 @@ fn assert_nothing_written(ini: &OdbcIni) {
             .is_empty(),
         "the system scope was written"
     );
+}
+
+fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+/// A scripted dialog that submits `dsn` with `pairs`.
+fn dialog_submit(dsn: &str, pairs: &[(&str, &str)]) -> ScriptedDialog {
+    ScriptedDialog::new([DialogOutcome::Submit {
+        dsn: Some(dsn.to_owned()),
+        values: values(pairs),
+    }])
 }
 
 #[test]
@@ -398,16 +440,6 @@ fn unsupported_request_values_fail() {
             "request {request}"
         );
     }
-    assert_nothing_written(&fixture.ini);
-}
-
-#[test]
-fn non_null_hwnd_fails_without_a_dialog() {
-    let fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
-    let attributes = attrs(&[("DSN", "Sales"), ("Server", "db")]);
-
-    let error = config_dsn(Some(1), ODBC_ADD_DSN, Some("Sample Driver"), &attributes).unwrap_err();
-    assert_eq!(error.installer_code(), ODBC_ERROR_REQUEST_FAILED);
     assert_nothing_written(&fixture.ini);
 }
 
@@ -651,4 +683,431 @@ fn malformed_list_is_an_invalid_keyword_value() {
     assert_eq!(result, 0, "SQLInstallerError did not return SQL_SUCCESS");
     assert_eq!(code, ODBC_ERROR_INVALID_KEYWORD_VALUE);
     assert_nothing_written(&fixture.ini);
+}
+
+#[test]
+fn dialog_submit_writes_the_dialog_values() {
+    let fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
+    let attributes = attrs(&[("DSN", "Requested")]);
+    let mut dialog = dialog_submit("Sales", &[("Server", "dialog"), ("Port", "2222")]);
+    let mut confirm = ScriptedConfirm::new([]);
+
+    config_dsn_with(
+        Some(1234),
+        ODBC_ADD_DSN,
+        Some("Sample Driver"),
+        &attributes,
+        Some(&mut dialog),
+        Some(&mut confirm),
+    )
+    .expect("add");
+
+    let entry = fixture
+        .ini
+        .read_dsn_in(Scope::User, "Sales")
+        .expect("read")
+        .expect("present");
+    assert_eq!(entry.get("Server"), Some("dialog"));
+    assert_eq!(entry.get("Port"), Some("2222"));
+    assert_eq!(entry.get("Encrypt"), Some("true"));
+    assert_eq!(entry.get("Authentication"), Some("sql"));
+    assert_eq!(entry.get("Timeout"), Some("30"));
+    assert!(confirm.observed().is_empty());
+
+    let observed = dialog.observed();
+    assert_eq!(observed.len(), 1);
+    assert_eq!(observed[0].mode, Mode::Add);
+    assert_eq!(
+        observed[0].values.get("Encrypt").map(String::as_str),
+        Some("true")
+    );
+    assert_eq!(
+        observed[0].values.get("Port").map(String::as_str),
+        Some("1433")
+    );
+    assert!(observed[0].secret_keys.iter().any(|key| key == "PWD"));
+    assert!(observed[0].secret_keys.iter().any(|key| key == "ApiKey"));
+}
+
+#[test]
+fn dialog_cancel_writes_nothing_and_does_not_confirm() {
+    let fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
+    let attributes = attrs(&[("DSN", "Sales")]);
+    let mut dialog = ScriptedDialog::new([DialogOutcome::Cancel]);
+    let mut confirm = ScriptedConfirm::new([true]);
+
+    let error = config_dsn_with(
+        Some(1234),
+        ODBC_ADD_DSN,
+        Some("Sample Driver"),
+        &attributes,
+        Some(&mut dialog),
+        Some(&mut confirm),
+    )
+    .unwrap_err();
+
+    assert_eq!(error.installer_code(), ODBC_ERROR_USER_CANCELED);
+    assert_nothing_written(&fixture.ini);
+    assert!(confirm.observed().is_empty());
+}
+
+#[test]
+fn add_over_an_existing_dsn_confirms_overwrite() {
+    let fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
+    write_seed(&fixture.ini, Scope::User, "Sales", &[("Server", "old")]);
+    let attributes = attrs(&[("DSN", "Sales")]);
+    let mut dialog = dialog_submit("Sales", &[("Server", "new")]);
+    let mut confirm = ScriptedConfirm::new([true]);
+
+    config_dsn_with(
+        Some(7),
+        ODBC_ADD_DSN,
+        Some("Sample Driver"),
+        &attributes,
+        Some(&mut dialog),
+        Some(&mut confirm),
+    )
+    .expect("add");
+
+    let entry = fixture
+        .ini
+        .read_dsn_in(Scope::User, "Sales")
+        .expect("read")
+        .expect("present");
+    assert_eq!(entry.get("Server"), Some("new"));
+    assert_eq!(confirm.observed().len(), 1);
+    assert_eq!(
+        confirm.observed()[0],
+        (Confirmation::Overwrite, "Sales".to_owned())
+    );
+}
+
+#[test]
+fn add_over_an_existing_dsn_declined_keeps_the_original() {
+    let fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
+    write_seed(&fixture.ini, Scope::User, "Sales", &[("Server", "old")]);
+    let attributes = attrs(&[("DSN", "Sales")]);
+    let mut dialog = dialog_submit("Sales", &[("Server", "new")]);
+    let mut confirm = ScriptedConfirm::new([false]);
+
+    let error = config_dsn_with(
+        Some(7),
+        ODBC_ADD_DSN,
+        Some("Sample Driver"),
+        &attributes,
+        Some(&mut dialog),
+        Some(&mut confirm),
+    )
+    .unwrap_err();
+
+    assert_eq!(error.installer_code(), ODBC_ERROR_USER_CANCELED);
+    let entry = fixture
+        .ini
+        .read_dsn_in(Scope::User, "Sales")
+        .expect("read")
+        .expect("present");
+    assert_eq!(entry.get("Server"), Some("old"));
+    assert_eq!(confirm.observed().len(), 1);
+}
+
+#[test]
+fn add_of_a_new_name_does_not_confirm() {
+    let fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
+    let attributes = attrs(&[("DSN", "Sales")]);
+    let mut dialog = dialog_submit("Sales", &[("Server", "db")]);
+    let mut confirm = ScriptedConfirm::new([]);
+
+    config_dsn_with(
+        Some(7),
+        ODBC_ADD_DSN,
+        Some("Sample Driver"),
+        &attributes,
+        Some(&mut dialog),
+        Some(&mut confirm),
+    )
+    .expect("add");
+
+    assert!(confirm.observed().is_empty());
+    assert!(
+        fixture
+            .ini
+            .read_dsn_in(Scope::User, "Sales")
+            .expect("read")
+            .is_some()
+    );
+}
+
+#[test]
+fn configure_with_a_dialog_does_not_confirm() {
+    let fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
+    write_seed(&fixture.ini, Scope::User, "Sales", &[("Server", "old")]);
+    let attributes = attrs(&[("DSN", "Sales")]);
+    let mut dialog = dialog_submit("Sales", &[("Server", "new")]);
+    let mut confirm = ScriptedConfirm::new([false]);
+
+    config_dsn_with(
+        Some(7),
+        ODBC_CONFIG_DSN,
+        Some("Sample Driver"),
+        &attributes,
+        Some(&mut dialog),
+        Some(&mut confirm),
+    )
+    .expect("configure");
+
+    let entry = fixture
+        .ini
+        .read_dsn_in(Scope::User, "Sales")
+        .expect("read")
+        .expect("present");
+    assert_eq!(entry.get("Server"), Some("new"));
+    assert!(confirm.observed().is_empty());
+}
+
+#[test]
+fn remove_confirms_before_deleting() {
+    let fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
+    write_seed(&fixture.ini, Scope::User, "Sales", &[("Server", "db")]);
+    let attributes = attrs(&[("DSN", "Sales")]);
+    let mut confirm = ScriptedConfirm::new([true]);
+
+    config_dsn_with(
+        Some(7),
+        ODBC_REMOVE_DSN,
+        Some("Sample Driver"),
+        &attributes,
+        None,
+        Some(&mut confirm),
+    )
+    .expect("remove");
+
+    assert!(
+        fixture
+            .ini
+            .read_dsn_in(Scope::User, "Sales")
+            .expect("read")
+            .is_none()
+    );
+    assert_eq!(confirm.observed().len(), 1);
+    assert_eq!(
+        confirm.observed()[0],
+        (Confirmation::Remove, "Sales".to_owned())
+    );
+}
+
+#[test]
+fn remove_declined_keeps_the_dsn() {
+    let fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
+    write_seed(&fixture.ini, Scope::User, "Sales", &[("Server", "db")]);
+    let attributes = attrs(&[("DSN", "Sales")]);
+    let mut confirm = ScriptedConfirm::new([false]);
+
+    let error = config_dsn_with(
+        Some(7),
+        ODBC_REMOVE_DSN,
+        Some("Sample Driver"),
+        &attributes,
+        None,
+        Some(&mut confirm),
+    )
+    .unwrap_err();
+
+    assert_eq!(error.installer_code(), ODBC_ERROR_USER_CANCELED);
+    assert!(
+        fixture
+            .ini
+            .read_dsn_in(Scope::User, "Sales")
+            .expect("read")
+            .is_some()
+    );
+    assert_eq!(confirm.observed().len(), 1);
+}
+
+#[test]
+fn remove_of_a_missing_dsn_does_not_confirm() {
+    let _fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
+    let attributes = attrs(&[("DSN", "Absent")]);
+    let mut confirm = ScriptedConfirm::new([false]);
+
+    config_dsn_with(
+        Some(7),
+        ODBC_REMOVE_DSN,
+        Some("Sample Driver"),
+        &attributes,
+        None,
+        Some(&mut confirm),
+    )
+    .expect("remove");
+
+    assert!(confirm.observed().is_empty());
+}
+
+#[test]
+fn dialog_secrets_are_not_persisted() {
+    let fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
+    let attributes = attrs(&[("DSN", "Sales")]);
+    let mut dialog = ScriptedDialog::new([DialogOutcome::Submit {
+        dsn: Some("Sales".to_owned()),
+        values: values(&[
+            ("Server", "db"),
+            ("PWD", "secret"),
+            ("ApiKey", "top-secret"),
+        ]),
+    }]);
+    let mut confirm = ScriptedConfirm::new([]);
+
+    config_dsn_with(
+        Some(7),
+        ODBC_ADD_DSN,
+        Some("Sample Driver"),
+        &attributes,
+        Some(&mut dialog),
+        Some(&mut confirm),
+    )
+    .expect("add");
+
+    let entry = fixture
+        .ini
+        .read_dsn_in(Scope::User, "Sales")
+        .expect("read")
+        .expect("present");
+    assert_eq!(entry.get("Server"), Some("db"));
+    assert_eq!(entry.get("PWD"), None);
+    assert_eq!(entry.get("ApiKey"), None);
+}
+
+#[test]
+fn dialog_submit_with_a_missing_required_field_is_revalidated() {
+    let fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
+    let attributes = attrs(&[("DSN", "Sales")]);
+    let mut dialog = dialog_submit("Sales", &[]);
+    let mut confirm = ScriptedConfirm::new([true]);
+
+    let error = config_dsn_with(
+        Some(7),
+        ODBC_ADD_DSN,
+        Some("Sample Driver"),
+        &attributes,
+        Some(&mut dialog),
+        Some(&mut confirm),
+    )
+    .unwrap_err();
+
+    assert_eq!(error.installer_code(), ODBC_ERROR_INVALID_KEYWORD_VALUE);
+    assert_nothing_written(&fixture.ini);
+}
+
+#[test]
+fn provider_runs_with_the_decimal_hwnd_and_not_the_dialog() {
+    let fixture = build_fixture(
+        "user",
+        Some(TEST_SCHEMA),
+        Some("--mode ok --expect-hwnd 1234"),
+        r"C:\unused\sidecar.exe",
+    );
+    let attributes = attrs(&[("DSN", "Sales"), ("Server", "db")]);
+    let mut dialog = ScriptedDialog::new([DialogOutcome::Cancel]);
+    let mut confirm = ScriptedConfirm::new([true]);
+
+    config_dsn_with(
+        Some(1234),
+        ODBC_ADD_DSN,
+        Some("Sample Driver"),
+        &attributes,
+        Some(&mut dialog),
+        Some(&mut confirm),
+    )
+    .expect("provider add");
+
+    assert!(
+        dialog.observed().is_empty(),
+        "the generic dialog must not run"
+    );
+    assert!(confirm.observed().is_empty());
+    let entry = fixture
+        .ini
+        .read_dsn_in(Scope::User, "Sales")
+        .expect("read")
+        .expect("present");
+    assert_eq!(entry.get("Server"), Some("db"));
+    assert_eq!(entry.get("Port"), Some("1433"));
+}
+
+#[test]
+fn provider_cancel_with_an_hwnd_writes_nothing() {
+    let fixture = build_fixture(
+        "user",
+        Some(TEST_SCHEMA),
+        Some("--mode cancel --expect-hwnd 1234"),
+        r"C:\unused\sidecar.exe",
+    );
+    let attributes = attrs(&[("DSN", "Sales"), ("Server", "db")]);
+
+    let error = config_dsn_with(
+        Some(1234),
+        ODBC_ADD_DSN,
+        Some("Sample Driver"),
+        &attributes,
+        None,
+        None,
+    )
+    .unwrap_err();
+
+    assert_eq!(error.installer_code(), ODBC_ERROR_USER_CANCELED);
+    assert_nothing_written(&fixture.ini);
+}
+
+#[test]
+fn null_hwnd_never_confirms_even_with_a_confirmer() {
+    let fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
+    write_seed(&fixture.ini, Scope::User, "Sales", &[("Server", "old")]);
+    let attributes = attrs(&[("DSN", "Sales")]);
+    let mut dialog = dialog_submit("Sales", &[("Server", "new")]);
+    let mut confirm = ScriptedConfirm::new([false]);
+
+    config_dsn_with(
+        None,
+        ODBC_ADD_DSN,
+        Some("Sample Driver"),
+        &attributes,
+        Some(&mut dialog),
+        Some(&mut confirm),
+    )
+    .expect("the null HWND overwrite is silent");
+
+    let entry = fixture
+        .ini
+        .read_dsn_in(Scope::User, "Sales")
+        .expect("read")
+        .expect("present");
+    assert_eq!(entry.get("Server"), Some("new"));
+    assert_eq!(dialog.observed().len(), 1);
+    assert!(confirm.observed().is_empty());
+}
+
+#[test]
+fn opening_a_dialog_spawns_no_sidecar() {
+    let marker = std::env::temp_dir().join(format!(
+        "flex-odbc-dialog-sidecar-{}.txt",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&marker);
+    let implementation = format!("cmd.exe /c echo spawned > \"{}\"", marker.display());
+    let _fixture = build_fixture("user", Some(TEST_SCHEMA), None, &implementation);
+    let attributes = attrs(&[("DSN", "Sales")]);
+    let mut dialog = dialog_submit("Sales", &[("Server", "db")]);
+    let mut confirm = ScriptedConfirm::new([]);
+
+    config_dsn_with(
+        Some(7),
+        ODBC_ADD_DSN,
+        Some("Sample Driver"),
+        &attributes,
+        Some(&mut dialog),
+        Some(&mut confirm),
+    )
+    .expect("add");
+
+    assert!(!marker.exists(), "the setup dialog spawned the sidecar");
+    let _ = std::fs::remove_file(&marker);
 }

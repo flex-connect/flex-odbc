@@ -7,6 +7,7 @@
 
 pub mod attributes;
 pub mod config_dsn;
+pub mod confirm;
 pub mod ffi;
 pub mod installer;
 pub mod scope;

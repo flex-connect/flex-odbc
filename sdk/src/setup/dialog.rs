@@ -1,0 +1,1479 @@
+//! The schema-driven setup dialog: a headless model plus a thin Win32 adapter.
+//!
+//! Every rule the dialog applies lives in [`DialogModel`] and nowhere else: the
+//! window procedure only moves controls and forwards each edit to the model.
+//! The model reads a [`DialogPlan`], edits declared schema properties, and
+//! validates through [`engine::validate_values`], so a value the dialog accepts
+//! is exactly a value the engine persists.
+//!
+//! The module has no sidecar, IPC, or proto dependency. Rendering a dialog
+//! never spawns a sidecar; `Win32Dialog::new` allocates nothing.
+
+use std::collections::BTreeMap;
+
+use crate::setup::engine::{
+    self, DialogOutcome, DialogPlan, ModePolicy, NameField, PWD_KEY, ProblemKind, PropertyProblem,
+    SetupDialog, TerminalAction,
+};
+use crate::setup::{dsn, schema};
+
+const PADDING: i32 = 8;
+const ROW_HEIGHT: i32 = 28;
+const HELP_HEIGHT: i32 = 18;
+
+/// One rendered field.
+///
+/// `text` is the editable value for string/int/path/password/enum; `checked`
+/// is the value for bool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialogField {
+    pub key: String,
+    pub label: String,
+    pub kind: schema::PropertyType,
+    pub required: bool,
+    pub secret: bool,
+    pub choices: Vec<String>,
+    pub help: Option<String>,
+    pub text: String,
+    pub checked: bool,
+}
+
+/// One tab: one schema group, in schema order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialogTab {
+    pub name: String,
+    pub fields: Vec<DialogField>,
+}
+
+/// The headless model: all dialog behavior outside any window procedure.
+pub struct DialogModel {
+    policy: ModePolicy,
+    schema: schema::Schema,
+    dsn: String,
+    values: BTreeMap<String, String>,
+    problems: Vec<PropertyProblem>,
+    active_tab: usize,
+    scroll: i32,
+}
+
+impl DialogModel {
+    /// Freeze the plan into an editable model.
+    pub fn new(plan: &DialogPlan) -> Self {
+        let mut values = BTreeMap::new();
+        for property in plan
+            .schema
+            .groups
+            .iter()
+            .flat_map(|group| &group.properties)
+        {
+            if let Some(value) = lookup(&plan.values, &property.key) {
+                values.insert(property.key.clone(), value.to_owned());
+            }
+        }
+        Self {
+            policy: plan.policy,
+            schema: plan.schema.clone(),
+            dsn: plan.dsn.clone().unwrap_or_default(),
+            values,
+            problems: Vec::new(),
+            active_tab: 0,
+            scroll: 0,
+        }
+    }
+
+    /// One tab per schema group, in schema order.
+    pub fn tabs(&self) -> Vec<DialogTab> {
+        self.schema
+            .groups
+            .iter()
+            .map(|group| DialogTab {
+                name: group.name.clone(),
+                fields: group
+                    .properties
+                    .iter()
+                    .map(|property| self.field(property))
+                    .collect(),
+            })
+            .collect()
+    }
+
+    fn field(&self, property: &schema::Property) -> DialogField {
+        let value = lookup(&self.values, &property.key);
+        let (text, checked) = match property.kind {
+            schema::PropertyType::Bool => (String::new(), value.map(parse_bool).unwrap_or(false)),
+            _ => (value.unwrap_or("").to_owned(), false),
+        };
+        DialogField {
+            key: property.key.clone(),
+            label: if property.required {
+                format!("{} *", property.label)
+            } else {
+                property.label.clone()
+            },
+            kind: property.kind,
+            required: property.required,
+            secret: property.is_secret() || property.key.eq_ignore_ascii_case(PWD_KEY),
+            choices: if property.kind == schema::PropertyType::Enum {
+                property.choices.clone()
+            } else {
+                Vec::new()
+            },
+            help: property.help.clone(),
+            text,
+            checked,
+        }
+    }
+
+    pub fn active_tab(&self) -> usize {
+        self.active_tab
+    }
+
+    /// Clamp the index to the schema's tabs and reset the scroll offset.
+    pub fn select_tab(&mut self, index: usize) {
+        self.active_tab = if self.schema.groups.is_empty() {
+            0
+        } else {
+            index.min(self.schema.groups.len() - 1)
+        };
+        self.scroll = 0;
+    }
+
+    pub fn dsn(&self) -> &str {
+        &self.dsn
+    }
+
+    pub fn set_dsn(&mut self, dsn: &str) {
+        self.dsn = dsn.to_owned();
+    }
+
+    pub fn name_editable(&self) -> bool {
+        self.policy.name_field == NameField::Editable
+    }
+
+    pub fn terminal_label(&self) -> &'static str {
+        match self.policy.terminal_action {
+            TerminalAction::Save => "Save",
+            TerminalAction::Remove => "Remove",
+            TerminalAction::Connect => "Connect",
+        }
+    }
+
+    /// Replace a declared value; an undeclared key is a no-op.
+    pub fn set_text(&mut self, key: &str, text: &str) {
+        if let Some(declared) = self.declared_key(key) {
+            self.values.insert(declared, text.to_owned());
+        }
+    }
+
+    /// Store `"true"`/`"false"` for a declared key; an undeclared key is a no-op.
+    pub fn set_checked(&mut self, key: &str, checked: bool) {
+        if let Some(declared) = self.declared_key(key) {
+            self.values
+                .insert(declared, if checked { "true" } else { "false" }.to_owned());
+        }
+    }
+
+    /// Store a choice verbatim for a declared key; an undeclared key is a no-op.
+    pub fn set_choice(&mut self, key: &str, choice: &str) {
+        if let Some(declared) = self.declared_key(key) {
+            self.values.insert(declared, choice.to_owned());
+        }
+    }
+
+    /// The problems from the last `try_submit`, in `validate_values` order.
+    pub fn problems(&self) -> &[PropertyProblem] {
+        &self.problems
+    }
+
+    /// `None` when a problem blocks submission (and stores it); otherwise the
+    /// outcome to return.
+    pub fn try_submit(&mut self) -> Option<DialogOutcome> {
+        let mut problems = Vec::new();
+        if self.name_editable() {
+            if is_blank(&self.dsn) {
+                problems.push(PropertyProblem::new(
+                    "DSN",
+                    ProblemKind::MissingRequired,
+                    "DSN is required",
+                ));
+            } else if let Err(error) = dsn::validate_dsn_name(&self.dsn) {
+                problems.push(PropertyProblem::new(
+                    "DSN",
+                    ProblemKind::InvalidType,
+                    error.to_string(),
+                ));
+            }
+        }
+        problems.extend(engine::validate_values(&self.schema, &self.values));
+
+        if !problems.is_empty() {
+            self.problems = problems;
+            return None;
+        }
+        self.problems.clear();
+        let dsn = (self.policy.name_field != NameField::Absent).then(|| self.dsn.clone());
+        Some(DialogOutcome::Submit {
+            dsn,
+            values: self.values.clone(),
+        })
+    }
+
+    pub fn cancel(&self) -> DialogOutcome {
+        DialogOutcome::Cancel
+    }
+
+    pub fn scroll_offset(&self) -> i32 {
+        self.scroll
+    }
+
+    /// Clamp a requested offset to `0..=max(0, content - page)`.
+    pub fn set_scroll_offset(&mut self, offset: i32, content: i32, page: i32) {
+        self.scroll = clamp_offset(offset, content, page);
+    }
+
+    pub fn scroll_by(&mut self, delta: i32, content: i32, page: i32) {
+        self.scroll = clamp_offset(self.scroll.saturating_add(delta), content, page);
+    }
+
+    /// Row geometry for the active tab: `(key, y, height)`, plus content height.
+    pub fn layout(&self) -> (Vec<(String, i32, i32)>, i32) {
+        let mut rows = Vec::new();
+        let mut y = PADDING;
+        if let Some(group) = self.schema.groups.get(self.active_tab) {
+            for property in &group.properties {
+                let height = ROW_HEIGHT
+                    + if property.help.is_some() {
+                        HELP_HEIGHT
+                    } else {
+                        0
+                    };
+                rows.push((property.key.clone(), y, height));
+                y += height;
+            }
+        }
+        (rows, y + PADDING)
+    }
+
+    fn declared_key(&self, key: &str) -> Option<String> {
+        self.schema
+            .property(key)
+            .map(|property| property.key.clone())
+    }
+}
+
+fn clamp_offset(offset: i32, content: i32, page: i32) -> i32 {
+    let page = page.max(0);
+    let max = (content.saturating_sub(page)).max(0);
+    offset.clamp(0, max)
+}
+
+fn lookup<'a>(values: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    values
+        .iter()
+        .find(|(existing, _)| existing.eq_ignore_ascii_case(key))
+        .map(|(_, value)| value.as_str())
+}
+
+fn parse_bool(value: &str) -> bool {
+    value.trim().eq_ignore_ascii_case("true")
+}
+
+fn is_blank(value: &str) -> bool {
+    value
+        .chars()
+        .all(|character| matches!(character, ' ' | '\t'))
+}
+
+/// The Win32 adapter. Construction allocates no window; `run` creates and
+/// destroys one dialog window owned by `owner`.
+pub struct Win32Dialog {
+    owner: isize,
+}
+
+impl Win32Dialog {
+    /// `owner` is the installer-supplied parent `HWND` as an isize.
+    pub fn new(owner: isize) -> Self {
+        Self { owner }
+    }
+}
+
+impl SetupDialog for Win32Dialog {
+    fn run(&mut self, plan: &DialogPlan) -> DialogOutcome {
+        win32::run(self.owner, plan)
+    }
+}
+
+#[cfg(windows)]
+mod win32 {
+    use std::ffi::c_void;
+    use std::ptr;
+    use std::sync::OnceLock;
+
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Controls::{INITCOMMONCONTROLSEX, InitCommonControlsEx};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
+        GetMessageW, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindow, MSG,
+        MessageBoxW, MoveWindow, PostQuitMessage, RegisterClassW, SendMessageW, SetWindowLongPtrW,
+        ShowWindow, TranslateMessage, WNDCLASSW,
+    };
+
+    use super::{DialogModel, DialogOutcome, DialogPlan, HELP_HEIGHT, ROW_HEIGHT};
+    use crate::setup::schema::PropertyType;
+
+    // Window styles and messages; pinned so the adapter does not depend on the
+    // SDK header spellings.
+    const WS_CHILD: u32 = 0x4000_0000;
+    const WS_VISIBLE: u32 = 0x1000_0000;
+    const WS_BORDER: u32 = 0x0080_0000;
+    const WS_TABSTOP: u32 = 0x0001_0000;
+    const WS_CLIPCHILDREN: u32 = 0x0200_0000;
+    const WS_CAPTION: u32 = 0x00C0_0000;
+    const WS_SYSMENU: u32 = 0x0008_0000;
+    const WS_POPUP: u32 = 0x8000_0000;
+    const WS_EX_DLGMODALFRAME: u32 = 0x0000_0001;
+    const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
+
+    const ES_AUTOHSCROLL: u32 = 0x0080;
+    const ES_NUMBER: u32 = 0x2000;
+    const ES_PASSWORD: u32 = 0x0020;
+    const ES_READONLY: u32 = 0x0800;
+    const BS_AUTOCHECKBOX: u32 = 0x0000_0003;
+    const BS_PUSHBUTTON: u32 = 0x0000_0000;
+    const CBS_DROPDOWNLIST: u32 = 0x0003;
+    const CBS_HASSTRINGS: u32 = 0x0200;
+
+    const WM_DESTROY: u32 = 0x0002;
+    const WM_SIZE: u32 = 0x0005;
+    const WM_CLOSE: u32 = 0x0010;
+    const WM_COMMAND: u32 = 0x0111;
+    const WM_KEYDOWN: u32 = 0x0100;
+    const WM_VSCROLL: u32 = 0x0115;
+    const WM_MOUSEWHEEL: u32 = 0x020A;
+    const WM_NOTIFY: u32 = 0x004E;
+
+    const BN_CLICKED: u32 = 0;
+    const EN_CHANGE: u32 = 0x0300;
+
+    const BM_GETCHECK: u32 = 0x00F0;
+    const BM_SETCHECK: u32 = 0x00F1;
+    const BST_CHECKED: usize = 1;
+    const CB_ADDSTRING: u32 = 0x0143;
+    const CB_GETCURSEL: u32 = 0x0147;
+    const CB_SETCURSEL: u32 = 0x014E;
+
+    const TCM_FIRST: u32 = 0x1300;
+    const TCM_INSERTITEMW: u32 = TCM_FIRST + 62;
+    const TCM_GETCURSEL: u32 = TCM_FIRST + 11;
+    const TCIF_TEXT: u32 = 0x0001;
+    const TCN_SELCHANGE: u32 = 0xFFFF_FDD9;
+
+    const SB_LINEUP: usize = 0;
+    const SB_LINEDOWN: usize = 1;
+    const SB_PAGEUP: usize = 2;
+    const SB_PAGEDOWN: usize = 3;
+    const SB_THUMBPOSITION: usize = 4;
+    const SB_THUMBTRACK: usize = 5;
+    const SB_TOP: usize = 6;
+    const SB_BOTTOM: usize = 7;
+
+    const SBS_VERT: u32 = 0x0001;
+    const SBM_SETRANGE: u32 = 0x00E2;
+    const SBM_SETPOS: u32 = 0x00E0;
+
+    const VK_ESCAPE: usize = 0x1B;
+    const VK_PRIOR: usize = 0x21;
+    const VK_NEXT: usize = 0x22;
+
+    const SW_HIDE: i32 = 0;
+    const SW_SHOW: i32 = 5;
+    const GWLP_USERDATA: i32 = -21;
+    const COLOR_WINDOW: u32 = 5;
+    const CW_USEDEFAULT: i32 = 0x8000_0000u32 as i32;
+
+    const MB_OK: u32 = 0;
+    const MB_ICONWARNING: u32 = 0x0030;
+
+    const TERMINAL_ID: i32 = 1;
+    const CANCEL_ID: i32 = 2;
+    const NAME_ID: i32 = 3;
+    const FIELD_ID_BASE: i32 = 100;
+
+    const WINDOW_WIDTH: i32 = 700;
+    const WINDOW_HEIGHT: i32 = 560;
+    const MARGIN: i32 = 8;
+    const TAB_HEIGHT: i32 = 38;
+    const NAME_HEIGHT: i32 = 34;
+    const BUTTON_HEIGHT: i32 = 26;
+    const LABEL_WIDTH: i32 = 170;
+    const INPUT_WIDTH: i32 = 400;
+    const SCROLL_WIDTH: i32 = 16;
+
+    struct Control {
+        id: i32,
+        key: String,
+        kind: PropertyType,
+        choices: Vec<String>,
+        label: HWND,
+        help: HWND,
+        input: HWND,
+    }
+
+    struct DialogState {
+        model: DialogModel,
+        outcome: Option<DialogOutcome>,
+        done: bool,
+        tab: HWND,
+        scroll: HWND,
+        name_label: HWND,
+        name_edit: HWND,
+        terminal: HWND,
+        cancel: HWND,
+        controls: Vec<Control>,
+        field_top: i32,
+        field_page: i32,
+        input_width: i32,
+    }
+
+    pub fn run(owner: isize, plan: &DialogPlan) -> DialogOutcome {
+        register_windows();
+        let mut state = Box::new(DialogState {
+            model: DialogModel::new(plan),
+            outcome: None,
+            done: false,
+            tab: ptr::null_mut(),
+            scroll: ptr::null_mut(),
+            name_label: ptr::null_mut(),
+            name_edit: ptr::null_mut(),
+            terminal: ptr::null_mut(),
+            cancel: ptr::null_mut(),
+            controls: Vec::new(),
+            field_top: MARGIN,
+            field_page: 0,
+            input_width: INPUT_WIDTH,
+        });
+
+        let title = format!("flex-odbc setup: {}", state.model.terminal_label());
+        let class_name = class_name();
+        let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+        let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_DLGMODALFRAME,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                style,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                WINDOW_WIDTH,
+                WINDOW_HEIGHT,
+                owner as HWND,
+                ptr::null_mut(),
+                GetModuleHandleW(ptr::null()),
+                ptr::null(),
+            )
+        };
+        if hwnd.is_null() {
+            return state.model.cancel();
+        }
+
+        unsafe {
+            SetWindowLongPtrW(
+                hwnd,
+                GWLP_USERDATA,
+                &mut *state as *mut DialogState as isize,
+            );
+            init_ui(hwnd, &mut state);
+            ShowWindow(hwnd, SW_SHOW);
+        }
+
+        let mut message: MSG = unsafe { std::mem::zeroed() };
+        loop {
+            if state.done {
+                break;
+            }
+            let result = unsafe { GetMessageW(&mut message, ptr::null_mut(), 0, 0) };
+            if result <= 0 {
+                break;
+            }
+
+            // Key and wheel messages go to the focused or hovered child, so
+            // handle them here before dispatch to make them work from a field.
+            if message.message == WM_KEYDOWN {
+                match message.wParam {
+                    VK_ESCAPE => {
+                        let outcome = state.model.cancel();
+                        unsafe { finish(hwnd, &mut state, outcome) };
+                        continue;
+                    }
+                    VK_PRIOR => {
+                        let page = state.field_page;
+                        unsafe { scroll_by(hwnd, &mut state, -page) };
+                        continue;
+                    }
+                    VK_NEXT => {
+                        let page = state.field_page;
+                        unsafe { scroll_by(hwnd, &mut state, page) };
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            if message.message == WM_MOUSEWHEEL {
+                let delta = (((message.wParam >> 16) & 0xffff) as i16) as i32;
+                let step = -(delta / 120) * ROW_HEIGHT * 3;
+                unsafe { scroll_by(hwnd, &mut state, step) };
+                continue;
+            }
+
+            unsafe {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+
+        let outcome = state.outcome.take().unwrap_or_else(|| state.model.cancel());
+        unsafe {
+            if IsWindow(hwnd) != 0 {
+                DestroyWindow(hwnd);
+            }
+        }
+        outcome
+    }
+
+    fn class_name() -> &'static [u16] {
+        static NAME: OnceLock<Vec<u16>> = OnceLock::new();
+        NAME.get_or_init(|| "FlexOdbcSetupDialog\0".encode_utf16().collect())
+    }
+
+    fn register_windows() {
+        static REGISTERED: OnceLock<()> = OnceLock::new();
+        REGISTERED.get_or_init(|| unsafe {
+            let mut init: INITCOMMONCONTROLSEX = std::mem::zeroed();
+            init.dwSize = std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32;
+            // ICC_TAB_CLASSES
+            init.dwICC = 0x0000_0008;
+            InitCommonControlsEx(&init);
+
+            let mut class: WNDCLASSW = std::mem::zeroed();
+            class.style = 0x0001 | 0x0002; // CS_VREDRAW | CS_HREDRAW
+            class.lpfnWndProc = Some(window_proc);
+            class.hInstance = GetModuleHandleW(ptr::null());
+            class.hbrBackground = (COLOR_WINDOW as usize + 1) as *mut c_void;
+            class.lpszClassName = class_name().as_ptr();
+            RegisterClassW(&class);
+        });
+    }
+
+    unsafe fn init_ui(hwnd: HWND, state: &mut DialogState) {
+        let tabs = state.model.tabs();
+        let tab = unsafe { child(hwnd, "SysTabControl32", "", WS_TABSTOP, TERMINAL_ID + 10) };
+        state.tab = tab;
+        for (index, tab_spec) in tabs.iter().enumerate() {
+            let mut text: Vec<u16> = tab_spec.name.encode_utf16().chain(Some(0)).collect();
+            let mut item: windows_sys::Win32::UI::Controls::TCITEMW = unsafe { std::mem::zeroed() };
+            item.mask = TCIF_TEXT;
+            item.pszText = text.as_mut_ptr();
+            item.cchTextMax = text.len() as i32;
+            unsafe {
+                SendMessageW(tab, TCM_INSERTITEMW, index, &item as *const _ as LPARAM);
+            }
+        }
+
+        state.scroll = unsafe { child(hwnd, "SCROLLBAR", "", SBS_VERT, CANCEL_ID + 10) };
+
+        if state.model.terminal_label() == "Save" {
+            state.name_label = unsafe { child(hwnd, "STATIC", "Data source name", 0, NAME_ID - 1) };
+            let mut style = WS_BORDER | ES_AUTOHSCROLL;
+            if !state.model.name_editable() {
+                style |= ES_READONLY;
+            }
+            state.name_edit = unsafe { child(hwnd, "EDIT", state.model.dsn(), style, NAME_ID) };
+        }
+
+        let terminal_label = state.model.terminal_label();
+        state.terminal =
+            unsafe { child(hwnd, "BUTTON", terminal_label, BS_PUSHBUTTON, TERMINAL_ID) };
+        state.cancel = unsafe { child(hwnd, "BUTTON", "Cancel", BS_PUSHBUTTON, CANCEL_ID) };
+
+        unsafe {
+            rebuild_fields(hwnd, state);
+            relayout(hwnd, state);
+        }
+    }
+
+    unsafe fn rebuild_fields(hwnd: HWND, state: &mut DialogState) {
+        for control in state.controls.drain(..) {
+            unsafe {
+                destroy(control.label);
+                destroy(control.help);
+                destroy(control.input);
+            }
+        }
+
+        let tabs = state.model.tabs();
+        let Some(active) = tabs.get(state.model.active_tab()) else {
+            return;
+        };
+        for (index, field) in active.fields.iter().enumerate() {
+            let id = FIELD_ID_BASE + index as i32;
+            let label = unsafe { child(hwnd, "STATIC", &field.label, 0, id + 1000) };
+            let help = match &field.help {
+                Some(text) => unsafe { child(hwnd, "STATIC", text, 0, id + 2000) },
+                None => ptr::null_mut(),
+            };
+            let input = match field.kind {
+                PropertyType::Bool => {
+                    let input = unsafe { child(hwnd, "BUTTON", "", BS_AUTOCHECKBOX, id) };
+                    unsafe {
+                        SendMessageW(
+                            input,
+                            BM_SETCHECK,
+                            if field.checked { BST_CHECKED } else { 0 },
+                            0,
+                        );
+                    }
+                    input
+                }
+                PropertyType::Enum => {
+                    let input = unsafe {
+                        child(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST | CBS_HASSTRINGS, id)
+                    };
+                    for choice in &field.choices {
+                        let mut text: Vec<u16> = choice.encode_utf16().chain(Some(0)).collect();
+                        unsafe {
+                            SendMessageW(input, CB_ADDSTRING, 0, text.as_mut_ptr() as LPARAM);
+                        }
+                    }
+                    let selected = field
+                        .choices
+                        .iter()
+                        .position(|choice| choice == &field.text)
+                        .map(|position| position as isize)
+                        .unwrap_or(-1);
+                    unsafe {
+                        SendMessageW(input, CB_SETCURSEL, selected as usize, 0);
+                    }
+                    input
+                }
+                _ => {
+                    let mut style = WS_BORDER | ES_AUTOHSCROLL;
+                    if field.secret {
+                        style |= ES_PASSWORD;
+                    }
+                    if field.kind == PropertyType::Int {
+                        style |= ES_NUMBER;
+                    }
+                    unsafe { child(hwnd, "EDIT", &field.text, style, id) }
+                }
+            };
+            state.controls.push(Control {
+                id,
+                key: field.key.clone(),
+                kind: field.kind,
+                choices: field.choices.clone(),
+                label,
+                help,
+                input,
+            });
+        }
+        unsafe {
+            relayout(hwnd, state);
+        }
+    }
+
+    unsafe fn relayout(hwnd: HWND, state: &mut DialogState) {
+        let mut rect: RECT = unsafe { std::mem::zeroed() };
+        unsafe {
+            GetClientRect(hwnd, &mut rect);
+        }
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+
+        unsafe {
+            MoveWindow(
+                state.tab,
+                MARGIN,
+                MARGIN,
+                (width - 2 * MARGIN).max(0),
+                TAB_HEIGHT,
+                1,
+            );
+        }
+        let mut top = MARGIN + TAB_HEIGHT + MARGIN;
+        if !state.name_edit.is_null() {
+            unsafe {
+                MoveWindow(state.name_label, MARGIN, top, LABEL_WIDTH, 18, 1);
+                MoveWindow(
+                    state.name_edit,
+                    MARGIN + LABEL_WIDTH,
+                    top,
+                    (width - 2 * MARGIN - LABEL_WIDTH - SCROLL_WIDTH).max(0),
+                    22,
+                    1,
+                );
+            }
+            top += NAME_HEIGHT;
+        }
+        state.field_top = top;
+        state.field_page = (height - top - BUTTON_HEIGHT - 2 * MARGIN).max(0);
+        state.input_width = (width - 2 * MARGIN - LABEL_WIDTH - SCROLL_WIDTH).max(0);
+        unsafe {
+            MoveWindow(
+                state.scroll,
+                width - MARGIN - SCROLL_WIDTH,
+                top,
+                SCROLL_WIDTH,
+                state.field_page,
+                1,
+            );
+        }
+
+        let button_y = height - MARGIN - BUTTON_HEIGHT;
+        unsafe {
+            MoveWindow(
+                state.terminal,
+                width - MARGIN - 200,
+                button_y,
+                90,
+                BUTTON_HEIGHT,
+                1,
+            );
+            MoveWindow(
+                state.cancel,
+                width - MARGIN - 100,
+                button_y,
+                90,
+                BUTTON_HEIGHT,
+                1,
+            );
+        }
+        unsafe {
+            layout_controls(state);
+        }
+    }
+
+    unsafe fn layout_controls(state: &mut DialogState) {
+        let (rows, content) = state.model.layout();
+        let offset = state.model.scroll_offset();
+        let field_top = state.field_top;
+        let page = state.field_page;
+        let input_width = state.input_width;
+
+        for (index, control) in state.controls.iter().enumerate() {
+            let Some((_, y, height)) = rows.get(index) else {
+                continue;
+            };
+            let row_top = field_top + y - offset;
+            let visible = row_top + height > field_top && row_top < field_top + page;
+            let show = if visible { SW_SHOW } else { SW_HIDE };
+            unsafe {
+                ShowWindow(control.label, show);
+                if !control.help.is_null() {
+                    ShowWindow(control.help, show);
+                }
+                ShowWindow(control.input, show);
+            }
+            if !visible {
+                continue;
+            }
+            unsafe {
+                MoveWindow(control.label, MARGIN, row_top, LABEL_WIDTH, 18, 1);
+                if control.kind == PropertyType::Bool {
+                    MoveWindow(control.input, MARGIN + LABEL_WIDTH, row_top, 20, 22, 1);
+                } else {
+                    MoveWindow(
+                        control.input,
+                        MARGIN + LABEL_WIDTH,
+                        row_top,
+                        input_width,
+                        22,
+                        1,
+                    );
+                }
+                if !control.help.is_null() {
+                    MoveWindow(
+                        control.help,
+                        MARGIN + LABEL_WIDTH,
+                        row_top + ROW_HEIGHT - 2,
+                        INPUT_WIDTH,
+                        HELP_HEIGHT,
+                        1,
+                    );
+                }
+            }
+        }
+
+        let max = (content - page).clamp(0, 0x7fff);
+        let scroll = state.scroll;
+        if !scroll.is_null() {
+            unsafe {
+                SendMessageW(scroll, SBM_SETRANGE, 0, (max as isize) << 16);
+                SendMessageW(scroll, SBM_SETPOS, offset.clamp(0, max) as usize, 1);
+                ShowWindow(scroll, if max > 0 { SW_SHOW } else { SW_HIDE });
+            }
+        }
+    }
+
+    unsafe fn child(parent: HWND, class: &str, text: &str, style: u32, id: i32) -> HWND {
+        let class: Vec<u16> = class.encode_utf16().chain(Some(0)).collect();
+        let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            CreateWindowExW(
+                if class_is_edit(&class) {
+                    WS_EX_CLIENTEDGE
+                } else {
+                    0
+                },
+                class.as_ptr(),
+                text.as_ptr(),
+                WS_CHILD | WS_VISIBLE | style,
+                0,
+                0,
+                10,
+                10,
+                parent,
+                id as usize as *mut c_void,
+                GetModuleHandleW(ptr::null()),
+                ptr::null(),
+            )
+        }
+    }
+
+    fn class_is_edit(class: &[u16]) -> bool {
+        class.first() == Some(&(b'E' as u16))
+    }
+
+    unsafe fn destroy(hwnd: HWND) {
+        if !hwnd.is_null() {
+            unsafe {
+                DestroyWindow(hwnd);
+            }
+        }
+    }
+
+    unsafe extern "system" fn window_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut DialogState;
+        if state_ptr.is_null() {
+            return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+        }
+        let state = unsafe { &mut *state_ptr };
+        match message {
+            WM_COMMAND => {
+                unsafe {
+                    handle_command(hwnd, state, wparam);
+                }
+                0
+            }
+            WM_NOTIFY => {
+                let header = lparam as *const windows_sys::Win32::UI::Controls::NMHDR;
+                if !header.is_null() && unsafe { (*header).code } == TCN_SELCHANGE {
+                    unsafe {
+                        sync_all(state);
+                    }
+                    let selected = unsafe { SendMessageW(state.tab, TCM_GETCURSEL, 0, 0) } as usize;
+                    state.model.select_tab(selected);
+                    unsafe {
+                        rebuild_fields(hwnd, state);
+                    }
+                }
+                0
+            }
+            WM_VSCROLL => {
+                unsafe {
+                    handle_vscroll(hwnd, state, wparam);
+                }
+                0
+            }
+            WM_SIZE => {
+                unsafe {
+                    relayout(hwnd, state);
+                }
+                0
+            }
+            WM_CLOSE => {
+                let outcome = state.model.cancel();
+                unsafe {
+                    finish(hwnd, state, outcome);
+                }
+                0
+            }
+            WM_DESTROY => {
+                unsafe {
+                    PostQuitMessage(0);
+                }
+                0
+            }
+            _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+        }
+    }
+
+    unsafe fn handle_command(hwnd: HWND, state: &mut DialogState, wparam: WPARAM) {
+        let id = (wparam & 0xffff) as i32;
+        let notification = ((wparam >> 16) & 0xffff) as u32;
+        match id {
+            TERMINAL_ID => {
+                if notification == BN_CLICKED {
+                    unsafe {
+                        submit(hwnd, state);
+                    }
+                }
+            }
+            CANCEL_ID => {
+                if notification == BN_CLICKED {
+                    let outcome = state.model.cancel();
+                    unsafe {
+                        finish(hwnd, state, outcome);
+                    }
+                }
+            }
+            NAME_ID => {
+                if notification == EN_CHANGE {
+                    let text = unsafe { window_text(state.name_edit) };
+                    state.model.set_dsn(&text);
+                }
+            }
+            _ => {
+                if let Some(index) = state.controls.iter().position(|control| control.id == id) {
+                    unsafe {
+                        sync_control(state, index);
+                    }
+                }
+            }
+        }
+    }
+
+    unsafe fn submit(hwnd: HWND, state: &mut DialogState) {
+        unsafe {
+            sync_all(state);
+        }
+        match state.model.try_submit() {
+            Some(outcome) => unsafe {
+                finish(hwnd, state, outcome);
+            },
+            None => {
+                let text = state
+                    .model
+                    .problems()
+                    .iter()
+                    .map(|problem| problem.message.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+                let caption: Vec<u16> = "Invalid setup values\0".encode_utf16().collect();
+                unsafe {
+                    MessageBoxW(
+                        hwnd,
+                        text.as_ptr(),
+                        caption.as_ptr(),
+                        MB_OK | MB_ICONWARNING,
+                    );
+                }
+            }
+        }
+    }
+
+    unsafe fn sync_all(state: &mut DialogState) {
+        for index in 0..state.controls.len() {
+            unsafe {
+                sync_control(state, index);
+            }
+        }
+        if !state.name_edit.is_null() {
+            let text = unsafe { window_text(state.name_edit) };
+            state.model.set_dsn(&text);
+        }
+    }
+
+    unsafe fn sync_control(state: &mut DialogState, index: usize) {
+        let (key, kind, choices, input) = {
+            let control = &state.controls[index];
+            (
+                control.key.clone(),
+                control.kind,
+                control.choices.clone(),
+                control.input,
+            )
+        };
+        match kind {
+            PropertyType::Bool => {
+                let checked =
+                    unsafe { SendMessageW(input, BM_GETCHECK, 0, 0) } == BST_CHECKED as isize;
+                state.model.set_checked(&key, checked);
+            }
+            PropertyType::Enum => {
+                let selected = unsafe { SendMessageW(input, CB_GETCURSEL, 0, 0) };
+                if selected >= 0
+                    && let Some(choice) = choices.get(selected as usize)
+                {
+                    state.model.set_choice(&key, choice);
+                }
+            }
+            _ => {
+                let text = unsafe { window_text(input) };
+                state.model.set_text(&key, &text);
+            }
+        }
+    }
+
+    unsafe fn handle_vscroll(hwnd: HWND, state: &mut DialogState, wparam: WPARAM) {
+        let code = wparam & 0xffff;
+        let page = state.field_page;
+        match code {
+            SB_LINEUP => unsafe { scroll_by(hwnd, state, -ROW_HEIGHT) },
+            SB_LINEDOWN => unsafe { scroll_by(hwnd, state, ROW_HEIGHT) },
+            SB_PAGEUP => unsafe { scroll_by(hwnd, state, -page) },
+            SB_PAGEDOWN => unsafe { scroll_by(hwnd, state, page) },
+            SB_TOP => unsafe { set_offset(hwnd, state, 0) },
+            SB_BOTTOM => unsafe { set_offset(hwnd, state, i32::MAX) },
+            SB_THUMBPOSITION | SB_THUMBTRACK => {
+                let position = (((wparam >> 16) & 0xffff) as i16) as i32;
+                unsafe { set_offset(hwnd, state, position) };
+            }
+            _ => {}
+        }
+    }
+
+    unsafe fn scroll_by(_hwnd: HWND, state: &mut DialogState, delta: i32) {
+        let content = state.model.layout().1;
+        let page = state.field_page;
+        state.model.scroll_by(delta, content, page);
+        unsafe {
+            layout_controls(state);
+        }
+    }
+
+    unsafe fn set_offset(_hwnd: HWND, state: &mut DialogState, offset: i32) {
+        let content = state.model.layout().1;
+        let page = state.field_page;
+        state.model.set_scroll_offset(offset, content, page);
+        unsafe {
+            layout_controls(state);
+        }
+    }
+
+    unsafe fn finish(hwnd: HWND, state: &mut DialogState, outcome: DialogOutcome) {
+        state.outcome = Some(outcome);
+        state.done = true;
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+    }
+
+    unsafe fn window_text(hwnd: HWND) -> String {
+        let length = unsafe { GetWindowTextLengthW(hwnd) };
+        if length <= 0 {
+            return String::new();
+        }
+        let mut buffer = vec![0u16; length as usize + 1];
+        let copied = unsafe { GetWindowTextW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+        String::from_utf16_lossy(&buffer[..copied.max(0) as usize])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::setup::engine::{DialogPlan, Mode};
+    use crate::setup::provider;
+
+    const SCHEMA: &str = r#"{
+      "version": 1,
+      "groups": [
+        {
+          "name": "Connection",
+          "properties": [
+            {"key": "Server", "label": "Server", "type": "string", "required": true},
+            {"key": "Port", "label": "Port", "type": "int", "default": 1433, "min": 1, "max": 65535},
+            {"key": "Encrypt", "label": "Encrypt", "type": "bool", "default": true},
+            {"key": "Authentication", "label": "Authentication", "type": "enum", "choices": ["sql", "windows"], "default": "sql"},
+            {"key": "ApiKey", "label": "API key", "type": "string", "secret": true},
+            {"key": "PWD", "label": "Password", "type": "password"}
+          ]
+        },
+        {
+          "name": "Advanced",
+          "properties": [
+            {"key": "Timeout", "label": "Timeout", "type": "int", "default": 30},
+            {"key": "Note", "label": "Note", "type": "string", "help": "Any note"}
+          ]
+        }
+      ]
+    }"#;
+
+    fn schema() -> schema::Schema {
+        schema::Schema::parse(SCHEMA).expect("schema")
+    }
+
+    fn plan(mode: Mode, dsn: Option<&str>) -> DialogPlan {
+        let schema = schema();
+        let values = BTreeMap::new();
+        DialogPlan {
+            mode,
+            policy: mode.policy(),
+            driver: "Sample Driver".to_owned(),
+            dsn: dsn.map(str::to_owned),
+            scope: provider::SetupScope::User,
+            schema,
+            values,
+            secret_keys: vec!["ApiKey".to_owned(), "PWD".to_owned()],
+        }
+    }
+
+    fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    fn model_with(mode: Mode, dsn: Option<&str>, pairs: &[(&str, &str)]) -> DialogModel {
+        let mut plan = plan(mode, dsn);
+        plan.values = values(pairs);
+        DialogModel::new(&plan)
+    }
+
+    #[test]
+    fn tabs_follow_schema_group_and_property_order() {
+        let model = model_with(Mode::Add, Some("Sales"), &[]);
+        let tabs = model.tabs();
+
+        assert_eq!(
+            tabs.iter().map(|tab| tab.name.as_str()).collect::<Vec<_>>(),
+            vec!["Connection", "Advanced"]
+        );
+        assert_eq!(
+            tabs[0]
+                .fields
+                .iter()
+                .map(|field| field.key.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Server",
+                "Port",
+                "Encrypt",
+                "Authentication",
+                "ApiKey",
+                "PWD"
+            ]
+        );
+        assert_eq!(
+            tabs[1]
+                .fields
+                .iter()
+                .map(|field| field.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Timeout", "Note"]
+        );
+    }
+
+    #[test]
+    fn fields_mirror_types_secrets_and_choices() {
+        let model = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        let fields = &model.tabs()[0].fields;
+
+        assert_eq!(fields[0].kind, schema::PropertyType::String);
+        assert_eq!(fields[0].text, "db");
+        assert_eq!(fields[1].kind, schema::PropertyType::Int);
+        assert_eq!(fields[1].text, "");
+        assert!(!fields[2].checked);
+        assert!(fields[3].choices == vec!["sql", "windows"]);
+        assert!(fields[4].secret);
+        assert!(fields[5].secret);
+        assert!(!fields[0].secret);
+
+        let typed: schema::Schema = schema::Schema::parse(
+            r#"{
+              "version": 1,
+              "groups": [{
+                "name": "G",
+                "properties": [
+                  {"key": "Trace", "label": "Trace", "type": "path"},
+                  {"key": "PWD", "label": "PWD", "type": "string"},
+                  {"key": "Token", "label": "Token", "type": "string", "secret": true}
+                ]
+              }]
+            }"#,
+        )
+        .expect("typed schema");
+        let mut typed_plan = plan(Mode::Add, Some("Sales"));
+        typed_plan.schema = typed;
+        typed_plan.values = BTreeMap::new();
+        let typed_model = DialogModel::new(&typed_plan);
+        let typed_fields = &typed_model.tabs()[0].fields;
+        assert_eq!(typed_fields[0].kind, schema::PropertyType::Path);
+        assert!(typed_fields[1].secret, "PWD is secret as a plain string");
+        assert!(typed_fields[2].secret);
+    }
+
+    #[test]
+    fn required_labels_help_and_pwd_secrecy() {
+        let mut plan = plan(Mode::Add, Some("Sales"));
+        plan.values = values(&[("Server", "db")]);
+        let model = DialogModel::new(&plan);
+        let tabs = model.tabs();
+
+        assert_eq!(tabs[0].fields[0].label, "Server *");
+        assert_eq!(tabs[0].fields[1].label, "Port");
+        assert_eq!(tabs[1].fields[1].help.as_deref(), Some("Any note"));
+        assert!(tabs[0].fields[5].secret);
+    }
+
+    #[test]
+    fn prefill_marks_a_true_bool_checked() {
+        let model = model_with(
+            Mode::Add,
+            Some("Sales"),
+            &[("Server", "db"), ("Encrypt", "True")],
+        );
+        assert!(model.tabs()[0].fields[2].checked);
+    }
+
+    #[test]
+    fn name_field_and_terminal_label_follow_the_mode() {
+        for (mode, editable, label) in [
+            (Mode::Add, true, "Save"),
+            (Mode::Configure, false, "Save"),
+            (Mode::Remove, false, "Remove"),
+            (Mode::ConnectPrompt, false, "Connect"),
+        ] {
+            let model = model_with(mode, Some("Sales"), &[]);
+            assert_eq!(model.name_editable(), editable, "{mode:?}");
+            assert_eq!(model.terminal_label(), label, "{mode:?}");
+            assert_eq!(model.dsn(), "Sales", "{mode:?}");
+        }
+
+        let prompt = model_with(Mode::ConnectPrompt, None, &[]);
+        assert_eq!(prompt.dsn(), "");
+    }
+
+    #[test]
+    fn editing_updates_declared_values_case_insensitively() {
+        let mut model = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+
+        model.set_text("server", "other");
+        model.set_checked("ENCRYPT", true);
+        model.set_choice("authentication", "windows");
+        model.set_dsn("Renamed");
+        model.set_text("Bogus", "ignored");
+        model.set_checked("Bogus", true);
+        model.set_choice("Bogus", "ignored");
+
+        let fields = &model.tabs()[0].fields;
+        assert_eq!(fields[0].text, "other");
+        assert!(fields[2].checked);
+        assert_eq!(fields[3].text, "windows");
+        assert_eq!(model.dsn(), "Renamed");
+        assert!(
+            model.tabs()[0]
+                .fields
+                .iter()
+                .all(|field| field.key != "Bogus")
+        );
+
+        model.set_checked("Encrypt", false);
+        assert!(
+            !model.tabs()[0].fields[2].checked,
+            "set_checked writes false"
+        );
+    }
+
+    #[test]
+    fn submit_returns_the_edited_values_and_dsn() {
+        let mut model = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+
+        let outcome = model.try_submit().expect("complete");
+        assert_eq!(
+            outcome,
+            DialogOutcome::Submit {
+                dsn: Some("Sales".to_owned()),
+                values: values(&[("Server", "db")]),
+            }
+        );
+        assert!(model.problems().is_empty());
+
+        let mut cleared = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        cleared.set_text("Port", "");
+        let outcome = cleared.try_submit().expect("complete");
+        let DialogOutcome::Submit {
+            values: submitted, ..
+        } = outcome
+        else {
+            panic!("expected Submit");
+        };
+        assert_eq!(submitted.get("Port").map(String::as_str), Some(""));
+        assert_eq!(submitted.get("Timeout"), None, "untouched stays absent");
+
+        let mut prompt = model_with(Mode::ConnectPrompt, None, &[("Server", "db")]);
+        assert_eq!(
+            prompt.try_submit().expect("complete"),
+            DialogOutcome::Submit {
+                dsn: None,
+                values: values(&[("Server", "db")]),
+            }
+        );
+    }
+
+    #[test]
+    fn submit_reports_a_missing_required_field_without_mutation() {
+        let mut model = model_with(Mode::Add, Some("Sales"), &[]);
+
+        assert!(model.try_submit().is_none());
+        assert_eq!(model.problems().len(), 1);
+        assert_eq!(model.problems()[0].key, "Server");
+        assert_eq!(model.problems()[0].kind, ProblemKind::MissingRequired);
+        assert!(model.tabs()[0].fields[0].text.is_empty());
+    }
+
+    #[test]
+    fn submit_reports_invalid_values_in_validation_order() {
+        let model = model_with(
+            Mode::Add,
+            Some("Sales"),
+            &[
+                ("Server", "db"),
+                ("Port", "abc"),
+                ("Encrypt", "maybe"),
+                ("Authentication", "other"),
+            ],
+        );
+        let mut model = model;
+        assert!(model.try_submit().is_none());
+        let kinds: Vec<_> = model
+            .problems()
+            .iter()
+            .map(|problem| (problem.key.as_str(), problem.kind))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("Port", ProblemKind::InvalidType),
+                ("Encrypt", ProblemKind::InvalidType),
+                ("Authentication", ProblemKind::NotAChoice),
+            ]
+        );
+
+        let mut out_of_bounds = model_with(
+            Mode::Add,
+            Some("Sales"),
+            &[("Server", "db"), ("Port", "70000")],
+        );
+        assert!(out_of_bounds.try_submit().is_none());
+        assert_eq!(out_of_bounds.problems()[0].kind, ProblemKind::OutOfBounds);
+    }
+
+    #[test]
+    fn add_validates_the_name_field() {
+        let mut blank = model_with(Mode::Add, Some("  "), &[("Server", "db")]);
+        assert!(blank.try_submit().is_none());
+        assert_eq!(blank.problems()[0].key, "DSN");
+        assert_eq!(blank.problems()[0].kind, ProblemKind::MissingRequired);
+
+        let mut invalid = model_with(Mode::Add, Some("Sales;Prod"), &[("Server", "db")]);
+        assert!(invalid.try_submit().is_none());
+        assert_eq!(invalid.problems()[0].key, "DSN");
+        assert_eq!(invalid.problems()[0].kind, ProblemKind::InvalidType);
+    }
+
+    #[test]
+    fn cancel_is_always_available() {
+        let model = model_with(Mode::Add, Some("Sales"), &[]);
+        assert_eq!(model.cancel(), DialogOutcome::Cancel);
+    }
+
+    #[test]
+    fn scroll_clamps_to_the_content_and_resets_on_tab_change() {
+        let mut model = model_with(Mode::Add, Some("Sales"), &[]);
+
+        model.set_scroll_offset(10, 0, 100);
+        assert_eq!(model.scroll_offset(), 0, "zero content");
+
+        model.set_scroll_offset(10, 50, 100);
+        assert_eq!(model.scroll_offset(), 0, "content shorter than the page");
+
+        model.set_scroll_offset(10, 300, 100);
+        assert_eq!(model.scroll_offset(), 10);
+        model.set_scroll_offset(500, 300, 100);
+        assert_eq!(model.scroll_offset(), 200, "clamped to content - page");
+
+        model.scroll_by(-50, 300, 100);
+        assert_eq!(model.scroll_offset(), 150, "negative delta");
+        model.scroll_by(500, 300, 100);
+        assert_eq!(model.scroll_offset(), 200, "overshoot");
+
+        model.set_scroll_offset(10, 300, -5);
+        assert_eq!(model.scroll_offset(), 10, "negative page acts as zero");
+
+        model.scroll_by(10, 300, 100);
+        model.select_tab(1);
+        assert_eq!(model.active_tab(), 1);
+        assert_eq!(model.scroll_offset(), 0, "a tab change resets the scroll");
+    }
+
+    #[test]
+    fn layout_uses_padding_row_help_and_content_heights() {
+        let mut model = model_with(Mode::Add, Some("Sales"), &[]);
+        let (rows, content) = model.layout();
+
+        assert_eq!(rows[0], ("Server".to_owned(), PADDING, ROW_HEIGHT));
+        assert_eq!(
+            rows[1],
+            ("Port".to_owned(), PADDING + ROW_HEIGHT, ROW_HEIGHT)
+        );
+        assert_eq!(
+            rows[2],
+            ("Encrypt".to_owned(), PADDING + 2 * ROW_HEIGHT, ROW_HEIGHT)
+        );
+        assert_eq!(
+            rows[3],
+            (
+                "Authentication".to_owned(),
+                PADDING + 3 * ROW_HEIGHT,
+                ROW_HEIGHT
+            )
+        );
+        assert_eq!(
+            rows[4],
+            ("ApiKey".to_owned(), PADDING + 4 * ROW_HEIGHT, ROW_HEIGHT)
+        );
+        assert_eq!(
+            rows[5],
+            ("PWD".to_owned(), PADDING + 5 * ROW_HEIGHT, ROW_HEIGHT)
+        );
+        assert_eq!(content, PADDING + 6 * ROW_HEIGHT + PADDING);
+
+        model.select_tab(1);
+        let (rows, content) = model.layout();
+        assert_eq!(rows[0], ("Timeout".to_owned(), PADDING, ROW_HEIGHT));
+        assert_eq!(
+            rows[1],
+            (
+                "Note".to_owned(),
+                PADDING + ROW_HEIGHT,
+                ROW_HEIGHT + HELP_HEIGHT
+            )
+        );
+        assert_eq!(
+            content,
+            PADDING + ROW_HEIGHT + ROW_HEIGHT + HELP_HEIGHT + PADDING
+        );
+    }
+
+    #[test]
+    fn an_enum_value_outside_choices_still_fails_validation() {
+        let mut model = model_with(
+            Mode::Add,
+            Some("Sales"),
+            &[("Server", "db"), ("Authentication", "other")],
+        );
+        assert!(model.try_submit().is_none());
+        assert_eq!(model.problems()[0].key, "Authentication");
+        assert_eq!(model.problems()[0].kind, ProblemKind::NotAChoice);
+    }
+}

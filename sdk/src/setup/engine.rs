@@ -200,6 +200,47 @@ impl SetupDialog for ScriptedDialog {
     }
 }
 
+/// The host-owned operation a confirmation guards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confirmation {
+    Overwrite,
+    Remove,
+}
+
+/// The confirmation seam; the Win32 message box and the headless script
+/// implement it. `true` accepts the operation, `false` cancels it.
+pub trait SetupConfirm {
+    fn confirm(&mut self, what: Confirmation, dsn: &str) -> bool;
+}
+
+/// A headless confirmer driven by a fixed list of answers.
+pub struct ScriptedConfirm {
+    answers: VecDeque<bool>,
+    observed: Vec<(Confirmation, String)>,
+}
+
+impl ScriptedConfirm {
+    pub fn new(answers: impl IntoIterator<Item = bool>) -> Self {
+        Self {
+            answers: answers.into_iter().collect(),
+            observed: Vec::new(),
+        }
+    }
+
+    /// The confirmations requested, in order.
+    pub fn observed(&self) -> &[(Confirmation, String)] {
+        &self.observed
+    }
+}
+
+impl SetupConfirm for ScriptedConfirm {
+    /// Pops the next answer; an empty script declines.
+    fn confirm(&mut self, what: Confirmation, dsn: &str) -> bool {
+        self.observed.push((what, dsn.to_owned()));
+        self.answers.pop_front().unwrap_or(false)
+    }
+}
+
 /// Options for one [`SetupEngine::run`] call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunOptions {
@@ -405,81 +446,7 @@ impl SetupEngine {
 
     /// Validate declared properties in document order, then unknown keys.
     pub fn validate(&self, values: &BTreeMap<String, String>) -> Vec<PropertyProblem> {
-        let mut problems = Vec::new();
-        for property in self.properties() {
-            let Some(value) = lookup(values, &property.key) else {
-                if property.required {
-                    problems.push(PropertyProblem::new(
-                        &property.key,
-                        ProblemKind::MissingRequired,
-                        format!("{} is required", property.key),
-                    ));
-                }
-                continue;
-            };
-
-            if is_blank(value) {
-                if property.required {
-                    problems.push(PropertyProblem::new(
-                        &property.key,
-                        ProblemKind::MissingRequired,
-                        format!("{} is required", property.key),
-                    ));
-                }
-                continue;
-            }
-
-            let kind = match property.kind {
-                schema::PropertyType::Int => match value.trim().parse::<i64>() {
-                    Err(_) => Some(ProblemKind::InvalidType),
-                    Ok(parsed)
-                        if property.min.is_some_and(|min| parsed < min)
-                            || property.max.is_some_and(|max| parsed > max) =>
-                    {
-                        Some(ProblemKind::OutOfBounds)
-                    }
-                    Ok(_) => None,
-                },
-                schema::PropertyType::Bool => {
-                    let trimmed = value.trim();
-                    if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false")
-                    {
-                        None
-                    } else {
-                        Some(ProblemKind::InvalidType)
-                    }
-                }
-                schema::PropertyType::Enum => {
-                    if property.choices.iter().any(|choice| choice == value) {
-                        None
-                    } else {
-                        Some(ProblemKind::NotAChoice)
-                    }
-                }
-                schema::PropertyType::String
-                | schema::PropertyType::Path
-                | schema::PropertyType::Password => None,
-            };
-            if let Some(kind) = kind {
-                problems.push(PropertyProblem::new(
-                    &property.key,
-                    kind,
-                    format!("{} has an invalid value", property.key),
-                ));
-            }
-        }
-
-        for key in values.keys() {
-            if self.schema.property(key).is_none() {
-                problems.push(PropertyProblem::new(
-                    key,
-                    ProblemKind::UnknownProperty,
-                    format!("{key} is not a declared property"),
-                ));
-            }
-        }
-
-        problems
+        validate_values(&self.schema, values)
     }
 
     /// Secret keys in document order, then `PWD` when not already declared.
@@ -566,12 +533,28 @@ impl SetupEngine {
         })
     }
 
-    /// The only mutating entrypoint.
+    /// The only mutating entrypoint, with no confirmation.
     pub fn run(
         &self,
         ini: &registry::OdbcIni,
         options: &RunOptions,
+        dialog: Option<&mut dyn SetupDialog>,
+    ) -> Result<Outcome, EngineError> {
+        self.run_with_confirm(ini, options, dialog, None)
+    }
+
+    /// As `run`, plus the host-owned overwrite confirmation for add.
+    ///
+    /// Configure and connect-prompt never confirm, and remove is host-owned and
+    /// stays in the request path. An add confirms only after the final name is
+    /// known and the candidate passes validation, so the user is never asked to
+    /// overwrite a name that would then fail.
+    pub fn run_with_confirm(
+        &self,
+        ini: &registry::OdbcIni,
+        options: &RunOptions,
         mut dialog: Option<&mut dyn SetupDialog>,
+        confirm: Option<&mut dyn SetupConfirm>,
     ) -> Result<Outcome, EngineError> {
         let mode = options.mode;
         let requested = options.dsn.as_deref().unwrap_or("");
@@ -700,6 +683,14 @@ impl SetupEngine {
         }
         let candidate = completed.values;
 
+        if mode == Mode::Add
+            && let Some(confirmer) = confirm
+            && ini.read_dsn_in(options.scope, &final_name)?.is_some()
+            && !confirmer.confirm(Confirmation::Overwrite, &final_name)
+        {
+            return Ok(Outcome::Cancelled);
+        }
+
         match mode {
             Mode::ConnectPrompt => Ok(Outcome::Connected {
                 values: candidate,
@@ -742,6 +733,90 @@ impl SetupEngine {
             }
         }
     }
+}
+
+/// Validate declared properties in schema order, then unknown keys. The dialog
+/// model and the engine share this function, so a value the dialog accepts is
+/// exactly a value the engine persists.
+pub fn validate_values(
+    schema: &schema::Schema,
+    values: &BTreeMap<String, String>,
+) -> Vec<PropertyProblem> {
+    let mut problems = Vec::new();
+    let properties = schema.groups.iter().flat_map(|group| &group.properties);
+    for property in properties {
+        let Some(value) = lookup(values, &property.key) else {
+            if property.required {
+                problems.push(PropertyProblem::new(
+                    &property.key,
+                    ProblemKind::MissingRequired,
+                    format!("{} is required", property.key),
+                ));
+            }
+            continue;
+        };
+
+        if is_blank(value) {
+            if property.required {
+                problems.push(PropertyProblem::new(
+                    &property.key,
+                    ProblemKind::MissingRequired,
+                    format!("{} is required", property.key),
+                ));
+            }
+            continue;
+        }
+
+        let kind = match property.kind {
+            schema::PropertyType::Int => match value.trim().parse::<i64>() {
+                Err(_) => Some(ProblemKind::InvalidType),
+                Ok(parsed)
+                    if property.min.is_some_and(|min| parsed < min)
+                        || property.max.is_some_and(|max| parsed > max) =>
+                {
+                    Some(ProblemKind::OutOfBounds)
+                }
+                Ok(_) => None,
+            },
+            schema::PropertyType::Bool => {
+                let trimmed = value.trim();
+                if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
+                    None
+                } else {
+                    Some(ProblemKind::InvalidType)
+                }
+            }
+            schema::PropertyType::Enum => {
+                if property.choices.iter().any(|choice| choice == value) {
+                    None
+                } else {
+                    Some(ProblemKind::NotAChoice)
+                }
+            }
+            schema::PropertyType::String
+            | schema::PropertyType::Path
+            | schema::PropertyType::Password => None,
+        };
+        if let Some(kind) = kind {
+            problems.push(PropertyProblem::new(
+                &property.key,
+                kind,
+                format!("{} has an invalid value", property.key),
+            ));
+        }
+    }
+
+    for key in values.keys() {
+        if schema.property(key).is_none() {
+            problems.push(PropertyProblem::new(
+                key,
+                ProblemKind::UnknownProperty,
+                format!("{key} is not a declared property"),
+            ));
+        }
+    }
+
+    problems
 }
 
 /// The one retry descriptor for a rejected provider answer.
@@ -1183,6 +1258,28 @@ mod tests {
 
         assert!(problems(&engine, &[("Server", "db"), ("Encrypt", "  ")]).is_empty());
         assert!(problems(&engine, &[("SERVER", "db"), ("port", "1433")]).is_empty());
+    }
+
+    #[test]
+    fn validate_values_matches_the_engine_and_keeps_problem_order() {
+        let engine = engine();
+        let cases = [
+            values(&[]),
+            values(&[("Server", "db")]),
+            values(&[("Extra", "x"), ("Server", "")]),
+            values(&[
+                ("Server", "db"),
+                ("Port", "99999"),
+                ("Encrypt", "maybe"),
+                ("Authentication", "other"),
+                ("Unused", "x"),
+            ]),
+        ];
+
+        for case in cases {
+            let expected = engine.validate(&case);
+            assert_eq!(validate_values(engine.schema(), &case), expected);
+        }
     }
 
     #[test]
