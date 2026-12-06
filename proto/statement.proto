@@ -165,6 +165,21 @@ message GetProcedureColumnsRequest {
     uint32 max_rows = 7; // page size; 0 asks the sidecar for its default
 }
 
+// SQLTablePrivileges filters. Field presence is the ODBC null-pointer
+// distinction: an unset field is a null pointer (unconstrained) while a set
+// field is the application's text, including a valid zero-length filter.
+// `catalog` is a literal value argument; `schema` and `table` are string search
+// patterns. The host forwards all three verbatim and the backend applies the
+// literal and pattern semantics.
+message GetTablePrivilegesRequest {
+    uint64 connection_id = 1;
+    uint64 statement_id = 2;
+    optional string catalog = 3;
+    optional string schema = 4;
+    optional string table = 5;
+    uint32 max_rows = 6; // page size; 0 asks the sidecar for its default
+}
+
 // SQLForeignKeys filters. Field presence is the ODBC null-pointer distinction
 // for all six names; each is a literal value argument, not a search pattern.
 // The host rejects both table names being null (HY009), so a single null table

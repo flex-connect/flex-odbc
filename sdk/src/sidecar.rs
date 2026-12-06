@@ -92,6 +92,9 @@ impl InFlight {
             request::Body::GetProcedureColumns(request) => {
                 (Some(request.connection_id), Some(request.statement_id))
             }
+            request::Body::GetTablePrivileges(request) => {
+                (Some(request.connection_id), Some(request.statement_id))
+            }
             request::Body::GetForeignKeys(request) => {
                 (Some(request.connection_id), Some(request.statement_id))
             }

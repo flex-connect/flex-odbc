@@ -12,7 +12,7 @@ use crate::PROTOCOL_VERSION;
 use crate::backend::Backend;
 use crate::model::{
     ColumnFilters, ForeignKeyFilters, PrimaryKeyFilters, ProcedureColumnFilters, ProceduresFilters,
-    StatisticsFilters, TableFilters,
+    StatisticsFilters, TableFilters, TablePrivilegeFilters,
 };
 use crate::view::ResponseFactory;
 
@@ -202,6 +202,19 @@ impl RequestRouter {
                 },
                 columns.max_rows,
             ),
+            request::Body::GetTablePrivileges(privileges) => {
+                StatementHandler::get_table_privileges(
+                    backend,
+                    privileges.connection_id,
+                    privileges.statement_id,
+                    &TablePrivilegeFilters {
+                        catalog: privileges.catalog,
+                        schema: privileges.schema,
+                        table: privileges.table,
+                    },
+                    privileges.max_rows,
+                )
+            }
             request::Body::GetForeignKeys(keys) => StatementHandler::get_foreign_keys(
                 backend,
                 keys.connection_id,

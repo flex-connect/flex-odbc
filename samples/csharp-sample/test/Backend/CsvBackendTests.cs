@@ -895,6 +895,54 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void GetTablePrivilegesReturnsTheSampleCatalog()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse response = backend.GetTablePrivileges(
+                connectionId, 1, null, "d%", "customer_", 0);
+            Assert.True(response.Success);
+            Assert.Equal(7, response.Result.Columns.Count);
+            List<Row> rows = CollectColumns(backend, connectionId, 1, response);
+            Assert.Equal(5, rows.Count);
+            Assert.True(rows[0].Cells[0].Null);
+            Assert.Equal("dbo", rows[0].Cells[1].Value.Text);
+            Assert.Equal("customers", rows[0].Cells[2].Value.Text);
+            Assert.Equal("dbo", rows[0].Cells[3].Value.Text);
+            Assert.Equal("dbo", rows[0].Cells[4].Value.Text);
+            Assert.Equal("DELETE", rows[0].Cells[5].Value.Text);
+            Assert.Equal("YES", rows[0].Cells[6].Value.Text);
+        }
+
+        [Fact]
+        public void GetTablePrivilegesCatalogIsLiteral()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            Assert.Empty(backend.GetTablePrivileges(
+                connectionId, 1, "flex_odbc_test", null, null, 0).Page.Rows);
+            Assert.Empty(backend.GetTablePrivileges(
+                connectionId, 2, "fl%", null, null, 0).Page.Rows);
+            Assert.Empty(backend.GetTablePrivileges(
+                connectionId, 3, string.Empty, null, null, 0).Page.Rows);
+        }
+
+        [Fact]
+        public void GetTablePrivilegesSchemaAndTableArePatterns()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            Assert.Equal(5, CollectColumns(
+                backend, connectionId, 1,
+                backend.GetTablePrivileges(
+                    connectionId, 1, null, null, "custom%", 0)).Count);
+            Assert.Empty(backend.GetTablePrivileges(
+                connectionId, 2, null, null, "no_such_table_xyz", 0).Page.Rows);
+            Assert.Empty(backend.GetTablePrivileges(
+                connectionId, 3, null, null, string.Empty, 0).Page.Rows);
+        }
+
+        [Fact]
         public void GetProcedureColumnsReturnsTheSampleCatalog()
         {
             (CsvBackend backend, ulong connectionId) = Connected();

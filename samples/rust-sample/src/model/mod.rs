@@ -22,6 +22,7 @@ mod row_cursor;
 mod sample_data;
 mod statistics_catalog;
 mod table_catalog;
+mod table_privileges_catalog;
 mod timestamp;
 mod value;
 
@@ -46,5 +47,6 @@ pub use row_cursor::RowCursor;
 pub use sample_data::SampleData;
 pub use statistics_catalog::{StatisticsCatalog, StatisticsFilters};
 pub use table_catalog::{TableCatalog, TableFilters};
+pub use table_privileges_catalog::{TablePrivilegeFilters, TablePrivilegesCatalog};
 pub use timestamp::Timestamp;
 pub use value::{DataCell, DataPage, DataRow};

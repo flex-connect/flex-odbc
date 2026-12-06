@@ -7,6 +7,7 @@ import dev.flexconnect.odbc.proto.GetPrimaryKeysRequest;
 import dev.flexconnect.odbc.proto.GetProcedureColumnsRequest;
 import dev.flexconnect.odbc.proto.GetProceduresRequest;
 import dev.flexconnect.odbc.proto.GetStatisticsRequest;
+import dev.flexconnect.odbc.proto.GetTablePrivilegesRequest;
 import dev.flexconnect.odbc.proto.GetTablesRequest;
 import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.proto.Response;
@@ -157,6 +158,20 @@ public final class RequestRouter {
                         procedures.hasSchema() ? procedures.getSchema() : null,
                         procedures.hasProc() ? procedures.getProc() : null,
                         procedures.getMaxRows()));
+                break;
+            }
+            case GET_TABLE_PRIVILEGES: {
+                GetTablePrivilegesRequest privileges = request.getGetTablePrivileges();
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    StatementHandler.getTablePrivileges(
+                        backend,
+                        privileges.getConnectionId(),
+                        privileges.getStatementId(),
+                        privileges.hasCatalog() ? privileges.getCatalog() : null,
+                        privileges.hasSchema() ? privileges.getSchema() : null,
+                        privileges.hasTable() ? privileges.getTable() : null,
+                        privileges.getMaxRows()));
                 break;
             }
             case GET_PROCEDURE_COLUMNS: {

@@ -7,7 +7,7 @@ use flex_odbc_proto::{DescribeParamResponse, GetInfoResponse, OperationResponse,
 
 use crate::model::{
     ColumnFilters, ForeignKeyFilters, PrimaryKeyFilters, ProcedureColumnFilters, ProceduresFilters,
-    StatisticsFilters, TableFilters,
+    StatisticsFilters, TableFilters, TablePrivilegeFilters,
 };
 use crate::view::ResponseFactory;
 
@@ -131,6 +131,16 @@ pub trait Backend {
         connection_id: u64,
         statement_id: u64,
         filters: &ProcedureColumnFilters,
+        max_rows: u32,
+    ) -> OperationResponse;
+
+    /// Return the table privileges matching the three catalog filters,
+    /// replacing the statement's query state with the catalog cursor.
+    fn get_table_privileges(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        filters: &TablePrivilegeFilters,
         max_rows: u32,
     ) -> OperationResponse;
 

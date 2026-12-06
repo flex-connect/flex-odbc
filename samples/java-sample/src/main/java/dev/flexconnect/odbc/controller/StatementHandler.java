@@ -115,6 +115,18 @@ public final class StatementHandler {
             connectionId, statementId, catalog, schema, proc, maxRows);
     }
 
+    public static OperationResponse getTablePrivileges(
+            SidecarBackend backend,
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            int maxRows) {
+        return backend.getTablePrivileges(
+            connectionId, statementId, catalog, schema, table, maxRows);
+    }
+
     public static OperationResponse getProcedureColumns(
             SidecarBackend backend,
             long connectionId,

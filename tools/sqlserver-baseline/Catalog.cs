@@ -29,5 +29,6 @@ internal static class Catalog
         .. Scenarios.Statistics,
         .. Scenarios.Procedures,
         .. Scenarios.ProcedureColumns,
+        .. Scenarios.TablePrivileges,
     ];
 }

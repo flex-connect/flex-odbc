@@ -153,6 +153,24 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                 maxRows);
         }
 
+        public static OperationResponse GetTablePrivileges(
+            ISidecarBackend backend,
+            ulong connectionId,
+            ulong statementId,
+            string? catalog,
+            string? schema,
+            string? table,
+            uint maxRows)
+        {
+            return backend.GetTablePrivileges(
+                connectionId,
+                statementId,
+                catalog,
+                schema,
+                table,
+                maxRows);
+        }
+
         public static OperationResponse GetProcedureColumns(
             ISidecarBackend backend,
             ulong connectionId,
