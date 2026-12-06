@@ -2553,30 +2553,33 @@ pub unsafe extern "system" fn SQLPrimaryKeysW(
 
 /// Return the statistics and indexes of one table.
 ///
-/// This is sidecar-backed: the host forwards the three filters and the
-/// `Unique`/`Reserved` options verbatim in a `get_statistics` request and
-/// installs the returned `Result`/first `Page` like a query execution, so
-/// `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/`SQLDescribeCol`/
-/// `SQLColAttribute` read it as usual. `CatalogName` and `SchemaName` are
-/// literal values whose null pointer is unconstrained; `TableName` is
-/// required, so a null pointer is `SQL_ERROR`/`HY009`. A non-null filter
-/// carries its text (including a zero-length string), and a negative length
-/// other than `SQL_NTS` is `SQL_ERROR`/`HY090`. An open cursor is
-/// `SQL_ERROR`/`24000` before any state change, and a successful call clears
-/// the statement's prepared state. A stale handle or disconnected connection is
-/// `SQL_INVALID_HANDLE`; a sidecar rejection is mapped from the operation
-/// reply; an unexpected response is `HY000`; and a transport failure is
-/// `08S01` with the sidecar shut down.
+/// Shared by `SQLStatistics` (ANSI) and `SQLStatisticsW`: `wide` selects the
+/// `SQLWCHAR`-unit reader, while the rest of the behavior is identical.
+///
+/// This is sidecar-backed: the host forwards the filters verbatim in a
+/// `get_statistics` request and installs the returned `Result`/first `Page`
+/// like a query execution, so `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/
+/// `SQLDescribeCol`/`SQLColAttribute` read it as usual. `CatalogName` and
+/// `SchemaName` are literal values whose null pointer is unconstrained;
+/// `TableName` is required, so a null pointer is `SQL_ERROR`/`HY009`. A
+/// non-null filter carries its text (including a zero-length string), and a
+/// negative length other than `SQL_NTS` is `SQL_ERROR`/`HY090`. An open cursor
+/// is `SQL_ERROR`/`24000` before any state change, and a successful call
+/// clears the statement's prepared state. A stale handle or disconnected
+/// connection is `SQL_INVALID_HANDLE`; a sidecar rejection is mapped from the
+/// operation reply; an unexpected response is `HY000`; and a transport failure
+/// is `08S01` with the sidecar shut down.
 ///
 /// # Safety
 ///
-/// Each non-null filter pointer must be readable for its length (ANSI bytes),
-/// or NUL-terminated when its length is `SQL_NTS`.
+/// Each non-null filter pointer must be readable for its length (ANSI bytes or
+/// wide units), or NUL-terminated when its length is `SQL_NTS`.
 unsafe fn statistics(
     statement_handle: SQLHSTMT,
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
     unique: SQLUSMALLINT,
     reserved: SQLUSMALLINT,
+    wide: bool,
 ) -> SQLRETURN {
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
@@ -2615,8 +2618,14 @@ unsafe fn statistics(
     // are unconstrained; a negative length other than SQL_NTS is invalid.
     // SAFETY: the caller guarantees each non-null buffer is readable for
     // its length, or NUL-terminated for SQL_NTS.
-    let catalog = unsafe { read_filter(catalog_name.cast::<SQLCHAR>(), name_length1) };
-    let catalog = match catalog {
+    let read = |pointer: *const std::ffi::c_void, length: SQLSMALLINT| unsafe {
+        if wide {
+            read_wide_filter(pointer.cast::<SQLWCHAR>(), length)
+        } else {
+            read_filter(pointer.cast::<SQLCHAR>(), length)
+        }
+    };
+    let catalog = match read(catalog_name, name_length1) {
         Ok(catalog) => catalog,
         Err(()) => {
             stmt.diags
@@ -2624,9 +2633,7 @@ unsafe fn statistics(
             return SQL_ERROR;
         }
     };
-    // SAFETY: as above.
-    let schema = unsafe { read_filter(schema_name.cast::<SQLCHAR>(), name_length2) };
-    let schema = match schema {
+    let schema = match read(schema_name, name_length2) {
         Ok(schema) => schema,
         Err(()) => {
             stmt.diags
@@ -2645,10 +2652,7 @@ unsafe fn statistics(
         );
         return SQL_ERROR;
     }
-    // SAFETY: the non-null buffer is readable for its length, or
-    // NUL-terminated for SQL_NTS.
-    let table = unsafe { read_filter(table_name.cast::<SQLCHAR>(), name_length3) };
-    let table = match table {
+    let table = match read(table_name, name_length3) {
         Ok(Some(table)) => table,
         // A non-null pointer only fails here on an invalid length.
         _ => {
@@ -2736,6 +2740,44 @@ pub unsafe extern "system" fn SQLStatistics(
                 ],
                 unique,
                 reserved,
+                false,
+            )
+        }
+    })
+}
+
+/// Return the statistics and indexes of one wide table.
+///
+/// The three name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..3`
+/// count `SQLWCHAR` units, not bytes. All three are literal value arguments,
+/// not search patterns; `TableName` is required. `Unique` is
+/// `SQL_INDEX_UNIQUE` or `SQL_INDEX_ALL` and `Reserved` is `SQL_QUICK` or
+/// `SQL_ENSURE`. See [`statistics`] for the shared behavior.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLStatisticsW(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+    unique: SQLUSMALLINT,
+    reserved: SQLUSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            statistics(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                ],
+                unique,
+                reserved,
+                true,
             )
         }
     })
