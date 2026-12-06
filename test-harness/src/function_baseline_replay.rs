@@ -87,6 +87,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLProcedures",
     "SQLProcedureColumns",
     "SQLTablePrivileges",
+    "SQLColumnPrivileges",
     "SQLNativeSql",
     "SQLNativeSqlW",
     "SQLGetDiagRec",
@@ -1705,6 +1706,15 @@ fn execute_step(
             let return_code = driver.table_privileges(handle, catalog, schema, table);
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
+        "SQLColumnPrivileges" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let catalog = filter_arg(step, "catalog")?;
+            let schema = filter_arg(step, "schema")?;
+            let table = filter_arg(step, "table")?;
+            let column = filter_arg(step, "column")?;
+            let return_code = driver.column_privileges(handle, catalog, schema, table, column);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
         "SQLGetInfo" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
             let info_type = arg_i64(step, "infoType")?;
@@ -3317,6 +3327,28 @@ mod tests {
                 "set_env_attr_invalid_value",
                 "set_env_attr_valid_odbc3",
                 "set_stmt_attr_implicit_descriptors_read_only",
+                "sql_column_privileges_after_disconnect",
+                "sql_column_privileges_after_prepare",
+                "sql_column_privileges_all",
+                "sql_column_privileges_catalog",
+                "sql_column_privileges_catalog_no_match",
+                "sql_column_privileges_catalog_percent_literal",
+                "sql_column_privileges_column",
+                "sql_column_privileges_column_no_match",
+                "sql_column_privileges_column_pattern_percent",
+                "sql_column_privileges_column_pattern_underscore",
+                "sql_column_privileges_combined",
+                "sql_column_privileges_null_vs_empty",
+                "sql_column_privileges_open_cursor",
+                "sql_column_privileges_schema",
+                "sql_column_privileges_schema_no_match",
+                "sql_column_privileges_schema_percent_literal",
+                "sql_column_privileges_table",
+                "sql_column_privileges_table_name_null",
+                "sql_column_privileges_table_no_match",
+                "sql_column_privileges_table_percent_literal",
+                "sql_column_privileges_then_fetch",
+                "sql_column_privileges_then_metadata",
                 "sql_columns_after_prepare",
                 "sql_columns_all",
                 "sql_columns_column",

@@ -80,7 +80,7 @@ setup-only `SetupSchema`/`SetupProvider` values are HKLM-only.
   `SQLColumnsW`, `SQLPrimaryKeys`, `SQLPrimaryKeysW`, `SQLForeignKeys`,
   `SQLForeignKeysW`, `SQLStatistics`, `SQLStatisticsW`, `SQLProcedures`,
   `SQLProcedureColumns`, `SQLProcedureColumnsW`, `SQLTablePrivileges`,
-  `SQLTablePrivilegesW`) are exported from
+  `SQLTablePrivilegesW`, `SQLColumnPrivileges`) are exported from
   `ffi/statement.rs`; the
   binding storage and `SQLGetData` read state live on
   `odbc/result_set.rs` (`ResultSet`/`Cursor`) and the ARD/APD in
@@ -93,13 +93,13 @@ setup-only `SetupSchema`/`SetupProvider` values are HKLM-only.
   basic-type catalog in `odbc/type_info.rs`; `SQLTables` (with its wide
   `SQLTablesW`), `SQLColumns` (with its wide `SQLColumnsW`), `SQLPrimaryKeys`,
   `SQLForeignKeys`, the ANSI `SQLStatistics`, the ANSI `SQLProcedures`,
-  `SQLProcedureColumns` (with its wide `SQLProcedureColumnsW`), and the ANSI
-  `SQLTablePrivileges` share
+  `SQLProcedureColumns` (with its wide `SQLProcedureColumnsW`), the ANSI
+  `SQLTablePrivileges`, and the ANSI `SQLColumnPrivileges` share
   `ffi/statement.rs`, keep their filter state on the statement
   (`handles/statement.rs`), and leave the catalogs and pattern/literal
   semantics to the sidecar backends (`samples/*/model/table_catalog*`,
-  `column_catalog*`, `primary_key_catalog*`, `foreign_key_catalog*`,
-  `statistics_catalog*`, `procedures_catalog*`,
+  `column_catalog*`, `column_privileges_catalog*`, `primary_key_catalog*`,
+  `foreign_key_catalog*`, `statistics_catalog*`, `procedures_catalog*`,
   `procedure_columns_catalog*`, and `table_privileges_catalog*`).
 - Exported functions keep the exact ODBC name (`SQLFetch`, `SQLGetData`).
   Internal wrappers and helpers drop the `SQL` prefix and are named for what

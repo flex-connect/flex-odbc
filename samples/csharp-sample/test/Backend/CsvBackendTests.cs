@@ -943,6 +943,46 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void GetColumnPrivilegesReturnsTheSampleCatalog()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse response = backend.GetColumnPrivileges(
+                connectionId, 1, null, "dbo", "customers", "name", 0);
+            Assert.True(response.Success);
+            Assert.Equal(8, response.Result.Columns.Count);
+            List<Row> rows = CollectColumns(backend, connectionId, 1, response);
+            Assert.Equal(4, rows.Count);
+            Assert.True(rows[0].Cells[0].Null);
+            Assert.Equal("dbo", rows[0].Cells[1].Value.Text);
+            Assert.Equal("customers", rows[0].Cells[2].Value.Text);
+            Assert.Equal("name", rows[0].Cells[3].Value.Text);
+            Assert.Equal("dbo", rows[0].Cells[4].Value.Text);
+            Assert.Equal("dbo", rows[0].Cells[5].Value.Text);
+            Assert.Equal("INSERT", rows[0].Cells[6].Value.Text);
+            Assert.Equal("YES", rows[0].Cells[7].Value.Text);
+        }
+
+        [Fact]
+        public void GetColumnPrivilegesNamesAreLiteralAndColumnIsAPattern()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            Assert.Empty(backend.GetColumnPrivileges(
+                connectionId, 1, "fl%", null, "customers", null, 0).Page.Rows);
+            Assert.Empty(backend.GetColumnPrivileges(
+                connectionId, 2, null, "d%", "customers", null, 0).Page.Rows);
+            Assert.Empty(backend.GetColumnPrivileges(
+                connectionId, 3, null, null, "custom%", null, 0).Page.Rows);
+            Assert.Equal(4, CollectColumns(
+                backend, connectionId, 4,
+                backend.GetColumnPrivileges(
+                    connectionId, 4, null, null, "customers", "cust%", 0)).Count);
+            Assert.Empty(backend.GetColumnPrivileges(
+                connectionId, 5, null, null, "customers", string.Empty, 0).Page.Rows);
+        }
+
+        [Fact]
         public void GetProcedureColumnsReturnsTheSampleCatalog()
         {
             (CsvBackend backend, ulong connectionId) = Connected();

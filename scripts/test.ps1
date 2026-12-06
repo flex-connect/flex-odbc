@@ -145,6 +145,7 @@ try {
                 'SQLTablesW',
                 'SQLColumns',
                 'SQLColumnsW',
+                'SQLColumnPrivileges',
                 'SQLPrimaryKeys',
                 'SQLPrimaryKeysW',
                 'SQLForeignKeys',

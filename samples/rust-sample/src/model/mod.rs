@@ -2,6 +2,7 @@
 //! cursor/page policy, and the normalized query dispatch.
 
 mod column_catalog;
+mod column_privileges_catalog;
 mod column_spec;
 mod customer;
 mod decimal;
@@ -27,6 +28,7 @@ mod timestamp;
 mod value;
 
 pub use column_catalog::{ColumnCatalog, ColumnFilters};
+pub use column_privileges_catalog::{ColumnPrivilegeFilters, ColumnPrivilegesCatalog};
 pub use column_spec::ColumnSpec;
 pub use customer::Customer;
 pub use decimal::Decimal;

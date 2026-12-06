@@ -449,6 +449,32 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 ResultProjection.ToPage(page));
         }
 
+        public OperationResponse GetColumnPrivileges(
+            ulong connectionId,
+            ulong statementId,
+            string? catalog,
+            string? schema,
+            string table,
+            string? column,
+            uint maxRows)
+        {
+            if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
+            {
+                return ResponseFactory.Failure("08003", "connection not open");
+            }
+
+            // A catalog call replaces the statement's query state.
+            prepared.Remove((connectionId, statementId));
+            var filters = new ColumnPrivilegeFilters(catalog, schema, table, column);
+            var cursor = new RowCursor(ColumnPrivilegesCatalog.Rows(filters));
+            DataPage page = cursor.TakePage(maxRows);
+            cursors[(connectionId, statementId)] = cursor;
+            return ResponseFactory.Success(
+                connectionId,
+                ResultProjection.ToResult(ColumnPrivilegesCatalog.Schema()),
+                ResultProjection.ToPage(page));
+        }
+
         public OperationResponse GetForeignKeys(
             ulong connectionId,
             ulong statementId,

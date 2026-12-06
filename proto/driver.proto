@@ -45,6 +45,7 @@ message Request {
         GetProceduresRequest get_procedures = 31;
         GetProcedureColumnsRequest get_procedure_columns = 32;
         GetTablePrivilegesRequest get_table_privileges = 33;
+        GetColumnPrivilegesRequest get_column_privileges = 34;
         // Out-of-band cancellation control (ADR 0002). Sent only when the
         // sidecar advertised `HelloResponse.supports_cancel`.
         CancelRequest cancel = 30;
