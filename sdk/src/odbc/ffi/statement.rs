@@ -3736,6 +3736,70 @@ pub unsafe extern "system" fn SQLSetDescFieldW(
     })
 }
 
+/// `SQLCopyDesc` (ANSI): copy every descriptor field from the source to the
+/// target except `SQL_DESC_ALLOC_TYPE`.
+///
+/// Host-local: descriptors are host state and no sidecar frame is sent. The
+/// target can be an application descriptor or an IPD; an IRD target is
+/// `SQL_ERROR`/`HY016`. A source IRD whose statement is neither prepared nor
+/// executed is `SQL_ERROR`/`HY007`; an IPD source is valid regardless. A null,
+/// unknown, stale, or wrong-type source or target handle is
+/// `SQL_INVALID_HANDLE` with no diagnostic. Diagnostics post on the target
+/// descriptor handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLCopyDesc(
+    source_desc_handle: SQLHDESC,
+    target_desc_handle: SQLHDESC,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DESC, target_desc_handle, || {
+        copy_desc(source_desc_handle, target_desc_handle)
+    })
+}
+
+/// Shared body of `SQLCopyDesc`.
+///
+/// Both handles resolve through the registry, so the four statement-owned
+/// implicit descriptor tokens are accepted alongside explicit descriptors.
+fn copy_desc(source_desc_handle: SQLHDESC, target_desc_handle: SQLHDESC) -> SQLRETURN {
+    let Some(source_id) = handles::from_handle(source_desc_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(target_id) = handles::from_handle(target_desc_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(source) = handles::get_desc(source_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(target) = handles::get_desc(target_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    target.diags.clear();
+
+    // An IRD cannot be a copy target; the reference spells this out as HY016.
+    if target.kind() == Some(DescriptorKind::Ird) {
+        target
+            .diags
+            .set("HY016", 0, "Cannot modify an implementation row descriptor");
+        return SQL_ERROR;
+    }
+    // An IRD source needs a prepared or executed statement. An IPD source has
+    // no such gate.
+    if source.kind() == Some(DescriptorKind::Ird) {
+        let prepared_or_executed = handles::get_stmt(source.parent())
+            .is_some_and(|stmt| stmt.is_prepared() || stmt.row_count().is_some());
+        if !prepared_or_executed {
+            target
+                .diags
+                .set("HY007", 0, "Associated statement is not prepared");
+            return SQL_ERROR;
+        }
+    }
+    if source_id != target_id {
+        target.copy_from(&source);
+    }
+    SQL_SUCCESS
+}
+
 /// Shared body of `SQLSetDescField` and `SQLSetDescFieldW`.
 ///
 /// # Safety

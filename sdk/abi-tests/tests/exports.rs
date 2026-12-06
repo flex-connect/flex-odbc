@@ -107,8 +107,10 @@ type GetDescFieldFn =
     unsafe extern "system" fn(SqlHandle, i16, u16, *mut c_void, i32, *mut i32) -> SqlReturn;
 type GetDescFieldWFn =
     unsafe extern "system" fn(SqlHandle, i16, u16, *mut c_void, i32, *mut i32) -> SqlReturn;
+type SetDescFieldFn = unsafe extern "system" fn(SqlHandle, i16, u16, *mut c_void, i32) -> SqlReturn;
 type SetDescFieldWFn =
     unsafe extern "system" fn(SqlHandle, i16, u16, *mut c_void, i32) -> SqlReturn;
+type CopyDescFn = unsafe extern "system" fn(SqlHandle, SqlHandle) -> SqlReturn;
 type BindColFn =
     unsafe extern "system" fn(SqlHandle, u16, i16, *mut c_void, isize, *mut isize) -> SqlReturn;
 type BindParameterFn = unsafe extern "system" fn(
@@ -339,7 +341,7 @@ const SQL_API_SQLDRIVERS: u16 = 71;
 const SQL_TRUE: u16 = 1;
 const SQL_FALSE: u16 = 0;
 
-const EXPORTED: [&str; 68] = [
+const EXPORTED: [&str; 69] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -359,6 +361,7 @@ const EXPORTED: [&str; 68] = [
     "SQLExecute",
     "SQLFreeStmt",
     "SQLCloseCursor",
+    "SQLCopyDesc",
     "SQLSetCursorName",
     "SQLSetCursorNameW",
     "SQLGetCursorName",
@@ -16495,6 +16498,12 @@ fn diagnostic_state(get_diag_rec: GetDiagRecFn, handle_type: i16, handle: SqlHan
     sql_state
 }
 
+/// An integer descriptor field's value travels in `ValuePtr` itself, not in
+/// the memory it points at.
+fn descriptor_integer(value: isize) -> *mut c_void {
+    value as usize as *mut c_void
+}
+
 /// Execute a query and fetch its first row through the DLL.
 ///
 /// # Safety
@@ -17016,6 +17025,246 @@ fn get_desc_field_through_the_dll() {
             SQL_INVALID_HANDLE
         );
 
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // SAFETY: cleanup matches the set above.
+    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+}
+
+/// `SQLCopyDesc` through the real DLL: header and record fields replace the
+/// target's, `SQL_DESC_ALLOC_TYPE` stays the target's, an IRD target is
+/// `HY016`, an unprepared IRD source is `HY007` on the target, and a null
+/// source is `SQL_INVALID_HANDLE` with no diagnostic.
+#[test]
+fn copy_desc_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let get_stmt_attr: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetStmtAttr\0") }.expect("SQLGetStmtAttr");
+    let get_desc_field: Symbol<'_, GetDescFieldFn> =
+        unsafe { library.get(b"SQLGetDescField\0") }.expect("SQLGetDescField");
+    let set_desc_field: Symbol<'_, SetDescFieldFn> =
+        unsafe { library.get(b"SQLSetDescField\0") }.expect("SQLSetDescField");
+    let copy_desc: Symbol<'_, CopyDescFn> =
+        unsafe { library.get(b"SQLCopyDesc\0") }.expect("SQLCopyDesc");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut source: SqlHandle = std::ptr::null_mut();
+    let mut target: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates; every handle is freed
+    // below (children before parents).
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        assert_eq!(alloc(SQL_HANDLE_DESC, dbc, &mut source), SQL_SUCCESS);
+        assert_eq!(alloc(SQL_HANDLE_DESC, dbc, &mut target), SQL_SUCCESS);
+
+        // Seed the source's header and record 1, and pre-set the target so the
+        // copy has something to overwrite.
+        assert_eq!(
+            set_desc_field(source, 0, SQL_DESC_COUNT, descriptor_integer(1), 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_desc_field(source, 0, SQL_DESC_ARRAY_SIZE, descriptor_integer(4), 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_desc_field(source, 1, SQL_DESC_CONCISE_TYPE, descriptor_integer(1), 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_desc_field(source, 1, SQL_DESC_OCTET_LENGTH, descriptor_integer(32), 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_desc_field(target, 0, SQL_DESC_ARRAY_SIZE, descriptor_integer(7), 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_desc_field(target, 1, SQL_DESC_CONCISE_TYPE, descriptor_integer(-16), 0),
+            SQL_SUCCESS
+        );
+
+        assert_eq!(copy_desc(source, target), SQL_SUCCESS);
+
+        let mut alloc_type: isize = 0;
+        assert_eq!(
+            get_desc_field(
+                target,
+                0,
+                SQL_DESC_ALLOC_TYPE,
+                (&mut alloc_type as *mut isize).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc_type, SQL_DESC_ALLOC_USER);
+
+        let mut count: isize = 0;
+        assert_eq!(
+            get_desc_field(
+                target,
+                0,
+                SQL_DESC_COUNT,
+                (&mut count as *mut isize).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(count, 1);
+        let mut array_size: usize = 0;
+        assert_eq!(
+            get_desc_field(
+                target,
+                0,
+                SQL_DESC_ARRAY_SIZE,
+                (&mut array_size as *mut usize).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(array_size, 4);
+        let mut concise_type: isize = 0;
+        assert_eq!(
+            get_desc_field(
+                target,
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                (&mut concise_type as *mut isize).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(concise_type, 1);
+        let mut octet_length: isize = 0;
+        assert_eq!(
+            get_desc_field(
+                target,
+                1,
+                SQL_DESC_OCTET_LENGTH,
+                (&mut octet_length as *mut isize).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(octet_length, 32);
+
+        // A null source is an invalid handle and posts no SQLSTATE.
+        assert_eq!(copy_desc(std::ptr::null_mut(), target), SQL_INVALID_HANDLE);
+        let mut state = [0u8; 5];
+        let mut native_error: i32 = 0;
+        let mut message = [0u8; 64];
+        let mut message_length: i16 = 0;
+        assert_eq!(
+            (*get_diag_rec)(
+                SQL_HANDLE_DESC,
+                target,
+                1,
+                state.as_mut_ptr(),
+                &mut native_error,
+                message.as_mut_ptr(),
+                message.len() as i16,
+                &mut message_length,
+            ),
+            SQL_NO_DATA
+        );
+
+        // An IRD cannot be a target; an unprepared IRD cannot be a source.
+        let mut ird: SqlHandle = std::ptr::null_mut();
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_IMP_ROW_DESC,
+                (&mut ird as *mut SqlHandle).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(copy_desc(source, ird), SQL_ERROR);
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ird),
+            b"HY016"
+        );
+        assert_eq!(copy_desc(ird, target), SQL_ERROR);
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, target),
+            b"HY007"
+        );
+
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DESC, target), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DESC, source), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }

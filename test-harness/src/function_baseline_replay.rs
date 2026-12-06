@@ -91,6 +91,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLGetDescFieldW",
     "SQLSetDescField",
     "SQLSetDescFieldW",
+    "SQLCopyDesc",
     "SQLGetStmtAttr",
     "SQLSetStmtAttr",
     "SQLBindParameter",
@@ -329,10 +330,12 @@ struct ReplayState {
     stmt: SQLHSTMT,
     stmt2: SQLHSTMT,
     desc: SQLHDESC,
+    dst: SQLHDESC,
     ard: SQLHDESC,
     apd: SQLHDESC,
     ird: SQLHDESC,
     ipd: SQLHDESC,
+    ipd2: SQLHDESC,
 }
 
 impl ReplayState {
@@ -342,11 +345,15 @@ impl ReplayState {
             "dbc" => Ok(self.dbc),
             "stmt" => Ok(self.stmt),
             "stmt2" => Ok(self.stmt2),
-            "desc" => Ok(self.desc),
+            // The first explicit descriptor is "desc" in single-descriptor
+            // scenarios and "src" in the copy scenarios; "dst" is the second.
+            "desc" | "src" => Ok(self.desc),
+            "dst" => Ok(self.dst),
             "ard" => Ok(self.ard),
             "apd" => Ok(self.apd),
             "ird" => Ok(self.ird),
             "ipd" => Ok(self.ipd),
+            "ipd2" => Ok(self.ipd2),
             // The capture names null and bogus handles in `dm` scenarios;
             // both go to the driver, which returns SQL_INVALID_HANDLE.
             "null" | "bogus" => Ok(std::ptr::null_mut()),
@@ -396,11 +403,15 @@ impl ReplayState {
     }
 
     fn remember_desc(&mut self, desc: SQLHDESC) -> Result<(), String> {
-        if !self.desc.is_null() {
-            return Err(self.second_allocation("desc"));
+        if self.desc.is_null() {
+            self.desc = desc;
+            return Ok(());
         }
-        self.desc = desc;
-        Ok(())
+        if self.dst.is_null() {
+            self.dst = desc;
+            return Ok(());
+        }
+        Err(self.second_allocation("descriptor"))
     }
 
     /// Remember an implicit descriptor token under the captured output name.
@@ -410,6 +421,7 @@ impl ReplayState {
             "apd" => &mut self.apd,
             "ird" => &mut self.ird,
             "ipd" => &mut self.ipd,
+            "ipd2" => &mut self.ipd2,
             other => return Err(format!("unknown descriptor output name '{other}'")),
         };
         *slot = descriptor;
@@ -419,8 +431,8 @@ impl ReplayState {
     fn second_allocation(&self, kind: &str) -> String {
         format!(
             "the scenario allocates a second {kind}; the replay runner supports \
-             one env, one dbc, two statements, and one desc per scenario (what \
-             the capture catalog writes today)"
+             one env, one dbc, two statements, and two descriptors per scenario \
+             (what the capture catalog writes today)"
         )
     }
 }
@@ -443,6 +455,9 @@ pub fn replay_scenario(driver: &dyn DriverApi, scenario: &Scenario) -> Result<()
 }
 
 fn teardown(driver: &dyn DriverApi, state: &ReplayState) {
+    if !state.dst.is_null() {
+        let _ = driver.free_handle(SQL_HANDLE_DESC, state.dst);
+    }
     if !state.desc.is_null() {
         let _ = driver.free_handle(SQL_HANDLE_DESC, state.desc);
     }
@@ -1240,6 +1255,14 @@ fn execute_step(
                 )
             };
             Ok(outcome(driver, return_code, SQL_HANDLE_DESC, handle, pick))
+        }
+        "SQLCopyDesc" => {
+            let source = state.handle(arg_str(step, "source")?)?;
+            let target = state.handle(arg_str(step, "target")?)?;
+            let return_code = driver.copy_desc(source, target);
+            // Diagnostics post on the target descriptor; an invalid source
+            // posts none, which the capture matches as a null SQLSTATE.
+            Ok(outcome(driver, return_code, SQL_HANDLE_DESC, target, pick))
         }
         "SQLRowCount" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
@@ -2594,6 +2617,14 @@ mod tests {
                 "col_attribute_nullable",
                 "connect_reconnect",
                 "connect_truncated_output",
+                "copy_desc_ard_to_apd",
+                "copy_desc_ard_to_explicit_descriptor",
+                "copy_desc_explicit_to_explicit_round_trip",
+                "copy_desc_ird_to_ipd_after_execute",
+                "copy_desc_source_ipd_before_prepare",
+                "copy_desc_source_ird_after_prepare",
+                "copy_desc_source_ird_before_prepare",
+                "copy_desc_target_ird",
                 "describe_col_after_close_cursor",
                 "describe_col_after_disconnect",
                 "describe_col_after_execute_close",
