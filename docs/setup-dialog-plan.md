@@ -1,6 +1,8 @@
 # Setup dialog and SQLDriverConnect prompting — implementation plan
 
-Status: design accepted (2026-12-05), not implemented. Contract: ADR 0005 and
+Status: design accepted (2026-12-05); phases 1 (engine) and 2 (ConfigDSN
+headless and dialog) are implemented; phases 3 (prompting) and 4 (Test button
+and DM smoke) remain. Contract: ADR 0005 and
 this file. Scope: `ConfigDSN`/`ConfigDSNW` add/configure/remove plus all four
 `SQLDriverConnect` completion modes.
 
