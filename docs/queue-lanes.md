@@ -1,0 +1,121 @@
+# Queue lanes
+
+The task queue can run in two parallel lanes so a Phase 5 ODBC function and a
+Phase 6 setup or Driver Manager task make progress at the same time. A lane is
+a number on each task record; a lane runner claims only its own lane.
+
+## Lane model
+
+Every task record carries an integer `queue` field. Its value is `1` or `2`;
+an absent field means lane 1, so older queue files keep working. Assign lanes
+when planning:
+
+- lane 1 — Phase 5 implementation work;
+- lane 2 — Phase 6 setup-dialog and Driver Manager work.
+
+`depends_on` is evaluated against the whole queue, not the lane. A lane-2 task
+whose dependency is an unfinished lane-1 task stays unrunnable until that task
+is `done`.
+
+An out-of-range `queue` value is a queue error: the runner stops with a message
+naming the task, and `-Status` reports it instead of guessing a lane.
+
+## Two worktrees, one queue
+
+Each worktree has its own `target/`, so the queue does not follow the
+worktree. Run each lane from its own worktree, but pass the same absolute
+`-QueuePath` to both:
+
+```powershell
+# worktree A
+.\scripts\queue-runner.ps1 -QueueNumber 1 -QueuePath 'C:\src\flex-odbc\target\queue\tasks.json'
+
+# worktree B
+.\scripts\queue-runner.ps1 -QueueNumber 2 -QueuePath 'C:\src\flex-odbc\target\queue\tasks.json'
+```
+
+Logs and the lock file live beside that queue (`logs/`, `tasks.json.lock`), so
+both lanes share them.
+
+## Commands
+
+`-QueueNumber 1|2` is required for a run and for `-SetLane`. `-Plan`,
+`-Status`, `-Unblock`, and `-Checkpoint` work without it.
+
+```powershell
+# Run one lane (all runnable tasks) or a single task.
+.\scripts\queue-runner.ps1 -QueueNumber 1
+.\scripts\queue-runner.ps1 -QueueNumber 2 -Once
+
+# Plan: the planner assigns queue per the policy above.
+.\scripts\queue-runner.ps1 -Plan
+
+# Show every task with its lane; filter to one lane.
+.\scripts\queue-runner.ps1 -Status
+.\scripts\queue-runner.ps1 -Status -QueueNumber 2
+
+# Retry a blocked task.
+.\scripts\queue-runner.ps1 -Unblock 5-sqlgetcursornamew
+
+# Move one task to the other lane; prints the old and new value.
+.\scripts\queue-runner.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
+# 5-sqlgetcursornamew: queue 1 (absent) -> 2
+
+# Locked checkpoint used by the architect; prints a one-line summary.
+.\scripts\queue-runner.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder at stage fixture_committed'
+# 5-sqlgetcursornamew - claimed - stage fixture_committed - claimed_at 2026-12-06T...
+```
+
+`-Plan` is a single planner pass; it is not lane-aware and does not run a
+task. Do not run it while a lane is running.
+
+## Locking contract
+
+`target/queue/tasks.json` is one file shared by both lane runners, the
+architect's checkpoints, and `-Plan`. Every read-modify-write takes
+`Enter-QueueLock`, an exclusive lock file (`tasks.json.lock`) beside the
+queue, and re-reads the file after acquiring it:
+
+- the claim loop (stale-claim reset, attempt exhaustion, lane selection, claim);
+- `-Checkpoint`, `-SetLane`, and `-Unblock`;
+- the delivery writes (`pr-submitted`, `stage: pr_open`, merged, delivery
+  failure);
+- `Set-TaskFailure` and the delivery progress events;
+- the initial skeleton create and the post-plan read in `-Plan`.
+
+The lock is never held across `git`, `gh`, or a `claude -p` call. Functions
+called with the lock already held do not take it again. A write is
+temp-file-plus-move, so a reader sees either the previous or the next complete
+file; with the lock, a lost update between the lanes is not possible.
+
+Do not hand-edit `tasks.json`; use `-Checkpoint`, `-SetLane`, and `-Unblock`.
+
+## Branch and delivery
+
+A lane worktree must not check out local `main`: the other worktree may have
+it checked out, and a merged feature branch leaves stale state. Create or
+resume the feature branch from the remote tip:
+
+```powershell
+git fetch origin
+git checkout -b <branch> origin/main   # or: git checkout <branch>
+```
+
+Delivery pushes the feature branch, opens or finds the PR, waits for checks,
+runs `gh pr merge --squash --delete-branch` from the feature branch, and then
+`git fetch origin`. It leaves the worktree on the feature branch, so both
+worktrees can deliver without contending for local `main`. Nothing in the
+runner needs local `main` to be current; the next task branches from the
+freshly fetched `origin/main`.
+
+## Planner and architect instructions
+
+The planner assigns `queue: 1` to Phase 5 work and `queue: 2` to Phase 6 setup
+or Driver Manager work. The run-mode architect brief carries the task's lane,
+the branch-from-`origin/main` rule, and the `-Checkpoint` command against the
+absolute queue path.
+
+`.claude/agents/queue-planner.md` and `.claude/agents/task-architect.md` are
+harness-guarded, so their planned lane edits are recorded in
+`docs/deferred.md`; the runner briefs and this file carry the contract until
+writes under `.claude/` are permitted.

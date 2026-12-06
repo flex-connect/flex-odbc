@@ -40,6 +40,24 @@ behavior to resolve an item silently.
 - Needed: apply both edits when writes under `.claude/` are permitted; the
   harness's sensitive-file guard denies architect writes. No code change.
 
+### 2026-12-06 — Agent files do not carry the lane and checkpoint rules — open
+- Found by: coder, while adding two-lane queue runs (`5-runner-queue-lanes`)
+- Observed: `.claude/agents/queue-planner.md` has no lane policy, and its
+  front-matter description still names `.claude/queue/tasks.json` even though
+  the queue is `target/queue/tasks.json`. `.claude/agents/task-architect.md`
+  still creates the branch with `git checkout main` / `git pull` and checkpoints
+  the queue by hand instead of through the locked command. The run-mode and
+  `-Plan` briefs in `scripts/queue-runner.ps1` carry the lane number, the
+  branch-from-`origin/main` rule, and the `-Checkpoint` command until the agent
+  files can be edited; `docs/queue-lanes.md` is the contract.
+- Expected: the planner assigns `queue: 1` to Phase 5 work and `queue: 2` to
+  Phase 6 setup/Driver Manager work (absent means 1); the architect fetches
+  `origin`, creates the branch with `git checkout -b <branch> origin/main`,
+  never checks out local `main`, and writes every checkpoint with
+  `.\scripts\queue-runner.ps1 -Checkpoint <task-id> -QueuePath <absolute path>`.
+- Needed: apply these edits when writes under `.claude/` are permitted; the
+  harness's sensitive-file guard denies them. No code change.
+
 ## Configuration (issue #3)
 
 ### 2026-12-05 — Database/schema enumeration needs a wire probe — open
