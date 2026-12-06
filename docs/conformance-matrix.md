@@ -1,4 +1,4 @@
-# Conformance matrix: the 76 exports
+# Conformance matrix: the 77 exports
 
 Compiled from `.claude/rules/odbc-behavior.md`, the per-function specs in
 `docs/test-specs/`, the captured baselines in `test-data/expected/`, and the
@@ -54,6 +54,7 @@ verified.
 | `SQLGetDescField` | Host-local ANSI reads over explicit and statement-owned implicit descriptors: `ALLOC_TYPE` (auto/user), header `COUNT`, `ARRAY_SIZE` 1, `BIND_TYPE` 0, and null pointer headers; IRD record metadata and names (the `SQLColAttribute` derivation); ARD/APD binding fields (`CONCISE_TYPE`/`TYPE`, `OCTET_LENGTH`, data/indicator/octet-length pointers); IPD `PARAMETER_TYPE`. A header read past the count is `SQL_NO_DATA`; an IRD read with no prepared/executed statement is `SQL_NO_DATA`/`HY007`; record 0 on the IRD/IPD and a negative record are `07009`; an unknown field and the IPD rows-processed pointer are `HY091`; a negative character buffer is `HY090`; truncation is `SQL_SUCCESS_WITH_INFO`/`01004` with the untruncated ANSI byte count. Diagnostics post on the descriptor | ABI `get_desc_field_through_the_dll`; Replay `get_desc_field_*` (two scenarios pending); unit `descriptor.rs` |
 | `SQLGetDescFieldW` | Wide form of `SQLGetDescField`: character fields are UTF-16LE with **byte-counted** `BufferLength`/`StringLengthPtr` (an odd length is treated as a byte count and tolerated), `floor((BufferLength - 2) / 2)` whole units on truncation with a possible lone high surrogate (the capture is the oracle), `SQL_SUCCESS_WITH_INFO`/`01004` and the untruncated byte count, a null `ValuePtr` writing no text, numeric/pointer fields ignoring `BufferLength`, and the ANSI header/record rules (`07009`, `HY007`, `HY091`, `HY090`). Diagnostics post on the descriptor | ABI `get_desc_field_w_through_the_dll`; Replay `get_desc_field_w_*` |
 | `SQLGetDescRec` | Host-local ANSI record read over explicit and statement-owned implicit descriptors: `SQL_DESC_NAME` (null `Name` still reports the untruncated byte count; a short or zero buffer truncates with `SQL_SUCCESS_WITH_INFO`/`01004`), `SQL_DESC_TYPE` (`SQL_DATETIME` 9 for a datetime record; an unwritten application record reports `SQL_C_DEFAULT` 99), `SQL_DESC_DATETIME_INTERVAL_CODE` (`SQL_CODE_DATE` 1, `SQL_CODE_TIME` 2, and `SQL_CODE_TIMESTAMP` 3 for a date, time, or timestamp record; 0 otherwise), `SQL_DESC_OCTET_LENGTH` (4 for `SQL_INTEGER`, 16 for `SQL_TYPE_TIMESTAMP`, on every descriptor type, matching `SQLGetDescField`), `SQL_DESC_PRECISION`, `SQL_DESC_SCALE`, and `SQL_DESC_NULLABLE`; each is written only for a non-null output pointer. Record 0 is `07009` on the implicit descriptors and `SQL_SUCCESS` with default values on an explicit descriptor; a negative record is `07009`; a record past `SQL_DESC_COUNT` is `SQL_NO_DATA`; an IRD whose statement is neither prepared nor executed is `SQL_NO_DATA`/`HY007`; a negative character `BufferLength` is `HY090`. The seven captured IRD-deviation scenarios stay pending. Diagnostics post on the descriptor | ABI `get_desc_rec_through_the_dll`; Replay `get_desc_rec_*` (seven scenarios pending); unit `descriptor.rs`, `strings.rs` |
+| `SQLGetDescRecW` | Wide form of `SQLGetDescRec`: the same host-local record model and guards, with `Name` as UTF-16LE and `BufferLength`/`StringLengthPtr` counted in **`SQLWCHAR` units** (not bytes): a null `Name` still reports the untruncated unit count, truncation keeps `BufferLength - 1` whole units, a straddling surrogate pair keeps its lone high surrogate (the capture is the oracle), an odd `BufferLength` is tolerated, and a zero buffer writes no text with `SQL_SUCCESS_WITH_INFO`/`01004`; a negative `BufferLength` is `HY090`. `TypePtr`/`SubTypePtr`/`LengthPtr`/`PrecisionPtr`/`ScalePtr`/`NullablePtr` keep the ANSI rules (`SQL_DESC_OCTET_LENGTH` on every descriptor type; record 0, negative, past-count, and unpopulated-IRD guards). The six captured deviation scenarios stay pending. Diagnostics post on the descriptor | ABI `get_desc_rec_w_through_the_dll`; Replay `get_desc_rec_w_*` (six scenarios pending); unit `descriptor.rs`, `strings.rs` |
 | `SQLSetDescRec` | Host-local ANSI record write over explicit and statement-owned implicit descriptors: sets `SQL_DESC_TYPE`/`SQL_DESC_CONCISE_TYPE`, `SQL_DESC_OCTET_LENGTH`, `SQL_DESC_PRECISION`, `SQL_DESC_SCALE`, and the data/octet-length/indicator pointers in one call; a record past `SQL_DESC_COUNT` grows the count. A null `DataPtr` releases the record on an ARD or an explicit descriptor so the count shrinks and the record reads `SQL_NO_DATA`; on an APD it stores a null pointer. A negative record and record 0 are `07009` (record 0 on an implicit APD is `07009` for every pointer combination per the reference, where the capture records `07006`); an IRD is `HY016`; a null, stale, unknown, or wrong-type handle is `SQL_INVALID_HANDLE`. `SubType` is not stored because the record model has no datetime-interval code (`docs/deferred.md`). Diagnostics post on the descriptor | ABI `set_desc_rec_through_the_dll`; Replay `set_desc_rec_*` (one scenario pending); unit `descriptor.rs` |
 | `SQLSetDescField` | Host-local ANSI descriptor writes over explicit and statement-owned implicit descriptors. An integer field's value travels in `ValuePtr` itself and `BufferLength` is ignored; a character field reads `BufferLength` ANSI bytes, and a negative length other than `SQL_NTS` is `HY090`. Header fields ignore `RecNumber`: `COUNT` grows or truncates the record list (a negative count is `07009`), and `ARRAY_SIZE`/`BIND_TYPE`/`ARRAY_STATUS_PTR`/`BIND_OFFSET_PTR`/`ROWS_PROCESSED_PTR` are stored and read back. Record `CONCISE_TYPE`/`TYPE`, `OCTET_LENGTH`, and the data/indicator/octet-length pointers are stored and read back (an explicit descriptor has no binding; an ARD/APD override wins over its binding), and a record write grows `SQL_DESC_COUNT`. The IPD `SQL_DESC_NAME` is R/W per the reference; an IRD rejects every field except `ARRAY_STATUS_PTR` and `ROWS_PROCESSED_PTR` with `HY016`, and the IRD rows-processed pointer is R/W per the reference. Record 0 and a negative record are `07009`; `ALLOC_TYPE` is read-only `HY091`; an unknown identifier is `HY091`. Diagnostics post on the descriptor | ABI `exports_all_entrypoints`; Replay `set_desc_field_*` (two scenarios pending); unit `descriptor.rs` |
 | `SQLSetDescFieldW` | Wide form of `SQLSetDescField` sharing its field model: an integer field's value travels in `ValuePtr` and a pointer field's address is in `ValuePtr`, both ignoring `BufferLength`; a character field is UTF-16LE with a **byte-counted** `BufferLength` (an odd count floors to whole units, `SQL_NTS` scans to the NUL unit, and any other negative length is `HY090`), and a terminator the count includes is trimmed before storage. The IPD `SQL_DESC_NAME` is R/W per the reference (the capture rejects it with `HY092`, so five character scenarios stay pending). Header/record writes and the `07009`/`HY091`/`HY016` rules match the ANSI form. Diagnostics post on the descriptor | ABI `set_desc_field_w_through_the_dll`; Replay `set_desc_field_w_*` (five scenarios pending); unit `descriptor.rs` |
@@ -127,24 +128,26 @@ differ from a strict reading or are not exercised by a capture; each is in
 - Catalog replies that are malformed but successful are not yet hardened to
   `HY000`.
 - The remaining wide (`SQL...W`) entrypoints and `SQL_C_WCHAR` in `SQLBindCol`
-  are Phase 5; twenty-five wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
+  are Phase 5; twenty-six wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
   `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`,
   `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`,
   `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`,
   `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`,
   `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLStatisticsW`, `SQLProceduresW`,
   `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`,
-  `SQLGetDescFieldW`, and
-  `SQLSetDescFieldW` — have landed
+  `SQLGetDescFieldW`, `SQLSetDescFieldW`, and
+  `SQLGetDescRecW` — have landed
   (`SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`,
-  `SQLGetDescFieldW`, and `SQLSetDescFieldW` are captured; the rest are
+  `SQLGetDescFieldW`, `SQLSetDescFieldW`, and `SQLGetDescRecW` are captured; the
+  rest are
   reference-derived without a capture). `SQLColAttributeW`, `SQLGetDiagFieldW`,
   `SQLGetInfoW`, `SQLGetConnectAttrW`, `SQLGetDescFieldW`, and
   `SQLSetDescFieldW` count
   `BufferLength`/`StringLengthPtr` in bytes, not `SQLWCHAR` units as
   `SQLDescribeColW`, `SQLGetDiagRecW`, `SQLTablesW`, `SQLColumnsW`,
   `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLStatisticsW`, `SQLProceduresW`,
-  `SQLSetCursorNameW`, `SQLGetCursorNameW`, and `SQLNativeSqlW` do;
+  `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, and
+  `SQLGetDescRecW` do;
   `SQLSetConnectAttrW.StringLength` is likewise a byte count.
   `SQLGetTypeInfoW` has no `SQLWCHAR` argument and installs the identical
   `SQL_VARCHAR` result set; Unicode access is a `SQL_C_WCHAR` target.

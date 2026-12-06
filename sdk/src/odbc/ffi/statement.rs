@@ -25,9 +25,9 @@ use super::common::{
     guard_with_handle, handle_operation, set_attribute_error, write_attribute_output,
 };
 use super::strings::{
-    read_string, read_wide_string, write_desc_rec_name, write_output_string,
-    write_output_string_whole_chars, write_wide_output_string, write_wide_output_string_bytes,
-    write_wide_output_string_bytes_whole_units,
+    read_string, read_wide_string, write_desc_rec_name, write_desc_rec_name_wide,
+    write_output_string, write_output_string_whole_chars, write_wide_output_string,
+    write_wide_output_string_bytes, write_wide_output_string_bytes_whole_units,
 };
 
 /// Best-effort `free_stmt` notification for a statement that is being dropped.
@@ -4325,12 +4325,62 @@ pub unsafe extern "system" fn SQLGetDescRec(
                 precision_pointer,
                 scale_pointer,
                 nullable_pointer,
+                false,
             )
         }
     })
 }
 
-/// Shared body of `SQLGetDescRec`.
+/// `SQLGetDescRecW`: the wide form of `SQLGetDescRec`.
+///
+/// Shares the ANSI record model and error rules. `Name` is UTF-16LE and
+/// `BufferLength`/`StringLengthPtr` count `SQLWCHAR` (16-bit unit) counts, not
+/// bytes; truncation keeps `BufferLength - 1` whole units (a straddling
+/// surrogate pair keeps its lone high surrogate, per the capture) and warns
+/// `01004`. A null `Name` writes no text but still reports the untruncated unit
+/// count. Diagnostics post on the descriptor handle.
+///
+/// # Safety
+///
+/// Each output pointer must be null or writable for its documented width, and
+/// `Name` must be null or writable for `BufferLength` units.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "system" fn SQLGetDescRecW(
+    descriptor_handle: SQLHDESC,
+    rec_number: SQLSMALLINT,
+    name: *mut SQLWCHAR,
+    buffer_length: SQLSMALLINT,
+    string_length_pointer: *mut SQLSMALLINT,
+    type_pointer: *mut SQLSMALLINT,
+    sub_type_pointer: *mut SQLSMALLINT,
+    length_pointer: *mut SQLLEN,
+    precision_pointer: *mut SQLSMALLINT,
+    scale_pointer: *mut SQLSMALLINT,
+    nullable_pointer: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+        // SAFETY: the caller guarantees the output buffers.
+        unsafe {
+            get_desc_rec(
+                descriptor_handle,
+                rec_number,
+                name.cast::<SQLCHAR>(),
+                buffer_length,
+                string_length_pointer,
+                type_pointer,
+                sub_type_pointer,
+                length_pointer,
+                precision_pointer,
+                scale_pointer,
+                nullable_pointer,
+                true,
+            )
+        }
+    })
+}
+
+/// Shared body of `SQLGetDescRec` and `SQLGetDescRecW`.
 ///
 /// # Safety
 ///
@@ -4348,6 +4398,7 @@ unsafe fn get_desc_rec(
     precision_pointer: *mut SQLSMALLINT,
     scale_pointer: *mut SQLSMALLINT,
     nullable_pointer: *mut SQLSMALLINT,
+    wide: bool,
 ) -> SQLRETURN {
     let Some(desc_id) = handles::from_handle(descriptor_handle) else {
         return SQL_INVALID_HANDLE;
@@ -4399,8 +4450,18 @@ unsafe fn get_desc_rec(
         .character_attribute(SQL_DESC_NAME)
         .unwrap_or_default();
     // SAFETY: forwarded from the caller.
-    let name_code =
-        unsafe { write_desc_rec_name(name, buffer_length, &name_text, string_length_pointer) };
+    let name_code = if wide {
+        unsafe {
+            write_desc_rec_name_wide(
+                name.cast::<SQLWCHAR>(),
+                buffer_length,
+                &name_text,
+                string_length_pointer,
+            )
+        }
+    } else {
+        unsafe { write_desc_rec_name(name, buffer_length, &name_text, string_length_pointer) }
+    };
     if name_code == SQL_ERROR {
         desc.diags
             .set("HY090", 0, "Invalid string or buffer length");

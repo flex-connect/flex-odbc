@@ -271,6 +271,57 @@ pub(super) unsafe fn write_desc_rec_name(
     }
 }
 
+/// Copy the `SQLGetDescRecW` `SQL_DESC_NAME` field into a UTF-16LE buffer whose
+/// `BufferLength` and `StringLengthPtr` are `SQLWCHAR` (16-bit unit) counts.
+///
+/// The untruncated unit count is written before any truncation decision. A null
+/// destination writes no text and succeeds. A zero-length buffer writes no text
+/// but warns `SQL_SUCCESS_WITH_INFO` when the field has text (matching the ANSI
+/// shape). A short buffer keeps `BufferLength - 1` whole units; unlike
+/// [`write_wide_output_string`], a truncation that straddles a surrogate pair
+/// keeps the lone high surrogate (the capture is the oracle). An odd
+/// `BufferLength` is a unit count and is tolerated. A negative length is
+/// `SQL_ERROR`.
+pub(super) unsafe fn write_desc_rec_name_wide(
+    destination: *mut SQLWCHAR,
+    buffer_length: SQLSMALLINT,
+    source: &str,
+    length_pointer: *mut SQLSMALLINT,
+) -> SQLRETURN {
+    if buffer_length < 0 {
+        return SQL_ERROR;
+    }
+    let encoded: Vec<SQLWCHAR> = source.encode_utf16().collect();
+    let full_length = encoded.len().min(SQLSMALLINT::MAX as usize) as SQLSMALLINT;
+    if !length_pointer.is_null() {
+        // SAFETY: checked non-null above.
+        unsafe { *length_pointer = full_length };
+    }
+    if destination.is_null() {
+        return SQL_SUCCESS;
+    }
+    if buffer_length == 0 {
+        return if encoded.is_empty() {
+            SQL_SUCCESS
+        } else {
+            SQL_SUCCESS_WITH_INFO
+        };
+    }
+
+    let capacity = (buffer_length as usize).saturating_sub(1);
+    let copied = encoded.len().min(capacity);
+    // SAFETY: the caller guarantees `buffer_length` writable units.
+    unsafe {
+        std::ptr::copy_nonoverlapping(encoded.as_ptr(), destination, copied);
+        *destination.add(copied) = 0;
+    }
+    if copied < encoded.len() {
+        SQL_SUCCESS_WITH_INFO
+    } else {
+        SQL_SUCCESS
+    }
+}
+
 /// Copy a wide string into an ODBC output buffer, NUL-terminating it.
 ///
 /// `buffer_length` is a `SQLWCHAR` (16-bit unit) count. The full unit count is
@@ -780,6 +831,78 @@ mod tests {
         );
         assert_eq!(length, 6);
         assert!(buffer.iter().all(|&unit| unit == 0xABCD));
+    }
+
+    #[test]
+    fn desc_rec_name_wide_counts_units_and_warns_on_truncation() {
+        let mut buffer = [0u16; 8];
+        let mut length: SQLSMALLINT = 0;
+
+        // Six SQLWCHAR units for "café😀"; four units keep three ("cus").
+        assert_eq!(
+            unsafe { write_desc_rec_name_wide(buffer.as_mut_ptr(), 4, "café😀", &mut length) },
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(length, 6);
+        assert_eq!(
+            &buffer[..4],
+            &[b'c' as SQLWCHAR, b'a' as SQLWCHAR, b'f' as SQLWCHAR, 0]
+        );
+
+        // A unit count, not a byte count: seven units keep six ("custom").
+        assert_eq!(
+            unsafe { write_desc_rec_name_wide(buffer.as_mut_ptr(), 7, "customer_id", &mut length) },
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(length, 11);
+        assert_eq!(
+            &buffer[..7],
+            "custom"
+                .encode_utf16()
+                .chain([0])
+                .collect::<Vec<_>>()
+                .as_slice()
+        );
+
+        // A null name still reports the untruncated unit count.
+        assert_eq!(
+            unsafe {
+                write_desc_rec_name_wide(std::ptr::null_mut(), 256, "customer_id", &mut length)
+            },
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 11);
+
+        // Zero and negative lengths: zero warns, negative is an error.
+        buffer.fill(0xABCD);
+        assert_eq!(
+            unsafe { write_desc_rec_name_wide(buffer.as_mut_ptr(), 0, "customer_id", &mut length) },
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(length, 11);
+        assert!(buffer.iter().all(|&unit| unit == 0xABCD));
+        assert_eq!(
+            unsafe {
+                write_desc_rec_name_wide(buffer.as_mut_ptr(), -1, "customer_id", &mut length)
+            },
+            SQL_ERROR
+        );
+    }
+
+    #[test]
+    fn desc_rec_name_wide_splits_a_straddling_surrogate_pair() {
+        let source = "😀ab";
+        assert_eq!(source.encode_utf16().count(), 4);
+
+        // Two units hold the lone high surrogate; the full count is four.
+        let mut buffer = [0xFFFFu16; 3];
+        let mut length: SQLSMALLINT = 0;
+        assert_eq!(
+            unsafe { write_desc_rec_name_wide(buffer.as_mut_ptr(), 2, source, &mut length) },
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(length, 4);
+        assert_eq!(buffer, [0xD83D, 0, 0xFFFF]);
     }
 
     #[test]
