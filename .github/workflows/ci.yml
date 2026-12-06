@@ -123,10 +123,13 @@ jobs:
         run: mvn -B -f samples/java-sample/pom.xml verify
 
   sample-conformance:
+    name: sample-conformance (${{ matrix.sample }}, ${{ matrix.mode }})
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
+        sample: [rust, csharp, java]
+        mode: [library, dll]
         include:
           - sample: rust
             launcher: ''
@@ -135,7 +138,7 @@ jobs:
             launcher: dotnet
             program: samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll
           - sample: java
-            launcher: java -jar
+            launcher: java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar
             program: samples\java-sample\target\java-sidecar.jar
     steps:
       - uses: actions/checkout@v4
@@ -205,7 +208,10 @@ jobs:
           } else {
             $program
           }
-          cargo run -p flex-odbc-test-harness -- --library --sidecar "$sidecar"
-          cargo run -p flex-odbc-test-harness -- --dll "$workspace\target\release\flex_odbc.dll" --sidecar "$sidecar"
-          cargo run -p flex-odbc-test-harness -- --library --replay --queries --sidecar "$sidecar"
-          cargo run -p flex-odbc-test-harness -- --dll "$workspace\target\release\flex_odbc.dll" --replay --queries --sidecar "$sidecar"
+          $modeArgs = if ("${{ matrix.mode }}" -eq "dll") {
+            @("--dll", "$workspace\target\release\flex_odbc.dll")
+          } else {
+            @("--library")
+          }
+          cargo run -p flex-odbc-test-harness -- @modeArgs --sidecar "$sidecar"
+          cargo run -p flex-odbc-test-harness -- @modeArgs --replay --queries --sidecar "$sidecar"
