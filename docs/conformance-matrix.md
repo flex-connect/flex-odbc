@@ -132,8 +132,8 @@ differ from a strict reading or are not exercised by a capture; each is in
   data-at-execution) are `HYC00`.
 - Catalog replies that are malformed but successful are not yet hardened to
   `HY000`.
-- The remaining wide (`SQL...W`) entrypoints and `SQL_C_WCHAR` in `SQLBindCol`
-  are Phase 5; twenty-nine wide entrypoints — `SQLDriverConnectW`, `SQLConnectW`,
+- `SQL_C_WCHAR` in `SQLBindCol` is Phase 5; twenty-nine wide entrypoints —
+  `SQLDriverConnectW`, `SQLConnectW`,
   `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`,
   `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`,
   `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`,
