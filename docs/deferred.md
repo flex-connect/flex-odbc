@@ -1354,6 +1354,31 @@ behavior to resolve an item silently.
   harness denies architect writes. No code change. This supersedes the counts
   in the SQLNativeSqlW item above.
 
+## SQLSetDescField (Phase 5)
+
+### 2026-12-06 — SQLSetDescField reference/capture conflicts need a decision — open
+- Found by: odbc-tester, while capturing `SQLSetDescField` (Phase 5)
+- Observed: three writes differ between the reference and SQLSRV32.
+  (1) IPD `SQL_DESC_NAME`: the reference classifies it IPD R/W; SQLSRV32
+  returns `SQL_ERROR`/`HY092` for every length, `SQL_NTS`, and state probed
+  (`set_desc_field_ipd_name_character`), so no successful character-field
+  `BufferLength` case can be captured. (2) IRD
+  `SQL_DESC_ROWS_PROCESSED_PTR`: the reference classifies it IRD R/W and its
+  `HY016` row excludes that field; SQLSRV32 returns `SQL_ERROR`/`HY016` at
+  RecNumber 0 and 1 (`set_desc_field_rows_processed_ptr_ird`).
+  (3) IPD `SQL_DESC_ROWS_PROCESSED_PTR` at RecNumber 0: SQLSRV32 returns
+  `SQL_ERROR`/`07009` although the reference says `RecNumber` is ignored for
+  header fields; record 1 is accepted and round-trips
+  (`set_desc_field_rows_processed_ptr_ipd` uses record 1 and does not assert
+  record 0).
+- Expected: `docs/test-specs/phase-5/sql-set-desc-field.md` reference digest;
+  ADR 0006 follows the capture for the descriptor API where the two differ.
+- Needed: the architect/user decides each conflict — follow the capture or the
+  reference — and the fixture scenarios are then classified (green,
+  reference-only, or an explicit `PENDING_REPLAY` entry). The queue task is
+  blocked at stage `fixture`; the fixture commit precedes any coding, and the
+  fixture is not frozen.
+
 ## Statement and connection attributes (Phase 5)
 
 ### 2026-12-05 — `.claude/rules` are stale after SQLForeignKeys and SQLForeignKeysW — open
