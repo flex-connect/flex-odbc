@@ -2037,3 +2037,21 @@ behavior to resolve an item silently.
   harness's sensitive-file guard denies architect writes to `.claude/`. No code
   change.
 
+## SQLColumnPrivileges (Phase 5)
+
+### 2026-12-06 — `.claude/rules` are stale after SQLColumnPrivileges — open
+- Found by: architect, while landing `SQLColumnPrivileges` (Phase 5)
+- Observed: `.claude/rules/odbc-behavior.md` still shows 39 supported ids / 55
+  exported symbols and has no `SQLColumnPrivileges` bullet; its `SQLTables`
+  bullet still says only `SQLForeignKeys` remains. `.claude/rules/wire-protocol.md`
+  omits `get_column_privileges = 34` (and the earlier catalog entries) from its
+  envelope list. The branch adds one ANSI export, so the landed surface is 81
+  exported symbols, 53 supported ids, and twenty-eight wide entrypoints;
+  `docs/conformance-matrix.md`, `docs/handoff.md`, `DEVELOPMENT.md`,
+  `README.md`, and `docs/roadmap.md` are updated. This supersedes the older
+  counts and remains open with the other rules-staleness items.
+- Expected: the rule files track the landed surface.
+- Needed: apply the updates when writes under `.claude/` are permitted. The
+  harness's sensitive-file guard denies architect writes to `.claude/`. No code
+  change.
+
