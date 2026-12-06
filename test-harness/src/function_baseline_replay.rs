@@ -87,6 +87,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLGetDiagRec",
     "SQLGetDiagField",
     "SQLGetDescField",
+    "SQLSetDescField",
     "SQLGetStmtAttr",
     "SQLSetStmtAttr",
     "SQLBindParameter",
@@ -136,6 +137,8 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLGetStmtAttr",
     "SQLSetStmtAttr",
     "SQLBindParameter",
+    // The descriptor write path is likewise known but not mapped yet.
+    "SQLSetDescField",
 ];
 
 /// Every `SQLGetData` target type symbol the capture catalog may contain. A
@@ -182,6 +185,14 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     (
         "get_desc_field_character_truncation",
         "SQLSRV32 reports the UTF-16 byte count (16) for a truncated ANSI SQL_DESC_TYPE_NAME; the host follows the reference and SQLColAttribute (8 ANSI bytes) (docs/deferred.md)",
+    ),
+    (
+        "set_desc_field_ipd_name_character",
+        "known capture/host deviation: SQLSRV32 rejects IPD SQL_DESC_NAME with HY092; the host follows the ODBC 3.5 reference and accepts the R/W field (docs/deferred.md)",
+    ),
+    (
+        "set_desc_field_rows_processed_ptr_ird",
+        "known capture/host deviation: SQLSRV32 rejects IRD SQL_DESC_ROWS_PROCESSED_PTR with HY016; the host follows the ODBC 3.5 reference and accepts the R/W field (docs/deferred.md)",
     ),
 ];
 
@@ -1008,6 +1019,71 @@ fn execute_step(
                 message: None,
                 result,
             })
+        }
+        "SQLSetDescField" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let rec = arg_i64(step, "recNumber")?;
+            let rec = SQLSMALLINT::try_from(rec).map_err(|_| {
+                format!("step '{}': recNumber {rec} is outside SQLSMALLINT", step.id)
+            })?;
+            let field = field_identifier_code(step, arg_str(step, "field")?)?;
+            let field_code = field as SQLSMALLINT;
+            let return_code = if let Some(text) =
+                step.args.get("text").and_then(serde_json::Value::as_str)
+            {
+                let buffer_length = arg_i64(step, "bufferLength")?;
+                let buffer_length = SQLINTEGER::try_from(buffer_length).map_err(|_| {
+                    format!(
+                        "step '{}': bufferLength {buffer_length} is outside SQLINTEGER",
+                        step.id
+                    )
+                })?;
+                let mut bytes = text.as_bytes().to_vec();
+                bytes.push(0);
+                driver.set_desc_field_character(handle, rec, field_code, &bytes, buffer_length)
+            } else if let Some(value) = step.args.get("value").and_then(serde_json::Value::as_str) {
+                // A record or header pointer field: "buffer" is a real address,
+                // "null" is the null pointer. The anchor outlives the call
+                // because the host stores the address.
+                let mut anchor = [0u8; std::mem::size_of::<usize>()];
+                let pointer = match value {
+                    "buffer" => {
+                        // The address only has to be non-null; the field stores
+                        // it and SQLGetDescField reports only whether it is set.
+                        Some(anchor.as_mut_ptr().cast::<std::ffi::c_void>())
+                    }
+                    "null" => None,
+                    other => {
+                        return Err(format!(
+                            "step '{}': unknown SQLSetDescField value '{other}'",
+                            step.id
+                        ));
+                    }
+                };
+                driver.set_desc_field_pointer(handle, rec, field_code, pointer)
+            } else {
+                let value = arg_i64(step, "value")?;
+                let buffer_length = match step.args.get("bufferLength") {
+                    None | Some(serde_json::Value::Null) => 0,
+                    Some(value) => value.as_i64().ok_or_else(|| {
+                        format!("step '{}': bufferLength is not a number", step.id)
+                    })?,
+                };
+                let buffer_length = SQLINTEGER::try_from(buffer_length).map_err(|_| {
+                    format!(
+                        "step '{}': bufferLength {buffer_length} is outside SQLINTEGER",
+                        step.id
+                    )
+                })?;
+                driver.set_desc_field_numeric(
+                    handle,
+                    rec,
+                    field_code,
+                    value as SQLLEN,
+                    buffer_length,
+                )
+            };
+            Ok(outcome(driver, return_code, SQL_HANDLE_DESC, handle, pick))
         }
         "SQLRowCount" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
@@ -2609,6 +2685,21 @@ mod tests {
                 "set_cursor_name_w_prepared_statement",
                 "set_cursor_name_w_sql_cur_prefix",
                 "set_cursor_name_w_sqlcur_prefix",
+                "set_desc_field_apd_octet_length_after_bind_param",
+                "set_desc_field_ard_pointers_after_bind_col",
+                "set_desc_field_array_status_ptr_implicit",
+                "set_desc_field_explicit_count_growth",
+                "set_desc_field_explicit_header_round_trip",
+                "set_desc_field_explicit_record_round_trip",
+                "set_desc_field_header_ignores_rec_number",
+                "set_desc_field_ipd_bookmark_rec_number",
+                "set_desc_field_ird_read_only",
+                "set_desc_field_negative_character_buffer_length",
+                "set_desc_field_negative_rec_number",
+                "set_desc_field_numeric_ignores_buffer_length",
+                "set_desc_field_read_only_alloc_type",
+                "set_desc_field_rows_processed_ptr_ipd",
+                "set_desc_field_unknown_field_identifier",
                 "set_env_attr_after_alloc_connect",
                 "set_env_attr_invalid_value",
                 "set_env_attr_valid_odbc3",

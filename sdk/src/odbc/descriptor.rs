@@ -61,11 +61,31 @@ pub enum DescriptorKind {
     Ipd,
 }
 
+/// Record fields an application wrote through `SQLSetDescField`. A `None`
+/// leaves the field derived from the column metadata or the binding; a set
+/// value takes precedence over both.
+#[derive(Debug, Clone, Default)]
+pub struct RecordOverrides {
+    /// `SQL_DESC_CONCISE_TYPE`/`SQL_DESC_TYPE`; the pair shares one value.
+    pub concise_type: Option<SQLSMALLINT>,
+    /// `SQL_DESC_OCTET_LENGTH`.
+    pub octet_length: Option<SQLLEN>,
+    /// `SQL_DESC_NAME` for an IPD parameter name.
+    pub name: Option<String>,
+    /// `SQL_DESC_DATA_PTR`.
+    pub data_ptr: Option<usize>,
+    /// `SQL_DESC_INDICATOR_PTR`.
+    pub indicator_ptr: Option<usize>,
+    /// `SQL_DESC_OCTET_LENGTH_PTR`.
+    pub octet_length_ptr: Option<usize>,
+}
+
 /// One descriptor record. The wire `Column` payload is the metadata source;
 /// the derived descriptor fields are computed from it on demand. A record for
 /// an application-buffer descriptor also carries the binding the application
 /// supplied, so the descriptor is the single store for both column metadata
-/// and application buffers.
+/// and application buffers. Fields written through `SQLSetDescField` are kept
+/// in `overrides` and win over the derived values.
 #[derive(Debug, Clone)]
 pub struct DescriptorRecord {
     pub column: Column,
@@ -75,6 +95,8 @@ pub struct DescriptorRecord {
     /// The APD parameter binding for this parameter, when one exists. The IRD,
     /// IPD, and ARD never set this; the APD sets it through `bind_parameter`.
     pub parameter: Option<ParameterBinding>,
+    /// Fields the application set directly with `SQLSetDescField`.
+    pub overrides: RecordOverrides,
 }
 
 impl DescriptorRecord {
@@ -84,6 +106,7 @@ impl DescriptorRecord {
             column,
             binding: None,
             parameter: None,
+            overrides: RecordOverrides::default(),
         }
     }
 }
@@ -259,7 +282,12 @@ impl DescriptorRecord {
         let type_code = concise_type(self.column.type_code);
         let family = ColumnFamily::of(type_code);
         let value = match field {
-            SQL_DESC_NAME | SQL_DESC_LABEL => self.column.name.clone(),
+            SQL_DESC_NAME => self
+                .overrides
+                .name
+                .clone()
+                .unwrap_or_else(|| self.column.name.clone()),
+            SQL_DESC_LABEL => self.column.name.clone(),
             SQL_DESC_TYPE_NAME | SQL_DESC_LOCAL_TYPE_NAME => type_name(type_code).to_owned(),
             // The wire carries no source names for a simple column select, so
             // the reference's "cannot be determined" fallback is empty.
@@ -286,6 +314,26 @@ impl DescriptorRecord {
         kind: Option<DescriptorKind>,
         field: SQLUSMALLINT,
     ) -> Option<SQLLEN> {
+        // An application write through `SQLSetDescField` wins over the
+        // binding-derived and column-derived values.
+        if matches!(field, SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE) {
+            if let Some(type_code) = self.overrides.concise_type {
+                return Some(
+                    if field == SQL_DESC_TYPE
+                        && ColumnFamily::of(type_code) == ColumnFamily::DateTime
+                    {
+                        SQLLEN::from(SQL_DATETIME)
+                    } else {
+                        SQLLEN::from(type_code)
+                    },
+                );
+            }
+        }
+        if field == SQL_DESC_OCTET_LENGTH {
+            if let Some(value) = self.overrides.octet_length {
+                return Some(value);
+            }
+        }
         match kind {
             Some(DescriptorKind::Ard) => {
                 if let Some(binding) = self.binding {
@@ -342,6 +390,22 @@ impl DescriptorRecord {
         kind: Option<DescriptorKind>,
         field: SQLUSMALLINT,
     ) -> Option<usize> {
+        // An application write through `SQLSetDescField` wins over the binding;
+        // an explicit descriptor has no binding and reports only its overrides.
+        if matches!(
+            kind,
+            Some(DescriptorKind::Ard) | Some(DescriptorKind::Apd) | None
+        ) {
+            let overridden = match field {
+                SQL_DESC_DATA_PTR => self.overrides.data_ptr,
+                SQL_DESC_INDICATOR_PTR => self.overrides.indicator_ptr,
+                SQL_DESC_OCTET_LENGTH_PTR => self.overrides.octet_length_ptr,
+                _ => None,
+            };
+            if overridden.is_some() {
+                return overridden;
+            }
+        }
         let (value, indicator) = match kind {
             Some(DescriptorKind::Ard) => {
                 let binding = self.binding?;
@@ -467,6 +531,32 @@ impl DescriptorRecord {
     }
 }
 
+/// Header fields the application can write through `SQLSetDescField`. The
+/// record count is not stored here; it is the length of the record list.
+#[derive(Debug, Clone, Copy)]
+struct HeaderFields {
+    array_size: SQLLEN,
+    bind_type: SQLLEN,
+    array_status_ptr: usize,
+    bind_offset_ptr: usize,
+    /// `None` until an implementation descriptor's rows-processed pointer is
+    /// set; the application descriptors default to a null pointer.
+    rows_processed_ptr: Option<usize>,
+}
+
+impl HeaderFields {
+    fn defaults(kind: Option<DescriptorKind>) -> Self {
+        let implementation = matches!(kind, Some(DescriptorKind::Ird) | Some(DescriptorKind::Ipd));
+        Self {
+            array_size: 1,
+            bind_type: 0,
+            array_status_ptr: 0,
+            bind_offset_ptr: 0,
+            rows_processed_ptr: if implementation { None } else { Some(0) },
+        }
+    }
+}
+
 /// A descriptor object with its own diagnostics and parent token.
 pub struct Descriptor {
     kind: Option<DescriptorKind>,
@@ -474,6 +564,8 @@ pub struct Descriptor {
     /// One record per descriptor column. A record owns the column metadata and,
     /// for an application descriptor, the application's binding.
     records: Mutex<Vec<DescriptorRecord>>,
+    /// The writable header fields.
+    header: Mutex<HeaderFields>,
     pub diags: DiagSink,
 }
 
@@ -484,6 +576,7 @@ impl Descriptor {
             kind: Some(kind),
             parent: statement,
             records: Mutex::new(Vec::new()),
+            header: Mutex::new(HeaderFields::defaults(Some(kind))),
             diags: DiagSink::new(),
         }
     }
@@ -495,6 +588,7 @@ impl Descriptor {
             kind: None,
             parent: connection,
             records: Mutex::new(Vec::new()),
+            header: Mutex::new(HeaderFields::defaults(None)),
             diags: DiagSink::new(),
         }
     }
@@ -525,23 +619,30 @@ impl Descriptor {
         match field {
             SQL_DESC_ALLOC_TYPE => Some(SQLLEN::from(self.alloc_type())),
             SQL_DESC_COUNT => Some(self.record_count() as SQLLEN),
-            SQL_DESC_ARRAY_SIZE => Some(1),
-            SQL_DESC_BIND_TYPE if self.supports_bind_fields() => Some(0),
+            SQL_DESC_ARRAY_SIZE => Some(lock(&self.header).array_size),
+            SQL_DESC_BIND_TYPE if self.supports_bind_fields() => Some(lock(&self.header).bind_type),
             _ => None,
         }
     }
 
-    /// A pointer descriptor header field (all null today), or `None` when the
-    /// field is undefined for this descriptor type. The application descriptors
-    /// own the binding-pointer headers; the IPD rejects
-    /// `SQL_DESC_ROWS_PROCESSED_PTR`.
+    /// A pointer descriptor header field, or `None` when the field is undefined
+    /// for this descriptor type. The application descriptors own the
+    /// binding-pointer headers. The implementation descriptors define
+    /// `SQL_DESC_ROWS_PROCESSED_PTR` only after the application sets it, so an
+    /// unset IPD/IRD still reports `HY091` from `SQLGetDescField`.
     pub fn header_pointer(&self, field: SQLUSMALLINT) -> Option<usize> {
         match field {
-            SQL_DESC_ARRAY_STATUS_PTR => Some(0),
-            SQL_DESC_BIND_OFFSET_PTR | SQL_DESC_ROWS_PROCESSED_PTR
-                if self.supports_bind_fields() =>
-            {
-                Some(0)
+            SQL_DESC_ARRAY_STATUS_PTR => Some(lock(&self.header).array_status_ptr),
+            SQL_DESC_BIND_OFFSET_PTR if self.supports_bind_fields() => {
+                Some(lock(&self.header).bind_offset_ptr)
+            }
+            SQL_DESC_ROWS_PROCESSED_PTR => {
+                let rows = lock(&self.header).rows_processed_ptr;
+                if self.supports_bind_fields() {
+                    Some(rows.unwrap_or(0))
+                } else {
+                    rows
+                }
             }
             _ => None,
         }
@@ -674,6 +775,273 @@ impl Descriptor {
             .filter_map(|(index, record)| record.binding.map(|binding| (index + 1, binding)))
             .collect()
     }
+
+    /// `SQLSetDescField`: write one header or record field.
+    ///
+    /// The `RecNumber` argument is ignored for header fields. Record fields use
+    /// a 1-based number; 0 is the bookmark record, which this driver rejects
+    /// because bookmarks are off. An implementation row descriptor accepts only
+    /// its two pointer headers. A record field write grows the record list so
+    /// `SQL_DESC_COUNT` follows the highest written record.
+    pub fn set_field(
+        &self,
+        rec_number: i32,
+        field: SQLUSMALLINT,
+        value: DescriptorFieldValue,
+    ) -> Result<(), DescriptorSetError> {
+        // An IRD is read-only except for its two pointer headers. The reference
+        // spells this out as HY016 and names the two exceptions.
+        if self.kind == Some(DescriptorKind::Ird)
+            && !matches!(
+                field,
+                SQL_DESC_ARRAY_STATUS_PTR | SQL_DESC_ROWS_PROCESSED_PTR
+            )
+        {
+            return Err(DescriptorSetError::ImplementationRow);
+        }
+
+        if is_header_field(field) {
+            return self.set_header_field(field, value);
+        }
+
+        if rec_number <= 0 {
+            return Err(DescriptorSetError::InvalidIndex);
+        }
+        let index = (rec_number as usize) - 1;
+        match value {
+            DescriptorFieldValue::Integer(value) => self.set_record_numeric(index, field, value),
+            DescriptorFieldValue::Pointer(value) => self.set_record_pointer(index, field, value),
+            DescriptorFieldValue::Text(text) => self.set_record_text(index, field, text),
+        }
+    }
+
+    fn set_header_field(
+        &self,
+        field: SQLUSMALLINT,
+        value: DescriptorFieldValue,
+    ) -> Result<(), DescriptorSetError> {
+        match field {
+            SQL_DESC_ALLOC_TYPE => Err(DescriptorSetError::ReadOnly),
+            SQL_DESC_COUNT => {
+                let DescriptorFieldValue::Integer(count) = value else {
+                    return Err(DescriptorSetError::InvalidIdentifier);
+                };
+                if count < 0 {
+                    return Err(DescriptorSetError::InvalidIndex);
+                }
+                // SQL_DESC_COUNT is a SQLSMALLINT; bound the record list so a
+                // malformed value cannot allocate an unbounded vector.
+                let count = count.min(SQLLEN::from(SQLSMALLINT::MAX)) as usize;
+                let mut records = lock(&self.records);
+                records.resize_with(count, || DescriptorRecord::metadata(Column::default()));
+                Ok(())
+            }
+            SQL_DESC_ARRAY_SIZE => {
+                // The IPD does not define ARRAY_SIZE.
+                if self.kind == Some(DescriptorKind::Ipd) {
+                    return Err(DescriptorSetError::InvalidIdentifier);
+                }
+                let DescriptorFieldValue::Integer(size) = value else {
+                    return Err(DescriptorSetError::InvalidIdentifier);
+                };
+                lock(&self.header).array_size = size;
+                Ok(())
+            }
+            SQL_DESC_BIND_TYPE => {
+                if !self.supports_bind_fields() {
+                    return Err(DescriptorSetError::InvalidIdentifier);
+                }
+                let DescriptorFieldValue::Integer(bind_type) = value else {
+                    return Err(DescriptorSetError::InvalidIdentifier);
+                };
+                lock(&self.header).bind_type = bind_type;
+                Ok(())
+            }
+            SQL_DESC_ARRAY_STATUS_PTR => {
+                let DescriptorFieldValue::Pointer(pointer) = value else {
+                    return Err(DescriptorSetError::InvalidIdentifier);
+                };
+                lock(&self.header).array_status_ptr = pointer;
+                Ok(())
+            }
+            SQL_DESC_BIND_OFFSET_PTR => {
+                if !self.supports_bind_fields() {
+                    return Err(DescriptorSetError::InvalidIdentifier);
+                }
+                let DescriptorFieldValue::Pointer(pointer) = value else {
+                    return Err(DescriptorSetError::InvalidIdentifier);
+                };
+                lock(&self.header).bind_offset_ptr = pointer;
+                Ok(())
+            }
+            SQL_DESC_ROWS_PROCESSED_PTR => {
+                let DescriptorFieldValue::Pointer(pointer) = value else {
+                    return Err(DescriptorSetError::InvalidIdentifier);
+                };
+                lock(&self.header).rows_processed_ptr = Some(pointer);
+                Ok(())
+            }
+            _ => Err(DescriptorSetError::InvalidIdentifier),
+        }
+    }
+
+    fn set_record_numeric(
+        &self,
+        index: usize,
+        field: SQLUSMALLINT,
+        value: SQLLEN,
+    ) -> Result<(), DescriptorSetError> {
+        match field {
+            SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE => {
+                let type_code = value.clamp(
+                    SQLLEN::from(SQLSMALLINT::MIN),
+                    SQLLEN::from(SQLSMALLINT::MAX),
+                ) as SQLSMALLINT;
+                let mut records = lock(&self.records);
+                grow_records(&mut records, index);
+                records[index].overrides.concise_type = Some(type_code);
+                Ok(())
+            }
+            SQL_DESC_OCTET_LENGTH => {
+                let mut records = lock(&self.records);
+                grow_records(&mut records, index);
+                records[index].overrides.octet_length = Some(value);
+                Ok(())
+            }
+            _ => Err(DescriptorSetError::InvalidIdentifier),
+        }
+    }
+
+    fn set_record_pointer(
+        &self,
+        index: usize,
+        field: SQLUSMALLINT,
+        value: usize,
+    ) -> Result<(), DescriptorSetError> {
+        // The record pointer fields belong to the application descriptors; an
+        // explicit descriptor stores them in the same shape.
+        if !matches!(
+            self.kind,
+            Some(DescriptorKind::Ard) | Some(DescriptorKind::Apd) | None
+        ) {
+            return Err(DescriptorSetError::InvalidIdentifier);
+        }
+        let mut records = lock(&self.records);
+        grow_records(&mut records, index);
+        match field {
+            SQL_DESC_DATA_PTR => records[index].overrides.data_ptr = Some(value),
+            SQL_DESC_INDICATOR_PTR => records[index].overrides.indicator_ptr = Some(value),
+            SQL_DESC_OCTET_LENGTH_PTR => records[index].overrides.octet_length_ptr = Some(value),
+            _ => return Err(DescriptorSetError::InvalidIdentifier),
+        }
+        Ok(())
+    }
+
+    fn set_record_text(
+        &self,
+        index: usize,
+        field: SQLUSMALLINT,
+        text: String,
+    ) -> Result<(), DescriptorSetError> {
+        // SQL_DESC_NAME is writable only on an IPD (a named parameter).
+        if field != SQL_DESC_NAME || self.kind != Some(DescriptorKind::Ipd) {
+            return Err(DescriptorSetError::InvalidIdentifier);
+        }
+        // A `BufferLength` that counts the terminator includes the caller's
+        // trailing NUL; store the name without it.
+        let mut text = text;
+        if text.ends_with('\0') {
+            text.pop();
+        }
+        let mut records = lock(&self.records);
+        grow_records(&mut records, index);
+        records[index].overrides.name = Some(text);
+        Ok(())
+    }
+}
+
+/// Grow the record list so `index` exists, filling new records with default
+/// metadata. An application write to record N extends `SQL_DESC_COUNT` to N.
+fn grow_records(records: &mut Vec<DescriptorRecord>, index: usize) {
+    while records.len() <= index {
+        records.push(DescriptorRecord::metadata(Column::default()));
+    }
+}
+
+/// The ODBC value shape a `SQLSetDescField` field identifier expects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DescriptorFieldValueKind {
+    /// An integer whose value travels in `ValuePtr` itself.
+    Integer,
+    /// An address stored in `ValuePtr`.
+    Pointer,
+    /// ANSI text in the buffer `ValuePtr` points at.
+    Text,
+}
+
+/// The value an application wrote through `SQLSetDescField`.
+#[derive(Debug, Clone)]
+pub enum DescriptorFieldValue {
+    Integer(SQLLEN),
+    Pointer(usize),
+    Text(String),
+}
+
+/// Why a `SQLSetDescField` write was rejected, with the SQLSTATE it reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DescriptorSetError {
+    /// `07009`: a record index below 1 (record 0 is the bookmark), or a
+    /// negative `SQL_DESC_COUNT`.
+    InvalidIndex,
+    /// `HY091`: a read-only ODBC-defined field or a field undefined for the
+    /// descriptor.
+    ReadOnly,
+    /// `HY091`: an unknown field identifier.
+    InvalidIdentifier,
+    /// `HY016`: any field of an implementation row descriptor other than its
+    /// two pointer headers.
+    ImplementationRow,
+}
+
+impl DescriptorSetError {
+    pub fn sql_state(self) -> &'static str {
+        match self {
+            Self::InvalidIndex => "07009",
+            Self::ReadOnly | Self::InvalidIdentifier => "HY091",
+            Self::ImplementationRow => "HY016",
+        }
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::InvalidIndex => "Invalid descriptor index",
+            Self::ReadOnly | Self::InvalidIdentifier => "Invalid descriptor field identifier",
+            Self::ImplementationRow => "Cannot modify an implementation row descriptor",
+        }
+    }
+}
+
+/// The value shape `SQLSetDescField` expects for a field identifier, or `None`
+/// when this driver does not define the identifier for a write.
+pub fn set_field_value_kind(field: SQLUSMALLINT) -> Option<DescriptorFieldValueKind> {
+    use DescriptorFieldValueKind::{Integer, Pointer, Text};
+    Some(match field {
+        SQL_DESC_ALLOC_TYPE
+        | SQL_DESC_COUNT
+        | SQL_DESC_ARRAY_SIZE
+        | SQL_DESC_BIND_TYPE
+        | SQL_DESC_CONCISE_TYPE
+        | SQL_DESC_TYPE
+        | SQL_DESC_OCTET_LENGTH => Integer,
+        SQL_DESC_ARRAY_STATUS_PTR
+        | SQL_DESC_BIND_OFFSET_PTR
+        | SQL_DESC_ROWS_PROCESSED_PTR
+        | SQL_DESC_DATA_PTR
+        | SQL_DESC_INDICATOR_PTR
+        | SQL_DESC_OCTET_LENGTH_PTR => Pointer,
+        SQL_DESC_NAME => Text,
+        _ => return None,
+    })
 }
 
 /// Whether `field` is a descriptor header field, whose `RecNumber` is ignored
@@ -783,7 +1151,7 @@ fn literal_suffix(family: ColumnFamily) -> &'static str {
 mod tests {
     use flex_odbc_proto::Column;
 
-    use super::{Descriptor, DescriptorKind};
+    use super::{Descriptor, DescriptorFieldValue, DescriptorKind, DescriptorSetError};
     use crate::odbc::*;
 
     fn record_for(column: Column) -> super::DescriptorRecord {
@@ -1253,5 +1621,122 @@ mod tests {
         descriptor.materialize(&[integer()]);
         assert_eq!(descriptor.record_count(), 1);
         assert_eq!(descriptor.record(1).expect("column 1").binding, None);
+    }
+
+    #[test]
+    fn ipd_rows_processed_pointer_ignores_rec_number_zero() {
+        // The reference says RecNumber is ignored for header fields, so setting
+        // the IPD's rows-processed pointer at record 0 succeeds and reads back.
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        assert_eq!(
+            ipd.set_field(
+                0,
+                SQL_DESC_ROWS_PROCESSED_PTR,
+                DescriptorFieldValue::Pointer(0x2000)
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            ipd.header_pointer(SQL_DESC_ROWS_PROCESSED_PTR),
+            Some(0x2000)
+        );
+        // A header write does not grow the record count.
+        assert_eq!(ipd.record_count(), 0);
+    }
+
+    #[test]
+    fn header_and_record_writes_round_trip() {
+        let descriptor = Descriptor::explicit(1);
+        descriptor
+            .set_field(0, SQL_DESC_COUNT, DescriptorFieldValue::Integer(3))
+            .expect("count");
+        descriptor
+            .set_field(0, SQL_DESC_ARRAY_SIZE, DescriptorFieldValue::Integer(4))
+            .expect("array size");
+        descriptor
+            .set_field(
+                0,
+                SQL_DESC_ARRAY_STATUS_PTR,
+                DescriptorFieldValue::Pointer(0x1000),
+            )
+            .expect("array status pointer");
+        assert_eq!(descriptor.header_numeric(SQL_DESC_COUNT), Some(3));
+        assert_eq!(descriptor.header_numeric(SQL_DESC_ARRAY_SIZE), Some(4));
+        assert_eq!(
+            descriptor.header_pointer(SQL_DESC_ARRAY_STATUS_PTR),
+            Some(0x1000)
+        );
+
+        descriptor
+            .set_field(3, SQL_DESC_CONCISE_TYPE, DescriptorFieldValue::Integer(1))
+            .expect("concise type");
+        assert_eq!(descriptor.record_count(), 3);
+        let record = descriptor.record(3).expect("record 3");
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_CONCISE_TYPE),
+            Some(1)
+        );
+        assert_eq!(record.descriptor_numeric(None, SQL_DESC_TYPE), Some(1));
+    }
+
+    #[test]
+    fn record_zero_is_an_invalid_index_for_a_record_field() {
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        assert_eq!(
+            ipd.set_field(0, SQL_DESC_CONCISE_TYPE, DescriptorFieldValue::Integer(1)),
+            Err(DescriptorSetError::InvalidIndex)
+        );
+    }
+
+    #[test]
+    fn read_only_and_implementation_row_fields_are_rejected() {
+        let descriptor = Descriptor::explicit(1);
+        assert_eq!(
+            descriptor.set_field(0, SQL_DESC_ALLOC_TYPE, DescriptorFieldValue::Integer(1)),
+            Err(DescriptorSetError::ReadOnly)
+        );
+
+        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        assert_eq!(
+            ird.set_field(1, SQL_DESC_CONCISE_TYPE, DescriptorFieldValue::Integer(1)),
+            Err(DescriptorSetError::ImplementationRow)
+        );
+        // The two pointer headers are the IRD exceptions.
+        assert_eq!(
+            ird.set_field(
+                0,
+                SQL_DESC_ARRAY_STATUS_PTR,
+                DescriptorFieldValue::Pointer(0x3000)
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn ipd_name_is_writable_and_reads_back() {
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        ipd.set_field(
+            1,
+            SQL_DESC_NAME,
+            DescriptorFieldValue::Text("param".to_owned()),
+        )
+        .expect("name");
+        let record = ipd.record(1).expect("record 1");
+        assert_eq!(
+            record.character_attribute(SQL_DESC_NAME).as_deref(),
+            Some("param")
+        );
+        // A terminator counted by `BufferLength` is not part of the name.
+        ipd.set_field(
+            1,
+            SQL_DESC_NAME,
+            DescriptorFieldValue::Text("param\0".to_owned()),
+        )
+        .expect("name with terminator");
+        let record = ipd.record(1).expect("record 1");
+        assert_eq!(
+            record.character_attribute(SQL_DESC_NAME).as_deref(),
+            Some("param")
+        );
     }
 }

@@ -335,7 +335,7 @@ const SQL_API_SQLDRIVERS: u16 = 71;
 const SQL_TRUE: u16 = 1;
 const SQL_FALSE: u16 = 0;
 
-const EXPORTED: [&str; 65] = [
+const EXPORTED: [&str; 66] = [
     "SQLAllocHandle",
     "SQLFreeHandle",
     "SQLAllocEnv",
@@ -368,6 +368,7 @@ const EXPORTED: [&str; 65] = [
     "SQLBindParameter",
     "SQLGetData",
     "SQLGetDescField",
+    "SQLSetDescField",
     "SQLNumParams",
     "SQLDescribeParam",
     "SQLNumResultCols",
