@@ -68,6 +68,16 @@ namespace FlexOdbc.Sidecar.CSharp.Model
                 // `where 1 = 0` page keeps the metadata work to that record.
                 case "select name from customers where 1 = 0":
                     return new QuerySpec(QueryKind.NoRows, NameResult());
+                // The wide descriptor-field alias reads: the IRD reports the
+                // alias text and the fixture `name` column's type, with no rows.
+                case "select name as [café😀] from customers where 1 = 0":
+                    return new QuerySpec(
+                        QueryKind.NoRows,
+                        ResultWith(new ColumnSpec("café😀", -9, 64, 0, false)));
+                case "select name as [😀ab] from customers where 1 = 0":
+                    return new QuerySpec(
+                        QueryKind.NoRows,
+                        ResultWith(new ColumnSpec("😀ab", -9, 64, 0, false)));
                 case "select customer_id, name, country, credit_limit, active, created_at, rating from customers where 1 = 0":
                     return new QuerySpec(QueryKind.NoRows, CustomerIdResult());
                 case "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id":

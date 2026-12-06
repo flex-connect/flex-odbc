@@ -61,6 +61,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLFreeHandle",
     "SQLPrepare",
     "SQLExecDirect",
+    "SQLExecDirectW",
     "SQLExecute",
     "SQLFreeStmt",
     "SQLCloseCursor",
@@ -87,6 +88,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLGetDiagRec",
     "SQLGetDiagField",
     "SQLGetDescField",
+    "SQLGetDescFieldW",
     "SQLSetDescField",
     "SQLGetStmtAttr",
     "SQLSetStmtAttr",
@@ -107,6 +109,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLGetDiagField",
     "SQLPrepare",
     "SQLExecDirect",
+    "SQLExecDirectW",
     "SQLExecute",
     "SQLFreeStmt",
     "SQLFetch",
@@ -134,6 +137,7 @@ const KNOWN_CALLS: &[&str] = &[
     // not mapped yet, so flex/portable scenarios using them auto-pend until the
     // coder adds the DriverApi methods.
     "SQLGetDescField",
+    "SQLGetDescFieldW",
     "SQLGetStmtAttr",
     "SQLSetStmtAttr",
     "SQLBindParameter",
@@ -536,6 +540,20 @@ fn execute_step(
             let mut text = statement_text(step)?;
             let length = statement_text_length(step)?;
             let return_code = driver.exec_direct(state.stmt, text.as_deref_mut(), length);
+            Ok(outcome(
+                driver,
+                return_code,
+                SQL_HANDLE_STMT,
+                state.stmt,
+                pick,
+            ))
+        }
+        "SQLExecDirectW" => {
+            expect_arg(step, "handle", "stmt")?;
+            let sql = arg_str(step, "sql")?;
+            let units: Vec<u16> = sql.encode_utf16().collect();
+            let return_code =
+                driver.exec_direct_w(state.stmt, &units, crate::SQL_NTS_LEN as SQLINTEGER);
             Ok(outcome(
                 driver,
                 return_code,
@@ -1003,6 +1021,56 @@ fn execute_step(
                 (return_code, result)
             } else {
                 let (return_code, value) = driver.get_desc_field_numeric(handle, rec, field_code);
+                let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                    .then(|| serde_json::json!({ "value": value }));
+                (return_code, result)
+            };
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_DESC, handle, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
+        }
+        "SQLGetDescFieldW" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let rec = arg_i64(step, "recNumber")?;
+            let rec = SQLSMALLINT::try_from(rec).map_err(|_| {
+                format!("step '{}': recNumber {rec} is outside SQLSMALLINT", step.id)
+            })?;
+            let field = field_identifier_code(step, arg_str(step, "field")?)?;
+            let field_code = field as SQLSMALLINT;
+            let (return_code, result) = if is_character_descriptor_field(field) {
+                let buffer_length = SQLINTEGER::from(output_buffer_length(step)?);
+                let null_buffer = matches!(
+                    step.args
+                        .get("valuePtr")
+                        .and_then(serde_json::Value::as_str),
+                    Some("null")
+                );
+                let (return_code, text, string_length) = driver.get_desc_field_character_w(
+                    handle,
+                    rec,
+                    field_code,
+                    buffer_length,
+                    null_buffer,
+                );
+                let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                    .then(|| serde_json::json!({ "text": text, "stringLength": string_length }));
+                (return_code, result)
+            } else if is_pointer_descriptor_field(field) {
+                let (return_code, set) = driver.get_desc_field_pointer_w(handle, rec, field_code);
+                let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                    .then(|| serde_json::json!({ "set": set }));
+                (return_code, result)
+            } else {
+                let (return_code, value) = driver.get_desc_field_numeric_w(handle, rec, field_code);
                 let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
                     .then(|| serde_json::json!({ "value": value }));
                 (return_code, result)
@@ -2564,6 +2632,21 @@ mod tests {
                 "get_desc_field_negative_buffer_length",
                 "get_desc_field_negative_rec_number",
                 "get_desc_field_unknown_field_identifier",
+                "get_desc_field_w_ard_binding_after_bind_col",
+                "get_desc_field_w_bookmark_rec_number_ird",
+                "get_desc_field_w_character_null_value_ptr",
+                "get_desc_field_w_character_truncation",
+                "get_desc_field_w_header_defaults",
+                "get_desc_field_w_header_with_rec_number",
+                "get_desc_field_w_ird_after_close_cursor",
+                "get_desc_field_w_ird_before_prepare",
+                "get_desc_field_w_ird_metadata_after_execute",
+                "get_desc_field_w_ird_names_after_execute",
+                "get_desc_field_w_negative_buffer_length",
+                "get_desc_field_w_negative_rec_number",
+                "get_desc_field_w_odd_buffer_length",
+                "get_desc_field_w_truncation_across_surrogate",
+                "get_desc_field_w_unknown_field_identifier",
                 "get_functions_all",
                 "get_functions_odbc3_all",
                 "get_functions_supported",

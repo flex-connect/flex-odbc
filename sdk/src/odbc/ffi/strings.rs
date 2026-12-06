@@ -262,6 +262,65 @@ pub(super) unsafe fn write_wide_output_string(
     }
 }
 
+/// Copy a UTF-16LE string into an ODBC output buffer whose length is counted
+/// in **bytes**, keeping whole units on truncation.
+///
+/// This is the `SQLGetDescFieldW` shape: `buffer_length` is the size of the
+/// UTF-16LE buffer in bytes, the full untruncated byte count (excluding the
+/// two-byte NUL) is written to `length_pointer` before any truncation decision,
+/// and the copy keeps `floor((buffer_length - 2) / 2)` whole units. Unlike
+/// [`write_wide_output_string_bytes`] an odd `buffer_length` is treated as a
+/// byte count, and the copy does not back off a surrogate pair, so the last
+/// copied unit may be a lone high surrogate (the capture is the oracle). A null
+/// destination or a zero length writes no text, and a negative length is
+/// `SQL_ERROR`.
+pub(super) unsafe fn write_wide_output_string_bytes_whole_units(
+    destination: *mut SQLWCHAR,
+    buffer_length: SQLINTEGER,
+    source: &str,
+    length_pointer: *mut SQLINTEGER,
+) -> SQLRETURN {
+    if buffer_length < 0 {
+        return SQL_ERROR;
+    }
+
+    let unit_bytes = std::mem::size_of::<SQLWCHAR>();
+    let encoded: Vec<SQLWCHAR> = source.encode_utf16().collect();
+    let full_length = encoded
+        .len()
+        .saturating_mul(unit_bytes)
+        .min(SQLINTEGER::MAX as usize) as SQLINTEGER;
+    if !length_pointer.is_null() {
+        // SAFETY: checked non-null above.
+        unsafe { *length_pointer = full_length };
+    }
+
+    if destination.is_null() || buffer_length == 0 {
+        return SQL_SUCCESS;
+    }
+
+    // One unit is reserved for the NUL terminator; an odd length keeps the
+    // trailing byte unused.
+    let capacity_bytes = buffer_length.saturating_sub(unit_bytes as SQLINTEGER);
+    let capacity = (capacity_bytes / unit_bytes as SQLINTEGER) as usize;
+    let copied = encoded.len().min(capacity);
+    // SAFETY: the caller guarantees `buffer_length` writable bytes. A copied
+    // unit and the NUL unit fit whenever `buffer_length >= unit_bytes`; a
+    // one-byte buffer has no room for either and is left untouched.
+    unsafe {
+        if buffer_length >= unit_bytes as SQLINTEGER {
+            std::ptr::copy_nonoverlapping(encoded.as_ptr(), destination, copied);
+            *destination.add(copied) = 0;
+        }
+    }
+
+    if copied < encoded.len() {
+        SQL_SUCCESS_WITH_INFO
+    } else {
+        SQL_SUCCESS
+    }
+}
+
 /// Copy a wide string into an ODBC output buffer whose length is counted in
 /// **bytes**, NUL-terminating it.
 ///
@@ -660,5 +719,113 @@ mod tests {
         );
         assert_eq!(length, 6);
         assert!(buffer.iter().all(|&unit| unit == 0xABCD));
+    }
+
+    #[test]
+    fn wide_whole_unit_buffer_reports_bytes_and_keeps_whole_units() {
+        let mut buffer = [0xABCDu16; 16];
+        let mut length: SQLINTEGER = 0;
+
+        // Eight bytes hold three units plus the NUL and report 16 bytes.
+        assert_eq!(
+            unsafe {
+                write_wide_output_string_bytes_whole_units(
+                    buffer.as_mut_ptr(),
+                    8,
+                    "nvarchar",
+                    &mut length,
+                )
+            },
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(length, 16);
+        assert_eq!(
+            &buffer[..4],
+            &[b'n' as SQLWCHAR, b'v' as SQLWCHAR, b'a' as SQLWCHAR, 0]
+        );
+
+        // An odd seven-byte length keeps two whole units and reports truncation.
+        assert_eq!(
+            unsafe {
+                write_wide_output_string_bytes_whole_units(
+                    buffer.as_mut_ptr(),
+                    7,
+                    "nvarchar",
+                    &mut length,
+                )
+            },
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(length, 16);
+        assert_eq!(&buffer[..3], &[b'n' as SQLWCHAR, b'v' as SQLWCHAR, 0]);
+    }
+
+    #[test]
+    fn wide_whole_unit_buffer_splits_a_surrogate_pair() {
+        let source = "😀ab";
+        let units: Vec<SQLWCHAR> = source.encode_utf16().collect();
+        assert_eq!(units.len(), 4);
+
+        // Four bytes hold one unit: the high surrogate survives alone, exactly
+        // as the capture shows, and the byte length is the full eight.
+        let mut buffer = [0xFFFFu16; 3];
+        let mut length: SQLINTEGER = 0;
+        assert_eq!(
+            unsafe {
+                write_wide_output_string_bytes_whole_units(
+                    buffer.as_mut_ptr(),
+                    4,
+                    source,
+                    &mut length,
+                )
+            },
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(length, 8);
+        assert_eq!(buffer, [0xD83D, 0, 0xFFFF]);
+    }
+
+    #[test]
+    fn wide_whole_unit_buffer_handles_null_and_negative() {
+        let mut length: SQLINTEGER = 0;
+        assert_eq!(
+            unsafe {
+                write_wide_output_string_bytes_whole_units(
+                    std::ptr::null_mut(),
+                    64,
+                    "abc",
+                    &mut length,
+                )
+            },
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 6);
+
+        let mut buffer = [0xABCDu16; 4];
+        assert_eq!(
+            unsafe {
+                write_wide_output_string_bytes_whole_units(
+                    buffer.as_mut_ptr(),
+                    0,
+                    "abc",
+                    &mut length,
+                )
+            },
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 6);
+        assert!(buffer.iter().all(|&unit| unit == 0xABCD));
+
+        assert_eq!(
+            unsafe {
+                write_wide_output_string_bytes_whole_units(
+                    buffer.as_mut_ptr(),
+                    -1,
+                    "abc",
+                    &mut length,
+                )
+            },
+            SQL_ERROR
+        );
     }
 }

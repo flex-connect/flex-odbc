@@ -36,6 +36,14 @@ public final class QueryCatalog {
     private static final String BY_ID_PREFIX =
         "select name from customers where customer_id = ";
 
+    // The captured wide descriptor-field aliases. Built from char constants so
+    // the source stays pure ASCII and compiles under any platform encoding:
+    // U+00E9 and U+1F600 (a surrogate pair).
+    private static final String CAFE_EMOJI_NAME =
+        "caf" + (char) 0x00E9 + (char) 0xD83D + (char) 0xDE00;
+    private static final String EMOJI_AB_NAME =
+        "" + (char) 0xD83D + (char) 0xDE00 + "ab";
+
     private QueryCatalog() {
     }
 
@@ -73,6 +81,14 @@ public final class QueryCatalog {
             // `where 1 = 0` page keeps the metadata work to that record.
             case "select name from customers where 1 = 0":
                 return new Spec(Kind.NO_ROWS, nameResult());
+            // The wide descriptor-field alias reads: the IRD reports the alias
+            // text and the fixture `name` column's type, with no rows.
+            case "select name as [" + CAFE_EMOJI_NAME + "] from customers where 1 = 0":
+                return new Spec(Kind.NO_ROWS,
+                    result(new ColumnSpec(CAFE_EMOJI_NAME, -9, 64, 0, false)));
+            case "select name as [" + EMOJI_AB_NAME + "] from customers where 1 = 0":
+                return new Spec(Kind.NO_ROWS,
+                    result(new ColumnSpec(EMOJI_AB_NAME, -9, 64, 0, false)));
             case "select customer_id, name, country, credit_limit, active, created_at, rating from customers where 1 = 0":
                 return new Spec(Kind.NO_ROWS, customerIdResult());
             case "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id":

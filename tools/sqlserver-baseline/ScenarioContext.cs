@@ -799,6 +799,31 @@ internal sealed class ScenarioContext
     }
 
     /// <summary>
+    /// Wide form of <see cref="ExecDirect"/>: <paramref name="sql"/> is encoded
+    /// as UTF-16LE including the NUL terminator and <c>TextLength</c> is
+    /// SQL_NTS. The full text is recorded so the replay can rebuild the exact
+    /// query; this is the only path that can carry a non-BMP column alias,
+    /// which the ANSI code page cannot encode.
+    /// </summary>
+    internal short ExecDirectW(
+        IntPtr statement,
+        string sql,
+        string role = "setup",
+        string[]? match = null)
+    {
+        byte[] text = Wide(sql);
+        return Run(
+            "exec_direct_w",
+            "SQLExecDirectW",
+            Args(("handle", "stmt"), ("sql", sql)),
+            role,
+            match ?? ["return"],
+            () => Odbc.SQLExecDirectW(statement, text, Odbc.SQL_NTS),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+    }
+
+    /// <summary>
     /// Execute a prepared statement. <paramref name="handleName"/> is the
     /// handle label recorded for the call; it defaults to "stmt" and a
     /// null-handle scenario records "null".
@@ -2713,6 +2738,221 @@ internal sealed class ScenarioContext
             {
                 Marshal.FreeHGlobal(buffer);
             }
+        }
+    }
+
+    /// <summary>
+    /// Wide form of <see cref="GetDescFieldCharacter"/>: the output buffer is
+    /// UTF-16LE and the recorded text is decoded from it. The reference counts
+    /// <c>BufferLength</c> and <c>StringLengthPtr</c> in bytes for a Unicode
+    /// value and requires an even <c>BufferLength</c>; the caller's value is
+    /// passed through unchanged so odd and negative lengths are captured as the
+    /// Driver Manager and driver answer them. A null <c>ValuePtr</c> still
+    /// reports the untruncated byte count. A truncation that splits a surrogate
+    /// pair decodes with U+FFFD, exposing an unsafe write.
+    /// </summary>
+    internal short GetDescFieldCharacterW(
+        IntPtr descriptor,
+        short recNumber,
+        ushort field,
+        int bufferLength = 256,
+        bool nullBuffer = false,
+        string[]? match = null,
+        string? handleName = null,
+        short diagType = Odbc.SQL_HANDLE_DESC,
+        IntPtr? diagHandle = null)
+    {
+        int allocation = nullBuffer ? 0 : Math.Max(bufferLength, 2);
+        if ((allocation & 1) != 0)
+        {
+            allocation++;
+        }
+        IntPtr buffer = nullBuffer ? IntPtr.Zero : AllocateZeroed(allocation);
+        int stringLength = 0;
+        bool succeeded = false;
+        Dictionary<string, object?> args = Args(
+            ("handle", handleName ?? NameOf(descriptor)),
+            ("recNumber", (int)recNumber),
+            ("field", FieldIdentifierName(field)),
+            ("bufferLength", bufferLength),
+            ("valuePtr", nullBuffer ? "null" : "buffer"));
+        try
+        {
+            short rc = Run(
+                "get_desc_field_w",
+                "SQLGetDescFieldW",
+                args,
+                "assert",
+                match ?? ["return", "result"],
+                () =>
+                {
+                    short code = Odbc.SQLGetDescFieldW(
+                        descriptor,
+                        recNumber,
+                        (short)field,
+                        buffer,
+                        bufferLength,
+                        out stringLength);
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                diagType,
+                diagHandle ?? descriptor,
+                step =>
+                {
+                    if (!succeeded)
+                    {
+                        return;
+                    }
+                    byte[] text = new byte[allocation];
+                    if (allocation > 0 && buffer != IntPtr.Zero)
+                    {
+                        Marshal.Copy(buffer, text, 0, allocation);
+                    }
+                    step.Result = new Dictionary<string, object?>
+                    {
+                        ["text"] = nullBuffer ? null : WideString(text),
+                        ["stringLength"] = stringLength,
+                    };
+                });
+            return rc;
+        }
+        finally
+        {
+            if (buffer != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Wide form of <see cref="GetDescFieldNumeric"/>: reads an integer field
+    /// through SQLGetDescFieldW. Integer fields ignore BufferLength; the buffer
+    /// is pointer-sized and zeroed first. Diagnostics are captured through
+    /// SQL_HANDLE_DESC on the descriptor handle.
+    /// </summary>
+    internal short GetDescFieldNumericW(
+        IntPtr descriptor,
+        short recNumber,
+        ushort field,
+        string[]? match = null,
+        string? handleName = null,
+        short diagType = Odbc.SQL_HANDLE_DESC,
+        IntPtr? diagHandle = null)
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(IntPtr.Size);
+        try
+        {
+            Marshal.WriteIntPtr(buffer, IntPtr.Zero);
+            long value = 0;
+            bool succeeded = false;
+            short rc = Run(
+                "get_desc_field_w",
+                "SQLGetDescFieldW",
+                Args(
+                    ("handle", handleName ?? NameOf(descriptor)),
+                    ("recNumber", (int)recNumber),
+                    ("field", FieldIdentifierName(field))),
+                "assert",
+                match ?? ["return", "result"],
+                () =>
+                {
+                    short code = Odbc.SQLGetDescFieldW(
+                        descriptor,
+                        recNumber,
+                        (short)field,
+                        buffer,
+                        0,
+                        out _);
+                    value = DescFieldValueWidth(field) switch
+                    {
+                        DescFieldWidth.Small => Marshal.ReadInt16(buffer),
+                        DescFieldWidth.Integer => Marshal.ReadInt32(buffer),
+                        _ => Marshal.ReadIntPtr(buffer).ToInt64(),
+                    };
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                diagType,
+                diagHandle ?? descriptor,
+                step =>
+                {
+                    if (succeeded)
+                    {
+                        step.Result = new Dictionary<string, object?>
+                        {
+                            ["value"] = value,
+                        };
+                    }
+                });
+            return rc;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    /// <summary>
+    /// Wide form of <see cref="GetDescFieldPointer"/>: reads a pointer-valued
+    /// field through SQLGetDescFieldW and records only whether it is null or
+    /// set (the address is process-specific).
+    /// </summary>
+    internal short GetDescFieldPointerW(
+        IntPtr descriptor,
+        short recNumber,
+        ushort field,
+        string[]? match = null,
+        string? handleName = null,
+        short diagType = Odbc.SQL_HANDLE_DESC,
+        IntPtr? diagHandle = null)
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(IntPtr.Size);
+        try
+        {
+            Marshal.WriteIntPtr(buffer, IntPtr.Zero);
+            bool isSet = false;
+            bool succeeded = false;
+            short rc = Run(
+                "get_desc_field_w",
+                "SQLGetDescFieldW",
+                Args(
+                    ("handle", handleName ?? NameOf(descriptor)),
+                    ("recNumber", (int)recNumber),
+                    ("field", FieldIdentifierName(field))),
+                "assert",
+                match ?? ["return", "result"],
+                () =>
+                {
+                    short code = Odbc.SQLGetDescFieldW(
+                        descriptor,
+                        recNumber,
+                        (short)field,
+                        buffer,
+                        0,
+                        out _);
+                    isSet = Marshal.ReadIntPtr(buffer) != IntPtr.Zero;
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                diagType,
+                diagHandle ?? descriptor,
+                step =>
+                {
+                    if (succeeded)
+                    {
+                        step.Result = new Dictionary<string, object?>
+                        {
+                            ["set"] = isSet,
+                        };
+                    }
+                });
+            return rc;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
         }
     }
 

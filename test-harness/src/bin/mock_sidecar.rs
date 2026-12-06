@@ -682,6 +682,31 @@ const REPLAY_CASES: &[GoldenCase] = &[
             &["2023-06-30T23:59:59Z", "false", "1.0"],
         ],
     },
+    // The two aliased IRD-name reads in the descriptor replay. The projection is
+    // the fixture `name` column (SQL_WVARCHAR, 64, not null); the capture records
+    // no rows for the `where 1 = 0` execute.
+    GoldenCase {
+        sql: "select name as [café😀] from customers where 1 = 0",
+        columns: &[GoldenColumn {
+            name: "café😀",
+            type_code: SQL_WVARCHAR,
+            column_size: 64,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[],
+    },
+    GoldenCase {
+        sql: "select name as [😀ab] from customers where 1 = 0",
+        columns: &[GoldenColumn {
+            name: "😀ab",
+            type_code: SQL_WVARCHAR,
+            column_size: 64,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[],
+    },
 ];
 
 fn normalize_sql(sql: &str) -> String {

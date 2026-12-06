@@ -1372,6 +1372,41 @@ behavior to resolve an item silently.
   harness denies architect writes. No code change. This supersedes the counts
   in the SQLNativeSqlW item above.
 
+### 2026-12-06 — SQLGetDescFieldW truncation splits a surrogate pair — resolved (follow the capture)
+- Found by: odbc-tester, while capturing `SQLGetDescFieldW` (Phase 5)
+- Observed: `SQLGetDescFieldW` for an IRD `SQL_DESC_NAME` whose alias is
+  `"😀ab"` (first code point U+1F600) with `BufferLength` 4 writes only the
+  high surrogate: `get_desc_field_w_truncation_across_surrogate` returns
+  `SQL_SUCCESS_WITH_INFO`/`01004` with `StringLengthPtr` 8 and text decoded as
+  U+FFFD. The reference requires `01004` on truncation but says nothing about
+  pair safety.
+- Decision (architect): follow the capture. The reference is silent on
+  surrogate boundaries, so the capture is the oracle, exactly as resolved for
+  `SQLNativeSqlW` and `SQLGetCursorNameW`. The host copies
+  `floor((BufferLength - 2) / 2)` whole units and mirrors the captured
+  unit-boundary split even when the last unit is a lone high surrogate. The
+  queue-goal "pair-safe" wording is superseded; the capture is unchanged and
+  the scenario is a golden target with no `PENDING_REPLAY` entry.
+- Needed: none.
+
+### 2026-12-06 — SQLGetDescFieldW odd BufferLength: reference requires even, SQLSRV32 tolerates — resolved (follow the capture)
+- Found by: odbc-tester, while capturing `SQLGetDescFieldW` (Phase 5)
+- Observed: the reference says a Unicode value's `BufferLength` "must be an
+  even number" but defines no error for an odd value; its SQLSTATE table
+  defines `HY090` only for a negative `BufferLength`. SQLSRV32/odbc32 with
+  `BufferLength` 7 on IRD `SQL_DESC_TYPE_NAME` return
+  `SQL_SUCCESS_WITH_INFO`/`01004`, text `"nv"`, `StringLengthPtr` 16
+  (`get_desc_field_w_odd_buffer_length`).
+- Decision (architect): follow the capture. "Must be even" is a caller
+  precondition and the SQLSTATE table defines no odd outcome, so the capture is
+  the oracle. The host treats `BufferLength` as bytes and copies
+  `floor((BufferLength - 2) / 2)` whole units. This deliberately diverges from
+  the `SQLColAttributeW`/`SQLGetInfoW` HY090-on-odd rule because those
+  functions' SQLSTATE tables cover an invalid buffer length and this one's does
+  not. The scenario is a golden target with no `PENDING_REPLAY` entry; the
+  capture is unchanged.
+- Needed: none.
+
 ## SQLSetDescField (Phase 5)
 
 ### 2026-12-06 — SQLSetDescField reference/capture conflicts — resolved (follow the reference)
