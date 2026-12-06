@@ -11,6 +11,7 @@ internal static class DataLoader
     {
         using OdbcConnection connection = Sql.Open(connectionString);
         RecreateSchema(connection);
+        CreateProcedures(connection);
         int customers = LoadCustomers(connection, Path.Combine(dataDir, "customers.csv"));
         int orders = LoadOrders(connection, Path.Combine(dataDir, "orders.csv"));
         Console.WriteLine($"loaded {customers} customers and {orders} orders");
@@ -21,6 +22,8 @@ internal static class DataLoader
         using OdbcCommand command = connection.CreateCommand();
         command.CommandText =
             """
+            IF OBJECT_ID(N'dbo.usp_customers', N'P') IS NOT NULL DROP PROCEDURE dbo.usp_customers;
+            IF OBJECT_ID(N'dbo.usp_orders', N'P') IS NOT NULL DROP PROCEDURE dbo.usp_orders;
             IF OBJECT_ID(N'dbo.orders', N'U') IS NOT NULL DROP TABLE dbo.orders;
             IF OBJECT_ID(N'dbo.customers', N'U') IS NOT NULL DROP TABLE dbo.customers;
             CREATE TABLE dbo.customers (
@@ -45,6 +48,39 @@ internal static class DataLoader
             );
             """;
         command.ExecuteNonQuery();
+    }
+
+    // Two stored procedures give SQLProcedures a real catalog to filter: an
+    // exact name, a "%" prefix pattern that matches both, and an "_" pattern
+    // that matches only usp_customers. CREATE PROCEDURE must be the only
+    // statement in its batch, so each one runs separately.
+    private static void CreateProcedures(OdbcConnection connection)
+    {
+        string[] procedures =
+        [
+            """
+            CREATE PROCEDURE dbo.usp_customers
+            AS
+            BEGIN
+                SET NOCOUNT ON;
+                SELECT customer_id, name FROM dbo.customers ORDER BY customer_id;
+            END
+            """,
+            """
+            CREATE PROCEDURE dbo.usp_orders
+            AS
+            BEGIN
+                SET NOCOUNT ON;
+                SELECT order_id, customer_id FROM dbo.orders ORDER BY order_id;
+            END
+            """,
+        ];
+        foreach (string procedure in procedures)
+        {
+            using OdbcCommand command = connection.CreateCommand();
+            command.CommandText = procedure;
+            command.ExecuteNonQuery();
+        }
     }
 
     private static int LoadCustomers(OdbcConnection connection, string path)
