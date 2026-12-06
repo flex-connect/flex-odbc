@@ -14,11 +14,19 @@ against writes. A task is killed at `task_timeout_minutes`; a stage that makes
 no queue checkpoint for `stage_timeout_minutes` is killed earlier. Each attempt
 writes a log under `target/queue/logs/`.
 
+Progress is published through each task's optional `progress` array: the
+architect appends an event after every stage transition, and the runner prints
+new entries during its 15-second poll and appends its own delivery events. See
+docs/queue-progress.md.
+
 .NOTES
 The per-machine, git-ignored `.claude/settings.local.json` must allow Agent,
 Skill, repo-scoped Write/Edit, and git add/commit/checkout/fetch/pull. The
 runner itself runs in the user's shell, so its git push and gh calls need no
 model permission. `claude -p` denies anything else.
+
+The progress event contract is docs/queue-progress.md; the runner brief carries
+it to the task architect.
 
 .EXAMPLE
 .\scripts\queue-runner.ps1 -Plan
@@ -78,6 +86,31 @@ function Write-RunnerLog([string]$Text) {
     if ($script:LogPath) {
         try { Add-Content -LiteralPath $script:LogPath -Value ("{0} {1}" -f (Get-UtcNow), $Text) -Encoding utf8 } catch { }
     }
+}
+
+function Add-TaskProgressEvent($Task, [string]$Event, [string]$Detail) {
+    $entry = [pscustomobject]@{
+        at     = Get-UtcNow
+        event  = $Event
+        detail = $Detail
+    }
+    if ($Task.PSObject.Properties['progress'] -and $Task.progress) {
+        $Task.progress = @($Task.progress) + $entry
+    } else {
+        $Task | Add-Member -NotePropertyName progress -NotePropertyValue @($entry) -Force
+    }
+}
+
+function Add-DeliveryProgress([string]$TaskId, [string]$Event, [string]$Detail) {
+    try {
+        $queue = Read-Queue
+        $task = Find-Task $queue $TaskId
+        if ($task) {
+            Add-TaskProgressEvent $task $Event $Detail
+            Save-Queue $queue
+        }
+    } catch { }
+    Write-RunnerLog ("{0} - {1}" -f $Event, $Detail)
 }
 
 function Write-ProcessOutput($Result) {
@@ -187,6 +220,15 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
     $started = [DateTime]::UtcNow
     $timedOut = $false
     $reason = ''
+    $progressSeen = 0
+    if ($TaskId) {
+        try {
+            $initial = Find-Task (Read-Queue) $TaskId
+            if ($initial -and $initial.PSObject.Properties['progress'] -and $initial.progress) {
+                $progressSeen = @($initial.progress).Count
+            }
+        } catch { }
+    }
 
     while (-not $proc.HasExited) {
         Start-Sleep -Seconds 15
@@ -196,18 +238,32 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
             $reason = "task timeout after $TimeoutMinutes minutes"
             break
         }
-        if ($TaskId -and $StageTimeoutMinutes -gt 0) {
-            try {
-                $current = Find-Task (Read-Queue) $TaskId
-                if ($current -and $current.claimed_at) {
-                    $lastCheckpoint = ConvertTo-UtcDateTime $current.claimed_at
-                    if (($now - $lastCheckpoint).TotalMinutes -ge $StageTimeoutMinutes) {
-                        $timedOut = $true
-                        $reason = "stage timeout after $StageTimeoutMinutes minutes without a queue checkpoint"
-                        break
-                    }
+        if ($TaskId) {
+            $current = $null
+            try { $current = Find-Task (Read-Queue) $TaskId } catch { }
+            if ($current) {
+                $progress = @()
+                if ($current.PSObject.Properties['progress'] -and $current.progress) {
+                    $progress = @($current.progress)
                 }
-            } catch { }
+                if ($progress.Count -lt $progressSeen) { $progressSeen = $progress.Count }
+                for ($i = $progressSeen; $i -lt $progress.Count; $i++) {
+                    $entry = $progress[$i]
+                    Write-RunnerLog ("{0} - {1}" -f ([string]$entry.event), ([string]$entry.detail))
+                }
+                $progressSeen = $progress.Count
+
+                if ($StageTimeoutMinutes -gt 0 -and $current.claimed_at) {
+                    try {
+                        $lastCheckpoint = ConvertTo-UtcDateTime $current.claimed_at
+                        if (($now - $lastCheckpoint).TotalMinutes -ge $StageTimeoutMinutes) {
+                            $timedOut = $true
+                            $reason = "stage timeout after $StageTimeoutMinutes minutes without a queue checkpoint"
+                            break
+                        }
+                    } catch { }
+                }
+            }
         }
     }
 
@@ -347,7 +403,7 @@ function Get-CheckVerdict($Rollup) {
     return [pscustomobject]@{ Ok = ($failures.Count -eq 0); Failures = @($failures) }
 }
 
-function Wait-ForChecks([string]$PrNumber) {
+function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
     for ($attempt = 0; $attempt -lt 18; $attempt++) {
         $output = gh pr checks $PrNumber 2>&1
         $code = $LASTEXITCODE
@@ -360,17 +416,22 @@ function Wait-ForChecks([string]$PrNumber) {
         $json = gh pr view $PrNumber --json statusCheckRollup 2>$null
         $viewCode = $LASTEXITCODE
         if ($viewCode -ne 0 -or -not $json) {
-            Write-RunnerLog ('    PR #{0}: could not read the check rollup (gh pr view exit {1})' -f $PrNumber, $viewCode)
+            $failure = ('could not read the check rollup (gh pr view exit {0})' -f $viewCode)
+            Write-RunnerLog ('    PR #{0}: {1}' -f $PrNumber, $failure)
+            Add-DeliveryProgress $TaskId 'checks-failed' ('PR #{0} checks failed: {1}' -f $PrNumber, $failure)
             return $false
         }
         $verdict = Get-CheckVerdict (($json | ConvertFrom-Json).statusCheckRollup)
         if (-not $verdict.Ok) {
-            Write-RunnerLog ('    PR #{0}: checks failed - {1}' -f $PrNumber, ($verdict.Failures -join ', '))
+            $names = ($verdict.Failures -join ', ')
+            Write-RunnerLog ('    PR #{0}: checks failed - {1}' -f $PrNumber, $names)
+            Add-DeliveryProgress $TaskId 'checks-failed' ('PR #{0} checks failed: {1}' -f $PrNumber, $names)
             return $false
         }
         if ($watchCode -ne 0) {
             Write-RunnerLog ('    PR #{0}: gh pr checks --watch exited {1}' -f $PrNumber, $watchCode)
         }
+        Add-DeliveryProgress $TaskId 'checks-passed' ('PR #{0} checks passed' -f $PrNumber)
         return $true
     }
     throw "CI checks did not register for PR #$PrNumber"
@@ -405,6 +466,7 @@ function Invoke-Delivery([string]$TaskId) {
             $existing = gh pr list --head $branch --state open --json number --jq '.[0].number' 2>$null
             if ($LASTEXITCODE -eq 0 -and $existing) { $prNumber = ([string]$existing).Trim() }
         }
+        $opened = $false
         if (-not $prNumber) {
             $body = @"
 $($task.goal)
@@ -417,15 +479,15 @@ Generated by the task queue.
             if ($LASTEXITCODE -ne 0) { throw 'gh pr create failed' }
             $prNumber = ([string]$url -replace '^.*/', '').Trim()
             $task.pr = ([string]$url).Trim()
-            $task.stage = 'pr_open'
-            Save-Queue $queue
-            Write-RunnerLog ('    PR #{0} opened' -f $prNumber)
-        } else {
-            $task.stage = 'pr_open'
-            Save-Queue $queue
+            $opened = $true
         }
+        $task.stage = 'pr_open'
+        Add-TaskProgressEvent $task 'pr-submitted' ('PR #{0} submitted' -f $prNumber)
+        Save-Queue $queue
+        if ($opened) { Write-RunnerLog ('    PR #{0} opened' -f $prNumber) }
+        Write-RunnerLog ('pr-submitted - PR #{0} submitted' -f $prNumber)
 
-        if (-not (Wait-ForChecks $prNumber)) { throw "checks failed for PR #$prNumber" }
+        if (-not (Wait-ForChecks $prNumber $TaskId)) { throw "checks failed for PR #$prNumber" }
 
         git checkout main
         if ($LASTEXITCODE -ne 0) { throw 'git checkout main failed' }
@@ -440,7 +502,9 @@ Generated by the task queue.
         $task.last_error = $null
         $task.claimed_at = $null
         $task.claimed_by_pid = $null
+        Add-TaskProgressEvent $task 'merged' ('PR #{0} merged' -f $prNumber)
         Save-Queue $queue
+        Write-RunnerLog ('merged - PR #{0} merged' -f $prNumber)
         return [pscustomobject]@{ Ok = $true; Message = "PR #$prNumber merged" }
     } catch {
         $queue = Read-Queue
@@ -577,6 +641,7 @@ while ($true) {
             $task.claimed_by_pid = $PID
             $task.attempts = [int]$task.attempts + 1
             $task.last_error = $null
+            Add-TaskProgressEvent $task 'claimed' ('attempt {0} at stage {1}' -f $task.attempts, $task.stage)
             Save-Queue $queue
         }
     } finally {
@@ -614,6 +679,7 @@ while ($true) {
 You are the task architect for queued task '$($task.id)'.
 Read .claude/agents/task-architect.md and follow it exactly.
 Read and checkpoint the task record at: $QueuePath
+Publish progress per docs/queue-progress.md after every stage transition and subagent spawn: append to this task's progress array and refresh claimed_at in the same queue write.
 Do not write under .claude/; the harness guards it.
 Stop at stage 'reviewed'; the runner delivers (push, PR, checks, merge).
 Spawn only odbc-tester, odbc-coder, and odbc-reviewer; do not spawn any other agents.
