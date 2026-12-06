@@ -20,7 +20,8 @@ pub use registry::{
     to_handle,
 };
 pub use statement::{
-    ColumnFilters, ForeignKeyFilters, PrimaryKeyFilters, Statement, TableFilters, UNKNOWN_ROW_COUNT,
+    ColumnFilters, ForeignKeyFilters, PrimaryKeyFilters, Statement, StatisticsFilters,
+    TableFilters, UNKNOWN_ROW_COUNT,
 };
 
 use std::sync::{Mutex, MutexGuard};

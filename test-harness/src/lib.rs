@@ -809,6 +809,21 @@ pub trait DriverApi {
         fk_table: FilterArg,
     ) -> SQLRETURN;
 
+    /// `SQLStatistics`: the return code. The catalog/schema filters carry
+    /// their null/NTS/explicit shape (the null pointer is unconstrained) and
+    /// the required table filter carries its text. `unique` and `reserved` are
+    /// the `SQL_INDEX_*` and `SQL_QUICK`/`SQL_ENSURE` values. The catalog
+    /// result set is read with the existing metadata and fetch methods.
+    fn statistics(
+        &self,
+        stmt: SQLHSTMT,
+        catalog: FilterArg,
+        schema: FilterArg,
+        table: FilterArg,
+        unique: SQLUSMALLINT,
+        reserved: SQLUSMALLINT,
+    ) -> SQLRETURN;
+
     /// `SQLGetInfo`: the return code, the output buffer (read as the
     /// InfoType's C width), and `StringLengthPtr`. `null_value` passes a null
     /// `InfoValuePtr`.
@@ -1332,6 +1347,18 @@ impl DriverApi for LibraryDriver {
         )
     }
 
+    fn statistics(
+        &self,
+        stmt: SQLHSTMT,
+        catalog: FilterArg,
+        schema: FilterArg,
+        table: FilterArg,
+        unique: SQLUSMALLINT,
+        reserved: SQLUSMALLINT,
+    ) -> SQLRETURN {
+        statistics(stmt, catalog, schema, table, unique, reserved)
+    }
+
     fn get_info(
         &self,
         dbc: SQLHDBC,
@@ -1556,6 +1583,17 @@ type PrimaryKeysFn = unsafe extern "system" fn(
     *mut SQLCHAR,
     SQLSMALLINT,
 ) -> SQLRETURN;
+type StatisticsFn = unsafe extern "system" fn(
+    SQLHSTMT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    SQLUSMALLINT,
+    SQLUSMALLINT,
+) -> SQLRETURN;
 type ForeignKeysFn = unsafe extern "system" fn(
     SQLHSTMT,
     *mut SQLCHAR,
@@ -1726,6 +1764,7 @@ pub struct DllDriver {
     columns: ColumnsFn,
     primary_keys: PrimaryKeysFn,
     foreign_keys: ForeignKeysFn,
+    statistics: StatisticsFn,
     get_info: GetInfoFn,
     get_functions: GetFunctionsFn,
     get_data: GetDataFn,
@@ -1808,6 +1847,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLPrimaryKeys: {error}"))?;
         let foreign_keys = *unsafe { library.get::<ForeignKeysFn>(b"SQLForeignKeys\0") }
             .map_err(|error| format!("missing SQLForeignKeys: {error}"))?;
+        let statistics = *unsafe { library.get::<StatisticsFn>(b"SQLStatistics\0") }
+            .map_err(|error| format!("missing SQLStatistics: {error}"))?;
         let get_info = *unsafe { library.get::<GetInfoFn>(b"SQLGetInfo\0") }
             .map_err(|error| format!("missing SQLGetInfo: {error}"))?;
         let get_functions = *unsafe { library.get::<GetFunctionsFn>(b"SQLGetFunctions\0") }
@@ -1869,6 +1910,7 @@ impl DllDriver {
             columns,
             primary_keys,
             foreign_keys,
+            statistics,
             get_info,
             get_functions,
             get_data,
@@ -2626,6 +2668,35 @@ impl DriverApi for DllDriver {
                 fk_schema_len,
                 fk_table_ptr,
                 fk_table_len,
+            )
+        }
+    }
+
+    fn statistics(
+        &self,
+        stmt: SQLHSTMT,
+        mut catalog: FilterArg,
+        mut schema: FilterArg,
+        mut table: FilterArg,
+        unique: SQLUSMALLINT,
+        reserved: SQLUSMALLINT,
+    ) -> SQLRETURN {
+        let (catalog_ptr, catalog_len) = catalog.pointer_length();
+        let (schema_ptr, schema_len) = schema.pointer_length();
+        let (table_ptr, table_len) = table.pointer_length();
+        // SAFETY: the statement handle is live and each non-null filter buffer
+        // is readable for its length (or NUL-terminated for SQL_NTS).
+        unsafe {
+            (self.statistics)(
+                stmt,
+                catalog_ptr,
+                catalog_len,
+                schema_ptr,
+                schema_len,
+                table_ptr,
+                table_len,
+                unique,
+                reserved,
             )
         }
     }
@@ -3769,6 +3840,37 @@ pub fn primary_keys(
             schema_len,
             table_ptr,
             table_len,
+        )
+    }
+}
+
+/// `SQLStatistics`: the catalog result set is read with the existing metadata
+/// and fetch methods. The catalog/schema filters carry their null/NTS/explicit
+/// shape; the table filter is required. `unique` and `reserved` are forwarded.
+pub fn statistics(
+    stmt: SQLHSTMT,
+    mut catalog: FilterArg,
+    mut schema: FilterArg,
+    mut table: FilterArg,
+    unique: SQLUSMALLINT,
+    reserved: SQLUSMALLINT,
+) -> SQLRETURN {
+    let (catalog_ptr, catalog_len) = catalog.pointer_length();
+    let (schema_ptr, schema_len) = schema.pointer_length();
+    let (table_ptr, table_len) = table.pointer_length();
+    // SAFETY: the statement handle is live and each non-null filter buffer is
+    // readable for its length (or NUL-terminated for SQL_NTS).
+    unsafe {
+        SQLStatistics(
+            stmt,
+            catalog_ptr,
+            catalog_len,
+            schema_ptr,
+            schema_len,
+            table_ptr,
+            table_len,
+            unique,
+            reserved,
         )
     }
 }

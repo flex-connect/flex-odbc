@@ -104,6 +104,19 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                             request.GetPrimaryKeys.HasSchema ? request.GetPrimaryKeys.Schema : null,
                             request.GetPrimaryKeys.Table,
                             request.GetPrimaryKeys.MaxRows));
+                case Request.BodyOneofCase.GetStatistics:
+                    return Operation(
+                        request.RequestId,
+                        StatementHandler.GetStatistics(
+                            backend,
+                            request.GetStatistics.ConnectionId,
+                            request.GetStatistics.StatementId,
+                            request.GetStatistics.HasCatalog ? request.GetStatistics.Catalog : null,
+                            request.GetStatistics.HasSchema ? request.GetStatistics.Schema : null,
+                            request.GetStatistics.Table,
+                            (ushort)request.GetStatistics.Unique,
+                            (ushort)request.GetStatistics.ReservedOption,
+                            request.GetStatistics.MaxRows));
                 case Request.BodyOneofCase.GetForeignKeys:
                     return Operation(
                         request.RequestId,

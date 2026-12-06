@@ -7,7 +7,8 @@ use crate::data::CsvDataSource;
 use crate::model::{
     ColumnCatalog, ColumnFilters, ForeignKeyCatalog, ForeignKeyFilters, PrimaryKeyCatalog,
     PrimaryKeyFilters, QueryCatalog, QueryEvaluator, QueryKind, QueryNormalizer, RowCursor,
-    SampleData, TableCatalog, TableFilters, substitute_parameters,
+    SampleData, StatisticsCatalog, StatisticsFilters, TableCatalog, TableFilters,
+    substitute_parameters,
 };
 use crate::view::{ResponseFactory, ResultProjection};
 
@@ -315,6 +316,29 @@ impl Backend for CsvBackend {
         )
     }
 
+    fn get_statistics(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        filters: &StatisticsFilters,
+        max_rows: u32,
+    ) -> OperationResponse {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return ResponseFactory::failure("08003", "connection not open");
+        }
+        // A catalog call replaces the statement's query state.
+        self.prepared.remove(&(connection_id, statement_id));
+        let (schema, rows) = StatisticsCatalog::select(filters);
+        let mut cursor = RowCursor::new(rows);
+        let page = cursor.take_page(max_rows);
+        self.cursors.insert((connection_id, statement_id), cursor);
+        ResponseFactory::success_with_result(
+            connection_id,
+            ResultProjection::result(&schema),
+            ResultProjection::page(&page),
+        )
+    }
+
     fn get_foreign_keys(
         &mut self,
         connection_id: u64,
@@ -368,7 +392,7 @@ mod tests {
 
     use super::{
         Backend, ColumnFilters, ForeignKeyFilters, PrimaryKeyFilters, SQL_ATTR_ODBC_VERSION,
-        TableFilters,
+        StatisticsFilters, TableFilters,
     };
     use crate::test_support::{backend, connected};
 
@@ -1314,6 +1338,37 @@ mod tests {
         assert_eq!(
             kind(&rows[0].cells[5]),
             value::Kind::Text("PK_customers".to_owned())
+        );
+    }
+
+    #[test]
+    fn get_statistics_returns_the_table_statistic_and_index() {
+        let (mut backend, id) = connected();
+        let response = backend.get_statistics(
+            id,
+            1,
+            &StatisticsFilters {
+                table: "customers".to_owned(),
+                unique: 1,
+                ..Default::default()
+            },
+            0,
+        );
+
+        assert!(response.success);
+        let result = response.result.expect("result");
+        assert_eq!(result.columns.len(), 13);
+        let rows = response.page.expect("page").rows;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(kind(&rows[0].cells[6]), value::Kind::Integer(0));
+        assert_eq!(kind(&rows[0].cells[10]), value::Kind::Integer(6));
+        assert_eq!(
+            kind(&rows[1].cells[5]),
+            value::Kind::Text("PK_customers".to_owned())
+        );
+        assert_eq!(
+            kind(&rows[1].cells[8]),
+            value::Kind::Text("customer_id".to_owned())
         );
     }
 

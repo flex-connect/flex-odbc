@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use flex_odbc_proto::{
-    Column, GetColumnsRequest, GetForeignKeysRequest, GetPrimaryKeysRequest, GetTablesRequest,
-    Page, Result as ResultMeta,
+    Column, GetColumnsRequest, GetForeignKeysRequest, GetPrimaryKeysRequest, GetStatisticsRequest,
+    GetTablesRequest, Page, Result as ResultMeta,
 };
 
 use super::connection::Connection;
@@ -121,6 +121,45 @@ impl PrimaryKeyFilters {
             catalog: self.catalog.clone(),
             schema: self.schema.clone(),
             table: self.table.clone(),
+            max_rows,
+        }
+    }
+}
+
+/// The three `SQLStatistics` filter arguments plus its `Unique`/`Reserved`
+/// options as forwarded to the sidecar.
+///
+/// `None` is the application's null pointer (unconstrained) for catalog and
+/// schema. `table` is required, so it always carries the application's text
+/// (including a valid zero-length string). All three are literal values; the
+/// backend does not interpret `%` or `_` as wildcards. `unique` and `reserved`
+/// carry the `SQL_INDEX_UNIQUE`/`SQL_INDEX_ALL` and `SQL_QUICK`/`SQL_ENSURE`
+/// values verbatim.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatisticsFilters {
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub table: String,
+    pub unique: u16,
+    pub reserved: u16,
+}
+
+impl StatisticsFilters {
+    /// Build the wire request for one catalog call.
+    pub fn request(
+        &self,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+    ) -> GetStatisticsRequest {
+        GetStatisticsRequest {
+            connection_id,
+            statement_id,
+            catalog: self.catalog.clone(),
+            schema: self.schema.clone(),
+            table: self.table.clone(),
+            unique: u32::from(self.unique),
+            reserved_option: u32::from(self.reserved),
             max_rows,
         }
     }

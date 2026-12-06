@@ -117,6 +117,23 @@ message GetPrimaryKeysRequest {
     uint32 max_rows = 6; // page size; 0 asks the sidecar for its default
 }
 
+// SQLStatistics filters. Field presence is the ODBC null-pointer distinction
+// for catalog/schema; `table` is required (a null TableName is HY009), so it is
+// a plain string and an empty string is the valid empty table name. All three
+// are literal value arguments, not search patterns. `unique` carries the
+// SQL_INDEX_UNIQUE/SQL_INDEX_ALL argument and `reserved_option` the
+// SQL_QUICK/SQL_ENSURE argument, forwarded verbatim.
+message GetStatisticsRequest {
+    uint64 connection_id = 1;
+    uint64 statement_id = 2;
+    optional string catalog = 3;
+    optional string schema = 4;
+    string table = 5;
+    uint32 unique = 6;
+    uint32 reserved_option = 7;
+    uint32 max_rows = 8; // page size; 0 asks the sidecar for its default
+}
+
 // SQLForeignKeys filters. Field presence is the ODBC null-pointer distinction
 // for all six names; each is a literal value argument, not a search pattern.
 // The host rejects both table names being null (HY009), so a single null table

@@ -16,6 +16,8 @@ import dev.flexconnect.odbc.model.QueryNormalizer;
 import dev.flexconnect.odbc.model.QuerySelection;
 import dev.flexconnect.odbc.model.RowCursor;
 import dev.flexconnect.odbc.model.SampleData;
+import dev.flexconnect.odbc.model.StatisticsCatalog;
+import dev.flexconnect.odbc.model.StatisticsFilters;
 import dev.flexconnect.odbc.model.TableCatalog;
 import dev.flexconnect.odbc.model.TableFilters;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
@@ -321,6 +323,31 @@ public final class CsvBackend implements SidecarBackend {
         return ResponseFactory.success(
             connectionId,
             ResultProjection.toResult(PrimaryKeyCatalog.schema()),
+            ResultProjection.toPage(page));
+    }
+
+    @Override
+    public OperationResponse getStatistics(
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            int unique,
+            int reserved,
+            int maxRows) {
+        if (!Boolean.TRUE.equals(connections.get(connectionId))) {
+            return ResponseFactory.failure("08003", "connection not open");
+        }
+        // A catalog call replaces the statement's query state.
+        prepared.remove(new Key(connectionId, statementId));
+        RowCursor cursor = new RowCursor(
+            StatisticsCatalog.rows(new StatisticsFilters(catalog, schema, table, unique, reserved)));
+        DataPage page = cursor.takePage(maxRows);
+        cursors.put(new Key(connectionId, statementId), cursor);
+        return ResponseFactory.success(
+            connectionId,
+            ResultProjection.toResult(StatisticsCatalog.schema()),
             ResultProjection.toPage(page));
     }
 

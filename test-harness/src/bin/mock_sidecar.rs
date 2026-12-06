@@ -20,7 +20,8 @@
 //!   (default `ok`); `exec-fail` rejects every `exec_direct`, `execute-fail`
 //!   rejects every `execute`, `prepare-fail` rejects every `prepare`,
 //!   `tables-fail` rejects every `get_tables`, `columns-fail` rejects every
-//!   `get_columns`, `primary-keys-fail` rejects every `get_primary_keys`, `fetch-batches` splits a result
+//!   `get_columns`, `primary-keys-fail` rejects every `get_primary_keys`,
+//!   `statistics-fail` rejects every `get_statistics`, `fetch-batches` splits a result
 //!   set across an `exec_direct` batch and a `fetch` batch so the host's
 //!   `FetchRequest` path is exercised, `exec-malformed-cell` answers a modeled
 //!   query with a text cell where an integer is expected so the host's
@@ -74,8 +75,15 @@ const PROTOCOL_VERSION: u32 = 1;
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
 const DEMO_ROW_COUNT: usize = 6;
 
+const SQL_CHAR: i32 = 1;
 const SQL_INTEGER: i32 = 4;
 const SQL_SMALLINT: i32 = 5;
+/// `SQLStatistics.TYPE` values for the table statistic and the sample's
+/// clustered primary-key index.
+const SQL_TABLE_STAT: i64 = 0;
+const SQL_INDEX_CLUSTERED: i64 = 1;
+const SQL_INDEX_UNIQUE: u32 = 0;
+const SQL_INDEX_ALL: u32 = 1;
 const SQL_WVARCHAR: i32 = -9;
 const SQL_TYPE_TIMESTAMP: i32 = 93;
 const SQL_DECIMAL: i32 = 3;
@@ -109,6 +117,31 @@ const SAMPLE_PRIMARY_KEYS: &[SamplePrimaryKey] = &[
         table: "orders",
         column: "order_id",
         pk_name: "PK_orders",
+    },
+];
+
+/// The sample catalog's statistics: one table statistic and one unique
+/// primary-key index per table. `table_rows` is the table's cardinality; the
+/// mock's customers fixture has six rows and orders seven.
+struct SampleStatistics {
+    table: &'static str,
+    column: &'static str,
+    index_name: &'static str,
+    table_rows: i64,
+}
+
+const SAMPLE_STATISTICS: &[SampleStatistics] = &[
+    SampleStatistics {
+        table: "customers",
+        column: "customer_id",
+        index_name: "PK_customers",
+        table_rows: 6,
+    },
+    SampleStatistics {
+        table: "orders",
+        column: "order_id",
+        index_name: "PK_orders",
+        table_rows: 7,
     },
 ];
 
@@ -754,6 +787,7 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::GetColumns(_) => "get_columns",
         request::Body::GetPrimaryKeys(_) => "get_primary_keys",
         request::Body::GetForeignKeys(_) => "get_foreign_keys",
+        request::Body::GetStatistics(_) => "get_statistics",
         request::Body::DescribeParam(_) => "describe_param",
         request::Body::ExecDirect(_) => "exec_direct",
         request::Body::Prepare(_) => "prepare",
@@ -1186,6 +1220,111 @@ fn filtered_primary_keys(
         .iter()
         .filter(|key| key.table == table)
         .map(|key| primary_key_row(key.table, key.column, key.pk_name))
+        .collect()
+}
+
+/// The thirteen reference columns of a `SQLStatistics` result set. The name
+/// columns are `SQL_WVARCHAR`, the small integer columns are `SQL_SMALLINT`,
+/// `ASC_OR_DESC` is `SQL_CHAR(1)`, and the counts are `SQL_INTEGER`.
+fn statistics_result() -> ResultMeta {
+    let column = |name: &str, type_code: i32, column_size: u64, nullable: bool| Column {
+        name: name.to_owned(),
+        type_code,
+        column_size,
+        decimal_digits: 0,
+        nullable,
+    };
+    ResultMeta {
+        columns: vec![
+            column("TABLE_CAT", SQL_WVARCHAR, 128, true),
+            column("TABLE_SCHEM", SQL_WVARCHAR, 128, true),
+            column("TABLE_NAME", SQL_WVARCHAR, 128, false),
+            column("NON_UNIQUE", SQL_SMALLINT, 5, true),
+            column("INDEX_QUALIFIER", SQL_WVARCHAR, 128, true),
+            column("INDEX_NAME", SQL_WVARCHAR, 128, true),
+            column("TYPE", SQL_SMALLINT, 5, false),
+            column("ORDINAL_POSITION", SQL_SMALLINT, 5, true),
+            column("COLUMN_NAME", SQL_WVARCHAR, 128, true),
+            column("ASC_OR_DESC", SQL_CHAR, 1, true),
+            column("CARDINALITY", SQL_INTEGER, 10, true),
+            column("PAGES", SQL_INTEGER, 10, true),
+            column("FILTER_CONDITION", SQL_VARCHAR, 128, true),
+        ],
+    }
+}
+
+/// One table-statistic row: NULL catalog/schema and index columns,
+/// `TYPE` `SQL_TABLE_STAT`, the table's cardinality, and one page.
+fn statistics_table_row(statistics: &SampleStatistics) -> Row {
+    Row {
+        cells: vec![
+            null_cell(),
+            null_cell(),
+            text_cell(statistics.table),
+            null_cell(),
+            null_cell(),
+            null_cell(),
+            integer_cell(SQL_TABLE_STAT),
+            null_cell(),
+            null_cell(),
+            null_cell(),
+            integer_cell(statistics.table_rows),
+            integer_cell(1),
+            null_cell(),
+        ],
+    }
+}
+
+/// One unique primary-key index row: a clustered B-tree index, ordinal 1,
+/// ascending, with the table's cardinality and one page.
+fn statistics_index_row(statistics: &SampleStatistics) -> Row {
+    Row {
+        cells: vec![
+            null_cell(),
+            null_cell(),
+            text_cell(statistics.table),
+            integer_cell(0),
+            null_cell(),
+            text_cell(statistics.index_name),
+            integer_cell(SQL_INDEX_CLUSTERED),
+            integer_cell(1),
+            text_cell(statistics.column),
+            text_cell("A"),
+            integer_cell(statistics.table_rows),
+            integer_cell(1),
+            null_cell(),
+        ],
+    }
+}
+
+/// Apply the literal `SQLStatistics` filters to the sample catalog.
+///
+/// All three names are literal values, not search patterns. The sample has no
+/// catalog or schema, so only a null filter matches there; a null table is
+/// never forwarded (the host rejects it) and an empty name matches no table.
+/// The table statistic is returned for either `Unique` value; `SQL_INDEX_UNIQUE`
+/// restricts the index rows to unique indexes.
+fn filtered_statistics(
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &str,
+    unique: u32,
+) -> Vec<Row> {
+    if !catalog_or_schema_matches(catalog) || !catalog_or_schema_matches(schema) {
+        return Vec::new();
+    }
+    SAMPLE_STATISTICS
+        .iter()
+        .filter(|statistics| statistics.table == table)
+        .flat_map(|statistics| {
+            let mut rows = vec![statistics_table_row(statistics)];
+            // Every sample index is unique, so both `SQL_INDEX_ALL` and
+            // `SQL_INDEX_UNIQUE` include it.
+            if unique == SQL_INDEX_ALL || unique == SQL_INDEX_UNIQUE {
+                rows.push(statistics_index_row(statistics));
+            }
+            rows
+        })
         .collect()
 }
 
@@ -2500,6 +2639,61 @@ fn main() {
                     }
                 }
             }
+            request::Body::GetStatistics(statistics) => {
+                match session.connections.get(&statistics.connection_id) {
+                    None => operation(
+                        request_id,
+                        false,
+                        "HY000",
+                        "unknown connection id",
+                        statistics.connection_id,
+                        None,
+                    ),
+                    Some(false) => operation(
+                        request_id,
+                        false,
+                        "08003",
+                        "connection not open",
+                        statistics.connection_id,
+                        None,
+                    ),
+                    Some(true) if mode == "statistics-fail" => {
+                        let state =
+                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+                        let message = env_var("MOCK_SIDECAR_MESSAGE")
+                            .unwrap_or_else(|| "mock get_statistics failure".to_owned());
+                        operation(
+                            request_id,
+                            false,
+                            &state,
+                            &message,
+                            statistics.connection_id,
+                            None,
+                        )
+                    }
+                    Some(true) => {
+                        // A catalog call replaces the statement's query state.
+                        let key = (statistics.connection_id, statistics.statement_id);
+                        session.pending_fetch.remove(&key);
+                        session.prepared.remove(&key);
+                        let rows = filtered_statistics(
+                            &statistics.catalog,
+                            &statistics.schema,
+                            &statistics.table,
+                            statistics.unique,
+                        );
+                        let mut cursor = CatalogCursor { rows, next: 0 };
+                        let page = cursor.take_page(statistics.max_rows);
+                        session.catalog_cursors.insert(key, cursor);
+                        result_operation(
+                            request_id,
+                            statistics.connection_id,
+                            statistics_result(),
+                            page,
+                        )
+                    }
+                }
+            }
             request::Body::ExecDirect(exec) => match session.connections.get(&exec.connection_id) {
                 None => operation(
                     request_id,
@@ -3300,6 +3494,108 @@ mod tests {
         assert_eq!(text_cell_value(&cells[3]), Some("customer_id"));
         assert_eq!(integer_cell_value(&cells[4]), Some(1));
         assert_eq!(text_cell_value(&cells[5]), Some("PK_customers"));
+    }
+
+    #[test]
+    fn statistics_result_has_the_thirteen_reference_columns() {
+        let columns = statistics_result().columns;
+        let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "TABLE_CAT",
+                "TABLE_SCHEM",
+                "TABLE_NAME",
+                "NON_UNIQUE",
+                "INDEX_QUALIFIER",
+                "INDEX_NAME",
+                "TYPE",
+                "ORDINAL_POSITION",
+                "COLUMN_NAME",
+                "ASC_OR_DESC",
+                "CARDINALITY",
+                "PAGES",
+                "FILTER_CONDITION",
+            ]
+        );
+    }
+
+    #[test]
+    fn statistics_filters_are_literal_and_keep_the_table_statistic() {
+        let type_codes = |rows: &[Row]| -> Vec<i64> {
+            rows.iter()
+                .map(|row| integer_cell_value(&row.cells[6]).expect("TYPE is not NULL"))
+                .collect()
+        };
+
+        // Both `Unique` values return the table statistic and the sample's
+        // unique index.
+        assert_eq!(
+            type_codes(&filtered_statistics(
+                &None,
+                &None,
+                "customers",
+                SQL_INDEX_ALL
+            )),
+            [SQL_TABLE_STAT, SQL_INDEX_CLUSTERED]
+        );
+        assert_eq!(
+            type_codes(&filtered_statistics(
+                &None,
+                &None,
+                "customers",
+                SQL_INDEX_UNIQUE
+            )),
+            [SQL_TABLE_STAT, SQL_INDEX_CLUSTERED]
+        );
+        assert!(filtered_statistics(&None, &None, "c%", SQL_INDEX_ALL).is_empty());
+        assert!(filtered_statistics(&None, &None, "order_", SQL_INDEX_ALL).is_empty());
+        assert!(filtered_statistics(&None, &None, "", SQL_INDEX_ALL).is_empty());
+        assert!(filtered_statistics(&None, &None, "no_such_table_xyz", SQL_INDEX_ALL).is_empty());
+        assert!(
+            filtered_statistics(
+                &Some("flex_odbc_test".to_owned()),
+                &None,
+                "customers",
+                SQL_INDEX_ALL
+            )
+            .is_empty(),
+            "the sample catalog has no catalog name"
+        );
+        assert!(
+            filtered_statistics(&None, &Some("dbo".to_owned()), "customers", SQL_INDEX_ALL)
+                .is_empty(),
+            "the sample catalog has no schema name"
+        );
+    }
+
+    #[test]
+    fn statistics_rows_carry_the_table_statistic_and_index() {
+        let rows = filtered_statistics(&None, &None, "customers", SQL_INDEX_ALL);
+        assert_eq!(rows.len(), 2);
+
+        let table_stat = &rows[0].cells;
+        assert!(table_stat[0].null && table_stat[1].null);
+        assert_eq!(text_cell_value(&table_stat[2]), Some("customers"));
+        assert!(table_stat[3].null && table_stat[4].null && table_stat[5].null);
+        assert_eq!(integer_cell_value(&table_stat[6]), Some(SQL_TABLE_STAT));
+        assert!(
+            table_stat[7].null && table_stat[8].null && table_stat[9].null,
+            "the table statistic has no index columns"
+        );
+        assert_eq!(integer_cell_value(&table_stat[10]), Some(6));
+        assert_eq!(integer_cell_value(&table_stat[11]), Some(1));
+
+        let index = &rows[1].cells;
+        assert_eq!(text_cell_value(&index[2]), Some("customers"));
+        assert_eq!(integer_cell_value(&index[3]), Some(0));
+        assert!(index[4].null);
+        assert_eq!(text_cell_value(&index[5]), Some("PK_customers"));
+        assert_eq!(integer_cell_value(&index[6]), Some(SQL_INDEX_CLUSTERED));
+        assert_eq!(integer_cell_value(&index[7]), Some(1));
+        assert_eq!(text_cell_value(&index[8]), Some("customer_id"));
+        assert_eq!(text_cell_value(&index[9]), Some("A"));
+        assert!(index[12].null);
     }
 
     #[test]

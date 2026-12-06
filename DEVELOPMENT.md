@@ -76,7 +76,8 @@ setup-only `SetupSchema`/`SetupProvider` values are HKLM-only.
   `SQLGetDescField`, `SQLGetDescFieldW`, `SQLSetDescField`, `SQLSetDescFieldW`,
   `SQLCopyDesc`,
   `SQLGetTypeInfo`, `SQLGetTypeInfoW`, `SQLTables`, `SQLTablesW`, `SQLColumns`,
-  `SQLColumnsW`) are
+  `SQLColumnsW`, `SQLPrimaryKeys`, `SQLPrimaryKeysW`, `SQLForeignKeys`,
+  `SQLForeignKeysW`, `SQLStatistics`) are
   exported from
   `ffi/statement.rs`; the
   binding storage and `SQLGetData` read state live on
@@ -88,11 +89,12 @@ setup-only `SetupSchema`/`SetupProvider` values are HKLM-only.
   `odbc/functions.rs`; `SQLGetTypeInfo` (with its wide `SQLGetTypeInfoW`) shares
   `ffi/statement.rs` and builds its
   basic-type catalog in `odbc/type_info.rs`; `SQLTables` (with its wide
-  `SQLTablesW`) and `SQLColumns` (with its wide `SQLColumnsW`)
-  share `ffi/statement.rs`, keep their filter state on the statement
-  (`handles/statement.rs`), and leave the catalogs and pattern semantics to the
-  sidecar backends (`samples/*/model/table_catalog*` and
-  `samples/*/model/column_catalog*`).
+  `SQLTablesW`), `SQLColumns` (with its wide `SQLColumnsW`), `SQLPrimaryKeys`,
+  `SQLForeignKeys`, and the ANSI `SQLStatistics` share `ffi/statement.rs`,
+  keep their filter state on the statement (`handles/statement.rs`), and leave
+  the catalogs and pattern/literal semantics to the sidecar backends
+  (`samples/*/model/table_catalog*`, `column_catalog*`, `primary_key_catalog*`,
+  `foreign_key_catalog*`, and `statistics_catalog*`).
 - Exported functions keep the exact ODBC name (`SQLFetch`, `SQLGetData`).
   Internal wrappers and helpers drop the `SQL` prefix and are named for what
   they do (`connect`, `release_connection`, `alloc_env`).
@@ -201,7 +203,7 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 74 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 70 | Envelope routing, `CsvBackend`, and parameter substitution |
 
-`docs/conformance-matrix.md` maps each of the 69 exports to the SQLSTATEs and
+`docs/conformance-matrix.md` maps each of the 70 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
 The setup tiers are added by ADR 0005: unit tests under `sdk/src/setup/**`
