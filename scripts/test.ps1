@@ -156,6 +156,7 @@ try {
                 'SQLProcedures',
                 'SQLProceduresW',
                 'SQLTablePrivileges',
+                'SQLTablePrivilegesW',
                 'SQLGetDiagRec', 'SQLGetDiagRecW', 'SQLGetDiagField', 'SQLGetDiagFieldW',
                 'SQLSetStmtAttr', 'SQLSetStmtAttrW', 'SQLGetStmtAttr', 'SQLGetStmtAttrW',
                 'SQLSetConnectAttr', 'SQLSetConnectAttrW', 'SQLGetConnectAttr', 'SQLGetConnectAttrW'

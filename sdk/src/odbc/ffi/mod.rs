@@ -42,5 +42,5 @@ pub use statement::{
     SQLPrimaryKeysW, SQLProcedureColumns, SQLProcedureColumnsW, SQLProcedures, SQLProceduresW,
     SQLRowCount, SQLSetCursorName, SQLSetCursorNameW, SQLSetDescField, SQLSetDescFieldW,
     SQLSetDescRec, SQLSetStmtAttr, SQLSetStmtAttrW, SQLStatistics, SQLStatisticsW,
-    SQLTablePrivileges, SQLTables, SQLTablesW,
+    SQLTablePrivileges, SQLTablePrivilegesW, SQLTables, SQLTablesW,
 };

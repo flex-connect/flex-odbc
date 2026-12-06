@@ -3226,6 +3226,10 @@ pub unsafe extern "system" fn SQLProceduresW(
 
 /// Return the table privileges that match the three catalog filters.
 ///
+/// Shared by `SQLTablePrivileges` (ANSI) and `SQLTablePrivilegesW`: `wide`
+/// selects the `SQLWCHAR`-unit reader, while the rest of the behavior is
+/// identical.
+///
 /// This is sidecar-backed: the host forwards the filters verbatim in a
 /// `get_table_privileges` request and installs the returned `Result`/first
 /// `Page` like a query execution, so `SQLFetch`/`SQLGetData`/
@@ -3234,19 +3238,22 @@ pub unsafe extern "system" fn SQLProceduresW(
 /// search patterns, but the host does not interpret any of them. A null filter
 /// pointer is unconstrained; a non-null filter carries its text (including a
 /// zero-length string), and a negative length other than `SQL_NTS` is
-/// `SQL_ERROR`/`HY090`. An open cursor is `SQL_ERROR`/`24000` before any state
-/// change, and a successful call clears the statement's prepared state. A stale
-/// handle or disconnected connection is `SQL_INVALID_HANDLE`; a sidecar
-/// rejection is mapped from the operation reply; an unexpected response is
-/// `HY000`; and a transport failure is `08S01` with the sidecar shut down.
+/// `SQL_ERROR`/`HY090`. `SQL_ATTR_METADATA_ID` is not implemented and defaults
+/// to `SQL_FALSE`, so all three names may be null and `HY009` does not apply.
+/// An open cursor is `SQL_ERROR`/`24000` before any state change, and a
+/// successful call clears the statement's prepared state. A stale handle or
+/// disconnected connection is `SQL_INVALID_HANDLE`; a sidecar rejection is
+/// mapped from the operation reply; an unexpected response is `HY000`; and a
+/// transport failure is `08S01` with the sidecar shut down.
 ///
 /// # Safety
 ///
-/// Each non-null filter pointer must be readable for its length in ANSI bytes,
-/// or NUL-terminated when its length is `SQL_NTS`.
+/// Each non-null filter pointer must be readable for its length (ANSI bytes or
+/// wide units), or NUL-terminated when its length is `SQL_NTS`.
 unsafe fn table_privileges(
     statement_handle: SQLHSTMT,
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
+    wide: bool,
 ) -> SQLRETURN {
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
@@ -3286,12 +3293,22 @@ unsafe fn table_privileges(
     // SQL_NTS is invalid.
     // SAFETY: the caller guarantees each non-null buffer is readable for its
     // length, or NUL-terminated for SQL_NTS.
-    let read = unsafe {
-        (
-            read_filter(catalog_name.cast::<SQLCHAR>(), name_length1),
-            read_filter(schema_name.cast::<SQLCHAR>(), name_length2),
-            read_filter(table_name.cast::<SQLCHAR>(), name_length3),
-        )
+    let read = if wide {
+        unsafe {
+            (
+                read_wide_filter(catalog_name.cast::<SQLWCHAR>(), name_length1),
+                read_wide_filter(schema_name.cast::<SQLWCHAR>(), name_length2),
+                read_wide_filter(table_name.cast::<SQLWCHAR>(), name_length3),
+            )
+        }
+    } else {
+        unsafe {
+            (
+                read_filter(catalog_name.cast::<SQLCHAR>(), name_length1),
+                read_filter(schema_name.cast::<SQLCHAR>(), name_length2),
+                read_filter(table_name.cast::<SQLCHAR>(), name_length3),
+            )
+        }
     };
     let filters = match read {
         (Ok(catalog), Ok(schema), Ok(table)) => handles::TablePrivilegeFilters {
@@ -3376,6 +3393,40 @@ pub unsafe extern "system" fn SQLTablePrivileges(
                     (schema_name.cast(), name_length2),
                     (table_name.cast(), name_length3),
                 ],
+                false,
+            )
+        }
+    })
+}
+
+/// Return the table privileges that match the three wide catalog filters.
+///
+/// The three name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..3`
+/// count `SQLWCHAR` units, not bytes. `CatalogName` is a literal value and
+/// `SchemaName`/`TableName` are string search patterns; a null pointer leaves
+/// that dimension unconstrained and its length is ignored. See
+/// [`table_privileges`] for the shared behavior.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLTablePrivilegesW(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            table_privileges(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                ],
+                true,
             )
         }
     })
