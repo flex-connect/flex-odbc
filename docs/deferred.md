@@ -1386,6 +1386,17 @@ behavior to resolve an item silently.
   `set_desc_field_rows_processed_ptr_ipd` stays green and gets a host unit
   test for the record-0 rule. The fixture is frozen and coding proceeds.
 
+### 2026-12-06 — SQLSetDescField does not enforce `22001` for an over-long IPD `SQL_DESC_NAME` — open
+- Found by: odbc-reviewer, while reviewing `SQLSetDescField` (Phase 5)
+- Observed: the reference's SQLSTATE table returns `22001` when
+  `FieldIdentifier` is `SQL_DESC_NAME` and `BufferLength` exceeds the driver's
+  `SQL_MAX_IDENTIFIER_LEN`. The host stores any accepted name and does not
+  model an identifier length; no capture or scenario exercises the
+  over-length case (`SQLGetInfo` does not advertise
+  `SQL_MAX_IDENTIFIER_LEN`).
+- Needed: define the driver's identifier limit and enforce `22001`, or capture
+  the case first. Deferred until a fixture covers it; no behavior change now.
+
 ## Statement and connection attributes (Phase 5)
 
 ### 2026-12-05 — `.claude/rules` are stale after SQLForeignKeys and SQLForeignKeysW — open
