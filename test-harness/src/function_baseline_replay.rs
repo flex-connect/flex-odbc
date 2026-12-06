@@ -41,8 +41,8 @@ use crate::{
     SQL_DESC_TABLE_NAME, SQL_DESC_TYPE, SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED, SQL_DESC_UNSIGNED,
     SQL_DESC_UPDATABLE, SQL_DROP, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
     SQL_NULL_DATA, SQL_PARAM_INPUT, SQL_RESET_PARAMS, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO,
-    SQL_UNBIND, SQLHANDLE, SQLHDBC, SQLHDESC, SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLRETURN,
-    SQLSMALLINT, SQLULEN, SQLUSMALLINT,
+    SQL_UNBIND, SQLHANDLE, SQLHDBC, SQLHDESC, SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLPOINTER,
+    SQLRETURN, SQLSMALLINT, SQLULEN, SQLUSMALLINT,
 };
 
 /// The connection string the replay uses for "default"/"given" connect steps.
@@ -95,6 +95,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLGetDescRec",
     "SQLSetDescField",
     "SQLSetDescFieldW",
+    "SQLSetDescRec",
     "SQLCopyDesc",
     "SQLGetStmtAttr",
     "SQLSetStmtAttr",
@@ -1385,6 +1386,65 @@ fn execute_step(
                     buffer_length,
                 )
             };
+            Ok(outcome(driver, return_code, SQL_HANDLE_DESC, handle, pick))
+        }
+        "SQLSetDescRec" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let rec = arg_i64(step, "recNumber")?;
+            let rec = SQLSMALLINT::try_from(rec).map_err(|_| {
+                format!("step '{}': recNumber {rec} is outside SQLSMALLINT", step.id)
+            })?;
+            let type_code = bind_target_type_code(arg_str(step, "type")?)?;
+            let sub_type = arg_i64(step, "subType")?;
+            let sub_type = SQLSMALLINT::try_from(sub_type).map_err(|_| {
+                format!(
+                    "step '{}': subType {sub_type} is outside SQLSMALLINT",
+                    step.id
+                )
+            })?;
+            let length = arg_i64(step, "length")? as SQLLEN;
+            let precision = arg_i64(step, "precision")?;
+            let precision = SQLSMALLINT::try_from(precision).map_err(|_| {
+                format!(
+                    "step '{}': precision {precision} is outside SQLSMALLINT",
+                    step.id
+                )
+            })?;
+            let scale = arg_i64(step, "scale")?;
+            let scale = SQLSMALLINT::try_from(scale)
+                .map_err(|_| format!("step '{}': scale {scale} is outside SQLSMALLINT", step.id))?;
+            // "buffer" is a real (non-null) anchor address, "null" is the null
+            // pointer. The host stores the address and only ever tests it.
+            let mut data_anchor = [0u8; std::mem::size_of::<usize>()];
+            let mut string_length_anchor = [0u8; std::mem::size_of::<usize>()];
+            let mut indicator_anchor = [0u8; std::mem::size_of::<usize>()];
+            let pointer = |name: &str,
+                           anchor: &mut [u8; std::mem::size_of::<usize>()]|
+             -> Result<Option<SQLPOINTER>, String> {
+                match arg_str(step, name)? {
+                    "buffer" => Ok(Some(anchor.as_mut_ptr().cast::<std::ffi::c_void>())),
+                    "null" => Ok(None),
+                    other => Err(format!(
+                        "step '{}': unknown SQLSetDescRec {name} '{other}'",
+                        step.id
+                    )),
+                }
+            };
+            let data_ptr = pointer("dataPtr", &mut data_anchor)?;
+            let string_length_ptr = pointer("stringLengthPtr", &mut string_length_anchor)?;
+            let indicator_ptr = pointer("indicatorPtr", &mut indicator_anchor)?;
+            let return_code = driver.set_desc_rec(
+                handle,
+                rec,
+                type_code,
+                sub_type,
+                length,
+                precision,
+                scale,
+                data_ptr,
+                string_length_ptr,
+                indicator_ptr,
+            );
             Ok(outcome(driver, return_code, SQL_HANDLE_DESC, handle, pick))
         }
         "SQLCopyDesc" => {
@@ -3099,6 +3159,15 @@ mod tests {
                 "set_desc_field_w_negative_rec_number",
                 "set_desc_field_w_numeric_ignores_buffer_length",
                 "set_desc_field_w_read_only_alloc_type",
+                "set_desc_rec_ard_null_data_ptr_unbinds",
+                "set_desc_rec_explicit_count_growth",
+                "set_desc_rec_explicit_numeric_precision_scale",
+                "set_desc_rec_explicit_record_round_trip",
+                "set_desc_rec_implicit_ard_round_trip",
+                "set_desc_rec_ipd_bookmark_rec_number",
+                "set_desc_rec_ird_handle",
+                "set_desc_rec_negative_rec_number",
+                "set_desc_rec_null_pointers",
                 "set_env_attr_after_alloc_connect",
                 "set_env_attr_invalid_value",
                 "set_env_attr_valid_odbc3",

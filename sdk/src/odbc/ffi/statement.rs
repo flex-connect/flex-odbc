@@ -4445,6 +4445,96 @@ unsafe fn get_desc_rec(
     return_code
 }
 
+/// `SQLSetDescRec` (ANSI): write one descriptor record's binding fields.
+///
+/// Host-local: the descriptor is host state and no sidecar frame is sent. It
+/// sets `SQL_DESC_TYPE`/`SQL_DESC_CONCISE_TYPE`, `SQL_DESC_OCTET_LENGTH`,
+/// `SQL_DESC_PRECISION`, `SQL_DESC_SCALE`, and the data, octet-length, and
+/// indicator pointers; a record past `SQL_DESC_COUNT` grows the count to it.
+/// A null `DataPtr` on an ARD or an explicitly allocated descriptor releases
+/// the record, so the count shrinks. A negative record and record 0 are
+/// `07009`; an IRD is `HY016`. Diagnostics post on the descriptor handle.
+///
+/// # Safety
+///
+/// The three pointer arguments are stored as addresses; the caller owns any
+/// buffer they refer to.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "system" fn SQLSetDescRec(
+    descriptor_handle: SQLHDESC,
+    rec_number: SQLSMALLINT,
+    type_code: SQLSMALLINT,
+    sub_type: SQLSMALLINT,
+    length: SQLLEN,
+    precision: SQLSMALLINT,
+    scale: SQLSMALLINT,
+    data_pointer: SQLPOINTER,
+    string_length_pointer: *mut SQLLEN,
+    indicator_pointer: *mut SQLLEN,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+        set_desc_rec(
+            descriptor_handle,
+            rec_number,
+            type_code,
+            sub_type,
+            length,
+            precision,
+            scale,
+            data_pointer,
+            string_length_pointer,
+            indicator_pointer,
+        )
+    })
+}
+
+/// Shared body of `SQLSetDescRec`.
+#[allow(clippy::too_many_arguments)]
+fn set_desc_rec(
+    descriptor_handle: SQLHDESC,
+    rec_number: SQLSMALLINT,
+    type_code: SQLSMALLINT,
+    sub_type: SQLSMALLINT,
+    length: SQLLEN,
+    precision: SQLSMALLINT,
+    scale: SQLSMALLINT,
+    data_pointer: SQLPOINTER,
+    string_length_pointer: *mut SQLLEN,
+    indicator_pointer: *mut SQLLEN,
+) -> SQLRETURN {
+    let Some(desc_id) = handles::from_handle(descriptor_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(desc) = handles::get_desc(desc_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    desc.diags.clear();
+
+    let data_ptr = (!data_pointer.is_null()).then_some(data_pointer as usize);
+    let octet_length_ptr =
+        (!string_length_pointer.is_null()).then_some(string_length_pointer as usize);
+    let indicator_ptr = (!indicator_pointer.is_null()).then_some(indicator_pointer as usize);
+
+    match desc.set_desc_rec(
+        i32::from(rec_number),
+        type_code,
+        sub_type,
+        length,
+        precision,
+        scale,
+        data_ptr,
+        octet_length_ptr,
+        indicator_ptr,
+    ) {
+        Ok(()) => SQL_SUCCESS,
+        Err(error) => {
+            set_descriptor_set_error(&desc.diags, error);
+            SQL_ERROR
+        }
+    }
+}
+
 /// `SQLSetDescField` (ANSI): write one header or record field of a descriptor.
 ///
 /// Host-local: the descriptor is host state and no sidecar frame is sent. An

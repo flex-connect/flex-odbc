@@ -74,7 +74,7 @@ setup-only `SetupSchema`/`SetupProvider` values are HKLM-only.
   `SQLDescribeParam`, `SQLNumResultCols`, `SQLDescribeCol`,
   `SQLColAttribute`, `SQLRowCount`, `SQLFreeStmt`, `SQLCloseCursor`,
   `SQLGetDescField`, `SQLGetDescFieldW`, `SQLGetDescRec`, `SQLSetDescField`,
-  `SQLSetDescFieldW`,
+  `SQLSetDescFieldW`, `SQLSetDescRec`,
   `SQLCopyDesc`,
   `SQLGetTypeInfo`, `SQLGetTypeInfoW`, `SQLTables`, `SQLTablesW`, `SQLColumns`,
   `SQLColumnsW`, `SQLPrimaryKeys`, `SQLPrimaryKeysW`, `SQLForeignKeys`,
@@ -177,7 +177,7 @@ The test tiers are:
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 230 | One module, including private items |
 | Unit | `samples/rust-sample/src/**` | 95 | CSV backend, data parsing, envelope handling, parameter substitution |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 52 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 53 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
 | SDK conformance | `test-harness/tests/connection_attributes.rs` | 1 | Host-local connection attributes, live-value gates, and invalidation |
@@ -209,7 +209,7 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 85 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 80 | Envelope routing, `CsvBackend`, and parameter substitution |
 
-`docs/conformance-matrix.md` maps each of the 75 exports to the SQLSTATEs and
+`docs/conformance-matrix.md` maps each of the 76 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
 The setup tiers are added by ADR 0005: unit tests under `sdk/src/setup/**`
