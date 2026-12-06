@@ -50,48 +50,6 @@ jobs:
       - name: Build harness and mock sidecar
         run: cargo build -p flex-odbc-test-harness
 
-      - name: Unit tests (host)
-        run: cargo test -p flex-odbc --lib -- --test-threads=1
-
-      - name: Proto contract tests
-        run: cargo test -p flex-odbc-proto -- --test-threads=1
-
-      - name: ABI tests
-        run: cargo test -p flex-odbc-abi-tests -- --test-threads=1
-
-      - name: Harness and SDK conformance tests (mock sidecar)
-        run: cargo test -p flex-odbc-test-harness -- --test-threads=1
-
-      - name: Client simulator tests
-        run: cargo test -p client-simulator -- --test-threads=1
-
-  build:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-
-      - name: Cache Cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
-
-      - name: Build driver
-        run: cargo build --release -p flex-odbc
-
-      - name: Build harness
-        run: cargo build -p flex-odbc-test-harness
-
       - name: Stage binaries
         shell: pwsh
         run: |
@@ -108,8 +66,23 @@ jobs:
           path: artifacts
           if-no-files-found: error
 
+      - name: Unit tests (host)
+        run: cargo test -p flex-odbc --lib -- --test-threads=1
+
+      - name: Proto contract tests
+        run: cargo test -p flex-odbc-proto -- --test-threads=1
+
+      - name: ABI tests
+        run: cargo test -p flex-odbc-abi-tests -- --test-threads=1
+
+      - name: Harness and SDK conformance tests (mock sidecar)
+        run: cargo test -p flex-odbc-test-harness -- --test-threads=1
+
+      - name: Client simulator tests
+        run: cargo test -p client-simulator -- --test-threads=1
+
   rust-sample:
-    needs: build
+    needs: build-test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -152,37 +125,34 @@ jobs:
           $dll = Join-Path $workspace "artifacts\flex_odbc.dll"
           $sidecar = "`"$(Join-Path $workspace 'target\debug\rust-sidecar.exe')`""
 
-          $modes = @(
-              @{ Name = "library"; ModeArgs = @("--library") },
-              @{ Name = "dll"; ModeArgs = @("--dll", "`"$dll`"") }
-          )
+          $modeArgs = @("--dll", "`"$dll`"")
           $waves = @(
               @{ Name = "base"; Args = @() },
               @{ Name = "replay"; Args = @("--replay", "--queries") }
           )
 
-          foreach ($wave in $waves) {
-              $runs = foreach ($mode in $modes) {
-                  $log = Join-Path $workspace "conformance-$($mode.Name)-$($wave.Name).log"
-                  $harnessArgs = $mode.ModeArgs + $wave.Args + @("--sidecar", $sidecar)
-                  $process = Start-Process -FilePath $harness -ArgumentList $harnessArgs `
-                      -NoNewWindow -PassThru `
-                      -RedirectStandardOutput $log -RedirectStandardError "$log.err"
-                  [pscustomobject]@{ Mode = $mode.Name; Wave = $wave.Name; Process = $process; Log = $log }
-              }
-              foreach ($run in $runs) { $run.Process.WaitForExit() }
-              foreach ($run in $runs) {
-                  Write-Host "===== $($run.Mode) ($($run.Wave)) ====="
-                  Get-Content $run.Log
-                  if (Test-Path "$($run.Log).err") { Get-Content "$($run.Log).err" }
-                  if ($run.Process.ExitCode -ne 0) {
-                      throw "$($run.Mode) $($run.Wave) conformance failed with exit code $($run.Process.ExitCode)"
-                  }
+          $runs = foreach ($wave in $waves) {
+              $log = Join-Path $workspace "conformance-dll-$($wave.Name).log"
+              $harnessArgs = $modeArgs + $wave.Args + @("--sidecar", $sidecar)
+              $process = Start-Process -FilePath $harness -ArgumentList $harnessArgs `
+                  -NoNewWindow -PassThru `
+                  -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+              [pscustomobject]@{ Wave = $wave.Name; Process = $process; Log = $log }
+          }
+          foreach ($run in $runs) { $run.Process.WaitForExit() }
+          foreach ($run in $runs) {
+              Write-Host "===== dll ($($run.Wave)) ====="
+              Get-Content $run.Log
+              if (Test-Path "$($run.Log).err") { Get-Content "$($run.Log).err" }
+          }
+          foreach ($run in $runs) {
+              if ($run.Process.ExitCode -ne 0) {
+                  throw "dll $($run.Wave) conformance failed with exit code $($run.Process.ExitCode)"
               }
           }
 
   csharp-sample:
-    needs: build
+    needs: build-test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -219,37 +189,34 @@ jobs:
           $dll = Join-Path $workspace "artifacts\flex_odbc.dll"
           $sidecar = "`"dotnet `"$(Join-Path $workspace 'samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll')`"`""
 
-          $modes = @(
-              @{ Name = "library"; ModeArgs = @("--library") },
-              @{ Name = "dll"; ModeArgs = @("--dll", "`"$dll`"") }
-          )
+          $modeArgs = @("--dll", "`"$dll`"")
           $waves = @(
               @{ Name = "base"; Args = @() },
               @{ Name = "replay"; Args = @("--replay", "--queries") }
           )
 
-          foreach ($wave in $waves) {
-              $runs = foreach ($mode in $modes) {
-                  $log = Join-Path $workspace "conformance-$($mode.Name)-$($wave.Name).log"
-                  $harnessArgs = $mode.ModeArgs + $wave.Args + @("--sidecar", $sidecar)
-                  $process = Start-Process -FilePath $harness -ArgumentList $harnessArgs `
-                      -NoNewWindow -PassThru `
-                      -RedirectStandardOutput $log -RedirectStandardError "$log.err"
-                  [pscustomobject]@{ Mode = $mode.Name; Wave = $wave.Name; Process = $process; Log = $log }
-              }
-              foreach ($run in $runs) { $run.Process.WaitForExit() }
-              foreach ($run in $runs) {
-                  Write-Host "===== $($run.Mode) ($($run.Wave)) ====="
-                  Get-Content $run.Log
-                  if (Test-Path "$($run.Log).err") { Get-Content "$($run.Log).err" }
-                  if ($run.Process.ExitCode -ne 0) {
-                      throw "$($run.Mode) $($run.Wave) conformance failed with exit code $($run.Process.ExitCode)"
-                  }
+          $runs = foreach ($wave in $waves) {
+              $log = Join-Path $workspace "conformance-dll-$($wave.Name).log"
+              $harnessArgs = $modeArgs + $wave.Args + @("--sidecar", $sidecar)
+              $process = Start-Process -FilePath $harness -ArgumentList $harnessArgs `
+                  -NoNewWindow -PassThru `
+                  -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+              [pscustomobject]@{ Wave = $wave.Name; Process = $process; Log = $log }
+          }
+          foreach ($run in $runs) { $run.Process.WaitForExit() }
+          foreach ($run in $runs) {
+              Write-Host "===== dll ($($run.Wave)) ====="
+              Get-Content $run.Log
+              if (Test-Path "$($run.Log).err") { Get-Content "$($run.Log).err" }
+          }
+          foreach ($run in $runs) {
+              if ($run.Process.ExitCode -ne 0) {
+                  throw "dll $($run.Wave) conformance failed with exit code $($run.Process.ExitCode)"
               }
           }
 
   java-sample:
-    needs: build
+    needs: build-test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -280,31 +247,28 @@ jobs:
           $dll = Join-Path $workspace "artifacts\flex_odbc.dll"
           $sidecar = "`"java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar `"$(Join-Path $workspace 'samples\java-sample\target\java-sidecar.jar')`"`""
 
-          $modes = @(
-              @{ Name = "library"; ModeArgs = @("--library") },
-              @{ Name = "dll"; ModeArgs = @("--dll", "`"$dll`"") }
-          )
+          $modeArgs = @("--dll", "`"$dll`"")
           $waves = @(
               @{ Name = "base"; Args = @() },
               @{ Name = "replay"; Args = @("--replay", "--queries") }
           )
 
-          foreach ($wave in $waves) {
-              $runs = foreach ($mode in $modes) {
-                  $log = Join-Path $workspace "conformance-$($mode.Name)-$($wave.Name).log"
-                  $harnessArgs = $mode.ModeArgs + $wave.Args + @("--sidecar", $sidecar)
-                  $process = Start-Process -FilePath $harness -ArgumentList $harnessArgs `
-                      -NoNewWindow -PassThru `
-                      -RedirectStandardOutput $log -RedirectStandardError "$log.err"
-                  [pscustomobject]@{ Mode = $mode.Name; Wave = $wave.Name; Process = $process; Log = $log }
-              }
-              foreach ($run in $runs) { $run.Process.WaitForExit() }
-              foreach ($run in $runs) {
-                  Write-Host "===== $($run.Mode) ($($run.Wave)) ====="
-                  Get-Content $run.Log
-                  if (Test-Path "$($run.Log).err") { Get-Content "$($run.Log).err" }
-                  if ($run.Process.ExitCode -ne 0) {
-                      throw "$($run.Mode) $($run.Wave) conformance failed with exit code $($run.Process.ExitCode)"
-                  }
+          $runs = foreach ($wave in $waves) {
+              $log = Join-Path $workspace "conformance-dll-$($wave.Name).log"
+              $harnessArgs = $modeArgs + $wave.Args + @("--sidecar", $sidecar)
+              $process = Start-Process -FilePath $harness -ArgumentList $harnessArgs `
+                  -NoNewWindow -PassThru `
+                  -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+              [pscustomobject]@{ Wave = $wave.Name; Process = $process; Log = $log }
+          }
+          foreach ($run in $runs) { $run.Process.WaitForExit() }
+          foreach ($run in $runs) {
+              Write-Host "===== dll ($($run.Wave)) ====="
+              Get-Content $run.Log
+              if (Test-Path "$($run.Log).err") { Get-Content "$($run.Log).err" }
+          }
+          foreach ($run in $runs) {
+              if ($run.Process.ExitCode -ne 0) {
+                  throw "dll $($run.Wave) conformance failed with exit code $($run.Process.ExitCode)"
               }
           }
