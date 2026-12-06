@@ -7,14 +7,19 @@
 //! Discovery order (highest precedence first):
 //! 1. `FLEX_ODBC_CONFIG` (test/deployment override; when set, this exact file
 //!    must exist and be readable)
-//! 2. `HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` (64-bit view), with the
-//!    `SidecarCommand`, `ProtocolType`, and `IpcMode` values
+//! 2. the resolved `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>` key (64-bit
+//!    view), with the `SidecarCommand`, `ProtocolType`, `IpcMode`,
+//!    `SetupSchema`, and `SetupProvider` values. The subkey follows the
+//!    driver identifier: an explicit `lpszDriver` or `DRIVER=` value, or a
+//!    resolved DSN's `Driver=` value; a DLL path matches the entry whose
+//!    `Driver` value is that path; otherwise `flex-odbc`.
 //! 3. `<dll dir>\config\driver.properties`
 //! 4. `<dll dir>\driver.properties`
 //!
 //! A present driver key that omits a value falls through to the property file
 //! for that value. Only `HKLM` is read: `SidecarCommand` names an executable, so
-//! a user-writable `HKCU` value would be an execution path.
+//! a user-writable `HKCU` value would be an execution path. The setup values
+//! are raw: the setup/provider phase validates them.
 //!
 //! The process current directory is deliberately not searched: the DLL is
 //! loaded into arbitrary host applications, and a document folder should never
@@ -37,6 +42,14 @@ pub const DRIVER_NAME: &str = "flex-odbc";
 pub const REGISTRY_SIDECAR_COMMAND: &str = "SidecarCommand";
 pub const REGISTRY_PROTOCOL_TYPE: &str = "ProtocolType";
 pub const REGISTRY_IPC_MODE: &str = "IpcMode";
+pub const REGISTRY_SETUP_SCHEMA: &str = "SetupSchema";
+pub const REGISTRY_SETUP_PROVIDER: &str = "SetupProvider";
+
+pub const PROPERTY_SETUP_SCHEMA: &str = "setup.schema";
+pub const PROPERTY_SETUP_PROVIDER: &str = "setup.provider";
+
+/// The `ODBCINST.INI` base key, in production under `HKLM`.
+const ODBCINST_INI: &str = r"SOFTWARE\ODBC\ODBCINST.INI";
 
 /// Per-request deadline used when `ipc.timeout.ms` is not configured.
 pub const DEFAULT_IPC_TIMEOUT_MS: u64 = 30_000;
@@ -51,6 +64,11 @@ pub struct DriverConfig {
     pub ipc_mode: String,
     /// Per-request deadline in milliseconds; `0` disables it.
     pub ipc_timeout_ms: u64,
+    /// Raw `SetupSchema` registry value or `setup.schema` property file value.
+    pub setup_schema: Option<PathBuf>,
+    /// Raw `SetupProvider` registry value or `setup.provider` property file
+    /// value.
+    pub setup_provider: Option<String>,
 }
 
 impl DriverConfig {
@@ -69,10 +87,11 @@ pub struct LoadedConfig {
     pub path: PathBuf,
 }
 
-/// The `ODBCINST.INI` driver entry to read.
+/// The resolved `ODBCINST.INI` driver entry to read.
 ///
-/// Production always passes `HKLM` and `SOFTWARE\ODBC\ODBCINST.INI\flex-odbc`.
-/// Tests inject `HKCU` and a throwaway key so they never touch machine state.
+/// Production resolves `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>` from the
+/// driver identifier. Tests inject `HKCU` and a throwaway base with a
+/// `flex-odbc` subkey.
 #[derive(Debug, Clone)]
 struct RegistryLocation {
     #[cfg(windows)]
@@ -82,22 +101,14 @@ struct RegistryLocation {
 }
 
 impl RegistryLocation {
-    fn production() -> Self {
-        #[cfg(windows)]
-        {
-            Self {
-                root: platform::registry::Root::LocalMachine,
-                hive: "HKLM",
-                path: driver_key_path(),
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            Self {
-                hive: "HKLM",
-                path: driver_key_path(),
-            }
-        }
+    fn resolve(base: &RegistryBase, identifier: Option<&str>) -> Result<Self, ConfigError> {
+        let path = resolve_driver_key(base, identifier)?;
+        Ok(Self {
+            #[cfg(windows)]
+            root: base.root,
+            hive: base.hive,
+            path,
+        })
     }
 
     fn display(&self) -> String {
@@ -105,8 +116,149 @@ impl RegistryLocation {
     }
 }
 
-fn driver_key_path() -> String {
-    format!(r"SOFTWARE\ODBC\ODBCINST.INI\{DRIVER_NAME}")
+/// The `ODBCINST.INI` base that a driver key is resolved beneath.
+#[derive(Debug, Clone)]
+struct RegistryBase {
+    #[cfg(windows)]
+    root: platform::registry::Root,
+    hive: &'static str,
+    path: String,
+}
+
+impl RegistryBase {
+    fn production() -> Self {
+        #[cfg(windows)]
+        {
+            Self {
+                root: platform::registry::Root::LocalMachine,
+                hive: "HKLM",
+                path: ODBCINST_INI.to_owned(),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Self {
+                hive: "HKLM",
+                path: ODBCINST_INI.to_owned(),
+            }
+        }
+    }
+
+    fn subkey(&self, name: &str) -> String {
+        format!(r"{}\{}", self.path, name)
+    }
+
+    #[cfg(windows)]
+    fn display(&self) -> String {
+        format!(r"{}\{}", self.hive, self.path)
+    }
+}
+
+/// Choose the driver identifier: an explicit `lpszDriver` or `DRIVER=` value
+/// wins over a resolved DSN's `Driver=`. Blank counts as absent.
+pub fn select_driver_identifier<'a>(
+    explicit: Option<&'a str>,
+    dsn_driver: Option<&'a str>,
+) -> Option<&'a str> {
+    explicit
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| dsn_driver.map(str::trim).filter(|value| !value.is_empty()))
+}
+
+/// Whether an identifier names a DLL path rather than a driver description.
+#[cfg(windows)]
+fn looks_like_driver_path(identifier: &str) -> bool {
+    identifier.contains(['\\', '/']) || identifier.to_ascii_lowercase().ends_with(".dll")
+}
+
+/// Resolve the ODBCINST.INI subkey name for `identifier`.
+#[cfg(windows)]
+fn resolve_driver_key(
+    base: &RegistryBase,
+    identifier: Option<&str>,
+) -> Result<String, ConfigError> {
+    use platform::registry::RegistryValueError;
+
+    let Some(identifier) = identifier.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(base.subkey(DRIVER_NAME));
+    };
+
+    // Step 2: the identifier itself may be a registered subkey name, either a
+    // driver description or a DLL path.
+    let direct = base.subkey(identifier);
+    match platform::registry::open(base.root, &direct) {
+        Ok(Some(_)) => return Ok(direct),
+        Ok(None) => {}
+        Err(code) => {
+            return Err(ConfigError::RegistryOpen {
+                key: format!(r"{}\{}", base.hive, direct),
+                code,
+            });
+        }
+    }
+
+    // Step 3: a path-like identifier matches a subkey's `Driver` value.
+    if looks_like_driver_path(identifier) {
+        let base_display = base.display();
+        let Some(key) = platform::registry::open(base.root, &base.path).map_err(|code| {
+            ConfigError::RegistryOpen {
+                key: base_display.clone(),
+                code,
+            }
+        })?
+        else {
+            return Ok(base.subkey(DRIVER_NAME));
+        };
+        let mut names =
+            platform::registry::enum_subkeys(&key).map_err(|code| ConfigError::RegistryEnum {
+                key: base_display.clone(),
+                code,
+            })?;
+        names.sort_by_key(|name| name.to_ascii_lowercase());
+
+        let target = identifier.replace('/', "\\");
+        let target = target.trim();
+        for name in names {
+            let path = base.subkey(&name);
+            let display = format!(r"{}\{}", base.hive, path);
+            let Some(subkey) = platform::registry::open(base.root, &path).map_err(|code| {
+                ConfigError::RegistryOpen {
+                    key: display.clone(),
+                    code,
+                }
+            })?
+            else {
+                continue;
+            };
+            match platform::registry::read_string(&subkey, "Driver") {
+                Ok(Some(value)) if value.eq_ignore_ascii_case(target) => {
+                    return Ok(path);
+                }
+                Ok(_) => {}
+                Err(RegistryValueError::Read(code)) => {
+                    return Err(ConfigError::RegistryRead {
+                        key: display,
+                        value: "Driver",
+                        code,
+                    });
+                }
+                // A non-string `Driver` value cannot name a DLL path.
+                Err(RegistryValueError::Type(_)) => {}
+            }
+        }
+    }
+
+    // Step 4: the built-in fallback.
+    Ok(base.subkey(DRIVER_NAME))
+}
+
+#[cfg(not(windows))]
+fn resolve_driver_key(
+    base: &RegistryBase,
+    _identifier: Option<&str>,
+) -> Result<String, ConfigError> {
+    Ok(base.subkey(DRIVER_NAME))
 }
 
 /// Registry values read from the driver entry. Each is optional because a
@@ -116,9 +268,14 @@ struct RegistryValues {
     sidecar_command: Option<String>,
     protocol_type: Option<String>,
     ipc_mode: Option<String>,
+    setup_schema: Option<String>,
+    setup_provider: Option<String>,
 }
 
 impl RegistryValues {
+    /// Whether the key supplies any connection configuration. Setup-only
+    /// values do not count: they must not turn an otherwise empty key into a
+    /// usable configuration.
     fn has_any_value(&self) -> bool {
         [&self.sidecar_command, &self.protocol_type, &self.ipc_mode]
             .into_iter()
@@ -128,7 +285,24 @@ impl RegistryValues {
 
 impl DriverConfig {
     pub fn load() -> Result<LoadedConfig, ConfigError> {
-        Self::load_with(&RegistryLocation::production(), &file_candidates())
+        Self::load_for_driver(None)
+    }
+
+    /// Load the configuration for a driver identifier, resolving its
+    /// ODBCINST.INI key. `None` selects the `flex-odbc` fallback key.
+    pub fn load_for_driver(identifier: Option<&str>) -> Result<LoadedConfig, ConfigError> {
+        Self::load_for_driver_in(&RegistryBase::production(), identifier)
+    }
+
+    fn load_for_driver_in(
+        base: &RegistryBase,
+        identifier: Option<&str>,
+    ) -> Result<LoadedConfig, ConfigError> {
+        if let Some(result) = load_env_override() {
+            return result;
+        }
+        let registry = RegistryLocation::resolve(base, identifier)?;
+        Self::load_with(&registry, &file_candidates())
     }
 
     fn load_with(
@@ -138,13 +312,8 @@ impl DriverConfig {
         // An explicitly selected configuration must be the one that is used: a
         // typo in FLEX_ODBC_CONFIG is an error, not a reason to load another
         // file, and it overrides the registry.
-        if let Some(value) = std::env::var_os(CONFIG_PATH_ENV).filter(|value| !value.is_empty()) {
-            let path = PathBuf::from(value);
-            let text = read_text(&path)?;
-            return Ok(LoadedConfig {
-                config: Self::parse(&text)?,
-                path,
-            });
+        if let Some(result) = load_env_override() {
+            return result;
         }
 
         let registry_values = read_registry(registry)?;
@@ -217,8 +386,23 @@ impl DriverConfig {
             protocol_type: required(registry_value(&registry.protocol_type), "protocol.type")?,
             ipc_mode: required(registry_value(&registry.ipc_mode), "ipc.mode")?,
             ipc_timeout_ms,
+            setup_schema: registry_value(&registry.setup_schema)
+                .or_else(|| file_value(PROPERTY_SETUP_SCHEMA))
+                .map(PathBuf::from),
+            setup_provider: registry_value(&registry.setup_provider)
+                .or_else(|| file_value(PROPERTY_SETUP_PROVIDER))
+                .map(str::to_owned),
         })
     }
+}
+
+/// The `FLEX_ODBC_CONFIG` early return, shared by both load paths.
+fn load_env_override() -> Option<Result<LoadedConfig, ConfigError>> {
+    let value = std::env::var_os(CONFIG_PATH_ENV).filter(|value| !value.is_empty())?;
+    let path = PathBuf::from(value);
+    let result = read_text(&path)
+        .and_then(|text| DriverConfig::parse(&text).map(|config| LoadedConfig { config, path }));
+    Some(result)
 }
 
 fn parse_properties(text: &str) -> HashMap<String, String> {
@@ -311,6 +495,8 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
         sidecar_command: read(REGISTRY_SIDECAR_COMMAND)?,
         protocol_type: read(REGISTRY_PROTOCOL_TYPE)?,
         ipc_mode: read(REGISTRY_IPC_MODE)?,
+        setup_schema: read(REGISTRY_SETUP_SCHEMA)?,
+        setup_provider: read(REGISTRY_SETUP_PROVIDER)?,
     })
 }
 
@@ -382,10 +568,11 @@ mod tests {
         }
     }
 
-    /// A throwaway `HKCU\SOFTWARE\FlexOdbcTests\...` key. It is removed on
-    /// drop, so a failed assertion still cleans up.
+    /// A throwaway `HKCU\SOFTWARE\FlexOdbcTests\...` ODBCINST.INI-style base.
+    /// It is removed on drop, so a failed assertion still cleans up.
     #[cfg(windows)]
     struct TestKey {
+        base: RegistryBase,
         location: RegistryLocation,
         path: String,
         key: Option<platform::registry::Key>,
@@ -397,31 +584,47 @@ mod tests {
             use std::sync::atomic::{AtomicUsize, Ordering};
 
             static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let path = format!(
+            let base_path = format!(
                 r"SOFTWARE\FlexOdbcTests\test-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             );
-            let key = platform::registry::create(platform::registry::Root::CurrentUser, &path)
-                .expect(
-                    "create the HKCU test key; the test needs permission to create keys under \
-                     HKCU\\SOFTWARE\\FlexOdbcTests",
-                );
+            let base = RegistryBase {
+                root: platform::registry::Root::CurrentUser,
+                hive: "HKCU",
+                path: base_path,
+            };
+            let path = base.subkey(DRIVER_NAME);
+            let key = platform::registry::create(base.root, &path).expect(
+                "create the HKCU test key; the test needs permission to create keys under \
+                 HKCU\\SOFTWARE\\FlexOdbcTests",
+            );
             Self {
                 location: RegistryLocation {
                     root: platform::registry::Root::CurrentUser,
                     hive: "HKCU",
                     path: path.clone(),
                 },
+                base,
                 path,
                 key: Some(key),
             }
+        }
+
+        fn base(&self) -> &RegistryBase {
+            &self.base
         }
 
         fn set(&self, name: &str, value: &str) {
             let key = self.key.as_ref().expect("the test key is open");
             platform::registry::write_string(key, name, value)
                 .unwrap_or_else(|code| panic!("write registry value {name}: Windows error {code}"));
+        }
+
+        fn create_subkey(&self, name: &str) -> platform::registry::Key {
+            let path = self.base.subkey(name);
+            platform::registry::create(self.base.root, &path)
+                .unwrap_or_else(|code| panic!("create subkey {name}: Windows error {code}"))
         }
 
         fn location(&self) -> &RegistryLocation {
@@ -432,10 +635,10 @@ mod tests {
     #[cfg(windows)]
     impl Drop for TestKey {
         fn drop(&mut self) {
-            // Close the writable handle first, then delete the leaf. The delete
+            // Close the writable handle first, then delete the tree. The delete
             // is idempotent, so a key already removed by the tree call is fine.
             self.key.take();
-            let _ = platform::registry::delete(self.location.root, &self.path);
+            let _ = platform::registry::delete(self.base.root, &self.base.path);
         }
     }
 
@@ -735,6 +938,197 @@ mod tests {
         assert!(matches!(
             platform::registry::open(platform::registry::Root::CurrentUser, &path),
             Ok(None)
+        ));
+    }
+
+    #[test]
+    fn driver_identifier_prefers_the_explicit_value() {
+        assert_eq!(
+            select_driver_identifier(Some("Explicit Driver"), Some("DSN Driver")),
+            Some("Explicit Driver")
+        );
+        assert_eq!(
+            select_driver_identifier(None, Some("DSN Driver")),
+            Some("DSN Driver")
+        );
+        assert_eq!(select_driver_identifier(None, None), None);
+        assert_eq!(
+            select_driver_identifier(Some("  "), Some(" DSN Driver ")),
+            Some("DSN Driver")
+        );
+        assert_eq!(select_driver_identifier(Some(""), Some("  ")), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn driver_key_resolves_by_exact_description() {
+        let key = TestKey::create();
+        let _driver = key.create_subkey("Sample Driver");
+
+        let location =
+            RegistryLocation::resolve(key.base(), Some("Sample Driver")).expect("resolve");
+        assert_eq!(location.path, key.base().subkey("Sample Driver"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn driver_key_resolves_by_registered_driver_path() {
+        let key = TestKey::create();
+        let driver = key.create_subkey("Sample Driver");
+        platform::registry::write_string(&driver, "Driver", r"C:\Drivers\Sample.dll")
+            .expect("write Driver");
+
+        let location =
+            RegistryLocation::resolve(key.base(), Some("c:/drivers/sample.DLL")).expect("resolve");
+        assert_eq!(location.path, key.base().subkey("Sample Driver"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unknown_driver_and_missing_base_fall_back_to_flex_odbc() {
+        let key = TestKey::create();
+        assert_eq!(
+            RegistryLocation::resolve(key.base(), None)
+                .expect("none")
+                .path,
+            key.base().subkey(DRIVER_NAME)
+        );
+        assert_eq!(
+            RegistryLocation::resolve(key.base(), Some("Unknown Driver"))
+                .expect("unknown")
+                .path,
+            key.base().subkey(DRIVER_NAME)
+        );
+
+        let missing = RegistryBase {
+            root: platform::registry::Root::CurrentUser,
+            hive: "HKCU",
+            path: r"SOFTWARE\FlexOdbcTests\definitely-missing".to_owned(),
+        };
+        assert_eq!(
+            RegistryLocation::resolve(&missing, Some(r"C:\Drivers\Missing.dll"))
+                .expect("missing base")
+                .path,
+            missing.subkey(DRIVER_NAME)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn non_string_driver_value_is_skipped_during_path_matching() {
+        let key = TestKey::create();
+        let bad = key.create_subkey("Aaa NonString");
+        platform::registry::write_u32(&bad, "Driver", 7).expect("write dword");
+        let good = key.create_subkey("Zzz Match");
+        platform::registry::write_string(&good, "Driver", r"C:\Drivers\Match.dll")
+            .expect("write Driver");
+
+        let location =
+            RegistryLocation::resolve(key.base(), Some(r"C:\Drivers\Match.dll")).expect("resolve");
+        assert_eq!(location.path, key.base().subkey("Zzz Match"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn load_for_driver_reads_sidecar_and_setup_from_the_resolved_key() {
+        let _env = EnvGuard::clear();
+        let key = TestKey::create();
+        let driver = key.create_subkey("Sample Driver");
+        for (name, value) in [
+            (REGISTRY_SIDECAR_COMMAND, "sample-sidecar.exe"),
+            (REGISTRY_PROTOCOL_TYPE, "protobuf"),
+            (REGISTRY_IPC_MODE, "pipe"),
+            (REGISTRY_SETUP_SCHEMA, r"C:\setup\schema.json"),
+            (REGISTRY_SETUP_PROVIDER, r"C:\setup\provider.exe"),
+        ] {
+            platform::registry::write_string(&driver, name, value).expect("write value");
+        }
+
+        let loaded =
+            DriverConfig::load_for_driver_in(key.base(), Some("Sample Driver")).expect("load");
+        assert_eq!(loaded.config.implementation_cmd, "sample-sidecar.exe");
+        assert_eq!(loaded.config.protocol_type, "protobuf");
+        assert_eq!(loaded.config.ipc_mode, "pipe");
+        assert_eq!(
+            loaded.config.setup_schema,
+            Some(PathBuf::from(r"C:\setup\schema.json"))
+        );
+        assert_eq!(
+            loaded.config.setup_provider,
+            Some(r"C:\setup\provider.exe".to_owned())
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_setup_values_win_over_the_property_file() {
+        let _env = EnvGuard::clear();
+        let key = TestKey::create();
+        key.set(REGISTRY_SIDECAR_COMMAND, "registry-sidecar.exe");
+        key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+        key.set(REGISTRY_IPC_MODE, "pipe");
+        key.set(REGISTRY_SETUP_SCHEMA, "registry-schema.json");
+        key.set(REGISTRY_SETUP_PROVIDER, "registry-provider.exe");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = write_properties(
+            dir.path(),
+            "setup.schema=file-schema.json\nsetup.provider=file-provider.exe\n",
+        );
+
+        let loaded = DriverConfig::load_with(key.location(), &[file]).expect("load");
+        assert_eq!(
+            loaded.config.setup_schema,
+            Some(PathBuf::from("registry-schema.json"))
+        );
+        assert_eq!(
+            loaded.config.setup_provider,
+            Some("registry-provider.exe".to_owned())
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn setup_values_load_from_the_property_file_when_absent() {
+        let _env = EnvGuard::clear();
+        let key = TestKey::create();
+        key.set(REGISTRY_SIDECAR_COMMAND, "sidecar.exe");
+        key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+        key.set(REGISTRY_IPC_MODE, "pipe");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = write_properties(
+            dir.path(),
+            "setup.schema=file-schema.json\nsetup.provider=file-provider.exe\n",
+        );
+        let loaded = DriverConfig::load_with(key.location(), &[file]).expect("load");
+        assert_eq!(
+            loaded.config.setup_schema,
+            Some(PathBuf::from("file-schema.json"))
+        );
+        assert_eq!(
+            loaded.config.setup_provider,
+            Some("file-provider.exe".to_owned())
+        );
+
+        let without = tempfile::tempdir().expect("tempdir");
+        let file = write_properties(without.path(), "");
+        let loaded = DriverConfig::load_with(key.location(), &[file]).expect("load");
+        assert_eq!(loaded.config.setup_schema, None);
+        assert_eq!(loaded.config.setup_provider, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn setup_only_values_do_not_satisfy_the_connection_config() {
+        let _env = EnvGuard::clear();
+        let key = TestKey::create();
+        key.set(REGISTRY_SETUP_SCHEMA, "schema.json");
+        key.set(REGISTRY_SETUP_PROVIDER, "provider.exe");
+
+        assert!(matches!(
+            DriverConfig::load_with(key.location(), &[]),
+            Err(ConfigError::NotFound { .. })
         ));
     }
 }

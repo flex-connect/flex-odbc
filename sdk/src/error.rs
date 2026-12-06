@@ -37,6 +37,9 @@ pub enum ConfigError {
     #[error("could not open registry key {key}: Windows error {code}")]
     RegistryOpen { key: String, code: u32 },
 
+    #[error("could not enumerate registry key {key}: Windows error {code}")]
+    RegistryEnum { key: String, code: u32 },
+
     #[error("could not read registry value '{value}' from {key}: Windows error {code}")]
     RegistryRead {
         key: String,
