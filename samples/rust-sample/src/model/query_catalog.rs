@@ -80,6 +80,16 @@ impl QueryCatalog {
                 kind: QueryKind::NoRows,
                 schema: name_result(),
             },
+            // The wide descriptor-field alias reads: the IRD reports the alias
+            // text and the fixture `name` column's type, with no rows.
+            "select name as [café😀] from customers where 1 = 0" => QuerySpec {
+                kind: QueryKind::NoRows,
+                schema: ResultSchema::new(vec![ColumnSpec::new("café😀", -9, 64, 0, false)]),
+            },
+            "select name as [😀ab] from customers where 1 = 0" => QuerySpec {
+                kind: QueryKind::NoRows,
+                schema: ResultSchema::new(vec![ColumnSpec::new("😀ab", -9, 64, 0, false)]),
+            },
             "select customer_id, name, country, credit_limit, active, created_at, rating from customers where 1 = 0" => {
                 QuerySpec {
                     kind: QueryKind::NoRows,

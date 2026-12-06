@@ -26,6 +26,7 @@ use super::common::{
 use super::strings::{
     read_string, read_wide_string, write_output_string, write_output_string_whole_chars,
     write_wide_output_string, write_wide_output_string_bytes,
+    write_wide_output_string_bytes_whole_units,
 };
 
 /// Best-effort `free_stmt` notification for a statement that is being dropped.
@@ -3494,12 +3495,56 @@ pub unsafe extern "system" fn SQLGetDescField(
                 value_pointer,
                 buffer_length,
                 string_length_pointer,
+                DescriptorTextWidth::Ansi,
             )
         }
     })
 }
 
-/// Shared body of `SQLGetDescField`.
+/// `SQLGetDescFieldW`: the wide form of `SQLGetDescField`.
+///
+/// Shares the ANSI field model and error rules. A character field is written as
+/// UTF-16LE: `BufferLength` and `StringLengthPtr` count bytes, truncation keeps
+/// `floor((BufferLength - 2) / 2)` whole units (an odd length is treated as a
+/// byte count and a trailing lone high surrogate is kept, per the capture), and
+/// a null `ValuePtr` writes no text but still reports the untruncated byte
+/// count. Numeric and pointer fields ignore `BufferLength`. Diagnostics post on
+/// the descriptor handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLGetDescFieldW(
+    descriptor_handle: SQLHDESC,
+    rec_number: SQLSMALLINT,
+    field_identifier: SQLSMALLINT,
+    value_pointer: SQLPOINTER,
+    buffer_length: SQLINTEGER,
+    string_length_pointer: *mut SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_DESC, descriptor_handle, || {
+        // SAFETY: the caller guarantees the output buffers.
+        unsafe {
+            get_desc_field(
+                descriptor_handle,
+                rec_number,
+                field_identifier,
+                value_pointer,
+                buffer_length,
+                string_length_pointer,
+                DescriptorTextWidth::Wide,
+            )
+        }
+    })
+}
+
+/// How a character descriptor field is encoded at the output boundary.
+#[derive(Clone, Copy)]
+enum DescriptorTextWidth {
+    /// Active-code-page bytes, `BufferLength`-1 bytes plus a NUL.
+    Ansi,
+    /// UTF-16LE bytes, `BufferLength` counted in bytes.
+    Wide,
+}
+
+/// Shared body of `SQLGetDescField` and `SQLGetDescFieldW`.
 ///
 /// # Safety
 ///
@@ -3514,6 +3559,7 @@ unsafe fn get_desc_field(
     value_pointer: SQLPOINTER,
     buffer_length: SQLINTEGER,
     string_length_pointer: *mut SQLINTEGER,
+    text_width: DescriptorTextWidth,
 ) -> SQLRETURN {
     let Some(desc_id) = handles::from_handle(descriptor_handle) else {
         return SQL_INVALID_HANDLE;
@@ -3600,13 +3646,23 @@ unsafe fn get_desc_field(
             return SQL_ERROR;
         }
         // SAFETY: forwarded from the caller.
-        let return_code = unsafe {
-            write_output_string_whole_chars(
-                value_pointer.cast::<SQLCHAR>(),
-                buffer_length,
-                &text,
-                string_length_pointer,
-            )
+        let return_code = match text_width {
+            DescriptorTextWidth::Ansi => unsafe {
+                write_output_string_whole_chars(
+                    value_pointer.cast::<SQLCHAR>(),
+                    buffer_length,
+                    &text,
+                    string_length_pointer,
+                )
+            },
+            DescriptorTextWidth::Wide => unsafe {
+                write_wide_output_string_bytes_whole_units(
+                    value_pointer.cast::<SQLWCHAR>(),
+                    buffer_length,
+                    &text,
+                    string_length_pointer,
+                )
+            },
         };
         if return_code == SQL_SUCCESS_WITH_INFO {
             desc.diags.set("01004", 0, "String data, right truncated");
