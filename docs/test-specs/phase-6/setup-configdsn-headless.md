@@ -409,15 +409,20 @@ Verified against `Windows Kits\10\Include\10.0.26100.0\um\odbcinst.h`:
 `ODBC_ERROR_MAX + 1` (24), the first code after the installer-defined range,
 with a comment saying so; do not pretend the SDK defines it.
 
-The runtime's `SQLPostInstallerError` (ANSI and W) accepts only codes 1 through
-8 and returns `SQL_ERROR` for every higher code, including the header's own
-`INVALID_DSN` and `REQUEST_FAILED`. `post_installer_error(code, message)` must
-therefore call `SQLPostInstallerError` with `code`, and when that returns
-`SQL_ERROR` call it again with `ODBC_ERROR_GENERAL_ERR` (1) and the same
-message, so a diagnostic is always retrievable. The `ConfigDsnError::
-installer_code()` mapping stays the documented code; only the posted code falls
-back. Comments must state this Windows behavior rather than implying the
-runtime accepts every documented code.
+The runtime's `SQLPostInstallerError` accepts the SDK-defined codes (1
+through 23; 9, 11, 16, 19, and 20 were verified directly) and rejects the
+invented `ODBC_ERROR_DRIVER_SPECIFIC` (24), which the SDK does not define. The
+installer error queue holds at most 8 records (`SQLInstallerError` `iError` is
+1 through 8, record 1 is the oldest); a post when the queue is full returns
+`SQL_ERROR`. `post_installer_error(code, message)` must therefore call
+`SQLPostInstallerError` with `code`, and when that returns `SQL_ERROR` (the
+undefined 24, or a full queue) call it again with `ODBC_ERROR_GENERAL_ERR` (1)
+and the same message, so a diagnostic is retrievable when possible. The
+`ConfigDsnError::installer_code()` mapping stays the documented code; only the
+posted code falls back. Comments must state this queue and undefined-code
+behavior rather than implying every mapped code is accepted unconditionally.
+Tests that read the queue must read the newest record (the queue is
+append-only) or account for earlier posts in the same process.
 
 ## Behavior
 
@@ -547,8 +552,12 @@ the name rule to values.
     `engine.schema().property("PWD")` is `None` (PWD is always secret but an
     undeclared PWD must not become `UnknownProperty`); when the schema declares
     PWD it is passed through and the engine drops it from persistence. Every
-    other key is passed to the engine, including undeclared keys (they fail
-    validation below).
+    other key must name a declared property; an undeclared key is
+    `InvalidAttributes` -> `ODBC_ERROR_INVALID_KEYWORD_VALUE` before `run`.
+    This check belongs to `ConfigDSN`: the phase-1d `SetupEngine::prefill`
+    contract deliberately drops undeclared explicit keys, so do not change the
+    shared engine to make this fail later. The provider therefore sees only
+    schema-declared values.
 12. `RunOptions::new(mode, scope)`, `dsn = Some(name)`, `explicit` as built,
     `hwnd = None`; `engine.run(&OdbcIni::from_env(), &options, None)`.
 
@@ -594,7 +603,8 @@ never unwind into the installer. They return `1` (TRUE) on `Ok(())` and `0`
 (FALSE) otherwise, posting exactly one installer error for the first failure
 (`Err` from `config_dsn`, a scan/decode failure, or a panic) through
 `post_installer_error`, including the `ODBC_ERROR_GENERAL_ERR` fallback when
-the runtime rejects the documented code. The `fRequest` value is checked before
+the runtime rejects the code (the undefined `ODBC_ERROR_DRIVER_SPECIFIC` or a
+full 8-record queue). The `fRequest` value is checked before
 any pointer scan, so an unsupported request is
 `ODBC_ERROR_INVALID_REQUEST_TYPE` even when the attribute or driver pointer is
 malformed. The ANSI scanner and decoder use CP_ACP; the wide scanner and
