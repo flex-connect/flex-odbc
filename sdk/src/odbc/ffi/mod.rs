@@ -34,10 +34,11 @@ pub use diagnostics::{SQLGetDiagField, SQLGetDiagFieldW, SQLGetDiagRec, SQLGetDi
 pub use env::{SQLAllocEnv, SQLFreeEnv, SQLSetEnvAttr};
 pub use statement::{
     SQLBindCol, SQLBindParameter, SQLCloseCursor, SQLColAttribute, SQLColAttributeW, SQLColumns,
-    SQLColumnsW, SQLDescribeCol, SQLDescribeColW, SQLDescribeParam, SQLExecDirect, SQLExecDirectW,
-    SQLExecute, SQLFetch, SQLForeignKeys, SQLForeignKeysW, SQLFreeStmt, SQLGetCursorName,
-    SQLGetCursorNameW, SQLGetData, SQLGetDescField, SQLGetDescFieldW, SQLGetStmtAttr,
-    SQLGetStmtAttrW, SQLGetTypeInfo, SQLGetTypeInfoW, SQLNumParams, SQLNumResultCols, SQLPrepare,
-    SQLPrepareW, SQLPrimaryKeys, SQLPrimaryKeysW, SQLRowCount, SQLSetCursorName, SQLSetCursorNameW,
-    SQLSetDescField, SQLSetDescFieldW, SQLSetStmtAttr, SQLSetStmtAttrW, SQLTables, SQLTablesW,
+    SQLColumnsW, SQLCopyDesc, SQLDescribeCol, SQLDescribeColW, SQLDescribeParam, SQLExecDirect,
+    SQLExecDirectW, SQLExecute, SQLFetch, SQLForeignKeys, SQLForeignKeysW, SQLFreeStmt,
+    SQLGetCursorName, SQLGetCursorNameW, SQLGetData, SQLGetDescField, SQLGetDescFieldW,
+    SQLGetStmtAttr, SQLGetStmtAttrW, SQLGetTypeInfo, SQLGetTypeInfoW, SQLNumParams,
+    SQLNumResultCols, SQLPrepare, SQLPrepareW, SQLPrimaryKeys, SQLPrimaryKeysW, SQLRowCount,
+    SQLSetCursorName, SQLSetCursorNameW, SQLSetDescField, SQLSetDescFieldW, SQLSetStmtAttr,
+    SQLSetStmtAttrW, SQLTables, SQLTablesW,
 };

@@ -23,6 +23,10 @@ internal sealed class ScenarioContext
     // cursor name on a second statement). They are not the primary tracked
     // slot, so Cleanup frees them.
     private readonly List<IntPtr> extraStatements = new();
+    // Every live explicit descriptor. A scenario can hold more than one (a
+    // SQLCopyDesc source and target), so Cleanup frees each instead of one
+    // tracked slot.
+    private readonly List<IntPtr> descriptors = new();
     private IntPtr env;
     private IntPtr dbc;
     private IntPtr stmt;
@@ -166,7 +170,8 @@ internal sealed class ScenarioContext
         string role = "setup",
         string[]? match = null,
         short parentHandleType = Odbc.SQL_HANDLE_DBC,
-        string parentName = "dbc")
+        string parentName = "dbc",
+        string name = "desc")
     {
         IntPtr handle = IntPtr.Zero;
         short rc = Run(
@@ -185,7 +190,8 @@ internal sealed class ScenarioContext
         if (Succeeded(rc))
         {
             desc = handle;
-            Remember(handle, "desc");
+            Remember(handle, name);
+            descriptors.Add(handle);
         }
         return handle;
     }
@@ -304,10 +310,11 @@ internal sealed class ScenarioContext
         if (Succeeded(rc))
         {
             // SQLDisconnect drops the connection's descriptors. Forget the
-            // tracked handle so Cleanup does not free a handle the Driver
+            // tracked handles so Cleanup does not free a handle the Driver
             // Manager already freed; using it afterwards is undefined behavior
             // and can access-violate.
             desc = IntPtr.Zero;
+            descriptors.Clear();
         }
         return rc;
     }
@@ -891,6 +898,7 @@ internal sealed class ScenarioContext
             {
                 desc = IntPtr.Zero;
             }
+            descriptors.Remove(handle);
             if (handle == dbc)
             {
                 dbc = IntPtr.Zero;
@@ -3193,6 +3201,33 @@ internal sealed class ScenarioContext
     }
 
     /// <summary>
+    /// Copy every descriptor field except SQL_DESC_ALLOC_TYPE from the source
+    /// handle to the target handle with SQLCopyDesc. The call has no value
+    /// arguments, so the step records the two handle names. Diagnostics are
+    /// captured through SQL_HANDLE_DESC on the target descriptor; an invalid
+    /// source handle returns SQL_INVALID_HANDLE and posts no SQLSTATE.
+    /// </summary>
+    internal short CopyDesc(
+        IntPtr source,
+        IntPtr target,
+        string[]? match = null,
+        string? sourceName = null,
+        string? targetName = null)
+    {
+        return Run(
+            "copy_desc",
+            "SQLCopyDesc",
+            Args(
+                ("source", sourceName ?? NameOf(source)),
+                ("target", targetName ?? NameOf(target))),
+            "assert",
+            match ?? ["return", "sql_state"],
+            () => Odbc.SQLCopyDesc(source, target),
+            Odbc.SQL_HANDLE_DESC,
+            target);
+    }
+
+    /// <summary>
     /// Set a statement attribute. Descriptor attributes take a handle or a null
     /// value, so <paramref name="valueKind"/> records which was passed.
     /// </summary>
@@ -3647,11 +3682,12 @@ internal sealed class ScenarioContext
             }
         }
         extraStatements.Clear();
-        if (desc != IntPtr.Zero)
+        foreach (IntPtr descriptor in descriptors)
         {
-            Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_DESC, desc);
-            desc = IntPtr.Zero;
+            Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_DESC, descriptor);
         }
+        descriptors.Clear();
+        desc = IntPtr.Zero;
         if (stmt != IntPtr.Zero)
         {
             Odbc.SQLFreeHandle(Odbc.SQL_HANDLE_STMT, stmt);

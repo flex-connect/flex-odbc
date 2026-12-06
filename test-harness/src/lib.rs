@@ -703,6 +703,10 @@ pub trait DriverApi {
         buffer_length: SQLINTEGER,
     ) -> SQLRETURN;
 
+    /// `SQLCopyDesc`: copy every field from `source` to `target` except
+    /// `SQL_DESC_ALLOC_TYPE`.
+    fn copy_desc(&self, source: SQLHDESC, target: SQLHDESC) -> SQLRETURN;
+
     /// `SQLNumResultCols`: the return code and the reported column count.
     fn num_result_cols(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT);
 
@@ -1226,6 +1230,10 @@ impl DriverApi for LibraryDriver {
         set_desc_field_character_w(desc, rec, field, text, buffer_length)
     }
 
+    fn copy_desc(&self, source: SQLHDESC, target: SQLHDESC) -> SQLRETURN {
+        copy_desc(source, target)
+    }
+
     fn num_result_cols(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT) {
         num_result_cols(stmt)
     }
@@ -1662,6 +1670,7 @@ type SetDescFieldWFn = unsafe extern "system" fn(
     SQLPOINTER,
     SQLINTEGER,
 ) -> SQLRETURN;
+type CopyDescFn = unsafe extern "system" fn(SQLHDESC, SQLHDESC) -> SQLRETURN;
 type GetDiagFieldFn = unsafe extern "system" fn(
     SQLSMALLINT,
     SQLHANDLE,
@@ -1707,6 +1716,7 @@ pub struct DllDriver {
     get_desc_field_w: GetDescFieldWFn,
     set_desc_field: SetDescFieldFn,
     set_desc_field_w: SetDescFieldWFn,
+    copy_desc: CopyDescFn,
     num_result_cols: NumResultColsFn,
     describe_col: DescribeColFn,
     col_attribute: ColAttributeFn,
@@ -1778,6 +1788,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLSetDescField: {error}"))?;
         let set_desc_field_w = *unsafe { library.get::<SetDescFieldWFn>(b"SQLSetDescFieldW\0") }
             .map_err(|error| format!("missing SQLSetDescFieldW: {error}"))?;
+        let copy_desc = *unsafe { library.get::<CopyDescFn>(b"SQLCopyDesc\0") }
+            .map_err(|error| format!("missing SQLCopyDesc: {error}"))?;
         let num_result_cols = *unsafe { library.get::<NumResultColsFn>(b"SQLNumResultCols\0") }
             .map_err(|error| format!("missing SQLNumResultCols: {error}"))?;
         let describe_col = *unsafe { library.get::<DescribeColFn>(b"SQLDescribeCol\0") }
@@ -1847,6 +1859,7 @@ impl DllDriver {
             get_desc_field_w,
             set_desc_field,
             set_desc_field_w,
+            copy_desc,
             num_result_cols,
             describe_col,
             col_attribute,
@@ -2358,6 +2371,11 @@ impl DriverApi for DllDriver {
         unsafe {
             (self.set_desc_field_w)(desc, rec, field, text.as_ptr() as SQLPOINTER, buffer_length)
         }
+    }
+
+    fn copy_desc(&self, source: SQLHDESC, target: SQLHDESC) -> SQLRETURN {
+        // SAFETY: both descriptor handles are live.
+        unsafe { (self.copy_desc)(source, target) }
     }
 
     fn num_result_cols(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT) {
@@ -3423,6 +3441,13 @@ pub fn set_desc_field_character(
     // SAFETY: the descriptor handle is live and `text` is readable for its
     // length (it includes the NUL terminator).
     unsafe { SQLSetDescField(desc, rec, field, text.as_ptr() as SQLPOINTER, buffer_length) }
+}
+
+/// `SQLCopyDesc`: copy every descriptor field from `source` to `target`
+/// except `SQL_DESC_ALLOC_TYPE`.
+pub fn copy_desc(source: SQLHDESC, target: SQLHDESC) -> SQLRETURN {
+    // SAFETY: both descriptor handles are live.
+    unsafe { SQLCopyDesc(source, target) }
 }
 
 /// `SQLSetDescFieldW` for an integer field: the value travels in `ValuePtr`

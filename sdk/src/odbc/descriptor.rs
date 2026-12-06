@@ -661,6 +661,52 @@ impl Descriptor {
         lock(&self.records).clone()
     }
 
+    /// `SQLCopyDesc`: replace this descriptor's state with `source`'s.
+    ///
+    /// Every field except `SQL_DESC_ALLOC_TYPE` is copied: the header state and
+    /// the records (column metadata, the ARD binding or APD/IPD parameter
+    /// state, and the application's overrides). The source's effective record
+    /// fields are also stored as overrides on the copy, so the target reads the
+    /// same `CONCISE_TYPE`/`TYPE`, `OCTET_LENGTH`, and pointer values whatever
+    /// its own role is (an ARD binding copied to an APD reads as the APD's
+    /// fields, matching `SQLSetDescField`'s override rule). The target keeps
+    /// its own kind, parent, and allocation type.
+    pub fn copy_from(&self, source: &Descriptor) {
+        let header = *lock(&source.header);
+        let source_kind = source.kind();
+        let records: Vec<DescriptorRecord> = source
+            .records()
+            .into_iter()
+            .map(|record| {
+                let mut copied = record.clone();
+                if let Some(value) = record.descriptor_numeric(source_kind, SQL_DESC_CONCISE_TYPE) {
+                    copied.overrides.concise_type = Some(value.clamp(
+                        SQLLEN::from(SQLSMALLINT::MIN),
+                        SQLLEN::from(SQLSMALLINT::MAX),
+                    ) as SQLSMALLINT);
+                }
+                if let Some(value) = record.descriptor_numeric(source_kind, SQL_DESC_OCTET_LENGTH) {
+                    copied.overrides.octet_length = Some(value);
+                }
+                if let Some(value) = record.descriptor_pointer(source_kind, SQL_DESC_DATA_PTR) {
+                    copied.overrides.data_ptr = Some(value);
+                }
+                if let Some(value) = record.descriptor_pointer(source_kind, SQL_DESC_INDICATOR_PTR)
+                {
+                    copied.overrides.indicator_ptr = Some(value);
+                }
+                if let Some(value) =
+                    record.descriptor_pointer(source_kind, SQL_DESC_OCTET_LENGTH_PTR)
+                {
+                    copied.overrides.octet_length_ptr = Some(value);
+                }
+                copied
+            })
+            .collect();
+        *lock(&self.header) = header;
+        *lock(&self.records) = records;
+    }
+
     /// The `SQL_DESC_COUNT` header field: the number of records.
     pub fn record_count(&self) -> usize {
         lock(&self.records).len()
@@ -1152,7 +1198,9 @@ fn literal_suffix(family: ColumnFamily) -> &'static str {
 mod tests {
     use flex_odbc_proto::Column;
 
-    use super::{Descriptor, DescriptorFieldValue, DescriptorKind, DescriptorSetError};
+    use super::{
+        ColumnBinding, Descriptor, DescriptorFieldValue, DescriptorKind, DescriptorSetError,
+    };
     use crate::odbc::*;
 
     fn record_for(column: Column) -> super::DescriptorRecord {
@@ -1738,6 +1786,107 @@ mod tests {
         assert_eq!(
             record.character_attribute(SQL_DESC_NAME).as_deref(),
             Some("param")
+        );
+    }
+
+    #[test]
+    fn copy_replaces_the_target_fields_but_keeps_its_allocation_type() {
+        let source = Descriptor::explicit(1);
+        source
+            .set_field(0, SQL_DESC_COUNT, DescriptorFieldValue::Integer(2))
+            .expect("count");
+        source
+            .set_field(0, SQL_DESC_ARRAY_SIZE, DescriptorFieldValue::Integer(4))
+            .expect("array size");
+        source
+            .set_field(
+                0,
+                SQL_DESC_BIND_OFFSET_PTR,
+                DescriptorFieldValue::Pointer(0x2000),
+            )
+            .expect("bind offset");
+        source
+            .set_field(1, SQL_DESC_CONCISE_TYPE, DescriptorFieldValue::Integer(1))
+            .expect("concise type");
+        source
+            .set_field(1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(32))
+            .expect("octet length");
+        source
+            .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
+            .expect("data pointer");
+
+        let target = Descriptor::explicit(2);
+        target
+            .set_field(0, SQL_DESC_ARRAY_SIZE, DescriptorFieldValue::Integer(7))
+            .expect("target array size");
+        target
+            .set_field(1, SQL_DESC_CONCISE_TYPE, DescriptorFieldValue::Integer(-16))
+            .expect("target concise type");
+
+        target.copy_from(&source);
+
+        assert_eq!(target.alloc_type(), SQL_DESC_ALLOC_USER);
+        assert_eq!(target.record_count(), 2);
+        assert_eq!(target.header_numeric(SQL_DESC_ARRAY_SIZE), Some(4));
+        assert_eq!(
+            target.header_pointer(SQL_DESC_BIND_OFFSET_PTR),
+            Some(0x2000)
+        );
+        let record = target.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_CONCISE_TYPE),
+            Some(1)
+        );
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_OCTET_LENGTH),
+            Some(32)
+        );
+        assert_eq!(
+            record.descriptor_pointer(None, SQL_DESC_DATA_PTR),
+            Some(0x1000)
+        );
+    }
+
+    #[test]
+    fn copying_an_ard_binding_into_an_apd_exposes_the_ard_fields() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 7);
+        ard.bind_column(
+            1,
+            ColumnBinding {
+                target_type: 1,
+                target_value: 0x1000,
+                buffer_length: 32,
+                indicator: 0x2000,
+            },
+        );
+        let apd = Descriptor::implicit(DescriptorKind::Apd, 8);
+
+        apd.copy_from(&ard);
+
+        assert_eq!(apd.kind(), Some(DescriptorKind::Apd));
+        assert_eq!(apd.record_count(), 1);
+        let record = apd.record(1).expect("record 1");
+        let kind = Some(DescriptorKind::Apd);
+        assert_eq!(
+            record.descriptor_numeric(kind, SQL_DESC_CONCISE_TYPE),
+            Some(1)
+        );
+        assert_eq!(record.descriptor_numeric(kind, SQL_DESC_TYPE), Some(1));
+        assert_eq!(
+            record.descriptor_numeric(kind, SQL_DESC_OCTET_LENGTH),
+            Some(32)
+        );
+        assert_eq!(
+            record.descriptor_pointer(kind, SQL_DESC_DATA_PTR),
+            Some(0x1000)
+        );
+        assert_eq!(
+            record.descriptor_pointer(kind, SQL_DESC_INDICATOR_PTR),
+            Some(0x2000)
+        );
+        assert_eq!(
+            record.descriptor_pointer(kind, SQL_DESC_OCTET_LENGTH_PTR),
+            Some(0x2000)
         );
     }
 }

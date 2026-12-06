@@ -109,6 +109,7 @@ try {
                 'SQLExecute',
                 'SQLFreeStmt',
                 'SQLCloseCursor',
+                'SQLCopyDesc',
                 'SQLSetCursorName',
                 'SQLSetCursorNameW',
                 'SQLGetCursorName',

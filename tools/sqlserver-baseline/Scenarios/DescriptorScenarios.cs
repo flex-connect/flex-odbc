@@ -1124,5 +1124,215 @@ internal static partial class Scenarios
                 IntPtr.Zero, 0, Odbc.SQL_DESC_COUNT, 1,
                 match: ["return", "sql_state"]);
         }),
+
+        // SQLCopyDesc: copy every field except SQL_DESC_ALLOC_TYPE from a source
+        // handle to a target application descriptor or IPD. Copied state is
+        // observed through SQLGetDescField on the target. An invalid source
+        // returns SQL_INVALID_HANDLE with no SQLSTATE, and a failed copy aborts
+        // with the target contents undefined, so error scenarios read no target
+        // field.
+
+        new("copy_desc_explicit_to_explicit_round_trip", 5, "flex","portable", context =>
+        {
+            // Header and record fields copied from one explicit descriptor to
+            // another overwrite the target's pre-set values, while the target's
+            // SQL_DESC_ALLOC_TYPE stays SQL_DESC_ALLOC_USER.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr source = context.AllocDesc(dbc, name: "src");
+            IntPtr target = context.AllocDesc(dbc, name: "dst");
+            context.SetDescFieldNumeric(source, 0, Odbc.SQL_DESC_COUNT, 2);
+            context.SetDescFieldNumeric(source, 0, Odbc.SQL_DESC_ARRAY_SIZE, 4);
+            context.SetDescFieldNumeric(
+                source, 0, Odbc.SQL_DESC_BIND_TYPE, Odbc.SQL_BIND_BY_COLUMN);
+            context.SetDescFieldPointer(source, 0, Odbc.SQL_DESC_ARRAY_STATUS_PTR);
+            context.SetDescFieldPointer(source, 0, Odbc.SQL_DESC_BIND_OFFSET_PTR);
+            context.SetDescFieldNumeric(
+                source, 1, Odbc.SQL_DESC_CONCISE_TYPE, Odbc.SQL_C_CHAR);
+            context.SetDescFieldNumeric(source, 1, Odbc.SQL_DESC_OCTET_LENGTH, 32);
+            context.SetDescFieldPointer(source, 1, Odbc.SQL_DESC_DATA_PTR);
+            context.SetDescFieldPointer(source, 1, Odbc.SQL_DESC_INDICATOR_PTR);
+            context.SetDescFieldPointer(source, 1, Odbc.SQL_DESC_OCTET_LENGTH_PTR);
+            context.SetDescFieldNumeric(target, 0, Odbc.SQL_DESC_COUNT, 1);
+            context.SetDescFieldNumeric(target, 0, Odbc.SQL_DESC_ARRAY_SIZE, 7);
+            context.SetDescFieldNumeric(
+                target, 1, Odbc.SQL_DESC_CONCISE_TYPE, Odbc.SQL_C_SLONG);
+            context.SetDescFieldNumeric(target, 1, Odbc.SQL_DESC_OCTET_LENGTH, 4);
+            context.CopyDesc(source, target);
+            context.GetDescFieldNumeric(target, 0, Odbc.SQL_DESC_ALLOC_TYPE);
+            context.GetDescFieldNumeric(target, 0, Odbc.SQL_DESC_COUNT);
+            context.GetDescFieldNumeric(target, 0, Odbc.SQL_DESC_ARRAY_SIZE);
+            context.GetDescFieldNumeric(target, 0, Odbc.SQL_DESC_BIND_TYPE);
+            context.GetDescFieldPointer(target, 0, Odbc.SQL_DESC_ARRAY_STATUS_PTR);
+            context.GetDescFieldPointer(target, 0, Odbc.SQL_DESC_BIND_OFFSET_PTR);
+            context.GetDescFieldNumeric(target, 1, Odbc.SQL_DESC_CONCISE_TYPE);
+            context.GetDescFieldNumeric(target, 1, Odbc.SQL_DESC_TYPE);
+            context.GetDescFieldNumeric(target, 1, Odbc.SQL_DESC_OCTET_LENGTH);
+            context.GetDescFieldPointer(target, 1, Odbc.SQL_DESC_DATA_PTR);
+            context.GetDescFieldPointer(target, 1, Odbc.SQL_DESC_INDICATOR_PTR);
+            context.GetDescFieldPointer(target, 1, Odbc.SQL_DESC_OCTET_LENGTH_PTR);
+        }),
+        new("copy_desc_ard_to_apd", 5, "flex","portable", context =>
+        {
+            // The ARD record populated by SQLBindCol copies to the APD of the
+            // same statement.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard", "setup");
+            IntPtr apd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, "apd", "setup");
+            context.CopyDesc(ard, apd);
+            context.GetDescFieldNumeric(apd, 0, Odbc.SQL_DESC_COUNT);
+            context.GetDescFieldNumeric(apd, 1, Odbc.SQL_DESC_CONCISE_TYPE);
+            context.GetDescFieldNumeric(apd, 1, Odbc.SQL_DESC_TYPE);
+            context.GetDescFieldNumeric(apd, 1, Odbc.SQL_DESC_OCTET_LENGTH);
+            context.GetDescFieldPointer(apd, 1, Odbc.SQL_DESC_DATA_PTR);
+            context.GetDescFieldPointer(apd, 1, Odbc.SQL_DESC_INDICATOR_PTR);
+            context.GetDescFieldPointer(apd, 1, Odbc.SQL_DESC_OCTET_LENGTH_PTR);
+        }),
+        new("copy_desc_ird_to_ipd_after_execute", 5, "flex","portable", context =>
+        {
+            // The executed statement's populated IRD copies to its IPD: the
+            // record carries the result column's SQL type and octet length.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerNameNoRows, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            IntPtr ipd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_PARAM_DESC, "ipd", "setup");
+            context.CopyDesc(ird, ipd);
+            context.GetDescFieldNumeric(ipd, 0, Odbc.SQL_DESC_COUNT);
+            context.GetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_CONCISE_TYPE);
+            context.GetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_TYPE);
+            context.GetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_OCTET_LENGTH);
+        }),
+        new("copy_desc_ard_to_explicit_descriptor", 5, "flex","portable", context =>
+        {
+            // An explicitly allocated application descriptor is a valid copy
+            // target for the implicit ARD.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard", "setup");
+            IntPtr target = context.AllocDesc(dbc);
+            context.CopyDesc(ard, target);
+            context.GetDescFieldNumeric(target, 0, Odbc.SQL_DESC_COUNT);
+            context.GetDescFieldNumeric(target, 1, Odbc.SQL_DESC_CONCISE_TYPE);
+            context.GetDescFieldNumeric(target, 1, Odbc.SQL_DESC_OCTET_LENGTH);
+        }),
+        new("copy_desc_source_ird_before_prepare", 5, "flex","portable", context =>
+        {
+            // A source IRD whose statement was never prepared or executed is
+            // HY007; the call aborts and the target contents are undefined, so
+            // no target field is read.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            IntPtr target = context.AllocDesc(dbc);
+            context.CopyDesc(ird, target, ["return", "sql_state"]);
+        }),
+        new("copy_desc_source_ird_after_prepare", 5, "flex","portable", context =>
+        {
+            // Fields may be copied from an IRD once the statement is prepared;
+            // the prepared result column reaches the explicit target.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, SelectCustomerNameNoRows, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            IntPtr target = context.AllocDesc(dbc);
+            context.CopyDesc(ird, target);
+            context.GetDescFieldNumeric(target, 0, Odbc.SQL_DESC_COUNT);
+            context.GetDescFieldNumeric(target, 1, Odbc.SQL_DESC_CONCISE_TYPE);
+            context.GetDescFieldNumeric(target, 1, Odbc.SQL_DESC_TYPE);
+        }),
+        new("copy_desc_source_ipd_before_prepare", 5, "flex","portable", context =>
+        {
+            // Fields may be copied from an IPD whether or not the statement is
+            // prepared; SQLBindParameter populates the source IPD without a
+            // prepare and the target IPD reads back its count and parameter
+            // type.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0);
+            IntPtr sourceIpd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_PARAM_DESC, "ipd", "setup");
+            IntPtr targetStmt = context.AllocExtraStmt(dbc, "stmt2");
+            IntPtr targetIpd = context.GetStmtAttrDescriptor(
+                targetStmt, Odbc.SQL_ATTR_IMP_PARAM_DESC, "ipd2", "setup");
+            context.CopyDesc(sourceIpd, targetIpd);
+            context.GetDescFieldNumeric(targetIpd, 0, Odbc.SQL_DESC_COUNT);
+            context.GetDescFieldNumeric(
+                targetIpd, 1, Odbc.SQL_DESC_PARAMETER_TYPE);
+        }),
+        new("copy_desc_target_ird", 5, "flex","portable", context =>
+        {
+            // An IRD cannot be a copy target: HY016. The target contents are
+            // undefined, so no field is read.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerNameNoRows, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            IntPtr source = context.AllocDesc(dbc);
+            context.CopyDesc(source, ird, ["return", "sql_state"]);
+        }),
+        new("copy_desc_null_source", 5, "flex","dm", context =>
+        {
+            // A null source descriptor handle is SQL_INVALID_HANDLE with no
+            // SQLSTATE; the Driver Manager screens it.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr target = context.AllocDesc(dbc);
+            context.CopyDesc(
+                IntPtr.Zero, target,
+                ["return", "sql_state"],
+                sourceName: "null");
+        }),
+        new("copy_desc_null_target", 5, "flex","dm", context =>
+        {
+            // A null target descriptor handle is SQL_INVALID_HANDLE.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr source = context.AllocDesc(dbc);
+            context.CopyDesc(
+                source, IntPtr.Zero,
+                ["return", "sql_state"],
+                targetName: "null");
+        }),
+        new("copy_desc_wrong_handle_type", 5, "flex","dm", context =>
+        {
+            // A statement handle passed as the source SQLHDESC is
+            // SQL_INVALID_HANDLE; the Driver Manager checks the handle type.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr target = context.AllocDesc(dbc);
+            context.CopyDesc(
+                stmt, target,
+                ["return", "sql_state"],
+                sourceName: "stmt");
+        }),
+        new("copy_desc_stale_source", 5, "flex","dm", context =>
+        {
+            // A freed descriptor handle used as the source is
+            // SQL_INVALID_HANDLE. The target is allocated before the free so
+            // the driver cannot reuse the stale value.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr source = context.AllocDesc(dbc, name: "src");
+            IntPtr target = context.AllocDesc(dbc, name: "dst");
+            context.FreeHandle(Odbc.SQL_HANDLE_DESC, source);
+            context.CopyDesc(
+                source, target,
+                ["return", "sql_state"],
+                sourceName: "stale");
+        }),
+        new("copy_desc_stale_target", 5, "flex","dm", context =>
+        {
+            // A freed descriptor handle used as the target is
+            // SQL_INVALID_HANDLE.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr source = context.AllocDesc(dbc, name: "src");
+            IntPtr target = context.AllocDesc(dbc, name: "dst");
+            context.FreeHandle(Odbc.SQL_HANDLE_DESC, target);
+            context.CopyDesc(
+                source, target,
+                ["return", "sql_state"],
+                targetName: "stale");
+        }),
     ];
 }

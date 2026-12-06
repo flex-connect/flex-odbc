@@ -472,6 +472,16 @@ internal static class Odbc
         int bufferLength);
 
     /// <summary>
+    /// Copy every descriptor field except SQL_DESC_ALLOC_TYPE from the source
+    /// handle to the target handle. Both arguments are SQLHDESC; the target may
+    /// be an application descriptor or an IPD, never an IRD.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLCopyDesc(
+        IntPtr sourceDescHandle,
+        IntPtr targetDescHandle);
+
+    /// <summary>
     /// Read a statement attribute. The four descriptor attributes write an
     /// SQLULEN handle; the caller sizes <c>ValuePtr</c> to a pointer. The
     /// integer output attributes ignore <c>BufferLength</c>.

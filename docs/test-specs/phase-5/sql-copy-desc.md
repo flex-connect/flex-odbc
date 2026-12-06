@@ -1,0 +1,149 @@
+# SQLCopyDesc (Phase 5)
+
+## Reference
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcopydesc-function?view=sql-server-ver17
+- Descriptor model: `docs/adr/0006-descriptor-field-api.md` (sections 1 and 3)
+- Read path: `docs/test-specs/phase-5/sql-get-desc-field.md`
+- Write path: `docs/test-specs/phase-5/sql-set-desc-field.md`
+
+## Reference digest
+Verbatim from the page above (fetched once; do not refetch this session).
+
+### Syntax
+
+```cpp
+SQLRETURN SQLCopyDesc(
+     SQLHDESC     SourceDescHandle,
+     SQLHDESC     TargetDescHandle);
+```
+
+### Argument rules
+
+*SourceDescHandle* [Input] Source descriptor handle.
+
+*TargetDescHandle* [Input] Target descriptor handle. The *TargetDescHandle* argument can be a handle to an application descriptor or an IPD. *TargetDescHandle* cannot be set to a handle to an IRD, or **SQLCopyDesc** will return SQLSTATE HY016 (Cannot modify an implementation row descriptor).
+
+### Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+### Diagnostics (SQLSTATE)
+
+When **SQLCopyDesc** returns SQL_ERROR or SQL_SUCCESS_WITH_INFO, an associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a *HandleType* of SQL_HANDLE_DESC and a *Handle* of *TargetDescHandle*. If an invalid *SourceDescHandle* was passed in the call, SQL_INVALID_HANDLE will be returned but no SQLSTATE will be returned. The following table lists the SQLSTATE values commonly returned by **SQLCopyDesc** and explains each one in the context of this function; the notation "(DM)" precedes the descriptions of SQLSTATEs returned by the Driver Manager. The return code associated with each SQLSTATE value is SQL_ERROR, unless noted otherwise.
+
+When an error is returned, the call to **SQLCopyDesc** is immediately aborted, and the contents of the fields in the *TargetDescHandle* descriptor are undefined.
+
+Because **SQLCopyDesc** may be implemented by calling **SQLGetDescField** and **SQLSetDescField**, **SQLCopyDesc** may return SQLSTATEs returned by **SQLGetDescField** or **SQLSetDescField**.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate the memory required to support execution or completion of the function. |
+| HY007 | Associated statement is not prepared | *SourceDescHandle* was associated with an IRD, and the associated statement handle was not in the prepared or executed state. |
+| HY010 | Function sequence error | (DM) The descriptor handle in *SourceDescHandle* or *TargetDescHandle* was associated with a *StatementHandle* for which an asynchronously executing function (not this one) was called and was still executing when this function was called. (DM) The descriptor handle in *SourceDescHandle* or *TargetDescHandle* was associated with a *StatementHandle* for which **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called and returned SQL_NEED_DATA. This function was called before data was sent for all data-at-execution parameters or columns. (DM) An asynchronously executing function was called for the connection handle that is associated with the *SourceDescHandle* or *TargetDescHandle*. This asynchronous function was still executing when the **SQLCopyDesc** function was called. (DM) **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** was called for one of the statement handles associated with the *SourceDescHandle* or *TargetDescHandle* and returned SQL_PARAM_DATA_AVAILABLE. This function was called before data was retrieved for all streamed parameters. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY016 | Cannot modify an implementation row descriptor | *TargetDescHandle* was associated with an IRD. |
+| HY021 | Inconsistent descriptor information | The descriptor information checked during a consistency check was not consistent. For more information, see "Consistency Checks" in **SQLSetDescField**. |
+| HY092 | Invalid attribute/option identifier | The call to **SQLCopyDesc** prompted a call to **SQLSetDescField**, but *\*ValuePtr* was not valid for the *FieldIdentifier* argument on *TargetDescHandle*. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see [SQLEndTran Function](sqlendtran-function). |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL_ATTR_CONNECTION_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *SourceDescHandle* or *TargetDescHandle* does not support the function. |
+
+### Comments
+
+A call to **SQLCopyDesc** copies the fields of the source descriptor handle to the target descriptor handle. Fields can be copied only to an application descriptor or an IPD, but not to an IRD. Fields can be copied from either an application or an implementation descriptor.
+
+Fields can be copied from an IRD only if the statement handle is in the prepared or executed state; otherwise, the function returns SQLSTATE HY007 (Associated statement is not prepared).
+
+Fields can be copied from an IPD whether or not a statement has been prepared. If a SQL statement with dynamic parameters has been prepared and automatic population of the IPD is supported and enabled, then the IPD is populated by the driver. When **SQLCopyDesc** is called with the IPD as the *SourceDescHandle*, the populated fields are copied. If the IPD is not populated by the driver, the contents of the fields originally in the IPD are copied.
+
+All fields of the descriptor, except SQL_DESC_ALLOC_TYPE (which specifies whether the descriptor handle was automatically or explicitly allocated), are copied, whether or not the field is defined for the destination descriptor. Copied fields overwrite the existing fields.
+
+The driver copies all descriptor fields if the *SourceDescHandle* and *TargetDescHandle* arguments are associated with the same driver, even if the drivers are on two different connections or environments. If the *SourceDescHandle* and *TargetDescHandle* arguments are associated with different drivers, the Driver Manager copies ODBC-defined fields, but does not copy driver-defined fields or fields that are not defined by ODBC for the type of descriptor.
+
+The call to **SQLCopyDesc** is aborted immediately if an error occurs.
+
+When the SQL_DESC_DATA_PTR field is copied, a consistency check is performed on the target descriptor. If the consistency check fails, SQLSTATE HY021 (Inconsistent descriptor information) is returned and the call to **SQLCopyDesc** is immediately aborted. For more information on consistency checks, see "Consistency Checks" in [SQLSetDescRec Function](sqlsetdescrec-function).
+
+Descriptor handles can be copied across connections even if the connections are under different environments. If the Driver Manager detects that the source and the destination descriptor handles do not belong to the same connection and the two connections belong to separate drivers, it implements **SQLCopyDesc** by performing a field-by-field copy using **SQLGetDescField** and **SQLSetDescField**.
+
+When **SQLCopyDesc** is called with a *SourceDescHandle* on one driver and a *TargetDescHandle* on another driver, the error queue of the *SourceDescHandle* is cleared. This occurs because **SQLCopyDesc** in this case is implemented by calls to **SQLGetDescField** and **SQLSetDescField**.
+
+### Companion rules
+
+- The reference defines no `SQLCopyDescW`: the function takes only two handle arguments, so there is no wide form (D18, one function per branch).
+- The target IRD rejection, the source IRD HY007 precondition, the "all fields except SQL_DESC_ALLOC_TYPE" copy rule, the same-driver full-field copy, and the DATA_PTR consistency check are the behavior captured below.
+
+## Scenarios
+
+- `copy_desc_explicit_to_explicit_round_trip` - header and record 1 fields copied from one explicit descriptor to another overwrite the pre-set target values; the target keeps SQL_DESC_ALLOC_TYPE SQL_DESC_ALLOC_USER (2).
+- `copy_desc_ard_to_apd` - the SQLBindCol-populated ARD record copies to the APD of the same statement.
+- `copy_desc_ird_to_ipd_after_execute` - the executed statement's populated IRD copies to its IPD; record 1 carries the result column's SQL type and octet length.
+- `copy_desc_ard_to_explicit_descriptor` - an explicitly allocated application descriptor is a valid copy target for the implicit ARD.
+- `copy_desc_source_ird_before_prepare` - a source IRD whose statement was never prepared or executed is HY007; the call aborts and no target field is read.
+- `copy_desc_source_ird_after_prepare` - a prepared statement's IRD can be copied to an explicit descriptor.
+- `copy_desc_source_ipd_before_prepare` - an IPD can be copied whether or not the statement is prepared; the SQLBindParameter-populated source IPD reaches a second statement's IPD.
+- `copy_desc_target_ird` - an IRD cannot be a copy target: HY016; the aborted call's target contents are undefined, so no field is read.
+- `copy_desc_null_source` - a null source descriptor handle is SQL_INVALID_HANDLE with no SQLSTATE (Driver Manager).
+- `copy_desc_null_target` - a null target descriptor handle is SQL_INVALID_HANDLE (Driver Manager).
+- `copy_desc_wrong_handle_type` - a statement handle passed as the source SQLHDESC is SQL_INVALID_HANDLE (Driver Manager).
+- `copy_desc_stale_source` - a freed descriptor handle used as the source is SQL_INVALID_HANDLE (Driver Manager).
+- `copy_desc_stale_target` - a freed descriptor handle used as the target is SQL_INVALID_HANDLE (Driver Manager).
+
+## Expected outcomes
+`result` is compared exactly by `step_matches`: `{"value": n}`, `{"set": bool}`, `{"text": "...", "stringLength": n}`, `{"handle": "non-null"|"null"}`. Every captured `SQLCopyDesc` step matches `return` and `sql_state`; a success step's `sql_state` is null (no diagnostic), and error steps assert the reported `sql_state` and read no target field.
+
+| Call | Return | SQLSTATE | Match |
+| --- | --- | --- | --- |
+| `copy_desc_explicit_to_explicit_round_trip`: SQLCopyDesc(src, dst) | SQL_SUCCESS | - | return, sql_state (null) |
+| `copy_desc_explicit_to_explicit_round_trip`: GET ALLOC_TYPE, COUNT, ARRAY_SIZE, BIND_TYPE | SQL_SUCCESS | - | return, result; 2, 2, 4, 0 |
+| `copy_desc_explicit_to_explicit_round_trip`: GET ARRAY_STATUS_PTR, BIND_OFFSET_PTR | SQL_SUCCESS | - | return, result; set true (x2) |
+| `copy_desc_explicit_to_explicit_round_trip`: GET record 1 CONCISE_TYPE, TYPE, OCTET_LENGTH | SQL_SUCCESS | - | return, result; 1, 1, 32 |
+| `copy_desc_explicit_to_explicit_round_trip`: GET record 1 DATA/INDICATOR/OCTET_LENGTH_PTR | SQL_SUCCESS | - | return, result; set true (x3) |
+| `copy_desc_ard_to_apd`: SQLCopyDesc(ard, apd) | SQL_SUCCESS | - | return, sql_state (null) |
+| `copy_desc_ard_to_apd`: GET APD COUNT, CONCISE_TYPE, TYPE, OCTET_LENGTH | SQL_SUCCESS | - | return, result; 1, 1, 1, 32 |
+| `copy_desc_ard_to_apd`: GET APD DATA/INDICATOR/OCTET_LENGTH_PTR | SQL_SUCCESS | - | return, result; set true (x3) |
+| `copy_desc_ird_to_ipd_after_execute`: SQLCopyDesc(ird, ipd) | SQL_SUCCESS | - | return, sql_state (null) |
+| `copy_desc_ird_to_ipd_after_execute`: GET IPD COUNT, CONCISE_TYPE, TYPE, OCTET_LENGTH | SQL_SUCCESS | - | return, result; 1, -9, -9, 128 |
+| `copy_desc_ard_to_explicit_descriptor`: SQLCopyDesc(ard, desc) | SQL_SUCCESS | - | return, sql_state (null) |
+| `copy_desc_ard_to_explicit_descriptor`: GET target COUNT, CONCISE_TYPE, OCTET_LENGTH | SQL_SUCCESS | - | return, result; 1, 1, 32 |
+| `copy_desc_source_ird_before_prepare`: SQLCopyDesc(ird, desc) | SQL_ERROR | HY007 | return, sql_state |
+| `copy_desc_source_ird_after_prepare`: SQLCopyDesc(ird, desc) | SQL_SUCCESS | - | return, sql_state (null) |
+| `copy_desc_source_ird_after_prepare`: GET target COUNT, CONCISE_TYPE, TYPE | SQL_SUCCESS | - | return, result; 1, -9, -9 |
+| `copy_desc_source_ipd_before_prepare`: SQLCopyDesc(ipd, ipd2) | SQL_SUCCESS | - | return, sql_state (null) |
+| `copy_desc_source_ipd_before_prepare`: GET target IPD COUNT, record 1 PARAMETER_TYPE | SQL_SUCCESS | - | return, result; 1, 1 |
+| `copy_desc_target_ird`: SQLCopyDesc(desc, ird) | SQL_ERROR | HY016 | return, sql_state |
+| `copy_desc_null_source`: SQLCopyDesc(null, desc) | SQL_INVALID_HANDLE | - | return, sql_state (null) |
+| `copy_desc_null_target`: SQLCopyDesc(desc, null) | SQL_INVALID_HANDLE | - | return, sql_state (null) |
+| `copy_desc_wrong_handle_type`: SQLCopyDesc(stmt, desc) | SQL_INVALID_HANDLE | - | return, sql_state (null) |
+| `copy_desc_stale_source`: SQLCopyDesc(stale, dst) | SQL_INVALID_HANDLE | - | return, sql_state (null) |
+| `copy_desc_stale_target`: SQLCopyDesc(src, stale) | SQL_INVALID_HANDLE | - | return, sql_state (null) |
+
+Setup (non-asserted) steps: allocate ENV/DBC/STM/extra STM; connect; SQLAllocHandle(DESC) for the explicit source/target; SQLSetDescField to seed the explicit source and pre-set the target; SQLBindCol; SQLBindParameter; SQLPrepare / SQLExecDirect; the owning statement's SQLGetStmtAttr descriptor reads; SQLFreeHandle(DESC) for the stale probes. Setup return codes are skipped by `step_matches`.
+
+## Replay plan
+- `DriverApi` methods needed in `test-harness/src/lib.rs`:
+  - `copy_desc(&self, source: SQLHDESC, target: SQLHDESC) -> SQLRETURN` - calls SQLCopyDesc with the two handles. Implement it on both `DriverApi` impls (library and DLL).
+- Replay runner mapping in `test-harness/src/function_baseline_replay.rs`:
+  - Add `SQLCopyDesc` to `SUPPORTED_CALLS` (it is already in `KNOWN_CALLS`, added by the fixture commit so the catalog validates); do not add it in the fixture commit.
+  - `SQLCopyDesc` arm: resolve `args.source` and `args.target` through the existing `handle()` names (`src`, `dst`, `desc`, `ard`, `apd`, `ird`, `ipd`, `ipd2`; `null` and `stmt` for the probes), call `copy_desc`, and read diagnostics from `SQL_HANDLE_DESC` on the target (the invalid-source probe posts no SQLSTATE). The `stale` source/target scenarios are `portability: dm` and are never replayed, so their freed handle names need no runner state.
+- Replay test location and scenario filter: `test-harness/tests/function_baseline_replay.rs::function_baselines_replay_against_the_mock` (mock sidecar) plus the in-module tests `every_flex_portable_scenario_is_replayed_or_pending`, `pending_entries_name_real_flex_portable_scenarios`, and `replayable_scenarios_are_the_expected_set`. Run `cargo test -p flex-odbc-test-harness -- --test-threads=1`.
+- `PENDING_REPLAY` entries this spec adds or removes: **none**. The 8 flex/portable scenarios auto-pend today because `SQLCopyDesc` is in `KNOWN_CALLS` but not `SUPPORTED_CALLS`. When the arm is mapped, add those 8 names to the sorted golden array in `replayable_scenarios_are_the_expected_set` if they replay green; the 5 `dm` scenarios stay excluded by `replay_policy_allows`.
+- Assertions: `step_matches` (exact `result` JSON, exact return code, exact SQLSTATE when matched). Never drop a `match` field to make a deviation pass.
+- Per-scenario outcome:
+  - auto-pending now on the unmapped `SQLCopyDesc`; green target (then in the golden array) once mapped (8): `copy_desc_explicit_to_explicit_round_trip`, `copy_desc_ard_to_apd`, `copy_desc_ird_to_ipd_after_execute`, `copy_desc_ard_to_explicit_descriptor`, `copy_desc_source_ird_before_prepare`, `copy_desc_source_ird_after_prepare`, `copy_desc_source_ipd_before_prepare`, `copy_desc_target_ird`.
+  - never replayed (`portability: dm`, reference-only): `copy_desc_null_source`, `copy_desc_null_target`, `copy_desc_wrong_handle_type`, `copy_desc_stale_source`, `copy_desc_stale_target`.
+
+## Conflicts / pending
+All 13 captured scenarios match the reference digest; one planned probe could not be captured and is reported for an architect decision (item 7).
+
+1. `copy_desc_source_ird_before_prepare` - SQL_ERROR/HY007, as the Returns/Comments require for an IRD whose statement was not prepared or executed. The SQLSTATE diagnostic comes from the Driver Manager; only `return` and `sql_state` are matched.
+2. `copy_desc_target_ird` - SQL_ERROR/HY016, as the *TargetDescHandle* rule requires. The aborted call reads no target field.
+3. Invalid handles - SQL_INVALID_HANDLE with no SQLSTATE for a null source, null target, wrong-type (statement) source, and a freed source or target descriptor handle. The reference's "no SQLSTATE" sentence names the source; the capture shows it for both handles, and only `return`/`sql_state` (null) are asserted.
+4. The SQLSetDescField capture deviations (IPD `SQL_DESC_NAME` HY092, IRD `SQL_DESC_ROWS_PROCESSED_PTR` HY016) do not surface here: no copy scenario addresses those fields, and the copies are accepted. A later scenario that copies one of them is out of scope for this function.
+5. `SQL_DESC_ALLOC_TYPE` is not copied: the target explicit descriptor still reports SQL_DESC_ALLOC_USER (2) after the copy, matching "All fields ... except SQL_DESC_ALLOC_TYPE ... are copied".
+6. ANSI only - the reference defines no wide form; `SQLCopyDesc` takes only two handles, so there is no `SQLCopyDescW` and no W scenario (D18).
+7. **Deferred (architect, 2026-12-06) - the SQL_DESC_DATA_PTR consistency check (HY021) did not surface.** The reference says copying SQL_DESC_DATA_PTR performs a consistency check on the target and returns HY021 when inconsistent. Probes did not reproduce it: an APD-to-IPD copy of SQLBindParameter's record (APD `SQL_C_SLONG` -16, DATA_PTR set) returns SQL_SUCCESS and leaves the IPD with `CONCISE_TYPE`/`TYPE` -16 and `OCTET_LENGTH` 4, and an IPD DATA_PTR read is SQL_ERROR/HY091; the reverse IPD-to-APD copy leaves the target DATA_PTR null. The host has no descriptor consistency-check model: `SQLSetDescField` stores DATA_PTR without a check (the identical item in `docs/deferred.md`). `SQLCopyDesc` follows that precedent, copies DATA_PTR as a stored field, and does not run a consistency check. No scenario is added and no `PENDING_REPLAY` entry is needed; the uncaptured HY021 rule is recorded in `docs/deferred.md`.
+
