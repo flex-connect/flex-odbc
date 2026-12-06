@@ -50,7 +50,7 @@ mod platform {
     use windows_sys::Win32::Foundation::HMODULE;
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
-    type GetConfigMode = unsafe extern "system" fn(*mut u16) -> i16;
+    type GetConfigMode = unsafe extern "system" fn(*mut u16) -> i32;
     type PostInstallerError = unsafe extern "system" fn(u32, *const u8) -> i16;
 
     struct Api {
@@ -96,9 +96,9 @@ mod platform {
     pub fn get_config_mode() -> Option<u16> {
         let getter = api().get_config_mode?;
         let mut mode: u16 = 0;
-        // SAFETY: `SQLGetConfigMode` writes one `UWORD`.
+        // SAFETY: `SQLGetConfigMode` writes one `UWORD` and returns a BOOL.
         let result = unsafe { getter(&mut mode) };
-        (result >= 0).then_some(mode)
+        (result != 0).then_some(mode)
     }
 
     pub fn post_installer_error(code: u32, message: &str) {

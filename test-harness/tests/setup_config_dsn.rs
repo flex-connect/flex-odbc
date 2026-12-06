@@ -206,6 +206,26 @@ fn ansi_add_writes_the_headless_layout() {
 }
 
 #[test]
+fn duplicate_key_spelling_keeps_the_first_occurrence() {
+    let fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
+    let attributes = attrs(&[("DSN", "Sales"), ("Server", "first"), ("SERVER", "second")]);
+
+    config_dsn(None, ODBC_ADD_DSN, Some("Sample Driver"), &attributes).expect("add");
+
+    let entry = fixture
+        .ini
+        .read_dsn_in(Scope::User, "Sales")
+        .expect("read")
+        .expect("present");
+    assert_eq!(entry.get("Server"), Some("first"));
+    let server_keys = entry
+        .values()
+        .filter(|(key, _)| key.eq_ignore_ascii_case("Server"))
+        .count();
+    assert_eq!(server_keys, 1, "only one Server-family value is persisted");
+}
+
+#[test]
 fn wide_add_matches_ansi() {
     let fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
     let input: Vec<u16> = "DSN=Sales\0Server=d\u{00e4}nn\0PWD=secret\0\0"

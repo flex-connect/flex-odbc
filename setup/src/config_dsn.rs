@@ -144,7 +144,7 @@ pub fn config_dsn(
     })?;
 
     let declared_pwd = engine.schema().property(PWD_KEY).is_some();
-    let mut explicit = BTreeMap::new();
+    let mut explicit: BTreeMap<String, String> = BTreeMap::new();
     for (key, value) in attributes.iter() {
         if key.eq_ignore_ascii_case(DSN_KEY)
             || key.eq_ignore_ascii_case(SCOPE_KEY)
@@ -155,9 +155,13 @@ pub fn config_dsn(
         if key.eq_ignore_ascii_case(PWD_KEY) && !declared_pwd {
             continue;
         }
-        explicit
-            .entry(key.to_owned())
-            .or_insert_with(|| value.to_owned());
+        if explicit
+            .keys()
+            .any(|existing| existing.eq_ignore_ascii_case(key))
+        {
+            continue;
+        }
+        explicit.insert(key.to_owned(), value.to_owned());
     }
 
     let mut options = RunOptions::new(mode, scope);

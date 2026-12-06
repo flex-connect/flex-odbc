@@ -220,7 +220,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
 | SDK conformance | `test-harness/tests/setup_provider.rs` | 10 | Provider discovery, spawn/deadline/oversize, and response classification against the stub provider |
 | SDK conformance | `test-harness/tests/setup_engine.rs` | 10 | Mode matrix, completion/validation, provider retry, add-only rename, and registry persistence through the engine |
-| SDK conformance | `test-harness/tests/setup_config_dsn.rs` | 19 | `ConfigDSN` add/configure/remove headless layout, scope, request precedence, provider modes, and secrets |
+| SDK conformance | `test-harness/tests/setup_config_dsn.rs` | 20 | `ConfigDSN` add/configure/remove headless layout, scope, request precedence, provider modes, and secrets |
 | Client simulator | `tools/client-simulator/src/**` | 26 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
 | C# sample | `samples/csharp-sample/test` | 88 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
