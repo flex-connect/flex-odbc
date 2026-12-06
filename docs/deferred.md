@@ -22,6 +22,18 @@ Spec-vs-capture conflicts are recorded the same way and escalated to the user
 before any behavior or capture changes. Never change a capture or driver
 behavior to resolve an item silently.
 
+## Setup engine
+
+### 2026-12-06 — Two connection-string `quote_value` implementations — open
+- Found by: coder, while implementing `6-setup-schema-dsn`
+- Observed: `sdk/src/setup/dsn.rs` adds `quote_value` with the same
+  brace/`}}` rule as the existing `sdk/src/odbc/ffi/strings.rs::quote_value`;
+  the slice was kept to new files so it did not edit a shared ODBC module.
+- Expected: one quoting rule for connection-string rendering.
+- Needed: make `odbc::ffi::strings::quote_value` delegate to
+  `setup::dsn::quote_value` (or move it to a neutral module) when the next
+  phase edits `ffi/connection.rs` for DSN resolution. No behavior change.
+
 ## Task queue (tooling)
 
 ### 2026-12-06 — `-Checkpoint` has no `-Notes` option for the architect's gate result — open
