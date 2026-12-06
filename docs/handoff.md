@@ -43,8 +43,8 @@ landed and twenty-eight Phase 5 wide entrypoints (`SQLDriverConnectW`, `SQLConne
 `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`,
 `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`,
 `SQLStatisticsW`, `SQLProceduresW`, `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, `SQLGetDescFieldW`, `SQLSetDescFieldW`, `SQLGetDescRecW`, `SQLProcedureColumnsW`, and `SQLTablePrivilegesW`) are in place; the remaining wide
-exports are the descriptor record form (`SQLSetDescRecW`) and the column
-privilege catalog form (`SQLColumnPrivilegesW`). Bound input parameters execute end to end: the host
+export is the column privilege catalog form (`SQLColumnPrivilegesW`); the
+descriptor record form `SQLSetDescRec` has no wide form. Bound input parameters execute end to end: the host
 snapshots the APD, converts each value to its bound SQL type, and sends
 `repeated Parameter` with `SQLExecDirect`/`SQLExecute` (ADR 0004); the mock and
 all three CSV samples substitute each marker. The function replay against the
@@ -53,9 +53,10 @@ capture/host deviations recorded in `docs/deferred.md`.
 
 **Not implemented / explicitly deferred:**
 - `SQLMoreResults`.
-- The remaining reference W-list functions (Phase 5) beyond the four wide
-  attribute forms just landed — `SQLSetDescRecW` and `SQLColumnPrivilegesW`;
-  direct replay normalizes W→ANSI.
+- The remaining reference W-list function (Phase 5) beyond the wide attribute
+  forms just landed — `SQLColumnPrivilegesW`; direct replay normalizes W→ANSI.
+  `SQLSetDescRec` has no wide form (no reference W page, no `odbc32.dll`
+  export).
 - Output parameters, data-at-execution, character-to-timestamp/decimal
   conversions, and date/time SQL parameter targets (`HYC00`).
 - Row-wise/array binding, bind offsets, descriptor field API, DML row counts,
