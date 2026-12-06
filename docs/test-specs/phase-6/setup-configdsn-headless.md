@@ -381,11 +381,43 @@ pub unsafe extern "system" fn ConfigDSNW(
 The installer constants take their values from the MSVC Windows SDK
 `odbcinst.h`; do not invent numbers. `ODBC_ADD_DSN`/`ODBC_CONFIG_DSN`/
 `ODBC_REMOVE_DSN` are 1/2/3 and `ODBC_BOTH_DSN`/`ODBC_USER_DSN`/
-`ODBC_SYSTEM_DSN` are 0/1/2, but verify them against the installed header.
+`ODBC_SYSTEM_DSN` are 0/1/2, verified against the installed header.
 `SQLGetConfigMode` and `SQLPostInstallerError` are resolved dynamically from
 `odbccp32.dll` (`LoadLibraryW` + `GetProcAddress`, cached in a `OnceLock`); do
 not add a link-time `odbccp32` or `odbc32` import. A missing DLL or symbol is
 treated as "installer unavailable": the mode is `Both`, and posting is a no-op.
+
+### Amendment 2026-12-06 — installer code values and posting fallback
+
+Verified against `Windows Kits\10\Include\10.0.26100.0\um\odbcinst.h`:
+
+| Constant | Value |
+|---|---|
+| `ODBC_ERROR_INVALID_HWND` | 3 |
+| `ODBC_ERROR_INVALID_REQUEST_TYPE` | 5 |
+| `ODBC_ERROR_INVALID_NAME` | 7 |
+| `ODBC_ERROR_INVALID_KEYWORD_VALUE` | 8 |
+| `ODBC_ERROR_INVALID_DSN` | 9 |
+| `ODBC_ERROR_REQUEST_FAILED` | 11 |
+| `ODBC_ERROR_USER_CANCELED` | 16 |
+| `ODBC_ERROR_WRITING_SYSINFO_FAILED` | 19 |
+| `ODBC_ERROR_REMOVE_DSN_FAILED` | 20 |
+| `ODBC_ERROR_MAX` (`ODBC_ERROR_NOTRANINFO`) | 23 |
+
+`ODBC_ERROR_DRIVER_SPECIFIC` is named by the ConfigDSN reference table but is
+**not defined** by the SDK header. This slice defines it as
+`ODBC_ERROR_MAX + 1` (24), the first code after the installer-defined range,
+with a comment saying so; do not pretend the SDK defines it.
+
+The runtime's `SQLPostInstallerError` (ANSI and W) accepts only codes 1 through
+8 and returns `SQL_ERROR` for every higher code, including the header's own
+`INVALID_DSN` and `REQUEST_FAILED`. `post_installer_error(code, message)` must
+therefore call `SQLPostInstallerError` with `code`, and when that returns
+`SQL_ERROR` call it again with `ODBC_ERROR_GENERAL_ERR` (1) and the same
+message, so a diagnostic is always retrievable. The `ConfigDsnError::
+installer_code()` mapping stays the documented code; only the posted code falls
+back. Comments must state this Windows behavior rather than implying the
+runtime accepts every documented code.
 
 ## Behavior
 
@@ -395,15 +427,20 @@ treated as "installer unavailable": the mode is `Both`, and posting is a no-op.
 terminators, and require them:
 
 1. Split the input at each NUL (byte or 16-bit unit). The list ends at the
-   first empty entry. Bytes/units after the terminating empty entry are
-   ignored.
-2. If the input contains no empty entry, `Unterminated`.
+   first empty entry, which is the second NUL of the terminator. Bytes/units
+   after the terminating empty entry are ignored.
+2. If the input contains no empty entry, `Unterminated`. A lone leading NUL
+   (`\0` with no second NUL) is `Unterminated`, not an empty list; the empty
+   list is exactly `\0\0` (or `0, 0` wide).
 3. For each non-empty entry, split at the first `=`. No `=` is
    `MissingEquals`; an empty key is `EmptyKey`.
 4. The key must not start or end with a space or tab, and the value must not
-   start with a space or tab (the reference: "Spaces are not allowed around
-   the equal sign"). Either is `SpaceAroundEquals`. Keys, values, and the DSN
-   value are otherwise used verbatim; no trimming.
+   start with a space or tab followed by non-blank text (the reference:
+   "Spaces are not allowed around the equal sign"). Either is
+   `SpaceAroundEquals`. A value that is entirely spaces/tabs is the blank value
+   (`DSN=   `), which the grammar keeps so the blank-DSN check reports
+   `ODBC_ERROR_REQUEST_FAILED`; do not reject it as `SpaceAroundEquals`. Keys,
+   values, and the DSN value are otherwise used verbatim; no trimming.
 5. `parse_ansi` decodes each side with `flex_odbc::platform::decode_ansi`
    (CP_ACP). `parse_wide` decodes UTF-16LE; an unpaired surrogate is
    `Encoding`.
@@ -555,10 +592,15 @@ and panic-guarded with `catch_unwind`; a panic posts
 `ODBC_ERROR_DRIVER_SPECIFIC` with a short message and returns FALSE, and must
 never unwind into the installer. They return `1` (TRUE) on `Ok(())` and `0`
 (FALSE) otherwise, posting exactly one installer error for the first failure
-(`Err` from `config_dsn`, a scan/decode failure, or a panic). The ANSI scanner
-and decoder use CP_ACP; the wide scanner and decoder use UTF-16LE. Every raw
-pointer read carries a `SAFETY` comment; a null driver/attribute pointer and an
-unterminated over-long list are handled without reading past the bound.
+(`Err` from `config_dsn`, a scan/decode failure, or a panic) through
+`post_installer_error`, including the `ODBC_ERROR_GENERAL_ERR` fallback when
+the runtime rejects the documented code. The `fRequest` value is checked before
+any pointer scan, so an unsupported request is
+`ODBC_ERROR_INVALID_REQUEST_TYPE` even when the attribute or driver pointer is
+malformed. The ANSI scanner and decoder use CP_ACP; the wide scanner and
+decoder use UTF-16LE. Every raw pointer read carries a `SAFETY` comment; a null
+driver/attribute pointer and an unterminated over-long list are handled without
+reading past the bound.
 
 ## Required unit tests (`setup/src/**`)
 
@@ -567,9 +609,10 @@ Run `cargo test -q -p flex-odbc-setup -- --test-threads=1`.
 1. `attributes::parse_ansi` accepts two pairs and `\0\0`; `get` is
    case-insensitive; `iter` preserves order; duplicates resolve to the first.
 2. `parse_ansi` rejects a missing `=`, an empty key, a space/tab before `=`,
-   a space/tab after `=`, and a list without a double NUL; a `=` inside the
-   value is kept; an empty value is allowed; bytes after the double NUL are
-   ignored.
+   a space/tab before non-blank value text, and a list without a double NUL
+   (including a lone leading `\0`); a `=` inside the value is kept; an empty
+   value and an all-blank value (`A=   `) are kept; bytes after the double NUL
+   are ignored.
 3. `parse_wide` parses UTF-16LE with a non-ASCII value, rejects an unpaired
    surrogate, and applies the same grammar and terminator rules.
 4. `ConfigMode::parse_env` accepts trimmed `user`/`system`/`both` in any ASCII
@@ -664,7 +707,12 @@ for the error constants.
    `HWND`, request 99, a NUL-terminated driver, and an empty doubly-null list;
    assert `0`; load `odbccp32.dll` and call `SQLInstallerError` with record 1;
    assert `SQL_SUCCESS` and `ODBC_ERROR_INVALID_REQUEST_TYPE` (the crate
-   constant).
+   constant, 5).
+3. `high_code_falls_back_to_general`: call `ConfigDSN` with a null `HWND`,
+   request 1, a NUL-terminated driver, and `DSN=Sales;Prod\0\0` (an invalid
+   name); assert `0`; `SQLInstallerError` record 1 is `SQL_SUCCESS` with a
+   non-empty message and a code of either `ODBC_ERROR_INVALID_DSN` (9, on a
+   runtime that accepts it) or `ODBC_ERROR_GENERAL_ERR` (1, the fallback).
 
 ## Build and gate wiring
 
