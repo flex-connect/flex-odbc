@@ -1388,6 +1388,16 @@ behavior to resolve an item silently.
   permitted. The harness's sensitive-file guard denied every architect write to
   `.claude/` on this run, including `.claude/queue/tasks.json`. No code change.
 
+### 2026-12-06 — `.claude/agents/queue-planner.md` names the wrong queue path — open
+- Found by: architect, while landing `5-runner-check-conclusions` (Phase 5 tooling)
+- Observed: `.claude/agents/queue-planner.md:3` says the durable queue is at
+  `.claude/queue/tasks.json`; the queue runner, `CLAUDE.md`, and the roadmap
+  use `target/queue/tasks.json`, and the body of the same agent file already
+  uses `target/queue/`.
+- Needed: change that one description line to `target/queue/tasks.json` when
+  writes under `.claude/` are permitted. The harness's sensitive-file guard
+  denies architect writes to `.claude/`. No code change.
+
 ### 2026-12-03 — SQLGetStmtAttr SQL_ATTR_ROW_NUMBER returns 0 where the reference returns 24000 — open
 - Found by: reviewer, while reviewing the docs refresh (#86)
 - Observed: `SQLGetStmtAttr(SQL_ATTR_ROW_NUMBER)` returns `SQL_SUCCESS` with 0
