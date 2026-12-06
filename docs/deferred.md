@@ -1553,16 +1553,23 @@ behavior to resolve an item silently.
   deviation. The coder implements the rule and its unit tests; no host
   implementation is added by the fixture.
 
-### 2026-12-06 — SQLSetDescRec SubType, explicit bookmark record, and HY021 are uncaptured — open
-- Found by: odbc-tester, while capturing `SQLSetDescRec` (Phase 5)
+### 2026-12-06 — SQLSetDescRec SubType, bookmark records, and HY021 are uncaptured — open
+- Found by: odbc-tester (capture) and odbc-reviewer (implicit ARD), while
+  delivering `SQLSetDescRec` (Phase 5)
 - Observed: the fixture covers Type, Length, Precision, Scale, the three
   deferred pointers, count growth, and the captured error paths. It does not
   capture the `SQL_DESC_DATETIME_INTERVAL_CODE` write (`Type`
   SQL_DATETIME/SQL_INTERVAL with a datetime/interval SubType), an explicit
   descriptor RecNumber 0 (the ADR 0006 record model has no bookmark record),
-  or the `HY021` consistency-check failure.
-- Needed: a separate capture and model extension if the architect wants those
-  rules in this slice; no expectation is asserted now.
+  an implicit ARD RecNumber 0, or the `HY021` consistency-check failure. The
+  reference's `07009` row lists RecNumber 0 for an implicitly allocated APD and
+  for an IPD, and a negative record; it does not list an implicit ARD record 0
+  (an ARD bookmark binds the bookmark column) and exempts an explicitly
+  allocated application descriptor. The host currently returns `07009` for
+  every `RecNumber <= 0` because no descriptor kind carries a bookmark record,
+  so the implicit-ARD and explicit-descriptor bookmark writes are unmodeled.
+- Needed: a separate capture and bookmark-record model extension if the
+  architect wants those rules in a later slice; no expectation is asserted now.
 
 ## SQLGetDescRec (Phase 5)
 
