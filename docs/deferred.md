@@ -1972,3 +1972,21 @@ behavior to resolve an item silently.
   driver behavior is pinned today. Low severity; backend-specific mock/sample
   behavior only.
 
+## SQLTablePrivileges (Phase 5)
+
+### 2026-12-06 — `.claude/rules` are stale after SQLTablePrivileges — open
+- Found by: reviewer, while reviewing `SQLTablePrivileges` (Phase 5)
+- Observed: `.claude/rules/odbc-behavior.md` still shows 39 supported ids / 55
+  exported symbols and has no `SQLTablePrivileges` bullet; its `SQLTables`
+  bullet still says only `SQLForeignKeys` remains. `.claude/rules/wire-protocol.md`
+  omits `get_table_privileges = 33` (and the earlier 29/31/32 entries) from its
+  envelope list. The landed branch has 79 exported symbols, 52 supported ids,
+  and twenty-seven wide entrypoints; `docs/conformance-matrix.md`,
+  `docs/handoff.md`, `DEVELOPMENT.md`, and `docs/roadmap.md` are updated. This
+  supersedes the older counts and remains open with the other rules-staleness
+  items.
+- Expected: the rule files track the landed surface.
+- Needed: apply the updates when writes under `.claude/` are permitted. The
+  harness's sensitive-file guard denies architect writes to `.claude/`. No code
+  change.
+
