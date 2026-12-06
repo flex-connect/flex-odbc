@@ -3022,6 +3022,150 @@ pub unsafe extern "system" fn SQLForeignKeysW(
     })
 }
 
+/// Return the procedures that match the three catalog filters.
+///
+/// This is sidecar-backed: the host forwards the filters verbatim in a
+/// `get_procedures` request and installs the returned `Result`/first `Page`
+/// like a query execution, so `SQLFetch`/`SQLGetData`/`SQLNumResultCols`/
+/// `SQLDescribeCol`/`SQLColAttribute` read it as usual. `CatalogName` is a
+/// literal value and `SchemaName`/`ProcName` are string search patterns, but
+/// the host does not interpret any of them. A null filter pointer is
+/// unconstrained; a non-null filter carries its text (including a zero-length
+/// string), and a negative length other than `SQL_NTS` is `SQL_ERROR`/`HY090`.
+/// An open cursor is `SQL_ERROR`/`24000` before any state change, and a
+/// successful call clears the statement's prepared state. A stale handle or
+/// disconnected connection is `SQL_INVALID_HANDLE`; a sidecar rejection is
+/// mapped from the operation reply; an unexpected response is `HY000`; and a
+/// transport failure is `08S01` with the sidecar shut down.
+///
+/// # Safety
+///
+/// Each non-null filter pointer must be readable for its length (ANSI bytes),
+/// or NUL-terminated when its length is `SQL_NTS`.
+unsafe fn procedures(
+    statement_handle: SQLHSTMT,
+    filters: [(*const SQLCHAR, SQLSMALLINT); 3],
+) -> SQLRETURN {
+    let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(stmt) = handles::get_stmt(stmt_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        return SQL_INVALID_HANDLE;
+    };
+    // A disconnected connection has no live statement handles; the same
+    // condition SQLDisconnect leaves behind after invalidating them.
+    if !dbc.connected.load(Ordering::Acquire) {
+        return SQL_INVALID_HANDLE;
+    }
+    stmt.diags.clear();
+
+    // The reference does not permit opening a catalog cursor over an open
+    // one; the check comes before any state change.
+    if handles::lock(&stmt.result).is_some() {
+        stmt.diags.set(
+            "24000",
+            0,
+            "Invalid cursor state: the statement has an open cursor",
+        );
+        return SQL_ERROR;
+    }
+
+    // Read the filters left to right. Each null pointer is unconstrained; a
+    // non-null pointer carries its text, and a negative length other than
+    // SQL_NTS is invalid.
+    // SAFETY: the caller guarantees each non-null buffer is readable for its
+    // length, or NUL-terminated for SQL_NTS.
+    let filters = match (
+        unsafe { read_filter(filters[0].0, filters[0].1) },
+        unsafe { read_filter(filters[1].0, filters[1].1) },
+        unsafe { read_filter(filters[2].0, filters[2].1) },
+    ) {
+        (Ok(catalog), Ok(schema), Ok(proc)) => handles::ProceduresFilters {
+            catalog,
+            schema,
+            proc,
+        },
+        _ => {
+            stmt.diags
+                .set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+    };
+
+    let Some(env) = handles::get_env(dbc.env) else {
+        stmt.diags
+            .set("08001", 0, "The environment is not available");
+        return SQL_ERROR;
+    };
+
+    // A catalog call replaces the statement's query and result state. A
+    // request failure leaves the statement idle; a validation failure
+    // leaves the previous state unchanged.
+    stmt.begin_catalog_call();
+
+    let request =
+        request::Body::GetProcedures(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
+    match env.request(request) {
+        Ok(response::Body::Operation(operation)) if operation.success => {
+            let result = operation.result.unwrap_or_default();
+            // A successful catalog reply always opens a cursor, even when
+            // the filtered procedure list is empty.
+            let page = operation.page.unwrap_or_default();
+            stmt.install_catalog_result(result, page);
+            SQL_SUCCESS
+        }
+        Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+        Ok(_) => {
+            stmt.diags.set(
+                "HY000",
+                0,
+                "The sidecar returned an unexpected response to get_procedures",
+            );
+            SQL_ERROR
+        }
+        Err(error) => {
+            stmt.diags
+                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
+            env.shutdown();
+            SQL_ERROR
+        }
+    }
+}
+
+/// Return the procedures that match the three ANSI catalog filters.
+///
+/// The three name pointers are `SQLCHAR *` and `NameLength1..3` count bytes in
+/// the active code page. `CatalogName` is a literal value and
+/// `SchemaName`/`ProcName` are string search patterns; a null pointer leaves
+/// that dimension unconstrained. See [`procedures`] for the shared behavior.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLProcedures(
+    statement_handle: SQLHSTMT,
+    catalog_name: *mut SQLCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLCHAR,
+    name_length2: SQLSMALLINT,
+    proc_name: *mut SQLCHAR,
+    name_length3: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            procedures(
+                statement_handle,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (proc_name.cast(), name_length3),
+                ],
+            )
+        }
+    })
+}
+
 /// Set the name of the cursor associated with the statement.
 ///
 /// This is host-local: the name is stored on the statement and no request is

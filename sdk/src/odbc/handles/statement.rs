@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use flex_odbc_proto::{
-    Column, GetColumnsRequest, GetForeignKeysRequest, GetPrimaryKeysRequest, GetStatisticsRequest,
-    GetTablesRequest, Page, Result as ResultMeta,
+    Column, GetColumnsRequest, GetForeignKeysRequest, GetPrimaryKeysRequest, GetProceduresRequest,
+    GetStatisticsRequest, GetTablesRequest, Page, Result as ResultMeta,
 };
 
 use super::connection::Connection;
@@ -160,6 +160,39 @@ impl StatisticsFilters {
             table: self.table.clone(),
             unique: u32::from(self.unique),
             reserved_option: u32::from(self.reserved),
+            max_rows,
+        }
+    }
+}
+
+/// The three `SQLProcedures` filter arguments as forwarded to the sidecar.
+///
+/// `None` is the application's null pointer (unconstrained); `Some` carries the
+/// application's text, including a valid zero-length string. The catalog is a
+/// literal value while the schema and procedure names are string search
+/// patterns; the host does not interpret either, and the backend owns the
+/// semantics.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProceduresFilters {
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub proc: Option<String>,
+}
+
+impl ProceduresFilters {
+    /// Build the wire request for one catalog call.
+    pub fn request(
+        &self,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+    ) -> GetProceduresRequest {
+        GetProceduresRequest {
+            connection_id,
+            statement_id,
+            catalog: self.catalog.clone(),
+            schema: self.schema.clone(),
+            proc: self.proc.clone(),
             max_rows,
         }
     }

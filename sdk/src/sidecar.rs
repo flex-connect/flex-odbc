@@ -86,6 +86,9 @@ impl InFlight {
             request::Body::GetStatistics(request) => {
                 (Some(request.connection_id), Some(request.statement_id))
             }
+            request::Body::GetProcedures(request) => {
+                (Some(request.connection_id), Some(request.statement_id))
+            }
             request::Body::GetForeignKeys(request) => {
                 (Some(request.connection_id), Some(request.statement_id))
             }

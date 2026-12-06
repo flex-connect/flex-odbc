@@ -84,6 +84,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLPrimaryKeys",
     "SQLForeignKeys",
     "SQLStatistics",
+    "SQLProcedures",
     "SQLNativeSql",
     "SQLNativeSqlW",
     "SQLGetDiagRec",
@@ -131,6 +132,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLPrimaryKeys",
     "SQLForeignKeys",
     "SQLStatistics",
+    "SQLProcedures",
     "SQLSetCursorName",
     "SQLGetCursorName",
     "SQLSetCursorNameW",
@@ -1369,6 +1371,14 @@ fn execute_step(
             let unique = index_type_code(arg_str(step, "unique")?)?;
             let reserved = reserved_option_code(arg_str(step, "reserved")?)?;
             let return_code = driver.statistics(handle, catalog, schema, table, unique, reserved);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
+        "SQLProcedures" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let catalog = filter_arg(step, "catalog")?;
+            let schema = filter_arg(step, "schema")?;
+            let proc = filter_arg(step, "proc")?;
+            let return_code = driver.procedures(handle, catalog, schema, proc);
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLGetInfo" => {
@@ -2979,6 +2989,23 @@ mod tests {
                 "sql_primary_keys_table_wildcard",
                 "sql_primary_keys_then_fetch",
                 "sql_primary_keys_then_metadata",
+                "sql_procedures_after_disconnect",
+                "sql_procedures_after_prepare",
+                "sql_procedures_all",
+                "sql_procedures_catalog",
+                "sql_procedures_catalog_no_match",
+                "sql_procedures_catalog_percent_literal",
+                "sql_procedures_null_vs_empty",
+                "sql_procedures_open_cursor",
+                "sql_procedures_proc",
+                "sql_procedures_proc_no_match",
+                "sql_procedures_proc_pattern_percent",
+                "sql_procedures_proc_pattern_underscore",
+                "sql_procedures_schema",
+                "sql_procedures_schema_no_match",
+                "sql_procedures_schema_pattern_percent",
+                "sql_procedures_then_fetch",
+                "sql_procedures_then_metadata",
                 "sql_statistics_after_disconnect",
                 "sql_statistics_after_prepare",
                 "sql_statistics_catalog",

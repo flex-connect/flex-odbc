@@ -853,6 +853,48 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void GetProceduresReturnsTheSampleCatalog()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse response = backend.GetProcedures(
+                connectionId, 1, null, "d%", "usp_%", 0);
+            Assert.True(response.Success);
+            Assert.Equal(8, response.Result.Columns.Count);
+            List<Row> rows = CollectColumns(backend, connectionId, 1, response);
+            Assert.Equal(2, rows.Count);
+            Assert.Equal("dbo", rows[0].Cells[1].Value.Text);
+            Assert.Equal("usp_customers", rows[0].Cells[2].Value.Text);
+            Assert.Equal(2L, rows[0].Cells[7].Value.Integer);
+        }
+
+        [Fact]
+        public void GetProceduresCatalogIsLiteral()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            Assert.Empty(backend.GetProcedures(
+                connectionId, 1, "flex_odbc_test", null, null, 0).Page.Rows);
+            Assert.Empty(backend.GetProcedures(
+                connectionId, 2, "fl%", null, null, 0).Page.Rows);
+            Assert.Empty(backend.GetProcedures(
+                connectionId, 3, string.Empty, null, null, 0).Page.Rows);
+        }
+
+        [Fact]
+        public void GetProceduresSchemaAndProcArePatterns()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            Assert.Single(backend.GetProcedures(
+                connectionId, 1, null, null, "usp_customer_", 0).Page.Rows);
+            Assert.Empty(backend.GetProcedures(
+                connectionId, 2, null, null, "no_such_proc_xyz", 0).Page.Rows);
+            Assert.Empty(backend.GetProcedures(
+                connectionId, 3, null, null, string.Empty, 0).Page.Rows);
+        }
+
+        [Fact]
         public void GetForeignKeysReturnsTheSamplePair()
         {
             (CsvBackend backend, ulong connectionId) = Connected();
