@@ -94,6 +94,15 @@ public interface SidecarBackend {
             String proc,
             int maxRows);
 
+    OperationResponse getProcedureColumns(
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String proc,
+            String column,
+            int maxRows);
+
     OperationResponse getForeignKeys(
             long connectionId,
             long statementId,

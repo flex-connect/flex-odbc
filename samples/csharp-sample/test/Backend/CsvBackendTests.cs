@@ -895,6 +895,51 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void GetProcedureColumnsReturnsTheSampleCatalog()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse response = backend.GetProcedureColumns(
+                connectionId, 1, null, "d%", "usp_%", "@RETURN%", 0);
+            Assert.True(response.Success);
+            Assert.Equal(19, response.Result.Columns.Count);
+            List<Row> rows = CollectColumns(backend, connectionId, 1, response);
+            Assert.Equal(2, rows.Count);
+            Assert.Equal("dbo", rows[0].Cells[1].Value.Text);
+            Assert.Equal("usp_customers", rows[0].Cells[2].Value.Text);
+            Assert.Equal("@RETURN_VALUE", rows[0].Cells[3].Value.Text);
+            Assert.Equal(5L, rows[0].Cells[4].Value.Integer);
+        }
+
+        [Fact]
+        public void GetProcedureColumnsCatalogIsLiteral()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            Assert.Empty(backend.GetProcedureColumns(
+                connectionId, 1, "flex_odbc_test", null, null, null, 0).Page.Rows);
+            Assert.Empty(backend.GetProcedureColumns(
+                connectionId, 2, "fl%", null, null, null, 0).Page.Rows);
+            Assert.Empty(backend.GetProcedureColumns(
+                connectionId, 3, string.Empty, null, null, null, 0).Page.Rows);
+        }
+
+        [Fact]
+        public void GetProcedureColumnsSchemaProcAndColumnArePatterns()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            Assert.Single(backend.GetProcedureColumns(
+                connectionId, 1, null, null, "usp_customer_", null, 0).Page.Rows);
+            Assert.Empty(backend.GetProcedureColumns(
+                connectionId, 2, null, null, "no_such_proc_xyz", null, 0).Page.Rows);
+            Assert.Empty(backend.GetProcedureColumns(
+                connectionId, 3, null, null, null, "no_such_column_xyz", 0).Page.Rows);
+            Assert.Empty(backend.GetProcedureColumns(
+                connectionId, 4, null, null, string.Empty, null, 0).Page.Rows);
+        }
+
+        [Fact]
         public void GetForeignKeysReturnsTheSamplePair()
         {
             (CsvBackend backend, ulong connectionId) = Connected();

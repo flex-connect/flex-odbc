@@ -26,11 +26,11 @@ ledger/docs updates, the first DM compatibility findings (#57), the
 `client-simulator` tool and Power BI Import fixture (#58), and the rename to
 `client-simulator` (#59).
 
-**Implemented surface:** 73 exports — lifecycle, connect/disconnect (including
+**Implemented surface:** 74 exports — lifecycle, connect/disconnect (including
 the wide `SQLDriverConnectW` and `SQLConnectW`), `SQLSetEnvAttr`, `SQLPrepare`, `SQLPrepareW`, `SQLExecDirect`, `SQLExecDirectW`, `SQLExecute`, `SQLFetch`,
 `SQLBindCol`, `SQLBindParameter`, `SQLGetData`, `SQLNumResultCols`,
 `SQLDescribeCol`, `SQLDescribeColW`, `SQLColAttribute`, `SQLColAttributeW`, `SQLRowCount`, `SQLNumParams`,
-`SQLGetDescField`, `SQLGetDescFieldW`, `SQLSetDescField`, `SQLSetDescFieldW`, `SQLCopyDesc`, `SQLGetTypeInfoW`, `SQLTables`, `SQLTablesW`, `SQLColumns`, `SQLColumnsW`, `SQLPrimaryKeys`, `SQLPrimaryKeysW`, `SQLForeignKeys`, `SQLForeignKeysW`, `SQLStatistics`, `SQLStatisticsW`, `SQLProcedures`, `SQLProceduresW`, `SQLCloseCursor`, `SQLSetCursorName`, `SQLSetCursorNameW`, `SQLGetCursorName`, `SQLGetCursorNameW`, `SQLNativeSql`, `SQLNativeSqlW`, `SQLFreeStmt`,
+`SQLGetDescField`, `SQLGetDescFieldW`, `SQLSetDescField`, `SQLSetDescFieldW`, `SQLCopyDesc`, `SQLGetTypeInfoW`, `SQLTables`, `SQLTablesW`, `SQLColumns`, `SQLColumnsW`, `SQLPrimaryKeys`, `SQLPrimaryKeysW`, `SQLForeignKeys`, `SQLForeignKeysW`, `SQLStatistics`, `SQLStatisticsW`, `SQLProcedures`, `SQLProcedureColumns`, `SQLProceduresW`, `SQLCloseCursor`, `SQLSetCursorName`, `SQLSetCursorNameW`, `SQLGetCursorName`, `SQLGetCursorNameW`, `SQLNativeSql`, `SQLNativeSqlW`, `SQLFreeStmt`,
 `SQLCancel`, `SQLCancelHandle`, `SQLSetStmtAttr`,
 `SQLGetStmtAttr`, `SQLSetConnectAttr`, `SQLGetConnectAttr`, `SQLSetStmtAttrW`,
 `SQLGetStmtAttrW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLGetDiagField`,
@@ -49,7 +49,7 @@ catalog forms). Bound input parameters execute end to end: the host
 snapshots the APD, converts each value to its bound SQL type, and sends
 `repeated Parameter` with `SQLExecDirect`/`SQLExecute` (ADR 0004); the mock and
 all three CSV samples substitute each marker. The function replay against the
-mock is **398 passed, 12 pending, 0 failed**; the pending entries are known
+mock is **452 passed, 12 pending, 0 failed**; the pending entries are known
 capture/host deviations recorded in `docs/deferred.md`.
 
 **Not implemented / explicitly deferred:**

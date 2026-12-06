@@ -70,6 +70,14 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             string? schema,
             string? proc,
             uint maxRows);
+        OperationResponse GetProcedureColumns(
+            ulong connectionId,
+            ulong statementId,
+            string? catalog,
+            string? schema,
+            string? proc,
+            string? column,
+            uint maxRows);
         OperationResponse GetForeignKeys(
             ulong connectionId,
             ulong statementId,

@@ -148,6 +148,7 @@ try {
                 'SQLForeignKeysW',
                 'SQLStatistics',
                 'SQLStatisticsW',
+                'SQLProcedureColumns',
                 'SQLProcedures',
                 'SQLProceduresW',
                 'SQLGetDiagRec', 'SQLGetDiagRecW', 'SQLGetDiagField', 'SQLGetDiagFieldW',

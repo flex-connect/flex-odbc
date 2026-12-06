@@ -77,7 +77,8 @@ setup-only `SetupSchema`/`SetupProvider` values are HKLM-only.
   `SQLCopyDesc`,
   `SQLGetTypeInfo`, `SQLGetTypeInfoW`, `SQLTables`, `SQLTablesW`, `SQLColumns`,
   `SQLColumnsW`, `SQLPrimaryKeys`, `SQLPrimaryKeysW`, `SQLForeignKeys`,
-  `SQLForeignKeysW`, `SQLStatistics`, `SQLStatisticsW`, `SQLProcedures`) are
+  `SQLForeignKeysW`, `SQLStatistics`, `SQLStatisticsW`, `SQLProcedures`,
+  `SQLProcedureColumns`) are
   exported from
   `ffi/statement.rs`; the
   binding storage and `SQLGetData` read state live on
@@ -90,13 +91,14 @@ setup-only `SetupSchema`/`SetupProvider` values are HKLM-only.
   `ffi/statement.rs` and builds its
   basic-type catalog in `odbc/type_info.rs`; `SQLTables` (with its wide
   `SQLTablesW`), `SQLColumns` (with its wide `SQLColumnsW`), `SQLPrimaryKeys`,
-  `SQLForeignKeys`, the ANSI `SQLStatistics`, and `SQLProcedures` (with its wide
-  `SQLProceduresW`) share
+  `SQLForeignKeys`, the ANSI `SQLStatistics`, the ANSI `SQLProcedures`, and the
+  ANSI `SQLProcedureColumns` share
   `ffi/statement.rs`, keep their filter state on the statement
   (`handles/statement.rs`), and leave the catalogs and pattern/literal
   semantics to the sidecar backends (`samples/*/model/table_catalog*`,
   `column_catalog*`, `primary_key_catalog*`, `foreign_key_catalog*`,
-  `statistics_catalog*`, and `procedures_catalog*`).
+  `statistics_catalog*`, `procedures_catalog*`, and
+  `procedure_columns_catalog*`).
 - Exported functions keep the exact ODBC name (`SQLFetch`, `SQLGetData`).
   Internal wrappers and helpers drop the `SQL` prefix and are named for what
   they do (`connect`, `release_connection`, `alloc_env`).
@@ -173,8 +175,8 @@ The test tiers are:
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 230 | One module, including private items |
-| Unit | `samples/rust-sample/src/**` | 73 | CSV backend, data parsing, envelope handling, parameter substitution |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 50 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Unit | `samples/rust-sample/src/**` | 95 | CSV backend, data parsing, envelope handling, parameter substitution |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 51 | The built `flex_odbc.dll`, resolved via `libloading` |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
 | SDK conformance | `test-harness/tests/connection_attributes.rs` | 1 | Host-local connection attributes, live-value gates, and invalidation |
@@ -197,15 +199,16 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/statement_get_type_info.rs` | 1 | Host-local basic-type catalog, columns/attributes, and state errors |
 | SDK conformance | `test-harness/tests/statement_tables.rs` | 1 | Sidecar-backed catalog columns/rows, filter semantics, cursor state, and failure modes |
 | SDK conformance | `test-harness/tests/statement_columns.rs` | 2 | Sidecar-backed column catalog, filters/metadata, cursor state, failure modes, and multi-page continuation |
+| SDK conformance | `test-harness/tests/statement_procedure_columns.rs` | 1 | Sidecar-backed procedure-column catalog, filters/metadata, cursor state, and failure modes |
 | SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake, malformed framing, request-id/body faults, and mid-session transport failures |
 | SDK conformance | `test-harness/tests/function_baseline_replay.rs` | 2 | Captured function baselines replayed against the mock |
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
 | Client simulator | `tools/client-simulator/src/**` | 26 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
-| C# sample | `samples/csharp-sample/test` | 82 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 77 | Envelope routing, `CsvBackend`, and parameter substitution |
+| C# sample | `samples/csharp-sample/test` | 85 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 103 | Envelope routing, `CsvBackend`, and parameter substitution |
 
-`docs/conformance-matrix.md` maps each of the 73 exports to the SQLSTATEs and
+`docs/conformance-matrix.md` maps each of the 74 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
 The setup tiers are added by ADR 0005: unit tests under `sdk/src/setup/**`

@@ -115,6 +115,19 @@ public final class StatementHandler {
             connectionId, statementId, catalog, schema, proc, maxRows);
     }
 
+    public static OperationResponse getProcedureColumns(
+            SidecarBackend backend,
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String proc,
+            String column,
+            int maxRows) {
+        return backend.getProcedureColumns(
+            connectionId, statementId, catalog, schema, proc, column, maxRows);
+    }
+
     public static OperationResponse getForeignKeys(
             SidecarBackend backend,
             long connectionId,
