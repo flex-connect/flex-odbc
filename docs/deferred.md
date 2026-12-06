@@ -1568,3 +1568,30 @@ behavior to resolve an item silently.
 - Needed: extend the response with an explicit status/return code, then capture
   searched-DML row counts from SQL Server; the non-empty-SELECT and non-query
   `-1` behavior (with `0` for a zero-row result set) stands in the meantime.
+
+## CI conformance
+
+### 2026-12-06 — Sample-job conformance quoting is not workspace-space-safe — open
+- Found by: reviewer, while restructuring the sample conformance CI jobs
+- Observed: `.github/workflows/ci.yml` pre-quotes each `--sidecar` command and
+  passes it through `Start-Process -ArgumentList`, which joins arguments with
+  spaces and does not escape them. The inner quotes are consumed by the
+  harness's first argv parse, so each mode receives the intended single
+  `--sidecar` value only while `github.workspace` has no spaces (as on
+  GitHub's `D:\a\<repo>\<repo>` runners).
+- Expected: the harness `--sidecar` value should survive both parses for any
+  workspace path; backslash-escape the inner quotes or pass one pre-built
+  argument string.
+- Needed: decide whether to harden the quoting; no current CI path contains
+  spaces.
+
+### 2026-12-06 — A failed mode hides the other mode's conformance log — open
+- Found by: reviewer, while restructuring the sample conformance CI jobs
+- Observed: in each sample job's conformance step the non-zero-exit `throw`
+  sits inside the log-printing loop, so when the library mode fails the DLL
+  mode's log and its `replay against:` line are not printed.
+- Expected: both modes' logs should be printed before the step fails, so one
+  failing mode does not hide the other's output.
+- Needed: move the exit check after the print loop when the step is next
+  edited.
+

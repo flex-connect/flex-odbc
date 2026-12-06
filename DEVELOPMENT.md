@@ -385,10 +385,11 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   scenarios cover the same outcomes through the replay tier.
 - `scripts/test.ps1` builds `rust-sidecar.exe` first, then runs the harness CLI
   in library and DLL modes against it; the sample crate has no dependency on
-  the harness. CI's `sample-conformance` job is a sample x mode matrix over
-  Rust, C#, and Java in library and DLL modes; each leg drives one compiled
-  sidecar with a base invocation and a `--replay --queries` invocation, one
-  `--sidecar` per job.
+  the harness. CI's `build` job builds the release DLL and the harness CLI and
+  uploads them as the `flex-odbc-binaries` artifact. Each sample job downloads
+  that artifact, builds only its own sidecar, and runs both modes against one
+  `--sidecar` command: a base lifecycle invocation plus `--replay --queries`,
+  with the two modes running concurrently.
 
 The C# and Java samples implement the same version-1 interface with the same
 layers as the Rust sample:
@@ -446,11 +447,13 @@ Cross-implementation conformance uses the harness CLI (`test-harness`):
 `flex-odbc-test-harness` runs the lifecycle against every command in
 `FLEX_ODBC_CONFORMANCE_SIDECARS` (or repeated `--sidecar` arguments), either
 through the linked library (`--library`) or a built DLL (`--dll <path>`). CI's
-`sample-conformance` job is a matrix over sample and mode (Rust, C#, and Java x
-library and DLL); each leg builds and runs only its own sidecar in one mode,
-passes it as one `--sidecar` command, and runs a base lifecycle invocation plus
-a `--replay --queries` invocation. `tests/` itself stays SDK-only (mock
-sidecar).
+`build` job uploads the release DLL and the harness executable as the
+`flex-odbc-binaries` artifact. The `rust-sample`, `csharp-sample`, and
+`java-sample` jobs each download it, build only their own sidecar, and run the
+downloaded harness in both modes against one `--sidecar` command: a base
+lifecycle invocation plus a `--replay --queries` invocation, with the two modes
+running concurrently. All three sample jobs run on Windows; there is no
+sample-by-mode matrix. `tests/` itself stays SDK-only (mock sidecar).
 
 ### Running
 
