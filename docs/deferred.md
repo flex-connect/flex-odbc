@@ -1504,6 +1504,22 @@ behavior to resolve an item silently.
   `test-data/expected/*` is unchanged. The captured negative-length `HY090`
   scenario is `flex`/`portable` and replays green under the direct-FFI rule.
 
+## SQLCopyDesc (Phase 5)
+
+### 2026-12-06 — SQLCopyDesc does not run the DATA_PTR consistency check (`HY021`) — open
+- Found by: odbc-tester, while capturing `SQLCopyDesc` (Phase 5)
+- Observed: the reference runs a target descriptor consistency check when
+  `SQL_DESC_DATA_PTR` is copied and returns `HY021` on a mismatch. No probe
+  reproduced it: an APD-to-IPD copy of a bound parameter returns `SQL_SUCCESS`
+  and copies the type fields, and an IPD `SQL_DESC_DATA_PTR` read is `HY091`.
+  The host has no consistency-check model (`SQLSetDescField` has the same open
+  item above).
+- Decision (architect, 2026-12-06): the host copies `SQL_DESC_DATA_PTR` as a
+  stored field without a check, matching the `SQLSetDescField` contract. No
+  scenario or `PENDING_REPLAY` entry is added.
+- Needed: capture a mismatch case and implement the check for both
+  `SQLSetDescField` and `SQLCopyDesc`; deferred.
+
 ## Statement and connection attributes (Phase 5)
 
 ### 2026-12-05 — `.claude/rules` are stale after SQLForeignKeys and SQLForeignKeysW — open

@@ -143,6 +143,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLBindParameter",
     "SQLSetDescField",
     "SQLSetDescFieldW",
+    "SQLCopyDesc",
 ];
 
 /// Every `SQLGetData` target type symbol the capture catalog may contain. A
