@@ -40,7 +40,8 @@ both lanes share them.
 ## Commands
 
 `-QueueNumber 1|2` is required for a run and for `-SetLane`. `-Plan`,
-`-Status`, `-Unblock`, and `-Checkpoint` work without it.
+`-Status`, `-Progress`, `-Unblock`, and `-Checkpoint` work without it.
+`-Progress -QueueNumber N` filters the report to one lane.
 
 ```powershell
 # Run one lane (all runnable tasks) or a single task.

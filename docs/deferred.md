@@ -24,6 +24,32 @@ behavior to resolve an item silently.
 
 ## Task queue (tooling)
 
+### 2026-12-06 — `-Checkpoint` has no `-Notes` option for the architect's gate result — open
+- Found by: architect, while finishing `5-runner-coder-stages`
+- Observed: the task-architect role says to record the gate result in the task
+  record's `notes`, but `scripts/queue-runner.ps1 -Checkpoint` supports only
+  `-Event`, `-Detail`, and `-Stage`. `docs/queue-progress.md` says not to
+  hand-edit `tasks.json`, so the architect had to make a task-local file edit.
+- Expected: a `-Notes <text>` option on `-Checkpoint` that sets `notes` under
+  the same queue lock, so the documented checkpoint path covers the whole
+  architect write.
+- Needed: a later tooling task; no driver, wire, or baseline change.
+
+### 2026-12-06 — `.claude/agents/odbc-coder.md` does not name the coder sub-stage checkpoints — open
+- Found by: coder, while adding coder sub-stage progress events
+  (`5-runner-coder-stages`)
+- Observed: `.claude/agents/odbc-coder.md` does not mention the `progress`
+  array or the runner checkpoint. The roadmap coder brief and
+  `docs/queue-progress.md` carry the instruction instead.
+- Expected: the coder agent file should tell odbc-coder to checkpoint
+  `sdk-implemented`, `mock-implemented`, `sample-rust`, `sample-csharp`,
+  `sample-java`, `gate-start`, and `gate-done` through
+  `.\scripts\queue-runner.ps1 -Checkpoint <task-id> -Event <slug> -QueuePath
+  <absolute path>`, with the host-local and wide skip rules, and must not print
+  progress to stdout.
+- Needed: apply when writes under `.claude/` are permitted; the harness's
+  sensitive-file guard denies them. No code change.
+
 ### 2026-12-06 — The architect and planner agent files do not name the progress contract — open
 - Found by: architect, while implementing runner progress events
   (`5-runner-progress-events`)
