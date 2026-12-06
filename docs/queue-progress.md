@@ -134,8 +134,10 @@ sample-full  done/merged  pr https://github.com/flex-connect/flex-odbc/pull/149 
 
 The summary groups `setup` (claim to tester start), `fixture` (tester start to
 coder start), `coder` (coder start to `gate-done`, or to reviewer start when
-`gate-done` is absent), `review` (reviewer start to `reviewed`, PR submitted,
-or merged, whichever comes first), and `delivery` (PR submitted to merged).
+`gate-done` is absent; for older records the coder start falls back to
+`fixture-committed` or `coder-implemented` and the coder end to
+`coder-implemented`), `review` (reviewer start to `reviewed`, PR submitted, or
+merged, whichever comes first), and `delivery` (PR submitted to merged).
 `coder-events` counts how many of the seven sub-stage slugs are present. Entries
 are sorted by `at`; an absent event or interval prints `-`. Records without a
 `progress` array print `(no progress events)`, and older slugs

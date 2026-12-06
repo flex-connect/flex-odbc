@@ -668,7 +668,8 @@ Slugs in order:
 interval from the previous event is that sub-stage's duration. Host-local
 functions skip the three sample events; wide forms normally skip
 `mock-implemented` and the three sample events. Write `gate-start` right before
-the D3 gate and `gate-done` when it is green. Missing events are valid.
+the D3 gate and `gate-done` when it is green. Missing events are valid. Publish
+progress only through `-Checkpoint`; never print progress to stdout.
 While iterating, run only the affected tests quietly. Run the D3 gate once
 right before handoff (fmt, clippy, .\scripts\test.ps1) with PowerShell. Do
 not commit. Report in 40 lines or fewer: files changed; commands and

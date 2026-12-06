@@ -753,9 +753,10 @@ function Write-ProgressReport($Tasks, [int]$LaneFilter) {
         $gateDoneIndex = Get-LastProgressIndex $attempt 'gate-done'
         $prIndex = Get-LastProgressIndex $attempt 'pr-submitted'
         $mergedIndex = Get-LastProgressIndex $attempt 'merged'
+        $coderImplementedIndex = Get-LastProgressIndex $attempt 'coder-implemented'
 
         $coderEnd = -1
-        foreach ($candidate in @($gateDoneIndex, $reviewerIndex, $prIndex, $mergedIndex, $last)) {
+        foreach ($candidate in @($gateDoneIndex, $reviewerIndex, $coderImplementedIndex, $prIndex, $mergedIndex, $last)) {
             if ($candidate -gt $coderIndex) { $coderEnd = $candidate; break }
         }
         $reviewStart = $reviewerIndex
