@@ -27,6 +27,14 @@ internal static class Odbc
     internal const short SQL_NTS = -3;
     internal const ushort SQL_DRIVER_NOPROMPT = 0;
 
+    // SQLStatistics options from um/sqlext.h in the Windows SDK. Unique selects
+    // the index type (SQL_INDEX_UNIQUE 0 / SQL_INDEX_ALL 1); Reserved selects
+    // how eagerly CARDINALITY and PAGES are fetched (SQL_QUICK 0 / SQL_ENSURE 1).
+    internal const ushort SQL_INDEX_UNIQUE = 0;
+    internal const ushort SQL_INDEX_ALL = 1;
+    internal const ushort SQL_QUICK = 0;
+    internal const ushort SQL_ENSURE = 1;
+
     internal const ushort SQL_CLOSE = 0;
     internal const ushort SQL_DROP = 1;
     internal const ushort SQL_UNBIND = 2;
@@ -684,6 +692,25 @@ internal static class Odbc
         short nameLength5,
         IntPtr fkTableName,
         short nameLength6);
+
+    /// <summary>
+    /// Return the statistics and indexes of a single table as a standard result
+    /// set on <paramref name="statementHandle"/>. Each name pointer is marshalled
+    /// by the caller so a null pointer, a NUL-terminated buffer with
+    /// <c>SQL_NTS</c>, and an explicit length can be passed. TableName is
+    /// required and the names are literal values, not search patterns.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLStatistics(
+        IntPtr statementHandle,
+        IntPtr catalogName,
+        short nameLength1,
+        IntPtr schemaName,
+        short nameLength2,
+        IntPtr tableName,
+        short nameLength3,
+        ushort unique,
+        ushort reserved);
 
     /// <summary>
     /// The byte size of a C target type on Windows (SQLWCHAR is two bytes and

@@ -129,6 +129,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLColumns",
     "SQLPrimaryKeys",
     "SQLForeignKeys",
+    "SQLStatistics",
     "SQLSetCursorName",
     "SQLGetCursorName",
     "SQLSetCursorNameW",
