@@ -7,6 +7,13 @@ internal static partial class Scenarios
         + "from customers where 1 = 0";
     private const string SelectCustomerNameNoRows =
         "select name from customers where 1 = 0";
+    // SQLExecDirectW is the only entrypoint that can carry these aliases: the
+    // ANSI code page cannot encode U+1F600, so an ANSI statement would lose the
+    // astral code point before the driver saw it.
+    private const string SelectAliasedWideNameNoRows =
+        "select name as [café\U0001F600] from customers where 1 = 0";
+    private const string SelectEmojiFirstAliasNoRows =
+        "select name as [\U0001F600ab] from customers where 1 = 0";
 
     internal static IReadOnlyList<ScenarioDefinition> Descriptor { get; } =
     [
@@ -717,6 +724,225 @@ internal static partial class Scenarios
                 stmt, 0, Odbc.SQL_DESC_COUNT, 1,
                 match: ["return", "sql_state"],
                 handleName: "stmt");
+        }),
+
+        // SQLGetDescFieldW: the wide read path over the same descriptor model.
+        // Character fields are UTF-16LE; the reference counts BufferLength and
+        // StringLengthPtr in bytes for a Unicode value and requires an even
+        // BufferLength. The aliased-column scenarios use SQLExecDirectW because
+        // only UTF-16 statement text carries a non-BMP alias into the IRD.
+
+        new("get_desc_field_w_ird_names_after_execute", 5, "flex","portable", context =>
+        {
+            // Wide character IRD reads after SQLExecDirectW: the alias carries a
+            // BMP accent and an astral code point, so NAME/LABEL round-trip in
+            // UTF-16LE and report a UTF-16 byte length.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirectW(stmt, SelectAliasedWideNameNoRows, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescFieldCharacterW(ird, 1, Odbc.SQL_DESC_NAME);
+            context.GetDescFieldCharacterW(ird, 1, Odbc.SQL_DESC_LABEL);
+            context.GetDescFieldCharacterW(ird, 1, Odbc.SQL_DESC_TYPE_NAME);
+            context.GetDescFieldCharacterW(ird, 1, Odbc.SQL_DESC_LOCAL_TYPE_NAME);
+        }),
+        new("get_desc_field_w_ird_metadata_after_execute", 5, "flex","portable", context =>
+        {
+            // Numeric IRD parity: SQLGetDescFieldW reads the same record fields
+            // as the ANSI form and ignores BufferLength for an integer value.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectDescriptorColumns, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescFieldNumericW(ird, 1, Odbc.SQL_DESC_CONCISE_TYPE);
+            context.GetDescFieldNumericW(ird, 1, Odbc.SQL_DESC_TYPE);
+            context.GetDescFieldNumericW(ird, 1, Odbc.SQL_DESC_LENGTH);
+            context.GetDescFieldNumericW(ird, 1, Odbc.SQL_DESC_OCTET_LENGTH);
+            context.GetDescFieldNumericW(ird, 1, Odbc.SQL_DESC_PRECISION);
+            context.GetDescFieldNumericW(ird, 1, Odbc.SQL_DESC_SCALE);
+            context.GetDescFieldNumericW(ird, 1, Odbc.SQL_DESC_DISPLAY_SIZE);
+            context.GetDescFieldNumericW(ird, 1, Odbc.SQL_DESC_NULLABLE);
+            context.GetDescFieldNumericW(ird, 1, Odbc.SQL_DESC_UNSIGNED);
+            context.GetDescFieldNumericW(ird, 1, Odbc.SQL_DESC_UPDATABLE);
+            context.GetDescFieldNumericW(ird, 1, Odbc.SQL_DESC_AUTO_UNIQUE_VALUE);
+            context.GetDescFieldNumericW(ird, 1, Odbc.SQL_DESC_NUM_PREC_RADIX);
+            context.GetDescFieldNumericW(ird, 1, Odbc.SQL_DESC_SEARCHABLE);
+            context.GetDescFieldNumericW(ird, 1, Odbc.SQL_DESC_FIXED_PREC_SCALE);
+        }),
+        new("get_desc_field_w_ard_binding_after_bind_col", 5, "flex","portable", context =>
+        {
+            // Numeric and pointer ARD parity after SQLBindCol.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard", "setup");
+            context.GetDescFieldNumericW(ard, 1, Odbc.SQL_DESC_CONCISE_TYPE);
+            context.GetDescFieldNumericW(ard, 1, Odbc.SQL_DESC_TYPE);
+            context.GetDescFieldNumericW(ard, 1, Odbc.SQL_DESC_OCTET_LENGTH);
+            context.GetDescFieldPointerW(ard, 1, Odbc.SQL_DESC_DATA_PTR);
+            context.GetDescFieldPointerW(ard, 1, Odbc.SQL_DESC_INDICATOR_PTR);
+            context.GetDescFieldPointerW(ard, 1, Odbc.SQL_DESC_OCTET_LENGTH_PTR);
+        }),
+        new("get_desc_field_w_header_defaults", 5, "flex","portable", context =>
+        {
+            // Header parity: application-descriptor defaults, the IPD header,
+            // and the IPD SQL_DESC_ROWS_PROCESSED_PTR rejection (HY091).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard", "setup");
+            IntPtr apd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, "apd", "setup");
+            IntPtr ipd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_PARAM_DESC, "ipd", "setup");
+            context.GetDescFieldNumericW(ard, 0, Odbc.SQL_DESC_COUNT);
+            context.GetDescFieldNumericW(ard, 0, Odbc.SQL_DESC_ARRAY_SIZE);
+            context.GetDescFieldNumericW(ard, 0, Odbc.SQL_DESC_BIND_TYPE);
+            context.GetDescFieldPointerW(ard, 0, Odbc.SQL_DESC_ARRAY_STATUS_PTR);
+            context.GetDescFieldPointerW(ard, 0, Odbc.SQL_DESC_BIND_OFFSET_PTR);
+            context.GetDescFieldNumericW(apd, 0, Odbc.SQL_DESC_COUNT);
+            context.GetDescFieldNumericW(apd, 0, Odbc.SQL_DESC_ARRAY_SIZE);
+            context.GetDescFieldNumericW(apd, 0, Odbc.SQL_DESC_BIND_TYPE);
+            context.GetDescFieldPointerW(apd, 0, Odbc.SQL_DESC_ARRAY_STATUS_PTR);
+            context.GetDescFieldPointerW(apd, 0, Odbc.SQL_DESC_BIND_OFFSET_PTR);
+            context.GetDescFieldNumericW(ipd, 0, Odbc.SQL_DESC_COUNT);
+            context.GetDescFieldPointerW(ipd, 0, Odbc.SQL_DESC_ARRAY_STATUS_PTR);
+            context.GetDescFieldPointerW(
+                ipd, 0, Odbc.SQL_DESC_ROWS_PROCESSED_PTR,
+                ["return", "sql_state"]);
+        }),
+        new("get_desc_field_w_header_with_rec_number", 5, "flex","portable", context =>
+        {
+            // The captured out-of-range-before-header rule applies to the wide
+            // form too: a header read with RecNumber past the count is
+            // SQL_NO_DATA.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard", "setup");
+            context.GetDescFieldNumericW(
+                ard, 7, Odbc.SQL_DESC_COUNT, ["return"]);
+        }),
+        new("get_desc_field_w_ird_before_prepare", 5, "flex","portable", context =>
+        {
+            // HY007: the IRD's statement was never prepared or executed.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescFieldNumericW(
+                ird, 1, Odbc.SQL_DESC_CONCISE_TYPE,
+                ["return", "sql_state"]);
+        }),
+        new("get_desc_field_w_ird_after_close_cursor", 5, "flex","portable", context =>
+        {
+            // After SQLExecDirect and SQLCloseCursor there is no open cursor, so
+            // the IRD record read is SQL_NO_DATA with HY007.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerNameNoRows, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.CloseCursor(stmt, role: "setup");
+            context.GetDescFieldNumericW(
+                ird, 1, Odbc.SQL_DESC_CONCISE_TYPE,
+                ["return", "sql_state"]);
+        }),
+        new("get_desc_field_w_negative_rec_number", 5, "flex","portable", context =>
+        {
+            // A negative RecNumber on a record field is 07009.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard", "setup");
+            context.GetDescFieldNumericW(
+                ard, -1, Odbc.SQL_DESC_CONCISE_TYPE,
+                ["return", "sql_state"]);
+        }),
+        new("get_desc_field_w_bookmark_rec_number_ird", 5, "flex","portable", context =>
+        {
+            // RecNumber 0 on an IRD record field with bookmarks off is 07009.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerNameNoRows, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescFieldNumericW(
+                ird, 0, Odbc.SQL_DESC_CONCISE_TYPE,
+                ["return", "sql_state"]);
+        }),
+        new("get_desc_field_w_unknown_field_identifier", 5, "flex","portable", context =>
+        {
+            // An unknown identifier on a populated ARD record is HY091. The
+            // bound column gives record 1 so the field check is reached before
+            // the record-count check.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard", "setup");
+            context.GetDescFieldNumericW(
+                ard, 1, 9999,
+                ["return", "sql_state"]);
+        }),
+        new("get_desc_field_w_negative_buffer_length", 5, "flex","portable", context =>
+        {
+            // A negative BufferLength on a character field is HY090.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerNameNoRows, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescFieldCharacterW(
+                ird, 1, Odbc.SQL_DESC_NAME,
+                bufferLength: -1,
+                match: ["return", "sql_state"]);
+        }),
+        new("get_desc_field_w_odd_buffer_length", 5, "flex","portable", context =>
+        {
+            // The reference requires an even BufferLength for a Unicode value.
+            // The capture pins what SQLSRV32/odbc32 do with an odd byte count.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerNameNoRows, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescFieldCharacterW(
+                ird, 1, Odbc.SQL_DESC_TYPE_NAME,
+                bufferLength: 7,
+                match: ["return", "sql_state", "result"]);
+        }),
+        new("get_desc_field_w_character_null_value_ptr", 5, "flex","portable", context =>
+        {
+            // A null ValuePtr still reports the untruncated UTF-16 byte count in
+            // StringLengthPtr and writes no text.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerNameNoRows, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescFieldCharacterW(
+                ird, 1, Odbc.SQL_DESC_TYPE_NAME,
+                nullBuffer: true,
+                match: ["return", "result"]);
+        }),
+        new("get_desc_field_w_character_truncation", 5, "flex","portable", context =>
+        {
+            // A short byte buffer truncates an ASCII field with 01004; the
+            // recorded StringLengthPtr is the untruncated UTF-16 byte count.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerNameNoRows, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescFieldCharacterW(
+                ird, 1, Odbc.SQL_DESC_TYPE_NAME,
+                bufferLength: 8,
+                match: ["return", "sql_state", "result"]);
+        }),
+        new("get_desc_field_w_truncation_across_surrogate", 5, "flex","portable", context =>
+        {
+            // The IRD NAME is an astral-first alias. A 4-byte buffer can hold
+            // only the high surrogate, so a pair-safe driver must drop it and
+            // warn 01004; a byte-at-a-time write splits the pair (decoded as
+            // U+FFFD). The capture pins which SQLSRV32 does.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirectW(stmt, SelectEmojiFirstAliasNoRows, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.GetDescFieldCharacterW(
+                ird, 1, Odbc.SQL_DESC_NAME,
+                bufferLength: 4,
+                match: ["return", "sql_state", "result"]);
         }),
     ];
 }

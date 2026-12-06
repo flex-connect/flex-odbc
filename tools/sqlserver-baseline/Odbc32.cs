@@ -265,6 +265,18 @@ internal static class Odbc
         byte[] statementText,
         int textLength);
 
+    /// <summary>
+    /// Wide form of <see cref="SQLExecDirect"/>: the statement text is UTF-16LE
+    /// and <c>TextLength</c> counts SQLWCHAR (16-bit) units or SQL_NTS. Used by
+    /// the descriptor scenarios because only a wide statement can carry a
+    /// non-BMP column alias into the IRD name fields.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLExecDirectW(
+        IntPtr statementHandle,
+        byte[] statementText,
+        int textLength);
+
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLExecute(IntPtr statementHandle);
 
@@ -405,6 +417,23 @@ internal static class Odbc
     /// </summary>
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLGetDescField(
+        IntPtr descriptorHandle,
+        short recNumber,
+        short fieldIdentifier,
+        IntPtr valuePtr,
+        int bufferLength,
+        out int stringLength);
+
+    /// <summary>
+    /// Wide form of <see cref="SQLGetDescField"/>. For a character field the
+    /// caller marshals a UTF-16LE buffer. The reference says a Unicode value
+    /// makes <c>BufferLength</c> and <c>StringLengthPtr</c> byte counts (and
+    /// requires an even <c>BufferLength</c>); the caller passes the value
+    /// through unchanged so odd and negative lengths are captured as the
+    /// Driver Manager and driver answer them.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLGetDescFieldW(
         IntPtr descriptorHandle,
         short recNumber,
         short fieldIdentifier,

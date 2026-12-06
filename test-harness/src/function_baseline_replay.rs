@@ -107,6 +107,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLGetDiagField",
     "SQLPrepare",
     "SQLExecDirect",
+    "SQLExecDirectW",
     "SQLExecute",
     "SQLFreeStmt",
     "SQLFetch",
@@ -134,6 +135,7 @@ const KNOWN_CALLS: &[&str] = &[
     // not mapped yet, so flex/portable scenarios using them auto-pend until the
     // coder adds the DriverApi methods.
     "SQLGetDescField",
+    "SQLGetDescFieldW",
     "SQLGetStmtAttr",
     "SQLSetStmtAttr",
     "SQLBindParameter",

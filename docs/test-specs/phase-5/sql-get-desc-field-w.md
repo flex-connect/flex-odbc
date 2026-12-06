@@ -1,0 +1,189 @@
+# SQLGetDescFieldW (Phase 5)
+
+## Reference
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdescfield-function?view=sql-server-ver17
+- Field classification: https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetdescfield-function?view=sql-server-ver17
+
+## Reference digest
+Verbatim from the SQLGetDescField page above (fetched once; do not refetch this session).
+The wide form shares the ANSI entrypoint's arguments and rules except as noted
+in *BufferLength* and *StringLengthPtr*.
+
+### Syntax
+
+```cpp
+SQLRETURN  SQLGetDescField(
+     SQLHDESC        DescriptorHandle,
+     SQLSMALLINT     RecNumber,
+     SQLSMALLINT     FieldIdentifier,
+     SQLPOINTER      ValuePtr,
+     SQLINTEGER      BufferLength,
+     SQLINTEGER *    StringLengthPtr);
+```
+
+### Argument rules
+- *DescriptorHandle* [Input] Descriptor handle.
+- *RecNumber* [Input] Indicates the descriptor record from which the application seeks information. Descriptor records are numbered from 0, with record number 0 being the bookmark record. If the *FieldIdentifier* argument indicates a header field, *RecNumber* is ignored. If *RecNumber* is less than or equal to SQL_DESC_COUNT but the row does not contain data for a column or parameter, a call to **SQLGetDescField** will return the default values of the fields.
+- *FieldIdentifier* [Input] Indicates the field of the descriptor whose value is to be returned. For more information, see the "*FieldIdentifier* Argument" section in [SQLSetDescField](sqlsetdescfield-function).
+- *ValuePtr* [Output] Pointer to a buffer in which to return the descriptor information. The data type depends on the value of *FieldIdentifier*. If *ValuePtr* is integer type, applications should use a buffer of SQLULEN and initialize the value to 0 before calling this function as some drivers may only write the lower 32-bit or 16-bit of a buffer and leave the higher-order bit unchanged. If *ValuePtr* is NULL, *StringLengthPtr* will still return the total number of bytes (excluding the null-termination character for character data) available to return in the buffer pointed to by *ValuePtr*.
+- *BufferLength* [Input] If *FieldIdentifier* is an ODBC-defined field and *ValuePtr* points to a character string or a binary buffer, this argument should be the length of **ValuePtr*. If *FieldIdentifier* is an ODBC-defined field and **ValuePtr* is an integer, *BufferLength* is ignored. If the value in **ValuePtr* is of a Unicode data type (when calling **SQLGetDescFieldW**), the *BufferLength* argument must be an even number.
+- *StringLengthPtr* [Output] Pointer to the buffer in which to return the total number of bytes (excluding the number of bytes required for the null-termination character) available to return in **ValuePtr*.
+
+### Returns
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, SQL_NO_DATA, or SQL_INVALID_HANDLE.
+
+SQL_NO_DATA is returned if *RecNumber* is greater than the current number of descriptor records.
+
+SQL_NO_DATA is returned if *DescriptorHandle* is an IRD handle and the statement is in the prepared or executed state but there was no open cursor associated with it.
+
+### SQLSTATE
+When **SQLGetDescField** returns SQL_ERROR or SQL_SUCCESS_WITH_INFO, an associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a *HandleType* of SQL_HANDLE_STMT and a *Handle* of *StatementHandle*. The notation "(DM)" precedes the descriptions of SQLSTATEs returned by the Driver Manager. The return code associated with each SQLSTATE value is SQL_ERROR, unless noted otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 01004 | String data, right truncated | The buffer **ValuePtr* was not large enough to return the entire descriptor field, so the field was truncated. The length of the untruncated descriptor field is returned in **StringLengthPtr*. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 07009 | Invalid descriptor index | (DM) The *RecNumber* argument was equal to 0, the SQL_ATTR_USE_BOOKMARK statement attribute was SQL_UB_OFF, and the *DescriptorHandle* argument was an IRD handle. (This error can be returned for an explicitly allocated descriptor only if the descriptor is associated with a statement handle.) The *FieldIdentifier* argument was a record field, the *RecNumber* argument was 0, and the *DescriptorHandle* argument was an IPD handle. The *RecNumber* argument was less than 0. |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the **MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate the memory required to support execution or completion of the function. |
+| HY007 | Associated statement is not prepared | *DescriptorHandle* was associated with a *StatementHandle* as an IRD, and the associated statement handle had not been prepared or executed. |
+| HY010 | Function sequence error | (DM) *DescriptorHandle* was associated with a *StatementHandle* for which an asynchronously executing function (not this one) was called and was still executing when this function was called. (DM) *DescriptorHandle* was associated with a *StatementHandle* for which **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called and returned SQL_NEED_DATA. This function was called before data was sent for all data-at-execution parameters or columns. (DM) An asynchronously executing function was called for the connection handle that is associated with the *DescriptorHandle*. This asynchronous function was still executing when the **SQLGetDescField** function was called. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY021 | Inconsistent descriptor information | The SQL_DESC_TYPE and SQL_DESC_DATETIME_INTERVAL_CODE fields do not form a valid ODBC SQL type, a valid driver-specific SQL type (for IPDs), or a valid ODBC C type (for APDs or ARDs). |
+| HY090 | Invalid string or buffer length | (DM) **ValuePtr* was a character string, and *BufferLength* was less than zero. |
+| HY091 | Invalid descriptor field identifier | *FieldIdentifier* was not an ODBC-defined field and was not an implementation-defined value.*FieldIdentifier* was undefined for the *DescriptorHandle*. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about the suspended state, see [SQLEndTran Function](sqlendtran-function). |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL_ATTR_CONNECTION_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *DescriptorHandle* does not support the function. |
+
+### Field classification (SQLSetDescField page)
+Header fields: SQL_DESC_ALLOC_TYPE, SQL_DESC_ARRAY_SIZE, SQL_DESC_ARRAY_STATUS_PTR,
+SQL_DESC_BIND_OFFSET_PTR, SQL_DESC_BIND_TYPE, SQL_DESC_COUNT,
+SQL_DESC_ROWS_PROCESSED_PTR. Record fields: the remaining SQL_DESC_* fields
+read here. SQL_DESC_ALLOC_TYPE is read-only on every descriptor; SQL_DESC_COUNT
+is read-only on the IRD; SQL_DESC_ROWS_PROCESSED_PTR is unused on the application
+descriptors and is a header field (not an IPD record field). "The *RecNumber*
+argument is ignored for header fields."
+
+## Scenarios
+- `get_desc_field_w_ird_names_after_execute` - wide character IRD reads after SQLExecDirectW; an alias with a BMP accent and an astral code point round-trips in UTF-16LE and reports a byte length.
+- `get_desc_field_w_ird_metadata_after_execute` - numeric IRD record parity through SQLGetDescFieldW; integer fields ignore BufferLength.
+- `get_desc_field_w_ard_binding_after_bind_col` - numeric and pointer ARD record parity after SQLBindCol.
+- `get_desc_field_w_header_defaults` - application/IPD header defaults through the wide form, including the IPD SQL_DESC_ROWS_PROCESSED_PTR rejection.
+- `get_desc_field_w_header_with_rec_number` - the captured out-of-range-before-header rule: a header read past the record count is SQL_NO_DATA.
+- `get_desc_field_w_ird_before_prepare` - an IRD record read before prepare is SQL_NO_DATA with HY007.
+- `get_desc_field_w_ird_after_close_cursor` - after SQLExecDirect and SQLCloseCursor an IRD record read is SQL_NO_DATA with HY007.
+- `get_desc_field_w_negative_rec_number` - a negative RecNumber on a record field is 07009.
+- `get_desc_field_w_bookmark_rec_number_ird` - RecNumber 0 on an IRD record field with bookmarks off is 07009.
+- `get_desc_field_w_unknown_field_identifier` - an unknown FieldIdentifier on a populated ARD record is HY091.
+- `get_desc_field_w_negative_buffer_length` - a negative BufferLength on a character field is HY090.
+- `get_desc_field_w_odd_buffer_length` - an odd BufferLength (7) on a character field; the capture tolerates it and truncates to whole UTF-16 units.
+- `get_desc_field_w_character_null_value_ptr` - a null ValuePtr writes no text but reports the untruncated UTF-16 byte count.
+- `get_desc_field_w_character_truncation` - a short byte buffer truncates an ASCII field with 01004 and the untruncated UTF-16 byte count.
+- `get_desc_field_w_truncation_across_surrogate` - a 4-byte buffer against an astral-first IRD NAME; the host mirrors the captured unit-boundary split (see conflicts).
+
+## Expected outcomes
+`result` is compared exactly by `step_matches`: `{"value": n}`, `{"set": bool}`, `{"text": "..."|null, "stringLength": n}`.
+
+| Call | Return | SQLSTATE | Match |
+| --- | --- | --- | --- |
+| `get_desc_field_w_ird_names_after_execute`: IRD rec 1 NAME, LABEL | SQL_SUCCESS | - | return, result; text "café😀", stringLength 12 (x2) |
+| `get_desc_field_w_ird_names_after_execute`: IRD rec 1 TYPE_NAME, LOCAL_TYPE_NAME | SQL_SUCCESS | - | return, result; text "nvarchar", stringLength 16 (x2) |
+| `get_desc_field_w_ird_metadata_after_execute`: 14 IRD rec-1 fields | SQL_SUCCESS | - | return, result; CONCISE 4, TYPE 4, LENGTH 10, OCTET_LENGTH 4, PRECISION 10, SCALE 0, DISPLAY_SIZE 11, NULLABLE 0, UNSIGNED 0, UPDATABLE 2, AUTO_UNIQUE_VALUE 0, NUM_PREC_RADIX 10, SEARCHABLE 2, FIXED_PREC_SCALE 0 |
+| `get_desc_field_w_ard_binding_after_bind_col`: ARD rec 1 | SQL_SUCCESS | - | return, result; CONCISE 1, TYPE 1, OCTET_LENGTH 32, DATA_PTR set, INDICATOR_PTR set, OCTET_LENGTH_PTR set |
+| `get_desc_field_w_header_defaults`: ARD/APD COUNT, ARRAY_SIZE, BIND_TYPE | SQL_SUCCESS | - | return, result; COUNT 0, ARRAY_SIZE 1, BIND_TYPE 0 (x2) |
+| `get_desc_field_w_header_defaults`: ARD/APD ARRAY_STATUS_PTR, BIND_OFFSET_PTR; IPD ARRAY_STATUS_PTR | SQL_SUCCESS | - | return, result; set false (x5) |
+| `get_desc_field_w_header_defaults`: IPD COUNT | SQL_SUCCESS | - | return, result; value 0 |
+| `get_desc_field_w_header_defaults`: IPD ROWS_PROCESSED_PTR | SQL_ERROR | HY091 | return, sql_state |
+| `get_desc_field_w_header_with_rec_number`: ARD RecNumber 7 COUNT | SQL_NO_DATA | - | return (only) |
+| `get_desc_field_w_ird_before_prepare`: IRD rec 1 CONCISE_TYPE | SQL_NO_DATA | HY007 | return, sql_state |
+| `get_desc_field_w_ird_after_close_cursor`: IRD rec 1 CONCISE_TYPE | SQL_NO_DATA | HY007 | return, sql_state |
+| `get_desc_field_w_negative_rec_number`: ARD RecNumber -1 CONCISE_TYPE | SQL_ERROR | 07009 | return, sql_state |
+| `get_desc_field_w_bookmark_rec_number_ird`: IRD RecNumber 0 CONCISE_TYPE | SQL_ERROR | 07009 | return, sql_state |
+| `get_desc_field_w_unknown_field_identifier`: ARD rec 1 FieldIdentifier 9999 | SQL_ERROR | HY091 | return, sql_state |
+| `get_desc_field_w_negative_buffer_length`: IRD rec 1 NAME, BufferLength -1 | SQL_ERROR | HY090 | return, sql_state |
+| `get_desc_field_w_odd_buffer_length`: IRD rec 1 TYPE_NAME, BufferLength 7 | SQL_SUCCESS_WITH_INFO | 01004 | return, sql_state, result; text "nv", stringLength 16 |
+| `get_desc_field_w_character_null_value_ptr`: IRD rec 1 TYPE_NAME, null ValuePtr | SQL_SUCCESS | - | return, result; text null, stringLength 16 |
+| `get_desc_field_w_character_truncation`: IRD rec 1 TYPE_NAME, BufferLength 8 | SQL_SUCCESS_WITH_INFO | 01004 | return, sql_state, result; text "nva", stringLength 16 |
+| `get_desc_field_w_truncation_across_surrogate`: IRD rec 1 NAME, BufferLength 4 | SQL_SUCCESS_WITH_INFO | 01004 | return, sql_state, result; text U+FFFD, stringLength 8 |
+
+Setup (non-asserted) steps: ENV/DBC/STM allocation, connect, SQLGetStmtAttr
+descriptor handles, SQLExecDirect or SQLExecDirectW, SQLBindCol, SQLCloseCursor.
+Setup return codes are skipped by `step_matches`. The two aliased scenarios use
+SQLExecDirectW because the ANSI code page cannot encode U+1F600.
+
+## Replay plan
+- Units decision: the reference is clear and the capture agrees that
+  SQLGetDescFieldW counts `BufferLength` and `StringLengthPtr` in **bytes** for a
+  Unicode value and requires an even `BufferLength`: NAME "café😀" (6 SQLWCHAR
+  units) reports `StringLengthPtr` 12, and "nvarchar" (8 units) reports 16. The
+  queue goal's SQLWCHAR-unit wording is superseded; no unit conflict.
+- `DriverApi` methods needed in `test-harness/src/lib.rs`:
+  - `get_desc_field_numeric_w(&self, desc, rec, field) -> (SQLRETURN, SQLLEN)`
+  - `get_desc_field_pointer_w(&self, desc, rec, field) -> (SQLRETURN, bool)`
+  - `get_desc_field_character_w(&self, desc, rec, field, buffer_length: SQLINTEGER) -> (SQLRETURN, Option<String>, SQLINTEGER)` - UTF-16LE, byte `buffer_length` and byte `StringLengthPtr`, unit-boundary truncation: copy `floor((BufferLength - 2) / 2)` whole units and split a surrogate pair when the last unit is a lone high surrogate (mirrors the capture).
+  - `exec_direct_w(&self, stmt, text: &[u16], length: SQLINTEGER) -> SQLRETURN` - carries the non-BMP alias.
+  Implement each on both `DriverApi` impls (library and DLL).
+- Replay runner mapping in `test-harness/src/function_baseline_replay.rs`:
+  - `SQLGetDescFieldW` and `SQLExecDirectW` are already in `KNOWN_CALLS`; add both to `SUPPORTED_CALLS` when the methods land.
+  - `SQLGetDescFieldW` arm: same field-width/kind dispatch as `SQLGetDescField`, but the character arm decodes UTF-16LE and treats `bufferLength`/`stringLength` as bytes; diagnostics from `SQL_HANDLE_DESC`.
+  - `SQLExecDirectW` arm: UTF-16LE encode `args.sql`, pass SQL_NTS; diagnostics from `SQL_HANDLE_STMT`.
+- Replay test location and scenario filter:
+  `test-harness/tests/function_baseline_replay.rs::function_baselines_replay_against_the_mock`
+  plus `every_flex_portable_scenario_is_replayed_or_pending`,
+  `pending_entries_name_real_flex_portable_scenarios`, and
+  `replayable_scenarios_are_the_expected_set`. Run
+  `cargo test -p flex-odbc-test-harness -- --test-threads=1`.
+- Golden vs `PENDING_REPLAY` split:
+  - Auto-pending today (all 15): the calls are in `KNOWN_CALLS` but not
+    `SUPPORTED_CALLS`, so no `PENDING_REPLAY` entry and no golden change yet.
+  - Green target once the methods land (15): every scenario. Add all 15 sorted
+    names to the golden array at that time.
+  - No explicit `PENDING_REPLAY` entries: both truncation scenarios follow the
+    capture (see conflicts 1 and 2).
+- Assertions: `step_matches` (exact `result` JSON, exact return code, exact
+  SQLSTATE when matched); never drop a `match` field to make a deviation pass.
+- Per-scenario outcome:
+  - auto-pending now, green target (15):
+    `get_desc_field_w_ird_names_after_execute`,
+    `get_desc_field_w_ird_metadata_after_execute`,
+    `get_desc_field_w_ard_binding_after_bind_col`,
+    `get_desc_field_w_header_defaults`,
+    `get_desc_field_w_header_with_rec_number`,
+    `get_desc_field_w_ird_before_prepare`,
+    `get_desc_field_w_ird_after_close_cursor`,
+    `get_desc_field_w_negative_rec_number`,
+    `get_desc_field_w_bookmark_rec_number_ird`,
+    `get_desc_field_w_unknown_field_identifier`,
+    `get_desc_field_w_negative_buffer_length`,
+    `get_desc_field_w_odd_buffer_length`,
+    `get_desc_field_w_character_null_value_ptr`,
+    `get_desc_field_w_character_truncation`,
+    `get_desc_field_w_truncation_across_surrogate`.
+
+## Conflicts / pending
+1. Truncation across a surrogate pair - **resolved, follow the capture.** SQLSRV32
+   writes the lone high surrogate for `SQL_DESC_NAME` "😀ab" with BufferLength 4
+   (`01004`, text U+FFFD, `StringLengthPtr` 8). The reference specifies `01004`
+   but is silent on surrogate boundaries, so the capture is the oracle, exactly
+   as resolved for `SQLNativeSqlW` and `SQLGetCursorNameW` in `docs/deferred.md`:
+   the host copies `floor((BufferLength - 2) / 2)` whole units and mirrors the
+   captured unit-boundary split even when the last unit is a lone high
+   surrogate. No `PENDING_REPLAY` entry. The queue goal's "pair-safe" wording is
+   superseded by the capture.
+2. Odd BufferLength - **resolved, follow the capture.** The reference's "must be
+   an even number" is a caller precondition and its SQLSTATE table defines
+   `HY090` only for a negative `BufferLength`, so it defines no outcome for odd.
+   SQLSRV32/odbc32 tolerate 7 and keep whole units (`01004`, "nv", length 16);
+   the host treats `BufferLength` as bytes and copies
+   `floor((BufferLength - 2) / 2)` whole units. This deliberately diverges from
+   the `SQLColAttributeW`/`SQLGetInfoW` HY090-on-odd rule because those
+   functions' SQLSTATE tables cover an invalid buffer length and this one's does
+   not. No `PENDING_REPLAY` entry; `docs/deferred.md` records the decision.
+3. Units - **resolved, follow the reference and capture.** Byte counts, not
+   SQLWCHAR units. See the replay plan.
+4. Descriptor diagnostics - **resolved (ANSI precedent).** Read from
+   `SQL_HANDLE_DESC` on the descriptor handle; the wide scenarios capture the
+   same origin. The two negative-argument SQLSTATEs carry Driver Manager
+   message text but stay flex/portable to prove the direct-FFI path.
