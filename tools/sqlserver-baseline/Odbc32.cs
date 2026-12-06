@@ -470,6 +470,27 @@ internal static class Odbc
         IntPtr nullablePtr);
 
     /// <summary>
+    /// Wide form of <see cref="SQLGetDescRec"/>: <c>Name</c> is a UTF-16LE
+    /// buffer and the caller marshals it. The reference page defines only the
+    /// ANSI signature and says <c>BufferLength</c>/<c>StringLengthPtr</c> count
+    /// characters; the caller passes the length through unchanged so the
+    /// capture measures SQLSRV32/odbc32's byte-vs-unit rule.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLGetDescRecW(
+        IntPtr descriptorHandle,
+        short recNumber,
+        IntPtr name,
+        short bufferLength,
+        IntPtr stringLengthPtr,
+        IntPtr typePtr,
+        IntPtr subTypePtr,
+        IntPtr lengthPtr,
+        IntPtr precisionPtr,
+        IntPtr scalePtr,
+        IntPtr nullablePtr);
+
+    /// <summary>
     /// Write one descriptor field. <c>RecNumber</c> and <c>FieldIdentifier</c>
     /// are SQLSMALLINT; <c>ValuePtr</c> is marshalled by the caller so an
     /// integer buffer, a pointer value, or a character buffer can be passed.

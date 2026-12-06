@@ -93,6 +93,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLGetDescField",
     "SQLGetDescFieldW",
     "SQLGetDescRec",
+    "SQLGetDescRecW",
     "SQLSetDescField",
     "SQLSetDescFieldW",
     "SQLSetDescRec",
@@ -148,6 +149,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLGetDescField",
     "SQLGetDescFieldW",
     "SQLGetDescRec",
+    "SQLGetDescRecW",
     "SQLGetStmtAttr",
     "SQLSetStmtAttr",
     "SQLBindParameter",
@@ -256,6 +258,30 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     ),
     (
         "get_desc_rec_negative_buffer_length",
+        "known capture/host deviation: SQLSRV32/the Driver Manager returns HY009 for a negative BufferLength; the host follows the SQLGetDescField parity rule and returns HY090 (docs/deferred.md)",
+    ),
+    (
+        "get_desc_rec_w_ird_metadata_after_execute",
+        "known capture/host deviation: SQLSRV32 returns SQL_DESC_LENGTH (10) for LengthPtr on the IRD; the host returns SQL_DESC_OCTET_LENGTH (4) per the reference, matching SQLGetDescField (docs/deferred.md)",
+    ),
+    (
+        "get_desc_rec_w_ird_datetime_subtype",
+        "known capture/host deviation: SQLSRV32 returns SQL_DESC_LENGTH (23) for LengthPtr on the IRD; the host returns SQL_DESC_OCTET_LENGTH (16) per the reference, matching SQLGetDescField (docs/deferred.md)",
+    ),
+    (
+        "get_desc_rec_w_ird_after_prepared_close_cursor",
+        "known capture/host deviation: SQLSRV32 returns SQL_DESC_LENGTH (10) for LengthPtr on the IRD; the host returns SQL_DESC_OCTET_LENGTH (4) per the reference, matching SQLGetDescField (docs/deferred.md)",
+    ),
+    (
+        "get_desc_rec_w_ird_before_prepare",
+        "known capture/host deviation: SQLSRV32 returns SQL_NO_DATA with no SQLSTATE for an unpopulated IRD; the host follows the reference and SQLGetDescField and returns HY007 (docs/deferred.md)",
+    ),
+    (
+        "get_desc_rec_w_ird_after_close_cursor",
+        "known capture/host deviation: SQLSRV32 returns SQL_NO_DATA with no SQLSTATE for an unpopulated IRD; the host follows the reference and SQLGetDescField and returns HY007 (docs/deferred.md)",
+    ),
+    (
+        "get_desc_rec_w_negative_buffer_length",
         "known capture/host deviation: SQLSRV32/the Driver Manager returns HY009 for a negative BufferLength; the host follows the SQLGetDescField parity rule and returns HY090 (docs/deferred.md)",
     ),
     (
@@ -1218,6 +1244,97 @@ fn execute_step(
                     object.insert(
                         "text".to_owned(),
                         serde_json::json!(crate::decode_ansi(&name_buffer[..end])),
+                    );
+                }
+                if has_string_length {
+                    object.insert("stringLength".to_owned(), serde_json::json!(string_length));
+                }
+                if has_type {
+                    object.insert("type".to_owned(), serde_json::json!(type_));
+                }
+                if has_sub_type {
+                    object.insert("subType".to_owned(), serde_json::json!(sub_type));
+                }
+                if has_length {
+                    object.insert("length".to_owned(), serde_json::json!(length));
+                }
+                if has_precision {
+                    object.insert("precision".to_owned(), serde_json::json!(precision));
+                }
+                if has_scale {
+                    object.insert("scale".to_owned(), serde_json::json!(scale));
+                }
+                if has_nullable {
+                    object.insert("nullable".to_owned(), serde_json::json!(nullable));
+                }
+                serde_json::Value::Object(object)
+            });
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_DESC, handle, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
+        }
+        "SQLGetDescRecW" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let rec = arg_i64(step, "recNumber")?;
+            let rec = SQLSMALLINT::try_from(rec).map_err(|_| {
+                format!("step '{}': recNumber {rec} is outside SQLSMALLINT", step.id)
+            })?;
+            let buffer_length = output_buffer_length(step)?;
+            let has_name = pointer_mode(step, "name")?;
+            let has_string_length = pointer_mode(step, "stringLength")?;
+            let has_type = pointer_mode(step, "type")?;
+            let has_sub_type = pointer_mode(step, "subType")?;
+            let has_length = pointer_mode(step, "length")?;
+            let has_precision = pointer_mode(step, "precision")?;
+            let has_scale = pointer_mode(step, "scale")?;
+            let has_nullable = pointer_mode(step, "nullable")?;
+
+            // A recorded pointer keeps a writable buffer even for a zero or
+            // negative length, where the driver writes no text. The length is a
+            // SQLWCHAR-unit count.
+            let mut name_buffer = vec![0u16; usize::try_from(buffer_length).unwrap_or(0).max(1)];
+            let mut string_length: SQLSMALLINT = 0;
+            let mut type_: SQLSMALLINT = 0;
+            let mut sub_type: SQLSMALLINT = 0;
+            let mut length: SQLLEN = 0;
+            let mut precision: SQLSMALLINT = 0;
+            let mut scale: SQLSMALLINT = 0;
+            let mut nullable: SQLSMALLINT = 0;
+
+            let return_code = driver.get_desc_rec_w(
+                handle,
+                rec,
+                has_name.then_some(name_buffer.as_mut_slice()),
+                buffer_length,
+                has_string_length.then_some(&mut string_length),
+                has_type.then_some(&mut type_),
+                has_sub_type.then_some(&mut sub_type),
+                has_length.then_some(&mut length),
+                has_precision.then_some(&mut precision),
+                has_scale.then_some(&mut scale),
+                has_nullable.then_some(&mut nullable),
+            );
+
+            let success = return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO;
+            let result = success.then(|| {
+                let mut object = serde_json::Map::new();
+                if has_name {
+                    let end = name_buffer
+                        .iter()
+                        .position(|unit| *unit == 0)
+                        .unwrap_or(name_buffer.len());
+                    object.insert(
+                        "text".to_owned(),
+                        serde_json::json!(String::from_utf16_lossy(&name_buffer[..end])),
                     );
                 }
                 if has_string_length {
@@ -3015,6 +3132,23 @@ mod tests {
                 "get_desc_rec_null_output_pointers",
                 "get_desc_rec_past_count",
                 "get_desc_rec_undefined_application_fields",
+                "get_desc_rec_w_apd_after_bind_param",
+                "get_desc_rec_w_ard_after_bind_col",
+                "get_desc_rec_w_bookmark_rec_number_application",
+                "get_desc_rec_w_bookmark_rec_number_ipd",
+                "get_desc_rec_w_bookmark_rec_number_ird",
+                "get_desc_rec_w_explicit_defaults",
+                "get_desc_rec_w_explicit_round_trip",
+                "get_desc_rec_w_ird_names_after_execute",
+                "get_desc_rec_w_name_truncation",
+                "get_desc_rec_w_negative_rec_number",
+                "get_desc_rec_w_null_name_returns_length",
+                "get_desc_rec_w_null_output_pointers",
+                "get_desc_rec_w_odd_buffer_length",
+                "get_desc_rec_w_past_count",
+                "get_desc_rec_w_truncation_across_surrogate",
+                "get_desc_rec_w_undefined_application_fields",
+                "get_desc_rec_w_zero_buffer_length",
                 "get_desc_rec_zero_buffer_length",
                 "get_functions_all",
                 "get_functions_odbc3_all",

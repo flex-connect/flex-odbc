@@ -124,6 +124,7 @@ try {
                 'SQLGetDescField',
                 'SQLGetDescFieldW',
                 'SQLGetDescRec',
+                'SQLGetDescRecW',
                 'SQLSetDescField',
                 'SQLSetDescFieldW',
                 'SQLSetDescRec',
