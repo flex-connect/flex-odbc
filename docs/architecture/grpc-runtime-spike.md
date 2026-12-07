@@ -44,13 +44,12 @@ Use **tonic 0.14 + tokio 1.54** with a bridge owned by the transport:
 - TLS uses tonic's `tls-ring` (rustls) feature: `ServerTlsConfig` identity plus
   `ClientTlsConfig::ca_certificate` and `domain_name`.
 
-Reject `grpcio`: its generated synchronous unary methods are blocking, but it
-wraps gRPC C-core
-(CMake + C++), its generated synchronous unary methods cannot be cancelled from
-another thread, and its message limits are channel-level. A cancellation-
-capable blocking seam still needs an async-to-blocking wrapper on top, so it
-buys no simplicity while costing portability and build time. See the
-comparison below.
+Reject `grpcio`: it wraps gRPC C-core (CMake + C++). Its generated synchronous
+unary methods block and cannot be cancelled from another thread, so a
+cancellation-capable blocking seam still needs an async-to-blocking wrapper on
+top. Its message limits are channel defaults overridable per call, but it buys
+no simplicity while costing portability and build time. See the comparison
+below.
 
 ## Evidence
 
