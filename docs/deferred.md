@@ -577,32 +577,38 @@ driver behavior to resolve an item silently.
   with this CI item. Follow-up `6-dm-harness-diagnostics` extends the same
   tier.
 
-### 2026-12-07 — DM diagnostics and cleanup pin DM-only gaps — open
-- Found by: coder, while implementing `6-dm-harness-diagnostics`
-- Observed: through `odbc32.dll`, `SQLFreeHandle(SQL_HANDLE_DBC, dbc)` while
-  the connection is connected returns `SQL_ERROR` with SQLSTATE `HY010` and
-  the DBC stays valid. The direct-ABI host instead frees a connected DBC that
-  has no live children (only a live child makes it `HY010`), so this is the
-  DM's per-handle function-sequence rule. The tier prints a `NOTE` beside the
-  check and records it here; the host is unchanged.
-- Observed: the wide diagnostics entrypoints now run through the DM.
-  `SQLGetDiagRecW` returns the UTF-16 `HY000` record and its unit-count
-  `TextLengthPtr`; `SQLGetDiagFieldW` returns `SQL_DIAG_SQLSTATE` with a
-  10-byte `StringLengthPtr` and truncates `SQL_DIAG_MESSAGE_TEXT`
-  pair-safely. This closes the previously open wide-entrypoint gap for
-  diagnostics.
-- Observed: the config-failure diagnostic path stays open. The standard
-  provisioned run points at a healthy `driver.properties`, so it cannot
-  exercise a driver whose configuration is missing; the `IM004`-through-DM
-  item above remains open.
-- Expected: the reference's `(DM)` `HY010` rule for `SQLFreeHandle(DBC)`
-  before `SQLDisconnect`, and the direct-ABI host rules for the wide
-  diagnostics fields.
-- Needed: keep the host behavior as is; a DM build that stops returning
-  `HY010` on the connected free takes the tier's `NOTE`/failure path. Local
-  validation of `6-dm-harness-diagnostics` reached the skip path only (the
-  permission layer blocked `test-dm.ps1 -Provision`), so the provisioned
-  runtime run remains with the required-CI item above.
+### 2026-12-07 — DM diagnostics and cleanup coverage is implemented; the provisioned run is pending — open
+- Found by: architect, while implementing `6-dm-harness-diagnostics`
+- Reference-derived, not yet observed locally: the reference marks the
+  connected-state rules `(DM)`. `SQLFreeHandle(SQL_HANDLE_DBC, dbc)` while the
+  connection is connected is expected to return `SQL_ERROR`/`HY010` with the
+  DBC still valid, and a second `SQLDisconnect` is expected to return
+  `SQL_ERROR`/`08003`. The tier pins both; local validation reached the skip
+  path only (the permission layer blocked `test-dm.ps1 -Provision`), so the
+  provisioned runtime run remains with the required-CI item above.
+- Reference-derived, not yet observed locally: the wide diagnostics entrypoints
+  now run through the DM. `SQLGetDiagRecW` is expected to return the UTF-16
+  `HY000` record with its unit-count `TextLengthPtr`; `SQLGetDiagFieldW` is
+  expected to return `SQL_DIAG_SQLSTATE` with a 10-byte `StringLengthPtr` and
+  truncate `SQL_DIAG_MESSAGE_TEXT` pair-safely. This is the wide-entrypoint
+  coverage for diagnostics; confirm it with the provisioned run.
+- Not isolated by the tier: the connected-DBC free check allocates a live
+  statement first, so the direct host would also return `HY010` for the live
+  child. The check therefore does not isolate the DM's connected-state screen
+  from the host's live-child rule. The direct host frees a childless connected
+  DBC, while the reference marks the DM's before-disconnect `HY010` as `(DM)`.
+  Keep the host behavior as is; isolating the DM rule needs a childless
+  connected free, which the frozen tier does not run.
+- Open: the config-failure diagnostic path stays open. The standard provisioned
+  run points at a healthy `driver.properties`, so it cannot exercise a driver
+  whose configuration is missing; the `IM004`-through-DM item above remains
+  open.
+- Expected: the reference's `(DM)` `HY010`/`08003` rules and the direct-ABI
+  host rules for the wide diagnostics fields. The tier prints a `NOTE` beside
+  the connected-DBC-free check and takes the failure path if the DM stops
+  returning `HY010`.
+- Needed: run `test-dm.ps1 -Provision` on a provisioned runner (the required-CI
+  item) and confirm the reference-derived expectations; no host change.
 
 ### 2026-12-02 — Power BI Import trace pins the Phase 4/5 gap as PENDING, not failure — open
 - Found by: coder, while implementing `tools/client-simulator`
