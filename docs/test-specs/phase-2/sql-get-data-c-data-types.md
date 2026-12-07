@@ -54,6 +54,184 @@ reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdat
 - Once all data for a column has been returned, the next `SQLGetData` is
   `SQL_NO_DATA`, including after a NULL was returned.
 
+## Reference digest
+
+Verbatim from
+[SQLGetData Function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17).
+Do not paraphrase.
+
+### Syntax
+
+```cpp
+SQLRETURN SQLGetData(
+     SQLHSTMT       StatementHandle,
+     SQLUSMALLINT   Col_or_Param_Num,
+     SQLSMALLINT    TargetType,
+     SQLPOINTER     TargetValuePtr,
+     SQLLEN         BufferLength,
+     SQLLEN *       StrLen_or_IndPtr);
+```
+
+### Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_NO_DATA, SQL_STILL_EXECUTING,
+SQL_ERROR, or SQL_INVALID_HANDLE.
+
+### SQLSTATE
+
+When **SQLGetData** returns either SQL_ERROR or SQL_SUCCESS_WITH_INFO, an
+associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a
+*HandleType* of SQL_HANDLE_STMT and a *Handle* of *StatementHandle*. The
+return code associated with each SQLSTATE value is SQL_ERROR, unless noted
+otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 01004 | String data, right truncated | Not all of the data for the specified column, *Col_or_Param_Num*, could be retrieved in a single call to the function. SQL_NO_TOTAL or the length of the data remaining in the specified column prior to the current call to **SQLGetData** is returned in \**StrLen_or_IndPtr*. (Function returns SQL_SUCCESS_WITH_INFO.) For more information on using multiple calls to **SQLGetData** for a single column, see "Comments." |
+| 01S07 | Fractional truncation | The data returned for one or more columns was truncated. For numeric data types, the fractional part of the number was truncated. For time, timestamp, and interval data types containing a time component, the fractional portion of the time was truncated. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 07006 | Restricted data type attribute violation | The data value of a column in the result set cannot be converted to the C data type specified by the argument *TargetType*. |
+| 07009 | Invalid descriptor index | The value specified for the argument *Col_or_Param_Num* was 0, and the SQL_ATTR_USE_BOOKMARKS statement attribute was set to SQL_UB_OFF. The value specified for the argument *Col_or_Param_Num* was greater than the number of columns in the result set. The *Col_or_Param_Num* value was not equal to the ordinal of the parameter that is available. (DM) The specified column was bound. This description does not apply to drivers that return the SQL_GD_BOUND bitmask for the SQL_GETDATA_EXTENSIONS option in **SQLGetInfo**. (DM) The number of the specified column was less than or equal to the number of the highest bound column. This description does not apply to drivers that return the SQL_GD_ANY_COLUMN bitmask for the SQL_GETDATA_EXTENSIONS option in **SQLGetInfo**. (DM) The application has already called **SQLGetData** for the current row; the number of the column specified in the current call was less than the number of the column specified in the preceding call; and the driver does not return the SQL_GD_ANY_ORDER bitmask for the SQL_GETDATA_EXTENSIONS option in **SQLGetInfo**. (DM) The *TargetType* argument was SQL_ARD_TYPE, and the *Col_or_Param_Num* descriptor record in the ARD failed the consistency check. (DM) The *TargetType* argument was SQL_ARD_TYPE, and the value in the SQL_DESC_COUNT field of the ARD was less than the *Col_or_Param_Num* argument. |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| 22002 | Indicator variable required but not supplied | *StrLen_or_IndPtr* was a null pointer and NULL data was retrieved. |
+| 22003 | Numeric value out of range | Returning the numeric value (as numeric or string) for the column would have caused the whole (as opposed to fractional) part of the number to be truncated. For more information, see Appendix D: Data Types. |
+| 22007 | Invalid datetime format | The character column in the result set was bound to a C date, time, or timestamp structure, and the value in the column was an invalid date, time, or timestamp, respectively. For more information, see Appendix D: Data Types. |
+| 22012 | Division by zero | A value from an arithmetic expression that resulted in division by zero was returned. |
+| 22015 | Interval field overflow | Assigning from an exact numeric or interval SQL type to an interval C type caused a loss of significant digits in the leading field. When returning data to an interval C type, there was no representation of the value of the SQL type in the interval C type. |
+| 22018 | Invalid character value for cast specification | A character column in the result set was returned to a character C buffer, and the column contained a character for which there was no representation in the character set of the buffer. The C type was an exact or approximate numeric, a datetime, or an interval data type; the SQL type of the column was a character data type; and the value in the column was not a valid literal of the bound C type. |
+| 24000 | Invalid cursor state | (DM) The function was called without first calling **SQLFetch** or **SQLFetchScroll** to position the cursor on the row of data required. (DM) The *StatementHandle* was in an executed state, but no result set was associated with the *StatementHandle*. A cursor was open on the *StatementHandle* and **SQLFetch** or **SQLFetchScroll** had been called, but the cursor was positioned before the start of the result set or after the end of the result set. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY003 | Program type out of range | (DM) The argument *TargetType* was not a valid data type, SQL_C_DEFAULT, SQL_ARD_TYPE (in case of retrieving column data), or SQL_APD_TYPE (in case of retrieving parameter data). (DM) The argument *Col_or_Param_Num* was 0, and the argument *TargetType* was not SQL_C_BOOKMARK for a fixed-length bookmark or SQL_C_VARBOOKMARK for a variable-length bookmark. |
+| HY008 | Operation canceled | Asynchronous processing was enabled for the *StatementHandle*. The function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle*, and then the function was called again on the *StatementHandle*. The function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle* from a different thread in a multithread application, and then the function was called again on the *StatementHandle*. |
+| HY009 | Invalid use of null pointer | (DM) The argument *TargetValuePtr* was a null pointer. |
+| HY010 | Function sequence error | (DM) The specified *StatementHandle* was not in an executed state. The function was called without first calling **SQLExecDirect**, **SQLExecute** or a catalog function. (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. This asynchronous function was still executing when the **SQLGetData** function was called. (DM) An asynchronously executing function (not this one) was called for the *StatementHandle* and was still executing when this function was called. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL_NEED_DATA. This function was called before data was sent for all data-at-execution parameters or columns. (DM) The *StatementHandle* was in an executed state, but no result set was associated with the *StatementHandle*. A call to **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** returned SQL_PARAM_DATA_AVAILABLE, but **SQLGetData** was called, instead of **SQLParamData**. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY090 | Invalid string or buffer length | (DM) The value specified for argument *BufferLength* was less than 0. The value specified for argument *BufferLength* was less than 4, the *Col_or_Param_Num* argument was set to 0, and the driver was an ODBC 2.*x* driver. |
+| HY109 | Invalid cursor position | The cursor was positioned (by **SQLSetPos**, **SQLFetch**, **SQLFetchScroll**, or **SQLBulkOperations**) on a row that had been deleted or could not be fetched. The cursor was a forward-only cursor, and the rowset size was greater than one. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see SQLEndTran Function. |
+| HYC00 | Optional feature not implemented | The driver or data source does not support use of **SQLGetData** with multiple rows in **SQLFetchScroll**. This description does not apply to drivers that return the SQL_GD_BLOCK bitmask for the SQL_GETDATA_EXTENSIONS option in **SQLGetInfo**. The driver or data source does not support the conversion specified by the combination of the *TargetType* argument and the SQL data type of the corresponding column. This error applies only when the SQL data type of the column was mapped to a driver-specific SQL data type. The driver supports only ODBC 2.*x*, and the argument *TargetType* was one of the following: SQL_C_NUMERIC SQL_C_SBIGINT SQL_C_UBIGINT and any of the interval C data types listed in C Data Types in Appendix D: Data Types. The driver only supports ODBC versions prior to 3.50, and the argument *TargetType* was SQL_C_GUID. |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL_ATTR_CONNECTION_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver corresponding to the *StatementHandle* does not support the function. |
+| IM017 | Polling is disabled in asynchronous notification mode | Whenever the notification model is used, polling is disabled. |
+| IM018 | **SQLCompleteAsync** has not been called to complete the previous asynchronous operation on this handle. | If the previous function call on the handle returns SQL_STILL_EXECUTING and if notification mode is enabled, **SQLCompleteAsync** must be called on the handle to do post-processing and complete the operation. |
+
+### Argument rules
+
+*Col_or_Param_Num* [Input] For retrieving column data, it is the number of the
+column for which to return data. Result set columns are numbered in increasing
+column order starting at 1. The bookmark column is column number 0; this can be
+specified only if bookmarks are enabled.
+
+*TargetValuePtr* [Output] Pointer to the buffer in which to return the data.
+
+*TargetValuePtr* cannot be NULL.
+
+*BufferLength* [Input] Length of the \**TargetValuePtr* buffer in bytes.
+
+The driver uses *BufferLength* to avoid writing past the end of the
+\**TargetValuePtr* buffer when returning variable-length data, such as
+character or binary data. Note that the driver counts the null-termination
+character when returning character data to \**TargetValuePtr*.
+\**TargetValuePtr* must therefore contain space for the null-termination
+character, or the driver will truncate the data.
+
+When the driver returns fixed-length data, such as an integer or a date
+structure, the driver ignores *BufferLength* and assumes the buffer is large
+enough to hold the data. It is therefore important for the application to
+allocate a large enough buffer for fixed-length data or the driver will write
+past the end of the buffer.
+
+**SQLGetData** returns SQLSTATE HY090 (Invalid string or buffer length) when
+*BufferLength* is less than 0 but not when *BufferLength* is 0.
+
+*StrLen_or_IndPtr* [Output] Pointer to the buffer in which to return the length
+or indicator value. If this is a null pointer, no length or indicator value is
+returned. This returns an error when the data being fetched is NULL.
+
+**SQLGetData** can return the following values in the length/indicator buffer:
+
+- The length of the data available to return
+- SQL_NO_TOTAL
+- SQL_NULL_DATA
+
+### Part reads and truncation
+
+**SQLGetData** can be called multiple times to retrieve variable-length data in
+parts.
+
+To retrieve data from a column in parts, the application calls **SQLGetData**
+multiple times in succession for the same column. On each call, **SQLGetData**
+returns the next part of the data. It is up to the application to reassemble
+the parts, taking care to remove the null-termination character from
+intermediate parts of character data. If there is more data to return or not
+enough buffer was allocated for the terminating character, **SQLGetData**
+returns SQL_SUCCESS_WITH_INFO and SQLSTATE 01004 (Data truncated). When it
+returns the last part of the data, **SQLGetData** returns SQL_SUCCESS. Neither
+SQL_NO_TOTAL nor zero can be returned on the last valid call to retrieve data
+from a column, because the application would then have no way of knowing how
+much of the data in the application buffer is valid. If **SQLGetData** is
+called after this, it returns SQL_NO_DATA.
+
+**SQLGetData** cannot be used to return fixed-length data in parts. If
+**SQLGetData** is called more than one time in a row for a column containing
+fixed-length data, it returns SQL_NO_DATA for all calls after the first.
+
+Steps 1, 5, 7, and 8 of "Retrieving Data with SQLGetData":
+
+1. Returns SQL_NO_DATA if it has already returned all of the data for the
+   column.
+
+5. If the data was converted to a variable-length data type, such as character
+   or binary, **SQLGetData** checks whether the length of the data exceeds
+   *BufferLength*. If the length of character data (including the
+   null-termination character) exceeds *BufferLength*, **SQLGetData** truncates
+   the data to *BufferLength* less the length of a null-termination character.
+   It then null-terminates the data. If the length of binary data exceeds the
+   length of the data buffer, **SQLGetData** truncates it to *BufferLength*
+   bytes.
+
+   If the data buffer supplied is too small to hold the null-termination
+   character, **SQLGetData** returns SQL_SUCCESS_WITH_INFO and SQLSTATE 01004.
+
+   **SQLGetData** never truncates data converted to fixed-length data types; it
+   always assumes that the length of \**TargetValuePtr* is the size of the
+   data type.
+
+7. Places the length of the data in \**StrLen_or_IndPtr*. If
+   *StrLen_or_IndPtr* was a null pointer, **SQLGetData** does not return the
+   length.
+
+   - For character or binary data, this is the length of the data after
+     conversion and before truncation due to *BufferLength*. If the driver
+     cannot determine the length of the data after conversion, as is sometimes
+     the case with long data, it returns SQL_SUCCESS_WITH_INFO and sets the
+     length to SQL_NO_TOTAL. (The last call to **SQLGetData** must always
+     return the length of the data, not zero or SQL_NO_TOTAL.) If data was
+     truncated due to the SQL_ATTR_MAX_LENGTH statement attribute, the value of
+     this attribute - as opposed to the actual length - is placed in
+     \**StrLen_or_IndPtr*. This is because this attribute is designed to
+     truncate data on the server before conversion, so the driver has no way of
+     figuring out what the actual length is. When **SQLGetData** is called
+     multiple times in succession for the same column, this is the length of
+     the data available at the start of the current call; that is, the length
+     decreases with each subsequent call.
+   - For all other data types, this is the length of the data after conversion;
+     that is, it is the size of the type to which the data was converted.
+
+8. If the data is truncated without loss of significance during conversion
+   (for example, the real number 1.234 is truncated when converted to the
+   integer 1) or because *BufferLength* is too small (for example, the string
+   "abcdef" is placed in a 4-byte buffer), **SQLGetData** returns SQLSTATE
+   01004 (Data truncated) and SQL_SUCCESS_WITH_INFO. If data is truncated
+   without loss of significance due to the SQL_ATTR_MAX_LENGTH statement
+   attribute, **SQLGetData** returns SQL_SUCCESS and does not return SQLSTATE
+   01004 (Data truncated).
+
+The contents of the bound data buffer (if **SQLGetData** is called on a bound
+column) and the length/indicator buffer are undefined if **SQLGetData** does
+not return SQL_SUCCESS or SQL_SUCCESS_WITH_INFO.
+
 ## Scenarios
 
 Appended to the end of the `Fetch` domain list (the catalog order stays
@@ -146,6 +324,103 @@ Fixed-target C sizes used by the capture and the converter:
 `SQL_C_FLOAT` 4, `SQL_C_DOUBLE` 8, `SQL_C_TYPE_DATE` 6,
 `SQL_C_TYPE_TIME` 6, `SQL_C_TYPE_TIMESTAMP` 16. Type identifiers were verified
 against the Windows SDK `um/sql.h`, `um/sqlext.h`, and `um/sqlucode.h`.
+
+## SQL_C_WCHAR part-read pair safety (Phase 5)
+
+Resolves the `docs/deferred.md` item of 2026-12-02, "SQL_C_WCHAR part reads can
+split a surrogate pair — open". The defect is that `get_data` encodes to
+UTF-16LE and `write_character` copies whole 2-byte units, so a part-read buffer
+boundary can end after the high surrogate of a non-BMP code point and the next
+call starts mid-pair. The reference digest above defines truncation only in
+bytes and is silent on surrogate boundaries, and no SQL Server capture covers a
+non-BMP value; this task adds none. The contract below is therefore the task
+decision, not a capture.
+
+### Decided contract
+
+1. On each `SQL_C_WCHAR` part-read call the driver copies whole UTF-16LE units
+   up to `BufferLength - 2` bytes, rounded down to a whole unit (one 2-byte
+   unit is reserved for the NUL terminator).
+2. **Pair hold.** If the last unit the copy would include is a high surrogate
+   (`0xD800`–`0xDBFF`) and the encoded value has at least one unit after it,
+   the driver does not copy that unit: it copies two fewer bytes and leaves the
+   high surrogate and the rest for the next call. The driver never writes a
+   lone high surrogate. A high surrogate that is the last unit of the value (a
+   lone unpaired surrogate in the source) is ordinary data and is copied.
+3. The NUL terminator write is unchanged. It follows the copied units at
+   buffer offset `copied`, whenever `BufferLength` is at least 2. When the hold
+   leaves zero units copied (rule 6) and `BufferLength` is at least 2, the
+   driver writes the 2-byte NUL at buffer offset 0 and leaves every byte after
+   it untouched. Only when `BufferLength` is below 2 does it write nothing.
+   The indicator and the `01004` rule do not change.
+4. `StrLen_or_IndPtr` keeps its existing meaning: the number of encoded
+   UTF-16LE bytes remaining at the start of the call (12, then 8, then 2 for
+   `ab😀cd`), not the number copied this call.
+5. `01004` / `SQL_SUCCESS_WITH_INFO` still fires whenever the value does not
+   completely fit this call, including when the held pair leaves the copied
+   count below capacity.
+6. **Required consequence of pair safety.** A buffer whose whole-unit capacity
+   is one unit (2 bytes: `BufferLength` 4 or 5) and whose next units are a pair
+   copies zero data bytes and writes only the 2-byte NUL at buffer offset 0
+   (again, nothing at all when `BufferLength` is below 2), keeps the remaining
+   length in `StrLen_or_IndPtr`, and returns `SQL_SUCCESS_WITH_INFO` / `01004`.
+   A later call with `BufferLength` at least 6 completes the pair.
+7. **Scope.** Only the `SQL_C_WCHAR` part-read path changes. ANSI/`CP_ACP` DBCS
+   part reads and the one-shot bound-column (`SQLFetch`/`SQLBindCol`)
+   truncation keep their documented behavior.
+
+Reference step 5 states an upper bound (truncate to `BufferLength` less the
+null-termination character, then null-terminate). Copying one unit fewer to
+avoid a lone high surrogate stays within that bound and is the only departure;
+the reference does not define behavior across a surrogate boundary.
+
+### Scenarios
+
+One line per scenario, in `sdk/abi-tests/tests/exports.rs`:
+
+- `get_data_wchar_pair_part_read` — `"ab😀cd"` (six units, 12 bytes) with
+  `BufferLength` 8 across three calls; proves the boundary backs off the high
+  surrogate, the indicator is the bytes remaining at each call, and `01004`
+  fires until the last part.
+- `get_data_wchar_pair_exact_fit` — `"😀"` (two units, 4 bytes) with
+  `BufferLength` 6; proves a whole pair that exactly fills the capacity
+  succeeds without a warning.
+- `get_data_wchar_pair_insufficient_buffer` — `"😀"` with `BufferLength` 4
+  then 6; proves an insufficient-for-pair buffer copies no data bytes and
+  writes only the NUL terminator, keeps reporting the remaining length, and a
+  later larger buffer completes it.
+- ASCII continuation is unchanged: `get_data_wvarchar_wchar_truncation` and
+  the existing BMP part reads keep their current behavior and are not modified.
+
+The two queries the coder adds to the mock
+(`test-harness/src/bin/mock_sidecar.rs`) are
+`select 'ab😀cd' as pair_text` (one `pair_text` column, `SQL_WVARCHAR` -9,
+`column_size` 6 UTF-16 units, `decimal_digits` 0, not nullable, one row) and
+`select '😀' as pair_text` (same column, `column_size` 2, one row). The mock
+normalizes SQL to lowercase with collapsed whitespace; the literal is the
+UTF-8 text whose UTF-16LE encoding the host converts.
+
+`"ab😀cd"` encodes to the six units `0061 0062 D83D DE00 0063 0064`, i.e. the
+bytes `61 00 62 00 3d d8 00 de 63 00 64 00`. `"😀"` (U+1F600) encodes to
+`D83D DE00`, i.e. `3d d8 00 de`. `[fill]` below means the test's initial fill
+(0xFF) is left untouched.
+
+### Expected outcomes
+
+| Scenario | Call | `BufferLength` | Return | SQLSTATE | Indicator | Buffer after the call |
+|---|---|---|---|---|---|---|
+| `get_data_wchar_pair_part_read` | 1 | 8 | `SQL_SUCCESS_WITH_INFO` | `01004` | 12 | `61 00 62 00 00 00` then `[fill] [fill]` |
+| `get_data_wchar_pair_part_read` | 2 | 8 | `SQL_SUCCESS_WITH_INFO` | `01004` | 8 | `3d d8 00 de 63 00 00 00` |
+| `get_data_wchar_pair_part_read` | 3 | 8 | `SQL_SUCCESS` | — | 2 | `64 00 00 00` then `[fill] x4` |
+| `get_data_wchar_pair_exact_fit` | 1 | 6 | `SQL_SUCCESS` | — | 4 | `3d d8 00 de 00 00` |
+| `get_data_wchar_pair_insufficient_buffer` | 1 | 4 | `SQL_SUCCESS_WITH_INFO` | `01004` | 4 | `00 00 [fill] [fill]` |
+| `get_data_wchar_pair_insufficient_buffer` | 2 | 6 | `SQL_SUCCESS` | — | 4 | `3d d8 00 de 00 00` |
+
+Every call is `SQLGetData(stmt, 1, SQL_C_WCHAR, buffer, BufferLength,
+&indicator)` on the first row. The three `part_read` calls continue the same
+column; the `insufficient_buffer` pair continues the same column after the
+zero-byte first call. Exact bytes and indicators are the contract; the coder
+must not adjust them.
 
 ## Expected outcomes
 
@@ -278,6 +553,24 @@ commit; do not add golden entries for scenarios that still fail. The
 does not block replay; the `SQL_C_CHAR` double scenario matches only the
 return, so the driver-specific text format does not block replay.
 
+### Phase 5 pair-safety outcomes
+
+The three pair-safety scenarios are ABI-tier tests, not `ScenarioDefinition`
+captures: they add no `tools/sqlserver-baseline/Scenarios/` entry, no
+`REQUIRED_SCENARIOS` name, no baseline/CSV change, and no `PENDING_REPLAY`
+entry. They run in `sdk/abi-tests/tests/exports.rs` against the mock query and
+are the fixture the coder implements with the behavior.
+
+| Scenario | Classification | Before the change | After the slice |
+|---|---|---|---|
+| `get_data_wchar_pair_part_read` | ABI, mock-backed, portable | red: call 1 copies `61 00 62 00 3d d8 00 00` (lone high surrogate) | **green** exactly as the expected-outcomes table |
+| `get_data_wchar_pair_exact_fit` | ABI, mock-backed, portable | green if exact-fit copies whole units; stays green | **green** unchanged |
+| `get_data_wchar_pair_insufficient_buffer` | ABI, mock-backed, portable | red: call 1 copies the lone high surrogate `3d d8 00 00` (plus a NUL) | **green** exactly as the expected-outcomes table |
+
+Replay note: the mock query must exist before the ABI test runs; the coder adds
+it in the same commit. The SQL Server baseline replay (`--replay`) is
+unaffected, so the golden set pin and `PENDING_REPLAY` table do not change.
+
 ## Mock sidecar data
 
 The mock (`test-harness/src/bin/mock_sidecar.rs`) must return typed cells for
@@ -346,3 +639,11 @@ fractional digits.
   separate work. The conversion module is designed for these to reuse it.
 - **No timeout/cancel test.** Per-request deadlines and cancellation remain
   deferred to #1 (ADR 0002).
+- **`SQL_C_WCHAR` part-read surrogate split — resolved by contract.** The
+  reference defines truncation only in bytes and is silent on surrogate
+  boundaries; no SQL Server capture covers a non-BMP value and this task adds
+  none. The "SQL_C_WCHAR part-read pair safety (Phase 5)" contract above is the
+  task decision. It resolves the `docs/deferred.md` 2026-12-02 item
+  "SQL_C_WCHAR part reads can split a surrogate pair — open"; the architect
+  updates `docs/deferred.md`. The baseline, CSVs, `REQUIRED_SCENARIOS`, the
+  golden replay set, and `PENDING_REPLAY` are unchanged.
