@@ -327,13 +327,16 @@ reproducing the checked-in JSON order. `setup-env.py`, `build-sdk.ps1`, and
 `SQLGetInfo` reports `SQL_MAX_CONCURRENT_ACTIVITIES = 1` and its ODBC 2.x
 alias `SQL_ACTIVE_STATEMENTS = 1` (Phase 4). Allocation is not
 limited: any number of statement handles may exist under a connection. "Active"
-follows ODBC (results pending). In Phase 2, when fetch introduces sidecar
-cursor state, the sidecar enforces the limit and returns its backend's busy
-SQLSTATE (for SQL Server, `HY000` "Connection is busy with results for another
-hstmt" — capture it before pinning it); until then no active-statement check
-exists. The host will not duplicate the check; the per-environment transport
-serialization (D11) is unrelated. `SQLAllocHandle(SQL_HANDLE_STMT)` returns
-`SQL_ERROR`/`08003` unless the connection is open (D1).
+follows ODBC (results pending). The sidecar enforces the limit: a
+cursor-opening exec, execute, or catalog call from another statement on the
+same connection returns `SQL_ERROR`/`HY000` "Connection is busy with results for
+another hstmt" (captured 2026-12-07; `concurrency_limit_second_statement_busy`).
+A non-query on the active statement, `free_stmt`, disconnect, and `free_connect`
+release the slot. The host will not duplicate the check; the per-environment
+transport serialization (D11) is unrelated. Because `SQLCloseCursor` and
+`SQLFreeStmt(SQL_CLOSE)` are host-local, the sidecar keeps the slot until
+statement free or disconnect (docs/deferred.md). `SQLAllocHandle(SQL_HANDLE_STMT)`
+returns `SQL_ERROR`/`08003` unless the connection is open (D1).
 
 ## Definition of done per entrypoint
 
