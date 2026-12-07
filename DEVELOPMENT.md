@@ -22,6 +22,7 @@ sdk/                       the driver crate -> flex_odbc.dll
   src/setup/               setup engine: property schema, DSN registry, provider contract and process supervision, mode matrix, completion, host validation, provider retry, headless scripted dialog, and the shared dialog model with a thin Win32 adapter (`dialog.rs`)
   src/platform.rs          Windows helpers (module path, command line, registry access)
 crates/flex-odbc-proto/    prost-generated protocol types
+crates/flex-odbc-test-support/  test-only environment guard shared by the ABI and harness tests
 test-harness/              shared harness (lib + CLI) and SDK conformance tests
   tests/                   SDK conformance against the mock sidecar
   src/bin/mock_sidecar.rs  protocol-speaking test double (binary)
@@ -39,11 +40,15 @@ scripts/                   build, test, tool setup
 config/driver.properties   default sidecar configuration
 ```
 
-Two crate boundaries are deliberate. `crates/flex-odbc-proto` is standalone
+Three crate boundaries are deliberate. `crates/flex-odbc-proto` is standalone
 because the host, the harness, and the Rust sample all consume the same
-generated bindings without depending on the driver crate. `sdk/abi-tests` is a
-separate workspace member because it tests the built DLL as an external
-artifact rather than the Rust API, so it must run after the driver is built.
+generated bindings without depending on the driver crate.
+`crates/flex-odbc-test-support` holds test-only helpers, currently the
+`EnvGuard` that restores process-global environment variables, shared by the
+harness library and the ABI tests without either depending on the other.
+`sdk/abi-tests` is a separate workspace member because it tests the built DLL
+as an external artifact rather than the Rust API, so it must run after the
+driver is built.
 
 ### Configuration discovery
 
