@@ -15,7 +15,9 @@ sdk/                       the driver crate -> flex_odbc.dll
   src/odbc/ffi/            C ABI entrypoints and their helpers
   src/odbc/handles/        registry, environment, connection, statement
   src/ipc/                 transport trait, framing, pipe implementation
-  src/sidecar.rs           child process lifecycle and request/response
+  src/sidecar.rs           sidecar composition: request/response over a supervised process
+  src/session.rs           transport-agnostic dispatch (waiters, slots, in-flight, deadline)
+  src/supervisor.rs        process supervision: spawn, job, threads, transport abort
   src/config.rs            driver configuration discovery (ODBCINST.INI + properties) and parsing
   src/setup/               setup engine: property schema, DSN registry, provider contract and process supervision, mode matrix, completion, host validation, provider retry, headless scripted dialog, and the shared dialog model with a thin Win32 adapter (`dialog.rs`)
   src/platform.rs          Windows helpers (module path, command line, registry access)
@@ -159,7 +161,7 @@ main / Program / Main  ->  server  ->  controller  ->  backend  ->  model
 ## Layers
 
 ```
-ffi/ (C ABI)  ->  handles/ (registry)  ->  sidecar.rs (process)  ->  ipc/ (frames)  ->  child process
+ffi/ (C ABI)  ->  handles/ (registry)  ->  sidecar.rs (session + supervisor)  ->  ipc/ (frames)  ->  child process
 ```
 
 Rules that keep the boundary sound:
@@ -286,7 +288,8 @@ Unit tests by file: `config.rs` (29), `ipc/frame.rs` (8), `odbc/convert/` (60),
 `odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/parameters.rs` (6),
 `odbc/type_info.rs` (6), `odbc/ffi/` (32: common 2, diagnostics 2, env 2,
 strings 26), `odbc/handles/` (19: registry 12, statement 7),
-`odbc/result_set.rs` (15), `platform.rs` (10), `sidecar.rs` (11).
+`odbc/result_set.rs` (15), `platform.rs` (10), `sidecar.rs` (2),
+`session.rs` (11).
 The `flex-odbc-setup` crate adds 9: `attributes.rs` 5, `scope.rs` 4.
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`

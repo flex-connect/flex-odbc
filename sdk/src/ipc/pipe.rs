@@ -29,8 +29,8 @@ impl<W: Write, R: Read> PipeTransport<W, R> {
 
 /// The pipe's abort action: kill and reap the sidecar tree.
 ///
-/// The spawned child and its job live here after `Sidecar::spawn` splits the
-/// transport; spawn error paths call this action too. `abort` takes both, so a
+/// The spawned child and its job live here after the supervisor's spawn splits
+/// the transport; spawn error paths call this action too. `abort` takes both, so a
 /// second call is a no-op.
 pub struct PipeAbort {
     child: Arc<Mutex<Option<Child>>>,

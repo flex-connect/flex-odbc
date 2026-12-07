@@ -4,7 +4,7 @@
 //! pending waiters, the one-data and one-cancel round-trip slots, the in-flight
 //! record cancel reads, request-id routing, the `supports_cancel` capability,
 //! and the per-request deadline. Process supervision (spawn, threads, abort)
-//! lives in [`crate::sidecar::Sidecar`], which owns a `Session` and shares it
+//! lives in [`crate::supervisor::ProcessSupervisor`], which shares a `Session`
 //! with its reader and writer threads.
 //!
 //! ## Dispatch
