@@ -5,10 +5,11 @@ conversion layer supports today (`SQL_C_CHAR`, `SQL_C_WCHAR`, the integer
 family, `SQL_C_FLOAT`/`DOUBLE`, `SQL_C_BIT`,
 `SQL_C_TYPE_DATE`/`TIME`/`TIMESTAMP`) plus the C targets the host defers
 (`SQL_C_DEFAULT`, `SQL_C_BINARY`, `SQL_C_NUMERIC`, `SQL_C_GUID`, and the
-interval types). Binding is column-wise only: `SQLSetStmtAttr` (row-wise
-binding, row arrays, `SQL_ATTR_ROW_BIND_OFFSET_PTR`, and
-`SQLSetDescField`/`SQLGetDescField`) does not exist yet, so row-wise/array
-binding is out of scope and deferred.
+interval types). Binding is captured column-wise, single-row only. Row-wise
+binding and `SQL_ATTR_ROW_BIND_OFFSET_PTR` are specified independently in
+`docs/test-specs/phase-5/sql-row-wise-binding.md` (reference-derived, no
+capture); array binding (`SQL_ATTR_ROW_ARRAY_SIZE` above 1) and block cursors
+remain deferred.
 
 Captured from the SQL Server driver `SQLSRV32.DLL` 10.00.26100 against SQL
 Server 16.00.4245. `test-data/expected/function-baselines.json` has 172
@@ -405,10 +406,10 @@ flex/portable bind scenarios enter the golden set, growing it from **109 to
 - **Deferred C targets.** The five captured targets bind successfully but
   their conversions are not implemented; capture the fetch conversions when
   they land.
-- **Row-wise and array binding deferred.** `SQLSetStmtAttr`
-  (`SQL_ATTR_ROW_BIND_TYPE`, `SQL_ATTR_ROW_ARRAY_SIZE`,
-  `SQL_ATTR_ROW_BIND_OFFSET_PTR`, `SQL_ATTR_APP_ROW_DESC`), the
-  `SQL*Desc*` field API, and binding offsets/arrays do not exist; this slice is
-  column-wise, single-row only.
+- **Row-wise binding and bind offsets.** Specified in
+  `docs/test-specs/phase-5/sql-row-wise-binding.md` (reference-derived, no
+  capture). **Array binding deferred:** `SQL_ATTR_ROW_ARRAY_SIZE` above 1,
+  block cursors, the row status/rows-fetched pointers, APD offsets, and
+  explicit `SQL_ATTR_APP_ROW_DESC` assignment remain deferred.
 - **No timeout/cancel test.** Per-request deadlines and cancellation remain
   deferred to #1 (ADR 0002).
