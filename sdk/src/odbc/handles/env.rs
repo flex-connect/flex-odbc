@@ -7,8 +7,10 @@ use std::sync::{Arc, Mutex};
 use flex_odbc_proto::{request, response};
 
 use crate::error::{ConfigError, IpcError};
-use crate::odbc::SQLINTEGER;
 use crate::odbc::diag::DiagSink;
+use crate::odbc::{
+    SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLINTEGER, SQLRETURN, SQLSMALLINT,
+};
 use crate::sidecar::{CancelOutcome, CancelTarget, Sidecar};
 
 use super::lock;
@@ -107,5 +109,25 @@ impl Environment {
         if let Some(sidecar) = sidecar {
             sidecar.shutdown();
         }
+    }
+
+    /// `SQLEndTran` for an environment scope.
+    ///
+    /// The host keeps no active transaction on any connection, so a valid
+    /// `CompletionType` is a host-local no-op that succeeds, whether the
+    /// environment has no connections, unconnected ones, connected ones, or a
+    /// stored configuration failure. An invalid completion type is `HY012` on
+    /// this environment.
+    pub fn end_tran(&self, completion_type: SQLSMALLINT) -> SQLRETURN {
+        if completion_type != SQL_COMMIT && completion_type != SQL_ROLLBACK {
+            self.diags.set(
+                "HY012",
+                0,
+                format!("Invalid transaction operation code {completion_type}"),
+            );
+            return SQL_ERROR;
+        }
+        self.diags.clear();
+        SQL_SUCCESS
     }
 }

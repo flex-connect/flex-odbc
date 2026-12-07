@@ -2,9 +2,10 @@
 
 use std::collections::HashSet;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::odbc::diag::DiagSink;
+use crate::odbc::{SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLRETURN, SQLSMALLINT};
 
 pub struct Connection {
     pub env: usize,
@@ -42,5 +43,28 @@ impl Connection {
             cursor_name_lock: Mutex::new(()),
             diags: DiagSink::new(),
         }
+    }
+
+    /// `SQLEndTran` for a connection scope.
+    ///
+    /// The host is autocommit-only, so a connected connection has no active
+    /// transaction and either valid `CompletionType` is a documented no-op
+    /// success. A never-connected or disconnected connection is `08003`; an
+    /// invalid completion type is `HY012` and is checked first.
+    pub fn end_tran(&self, completion_type: SQLSMALLINT) -> SQLRETURN {
+        if completion_type != SQL_COMMIT && completion_type != SQL_ROLLBACK {
+            self.diags.set(
+                "HY012",
+                0,
+                format!("Invalid transaction operation code {completion_type}"),
+            );
+            return SQL_ERROR;
+        }
+        if !self.connected.load(Ordering::Acquire) {
+            self.diags.set("08003", 0, "Connection not open");
+            return SQL_ERROR;
+        }
+        self.diags.clear();
+        SQL_SUCCESS
     }
 }

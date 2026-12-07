@@ -700,6 +700,42 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
     })
 }
 
+/// Commit or roll back all active operations on a connection or environment.
+///
+/// The host is autocommit-only and keeps no transaction, so a valid call is a
+/// host-local no-op. The validation order is pinned by the test spec: handle
+/// resolution, `HandleType`, token kind, `CompletionType`, connection state.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLEndTran(
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+    completion_type: SQLSMALLINT,
+) -> SQLRETURN {
+    // SAFETY: the handle is an opaque registry token and is never
+    // dereferenced; the completion type is a value.
+    guard_with_handle(handle_type, handle, || {
+        let Some(id) = handles::from_handle(handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(object) = handles::get(id) else {
+            return SQL_INVALID_HANDLE;
+        };
+
+        if handle_type != SQL_HANDLE_ENV && handle_type != SQL_HANDLE_DBC {
+            object
+                .diags()
+                .set("HY092", 0, format!("Invalid handle type {handle_type}"));
+            return SQL_ERROR;
+        }
+
+        match (handle_type, object) {
+            (SQL_HANDLE_ENV, handles::HandleObject::Env(env)) => env.end_tran(completion_type),
+            (SQL_HANDLE_DBC, handles::HandleObject::Dbc(dbc)) => dbc.end_tran(completion_type),
+            _ => SQL_INVALID_HANDLE,
+        }
+    })
+}
+
 // -------------------------------------------------------------------------
 // ODBC 2.x compatibility wrappers
 // -------------------------------------------------------------------------

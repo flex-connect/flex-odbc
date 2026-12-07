@@ -192,6 +192,7 @@ type GetAttrFn = unsafe extern "system" fn(SqlHandle, i32, *mut c_void, i32, *mu
 type RowCountFn = unsafe extern "system" fn(SqlHandle, *mut isize) -> SqlReturn;
 type GetInfoFn = unsafe extern "system" fn(SqlHandle, u16, *mut c_void, i16, *mut i16) -> SqlReturn;
 type GetFunctionsFn = unsafe extern "system" fn(SqlHandle, u16, *mut u16) -> SqlReturn;
+type EndTranFn = unsafe extern "system" fn(i16, SqlHandle, i16) -> SqlReturn;
 type GetTypeInfoFn = unsafe extern "system" fn(SqlHandle, i16) -> SqlReturn;
 type GetTypeInfoWFn = unsafe extern "system" fn(SqlHandle, i16) -> SqlReturn;
 type TablesFn = unsafe extern "system" fn(
@@ -398,6 +399,8 @@ const SQL_SUCCESS: i16 = 0;
 const SQL_NO_DATA: i16 = 100;
 const SQL_ERROR: i16 = -1;
 const SQL_INVALID_HANDLE: i16 = -2;
+const SQL_COMMIT: i16 = 0;
+const SQL_ROLLBACK: i16 = 1;
 const SQL_INDEX_UNIQUE: u16 = 0;
 const SQL_INDEX_ALL: u16 = 1;
 const SQL_QUICK: u16 = 0;
@@ -457,6 +460,7 @@ const SQL_API_SQLCANCELHANDLE: u16 = 1550;
 const SQL_API_SQLSETCURSORNAME: u16 = 21;
 const SQL_API_SQLGETCURSORNAME: u16 = 17;
 const SQL_API_SQLGETFUNCTIONS: u16 = 44;
+const SQL_API_SQLENDTRAN: u16 = 1005;
 const SQL_API_SQLPROCEDURECOLUMNS: u16 = 66;
 const SQL_API_SQLCOLUMNPRIVILEGES: u16 = 56;
 const SQL_API_SQLTABLEPRIVILEGES: u16 = 70;
@@ -2476,6 +2480,437 @@ fn row_count_through_the_dll() {
         assert_eq!(row_count(stmt, &mut count), SQL_INVALID_HANDLE);
 
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    env_guard.remove("FLEX_ODBC_CONFIG");
+}
+
+#[test]
+fn end_tran_through_the_dll() {
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let env_guard = EnvGuard::new();
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let prepare: Symbol<'_, PrepareFn> =
+        unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let execute: Symbol<'_, ExecuteFn> =
+        unsafe { library.get(b"SQLExecute\0") }.expect("SQLExecute");
+    let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+    let get_data: Symbol<'_, GetDataFn> =
+        unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
+    let num_result_cols: Symbol<'_, NumResultColsFn> =
+        unsafe { library.get(b"SQLNumResultCols\0") }.expect("SQLNumResultCols");
+    let row_count: Symbol<'_, RowCountFn> =
+        unsafe { library.get(b"SQLRowCount\0") }.expect("SQLRowCount");
+    let close_cursor: Symbol<'_, CloseCursorFn> =
+        unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+    let set_connect_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetConnectAttr\0") }.expect("SQLSetConnectAttr");
+    let get_functions: Symbol<'_, GetFunctionsFn> =
+        unsafe { library.get(b"SQLGetFunctions\0") }.expect("SQLGetFunctions");
+    let end_tran: Symbol<'_, EndTranFn> =
+        unsafe { library.get(b"SQLEndTran\0") }.expect("SQLEndTran");
+
+    // --- 1. Export surface: no SQLTransact, only SQLEndTran ---
+    let transact: Result<Symbol<'_, unsafe extern "system" fn()>, _> =
+        unsafe { library.get(b"SQLTransact\0") };
+    assert!(transact.is_err(), "SQLTransact must not be exported");
+
+    // --- 2. A config-failed environment is host-local and succeeds ---
+    let failed_temp = tempfile::tempdir().expect("tempdir");
+    let failed_config = unusable_config(failed_temp.path());
+    env_guard.set("FLEX_ODBC_CONFIG", &failed_config);
+    // SAFETY: live handles from the driver; the config-failed environment has
+    // no sidecar.
+    unsafe {
+        let (env, dbc) = config_failed_handles(*alloc, *set_env_attr);
+        assert_eq!(end_tran(SQL_HANDLE_ENV, env, SQL_COMMIT), SQL_SUCCESS);
+        assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"08003"
+        );
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    // The remaining steps use the mock sidecar.
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut env_empty: SqlHandle = std::ptr::null_mut();
+    let mut dbc_a: SqlHandle = std::ptr::null_mut();
+    let mut dbc_b: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc_a), SQL_SUCCESS);
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc_b), SQL_SUCCESS);
+
+        // --- 3. Unconnected DBC, then connected commit/rollback no-ops ---
+        assert_eq!(end_tran(SQL_HANDLE_DBC, dbc_a, SQL_COMMIT), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc_a),
+            *b"08003"
+        );
+        assert_eq!(end_tran(SQL_HANDLE_DBC, dbc_a, SQL_ROLLBACK), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc_a),
+            *b"08003"
+        );
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc_b,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        for _ in 0..2 {
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc_b, SQL_COMMIT), SQL_SUCCESS);
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc_b, SQL_ROLLBACK), SQL_SUCCESS);
+        }
+
+        // --- 5. ENV scope over one connected and one unconnected DBC ---
+        assert_eq!(end_tran(SQL_HANDLE_ENV, env, SQL_COMMIT), SQL_SUCCESS);
+        assert_eq!(end_tran(SQL_HANDLE_ENV, env, SQL_ROLLBACK), SQL_SUCCESS);
+
+        // Two connected DBCs.
+        assert_eq!(
+            driver_connect(
+                dbc_a,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(end_tran(SQL_HANDLE_ENV, env, SQL_COMMIT), SQL_SUCCESS);
+
+        // --- 4. A disconnected DBC is 08003; ENV scope still succeeds ---
+        assert_eq!(disconnect(dbc_a), SQL_SUCCESS);
+        assert_eq!(end_tran(SQL_HANDLE_DBC, dbc_a, SQL_ROLLBACK), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc_a),
+            *b"08003"
+        );
+        assert_eq!(end_tran(SQL_HANDLE_ENV, env, SQL_COMMIT), SQL_SUCCESS);
+
+        // --- 7. Commit and rollback preserve an open cursor ---
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc_b, &mut stmt), SQL_SUCCESS);
+        let mut text = b"select customer_id, name from customers order by customer_id\0".to_vec();
+        assert_eq!(exec_direct(stmt, text.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(end_tran(SQL_HANDLE_DBC, dbc_b, SQL_COMMIT), SQL_SUCCESS);
+        assert_eq!(end_tran(SQL_HANDLE_DBC, dbc_b, SQL_ROLLBACK), SQL_SUCCESS);
+
+        let mut columns: i16 = 0;
+        assert_eq!(num_result_cols(stmt, &mut columns), SQL_SUCCESS);
+        assert_eq!(columns, 2);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        let mut value = [0u8; 64];
+        let mut indicator: isize = 0;
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                value.as_mut_ptr().cast(),
+                value.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        // The commit and rollback left the cursor on the second row rather
+        // than rewinding it or invalidating it.
+        assert_eq!(&value[..2], b"2\0");
+        assert_eq!(indicator, 1);
+        let mut name = [0u8; 64];
+        let mut name_indicator: isize = 0;
+        assert_eq!(
+            get_data(
+                stmt,
+                2,
+                SQL_C_CHAR,
+                name.as_mut_ptr().cast(),
+                name.len() as isize,
+                &mut name_indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&name[..4], b"Bob\0");
+        assert_eq!(name_indicator, 3);
+        let mut row_count_value: isize = 0;
+        assert_eq!(row_count(stmt, &mut row_count_value), SQL_SUCCESS);
+        assert_eq!(row_count_value, -1);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        // --- 8. A prepared statement survives a rollback ---
+        let mut prepared =
+            b"select customer_id, name from customers order by customer_id\0".to_vec();
+        assert_eq!(prepare(stmt, prepared.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(end_tran(SQL_HANDLE_DBC, dbc_b, SQL_ROLLBACK), SQL_SUCCESS);
+        assert_eq!(execute(stmt), SQL_SUCCESS);
+        assert_eq!(num_result_cols(stmt, &mut columns), SQL_SUCCESS);
+        assert_eq!(columns, 2);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        // --- 9. Invalid CompletionType is HY012 on the resolved handle ---
+        assert_eq!(end_tran(SQL_HANDLE_DBC, dbc_b, 2), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc_b),
+            *b"HY012"
+        );
+        assert_eq!(end_tran(SQL_HANDLE_DBC, dbc_b, -1), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc_b),
+            *b"HY012"
+        );
+        assert_eq!(end_tran(SQL_HANDLE_ENV, env, 2), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_ENV, env),
+            *b"HY012"
+        );
+
+        // --- 10. Invalid HandleType is HY092 on the resolved handle ---
+        for handle_type in [0i16, SQL_HANDLE_STMT, 99] {
+            assert_eq!(
+                end_tran(handle_type, dbc_b, SQL_COMMIT),
+                SQL_ERROR,
+                "HandleType {handle_type}"
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc_b),
+                *b"HY092"
+            );
+        }
+        assert_eq!(end_tran(SQL_HANDLE_STMT, stmt, SQL_COMMIT), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY092"
+        );
+
+        // --- 11. Invalid handles post no diagnostic ---
+        assert_eq!(end_tran(SQL_HANDLE_DBC, dbc_b, SQL_COMMIT), SQL_SUCCESS);
+        assert_eq!(
+            diagnostic_return(*get_diag_rec, SQL_HANDLE_DBC, dbc_b),
+            SQL_NO_DATA
+        );
+
+        assert_eq!(
+            end_tran(SQL_HANDLE_DBC, std::ptr::null_mut(), SQL_COMMIT),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            diagnostic_return(*get_diag_rec, SQL_HANDLE_DBC, dbc_b),
+            SQL_NO_DATA
+        );
+
+        let mut freed_dbc: SqlHandle = std::ptr::null_mut();
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut freed_dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, freed_dbc), SQL_SUCCESS);
+        assert_eq!(
+            end_tran(SQL_HANDLE_DBC, freed_dbc, SQL_COMMIT),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            diagnostic_return(*get_diag_rec, SQL_HANDLE_DBC, dbc_b),
+            SQL_NO_DATA
+        );
+
+        let mut freed_env: SqlHandle = std::ptr::null_mut();
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut freed_env),
+            SQL_SUCCESS
+        );
+        assert_eq!(free(SQL_HANDLE_ENV, freed_env), SQL_SUCCESS);
+        assert_eq!(
+            end_tran(SQL_HANDLE_ENV, freed_env, SQL_COMMIT),
+            SQL_INVALID_HANDLE
+        );
+
+        assert_eq!(end_tran(SQL_HANDLE_ENV, env, SQL_COMMIT), SQL_SUCCESS);
+        assert_eq!(
+            diagnostic_return(*get_diag_rec, SQL_HANDLE_ENV, env),
+            SQL_NO_DATA
+        );
+        assert_eq!(
+            end_tran(SQL_HANDLE_DBC, env, SQL_COMMIT),
+            SQL_INVALID_HANDLE,
+            "an ENV token with HandleType DBC"
+        );
+        assert_eq!(
+            end_tran(SQL_HANDLE_ENV, dbc_b, SQL_COMMIT),
+            SQL_INVALID_HANDLE,
+            "a DBC token with HandleType ENV"
+        );
+        assert_eq!(
+            diagnostic_return(*get_diag_rec, SQL_HANDLE_ENV, env),
+            SQL_NO_DATA
+        );
+
+        // --- 12. Precedence ---
+        assert_eq!(
+            end_tran(99, std::ptr::null_mut(), 99),
+            SQL_INVALID_HANDLE,
+            "token resolution precedes HandleType and CompletionType"
+        );
+        assert_eq!(
+            end_tran(99, freed_dbc, 99),
+            SQL_INVALID_HANDLE,
+            "a freed token precedes HandleType"
+        );
+        assert_eq!(
+            end_tran(99, dbc_b, 99),
+            SQL_ERROR,
+            "HandleType precedes CompletionType"
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc_b),
+            *b"HY092"
+        );
+        assert_eq!(
+            end_tran(SQL_HANDLE_DBC, dbc_a, 99),
+            SQL_ERROR,
+            "CompletionType precedes the connection check"
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc_a),
+            *b"HY012"
+        );
+
+        // --- 13. Success clears the resolved handle's diagnostics ---
+        assert_eq!(
+            set_connect_attr(dbc_b, SQL_ATTR_ACCESS_MODE, 99usize as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc_b),
+            *b"HY024"
+        );
+        assert_eq!(end_tran(SQL_HANDLE_DBC, dbc_b, SQL_COMMIT), SQL_SUCCESS);
+        assert_eq!(
+            diagnostic_return(*get_diag_rec, SQL_HANDLE_DBC, dbc_b),
+            SQL_NO_DATA
+        );
+
+        assert_eq!(
+            set_env_attr(env, 12_345, std::ptr::null_mut(), 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_ENV, env),
+            *b"HY092"
+        );
+        assert_eq!(end_tran(SQL_HANDLE_ENV, env, SQL_COMMIT), SQL_SUCCESS);
+        assert_eq!(
+            diagnostic_return(*get_diag_rec, SQL_HANDLE_ENV, env),
+            SQL_NO_DATA
+        );
+
+        // --- 14. SQLGetFunctions reports id 1005 as supported ---
+        let mut supported: u16 = 0;
+        assert_eq!(
+            get_functions(dbc_b, SQL_API_SQLENDTRAN, &mut supported),
+            SQL_SUCCESS
+        );
+        assert_eq!(supported, SQL_TRUE);
+
+        let mut bitmap = vec![0u16; SQL_API_ODBC3_ALL_FUNCTIONS_SIZE];
+        assert_eq!(
+            get_functions(dbc_b, SQL_API_ODBC3_ALL_FUNCTIONS, bitmap.as_mut_ptr()),
+            SQL_SUCCESS
+        );
+        assert!(sql_func_exists(&bitmap, SQL_API_SQLENDTRAN));
+        let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
+        assert_eq!(set_bits, 56, "the supported-function surface drifted");
+
+        let mut array = vec![0u16; SQL_API_ALL_FUNCTIONS_SIZE];
+        assert_eq!(
+            get_functions(dbc_b, SQL_API_ALL_FUNCTIONS, array.as_mut_ptr()),
+            SQL_SUCCESS
+        );
+        assert_eq!(array[23], SQL_FALSE, "SQL_API_SQLTRANSACT (23)");
+        let represented = array.iter().filter(|value| **value == SQL_TRUE).count();
+        assert_eq!(represented, 39, "the ODBC2 array surface drifted");
+
+        // --- 6. An environment with no connections succeeds ---
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env_empty),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env_empty, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(end_tran(SQL_HANDLE_ENV, env_empty, SQL_COMMIT), SQL_SUCCESS);
+        assert_eq!(
+            end_tran(SQL_HANDLE_ENV, env_empty, SQL_ROLLBACK),
+            SQL_SUCCESS
+        );
+
+        // --- 15. Teardown ---
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc_a), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc_b), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env_empty), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 

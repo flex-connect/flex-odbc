@@ -49,6 +49,10 @@ pub const SQL_INVALID_HANDLE: SQLRETURN = -2;
 /// A negative length meaning "the string is null-terminated".
 pub const SQL_NTS: SQLSMALLINT = -3;
 
+/// `SQLEndTran` completion types.
+pub const SQL_COMMIT: SQLSMALLINT = 0;
+pub const SQL_ROLLBACK: SQLSMALLINT = 1;
+
 pub const SQL_HANDLE_ENV: SQLSMALLINT = 1;
 pub const SQL_HANDLE_DBC: SQLSMALLINT = 2;
 pub const SQL_HANDLE_STMT: SQLSMALLINT = 3;
