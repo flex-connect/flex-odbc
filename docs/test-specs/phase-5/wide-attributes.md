@@ -664,12 +664,14 @@ Byte-identical to ANSI `SQLGetStmtAttr` (`statement.rs` lines 2489-2533):
 
 1. Same handle/connection validation, `SQL_INVALID_HANDLE` on failure.
 2. Clear diagnostics.
-3. `SQL_ATTR_ROW_NUMBER` -> the current row (0 before a row), ignoring
-   `BufferLength`; otherwise `get(attribute)` with `HY092`/`HYC00`.
+3. `SQL_ATTR_ROW_NUMBER` -> `SQL_SUCCESS` with the 1-based current row while a
+   row is positioned, otherwise `SQL_ERROR`/`24000` (no cursor open, before the
+   first row, or past the end), ignoring `BufferLength`; otherwise
+   `get(attribute)` with `HY092`/`HYC00`. This is the ANSI rule in
+   `docs/test-specs/phase-5/sql-get-stmt-attr.md`; the wide form inherits it.
 4. `write_attribute_output` writes the integer at `value_width`; `BufferLength`
-   and `StringLengthPtr` are not used. No character path, so no `01004`; the
-   reference's `24000` for `ROW_NUMBER` is not produced (the ANSI host returns
-   0; see `docs/test-specs/phase-5/sql-attributes.md` "Deferred").
+   and `StringLengthPtr` are not used. No character path, so no `01004`. The
+   only `24000` is `SQL_ATTR_ROW_NUMBER` with no positioned row, as in ANSI.
 
 ### SQLSTATEs this block can produce
 
@@ -687,10 +689,10 @@ Byte-identical to ANSI `SQLGetStmtAttr` (`statement.rs` lines 2489-2533):
   `HY000` from the firewall. `HY009`/`HY090` are unreachable (no accepted
   character attribute). Not produced: `08S01`, `HY001`, `HY010`, `HY013`,
   `HY017`, `HY117`, `HYT01`, `IM001`, `S1118`.
-- **`SQLGetStmtAttrW`:** `HYC00`, `HY092`; `HY000` from the firewall.
-  `01004`/`24000`/`HY090`/`HY109` are unreachable (all accepted attributes
-  are integer). Not produced: `01000`, `HY001`, `HY010`, `HY013`, `HY117`,
-  `HYT01`, `IM001`.
+- **`SQLGetStmtAttrW`:** `24000` (`SQL_ATTR_ROW_NUMBER` with no positioned row),
+  `HYC00`, `HY092`; `HY000` from the firewall. `01004`/`HY090`/`HY109` are
+  unreachable (all accepted attributes are integer and no row can be deleted).
+  Not produced: `01000`, `HY001`, `HY010`, `HY013`, `HY117`, `HYT01`, `IM001`.
 - **Return code only:** `SQL_INVALID_HANDLE` on every export (null,
   wrong-type, stale/freed; a disconnected statement for the statement forms),
   with no diagnostic. `SQL_STILL_EXECUTING` is never returned (no async).
@@ -960,10 +962,11 @@ count):
   first (`common.rs` line 105). This spec mirrors the ANSI host: a negative or
   odd `BufferLength` is `HY090` even when `ValuePtr` is null. Recorded, not
   silent.
-- **`SQLGetStmtAttrW` `SQL_ATTR_ROW_NUMBER` `24000`.** The reference lists it
-  when no row is current; the ANSI host returns 0
-  (`docs/test-specs/phase-5/sql-attributes.md`, "Deferred"). The wide form
-  inherits the ANSI behavior and is not tested for `24000`.
+- **`SQLGetStmtAttrW` `SQL_ATTR_ROW_NUMBER` `24000`.** The wide form inherits
+  the ANSI behavior in `docs/test-specs/phase-5/sql-get-stmt-attr.md`:
+  `SQL_SUCCESS` with the 1-based row while a row is positioned, otherwise
+  `SQL_ERROR`/`24000`. The ANSI conformance test exercises the states; the wide
+  ABI test continues to pin only the read-only set rejection.
 - **No SQL Server capture exists** for any wide attribute export, and none is
   needed: the attributes are host-local. The capture-based replay set is
   unchanged.
