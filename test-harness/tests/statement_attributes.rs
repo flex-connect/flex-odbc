@@ -71,7 +71,9 @@ fn statement_attributes() {
     // --- Defaults are reported and no frame is sent ---
     assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 0));
     assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_ARRAY_SIZE), (SQL_SUCCESS, 1));
-    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER), (SQL_SUCCESS, 0));
+    // No cursor is open on a freshly allocated statement.
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "24000", "row number with no cursor");
     assert_eq!(
         get_uinteger(stmt, SQL_ATTR_NOSCAN),
         (SQL_SUCCESS, SQL_NOSCAN_OFF as SQLUINTEGER)
@@ -124,6 +126,9 @@ fn statement_attributes() {
         "the first fetched row is row 1"
     );
     assert_eq!(fetch(stmt), SQL_NO_DATA);
+    // The cursor ran past the end, so no row is positioned.
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "24000", "row number past the end");
 
     // The open cursor keeps the limit it was installed with: the new value
     // applies to later result sets, reported as a substituted option.
@@ -292,6 +297,108 @@ fn statement_attributes() {
     assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS).0, SQL_INVALID_HANDLE);
 
     assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_INVALID_HANDLE);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+/// `SQL_ATTR_ROW_NUMBER` reports the 1-based current row only while a row is
+/// positioned. A statement with no open cursor, or a cursor before the first
+/// row or past the end, is `SQL_ERROR`/`24000`.
+#[test]
+fn statement_row_number() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(
+        connected,
+        SQL_SUCCESS,
+        "connect: {}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+
+    let expect_no_row = |context: &str| {
+        assert_eq!(
+            get_ulen(stmt, SQL_ATTR_ROW_NUMBER).0,
+            SQL_ERROR,
+            "{context}"
+        );
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "24000", context);
+    };
+
+    // Never prepared: no cursor.
+    expect_no_row("row number before any query");
+
+    // Prepared only: SQLPrepare opens no cursor.
+    let mut query = b"select customer_id from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS
+    );
+    expect_no_row("row number after prepare");
+
+    // Executed but not fetched: the cursor is before the first row.
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS
+    );
+    expect_no_row("row number before the first fetch");
+
+    // A fetched row is positioned, and the number is 1-based.
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER), (SQL_SUCCESS, 1));
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER), (SQL_SUCCESS, 2));
+
+    // Past the end: the cursor is beyond the result set.
+    loop {
+        match fetch(stmt) {
+            SQL_SUCCESS => {}
+            SQL_NO_DATA => break,
+            other => panic!("fetch returned {other}"),
+        }
+    }
+    expect_no_row("row number past the end");
+    // A repeated fetch stays SQL_NO_DATA and the get stays 24000.
+    assert_eq!(fetch(stmt), SQL_NO_DATA);
+    expect_no_row("row number stays past the end");
+
+    // SQLCloseCursor removes the cursor.
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    expect_no_row("row number after SQLCloseCursor");
+
+    // SQLFreeStmt(SQL_CLOSE) removes the cursor too.
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(free_stmt(stmt, SQL_CLOSE), SQL_SUCCESS);
+    expect_no_row("row number after SQLFreeStmt(SQL_CLOSE)");
+
+    // A successful non-query installs no result set.
+    let mut non_query = b"set nocount on\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(non_query.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS
+    );
+    expect_no_row("row number after a non-query execute");
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
     assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
     assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
 }

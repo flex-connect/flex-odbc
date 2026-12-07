@@ -451,13 +451,16 @@ impl Statement {
         self.executed.store(true, Ordering::Release);
     }
 
-    /// The 1-based row number of the cursor's current row, or 0 before the
-    /// first row of the current result set.
-    pub fn row_number(&self) -> usize {
+    /// The 1-based number of the row the cursor is positioned on, or `None`
+    /// when no cursor is open or the cursor is before the first row or past the
+    /// end of the result set.
+    pub fn row_number(&self) -> Option<usize> {
         let result = lock(&self.result);
-        result
-            .as_ref()
-            .map_or(0, |result_set| result_set.cursor.row_number())
+        let cursor = &result.as_ref()?.cursor;
+        if cursor.exhausted || cursor.next_row == 0 {
+            return None;
+        }
+        Some(cursor.row_number())
     }
 
     /// The row count cached by the last successful execute, or `None` when the
