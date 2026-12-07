@@ -677,7 +677,10 @@ response to exercise the mid-session `08001` paths.
 - Idle sidecar reuse/shutdown and a Windows Job Object
   ([issue #22](https://github.com/flex-connect/flex-odbc/issues/22),
   ADR 0001).
-- Remote/gRPC sidecars (`transport.type=grpc` parses but is not implemented).
+- Remote/gRPC sidecars: the transport and `Sidecar` composition are
+  implemented behind the `flex-odbc` `grpc` feature, with a per-request
+  timeout/fate split; TLS/token authentication, endpoint scheme validation, and
+  the Rust server SDK are still queued (ADR 0007, ADR 0008).
 
 ## Formatting and lint
 
