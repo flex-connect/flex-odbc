@@ -457,10 +457,7 @@ impl Statement {
     pub fn row_number(&self) -> Option<usize> {
         let result = lock(&self.result);
         let cursor = &result.as_ref()?.cursor;
-        if cursor.exhausted || cursor.next_row == 0 {
-            return None;
-        }
-        Some(cursor.row_number())
+        cursor.current_row().map(|_| cursor.row_number())
     }
 
     /// The row count cached by the last successful execute, or `None` when the
