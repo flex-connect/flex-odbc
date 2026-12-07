@@ -16,8 +16,8 @@ use flex_odbc::platform::decode_ansi;
 
 use super::query::Failure;
 use super::windows::{
-    DiagnosticRecord, DriverManager, WideDiagnosticRecord, nul_terminated, nul_terminated_units,
-    passed,
+    Cleanup, DiagnosticRecord, DriverManager, WideDiagnosticRecord, nul_terminated,
+    nul_terminated_units, passed,
 };
 use crate::query_baselines::QueryCase;
 
@@ -125,10 +125,22 @@ pub fn run_diagnostics(
 }
 
 /// Run the two cleanup checks that need the DBC still connected, in order.
-pub fn run_cleanup(manager: &DriverManager, dbc: SQLHANDLE, env: SQLHANDLE) -> Result<(), Failure> {
+///
+/// `cleanup` is the lifecycle teardown: when the DM unexpectedly frees a
+/// handle, clear it there so the later `Drop` does not touch a freed handle.
+pub fn run_cleanup(
+    manager: &DriverManager,
+    dbc: SQLHANDLE,
+    env: SQLHANDLE,
+    cleanup: &mut Cleanup<'_>,
+) -> Result<(), Failure> {
     // 1. Free the ENV while the DBC is live: HY010 and the ENV stays valid.
     let expectation = &CLEANUP_EXPECTATIONS[0];
     let return_code = manager.free_handle(SQL_HANDLE_ENV, env);
+    if return_code != SQL_ERROR {
+        // The DM freed the ENV; the teardown must not free it again.
+        cleanup.env = SQL_NULL_HANDLE;
+    }
     check_cleanup(manager, expectation, SQL_HANDLE_ENV, env, return_code)?;
     check_env_header(manager, env)?;
     println!("PASS  cleanup ({})", expectation.step);
@@ -140,6 +152,8 @@ pub fn run_cleanup(manager: &DriverManager, dbc: SQLHANDLE, env: SQLHANDLE) -> R
     if return_code != SQL_ERROR {
         // The DBC (and its statements) may be gone; do not touch either handle.
         stmt.disarm();
+        cleanup.dbc = SQL_NULL_HANDLE;
+        cleanup.connected = false;
         return Err(cleanup_failure(
             expectation,
             format!("expected SQL_ERROR, got {return_code} (the DM must not free a connected DBC)"),
@@ -172,7 +186,7 @@ fn walk_records(
     let step = "SQLGetDiagField(SQL_DIAG_NUMBER)";
     let (return_code, number) =
         manager.get_diag_field_count(SQL_HANDLE_STMT, handle, 0, SQL_DIAG_NUMBER);
-    expect_pass(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
+    expect_success(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
     let number = usize::try_from(number)
         .ok()
         .filter(|number| *number >= 1)
@@ -183,7 +197,7 @@ fn walk_records(
 
     let step = "SQLGetDiagField(SQL_DIAG_RETURNCODE)";
     let (return_code, last) = manager.get_diag_field_return_code(SQL_HANDLE_STMT, handle, 0);
-    expect_pass(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
+    expect_success(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
     if last != SQL_ERROR {
         return Err(Failure {
             step: step.to_owned(),
@@ -197,7 +211,7 @@ fn walk_records(
         let step = format!("SQLGetDiagRec({rec_number})");
         let (return_code, record, _) =
             manager.get_diag_rec(SQL_HANDLE_STMT, handle, rec_number, MESSAGE_BUFFER_LENGTH);
-        let Some(record) = record.filter(|_| passed(return_code)) else {
+        let Some(record) = record.filter(|_| return_code == SQL_SUCCESS) else {
             return Err(failure_from_diagnostic(
                 manager,
                 &step,
@@ -253,7 +267,7 @@ fn check_record_fields(
         SQL_DIAG_SQLSTATE,
         SQLSTATE_BUFFER_LENGTH,
     );
-    expect_pass(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
+    expect_success(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
     let state = decode_ansi(nul_terminated(&state));
     if state != "HY000" {
         return Err(Failure {
@@ -287,7 +301,7 @@ fn check_record_fields(
         SQL_DIAG_MESSAGE_TEXT,
         MESSAGE_BUFFER_LENGTH,
     );
-    expect_pass(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
+    expect_success(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
     if length <= 0 {
         return Err(Failure {
             step: step.to_owned(),
@@ -357,7 +371,7 @@ fn check_wide(
     let step = "SQLGetDiagRecW(driver record)";
     let (return_code, record) =
         manager.get_diag_rec_w(SQL_HANDLE_STMT, handle, driver_record, WIDE_MESSAGE_UNITS);
-    let Some(record) = record.filter(|_| passed(return_code)) else {
+    let Some(record) = record.filter(|_| return_code == SQL_SUCCESS) else {
         return Err(failure_from_diagnostic(
             manager,
             step,
@@ -376,7 +390,7 @@ fn check_wide(
         SQL_DIAG_SQLSTATE,
         WIDE_SQLSTATE_BUFFER_BYTES,
     );
-    expect_pass(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
+    expect_success(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
     let state = String::from_utf16_lossy(nul_terminated_units(&state));
     if state != "HY000" {
         return Err(Failure {
@@ -399,7 +413,7 @@ fn check_wide(
         SQL_DIAG_MESSAGE_TEXT,
         WIDE_MESSAGE_BUFFER_BYTES,
     );
-    expect_pass(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
+    expect_success(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
     if length <= 0 {
         return Err(Failure {
             step: step.to_owned(),
@@ -495,7 +509,7 @@ fn check_cleared_by_success(
     let handle = stmt.handle;
 
     let step = format!("SQLExecDirect({})", case.name);
-    expect_pass(
+    expect_success(
         manager,
         &step,
         SQL_HANDLE_STMT,
@@ -506,7 +520,7 @@ fn check_cleared_by_success(
     let step = "SQLGetDiagField(SQL_DIAG_NUMBER, success)";
     let (return_code, number) =
         manager.get_diag_field_count(SQL_HANDLE_STMT, handle, 0, SQL_DIAG_NUMBER);
-    expect_pass(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
+    expect_success(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
     if number != 0 {
         return Err(Failure {
             step: step.to_owned(),
@@ -516,7 +530,7 @@ fn check_cleared_by_success(
 
     let step = "SQLGetDiagField(SQL_DIAG_RETURNCODE, success)";
     let (return_code, last) = manager.get_diag_field_return_code(SQL_HANDLE_STMT, handle, 0);
-    expect_pass(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
+    expect_success(manager, step, SQL_HANDLE_STMT, handle, return_code)?;
     if last != SQL_SUCCESS {
         return Err(Failure {
             step: step.to_owned(),
@@ -525,7 +539,7 @@ fn check_cleared_by_success(
     }
 
     let step = "SQLCloseCursor";
-    expect_pass(
+    expect_success(
         manager,
         step,
         SQL_HANDLE_STMT,
@@ -567,7 +581,7 @@ fn check_env_header(manager: &DriverManager, env: SQLHANDLE) -> Result<(), Failu
     let step = "SQLGetDiagField(ENV, SQL_DIAG_NUMBER)";
     let (return_code, number) =
         manager.get_diag_field_count(SQL_HANDLE_ENV, env, 0, SQL_DIAG_NUMBER);
-    expect_pass(manager, step, SQL_HANDLE_ENV, env, return_code)?;
+    expect_success(manager, step, SQL_HANDLE_ENV, env, return_code)?;
     if number < 1 {
         return Err(Failure {
             step: step.to_owned(),
@@ -577,7 +591,7 @@ fn check_env_header(manager: &DriverManager, env: SQLHANDLE) -> Result<(), Failu
 
     let step = "SQLGetDiagField(ENV, SQL_DIAG_RETURNCODE)";
     let (return_code, last) = manager.get_diag_field_return_code(SQL_HANDLE_ENV, env, 0);
-    expect_pass(manager, step, SQL_HANDLE_ENV, env, return_code)?;
+    expect_success(manager, step, SQL_HANDLE_ENV, env, return_code)?;
     if last != SQL_ERROR {
         return Err(Failure {
             step: step.to_owned(),
@@ -611,7 +625,16 @@ fn check_cleanup(
         .next()
         .map(|record| record.sql_state);
     match cleanup_problem(expectation, return_code, state.as_deref()) {
-        None => Ok(()),
+        None => {
+            if let Some(note) = expectation.direct_abi {
+                println!(
+                    "NOTE {}: observed SQLSTATE {}; {note}",
+                    expectation.step,
+                    state.as_deref().unwrap_or("none")
+                );
+            }
+            Ok(())
+        }
         Some(problem) => Err(cleanup_failure(expectation, problem)),
     }
 }
@@ -649,6 +672,27 @@ fn expect_pass(
     return_code: SQLRETURN,
 ) -> Result<(), Failure> {
     if passed(return_code) {
+        Ok(())
+    } else {
+        Err(failure_from_diagnostic(
+            manager,
+            step,
+            handle_type,
+            handle,
+            return_code,
+        ))
+    }
+}
+
+/// Require `SQL_SUCCESS` exactly: a full-buffer call must not warn.
+fn expect_success(
+    manager: &DriverManager,
+    step: &str,
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+    return_code: SQLRETURN,
+) -> Result<(), Failure> {
+    if return_code == SQL_SUCCESS {
         Ok(())
     } else {
         Err(failure_from_diagnostic(

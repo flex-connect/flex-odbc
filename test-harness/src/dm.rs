@@ -913,7 +913,7 @@ mod windows {
             return Outcome::Failure;
         }
 
-        if let Err(failure) = super::diagnostics::run_cleanup(&manager, dbc, env) {
+        if let Err(failure) = super::diagnostics::run_cleanup(&manager, dbc, env, &mut cleanup) {
             println!("FAIL {}: {}", failure.step, failure.detail);
             return Outcome::Failure;
         }
@@ -961,11 +961,11 @@ mod windows {
 
     /// Best-effort teardown after a failure: disconnect when connected, then
     /// free the DBC and the ENV, ignoring return codes.
-    struct Cleanup<'a> {
+    pub(super) struct Cleanup<'a> {
         manager: &'a DriverManager,
-        env: SQLHANDLE,
-        dbc: SQLHANDLE,
-        connected: bool,
+        pub(super) env: SQLHANDLE,
+        pub(super) dbc: SQLHANDLE,
+        pub(super) connected: bool,
     }
 
     impl<'a> Cleanup<'a> {
