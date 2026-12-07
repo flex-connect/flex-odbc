@@ -549,6 +549,11 @@ unsafe fn write_bound_character(
 
 /// Copy the next part of an encoded character target and report its
 /// indicator, truncation warning, and consumption.
+///
+/// For a `SQL_C_WCHAR` target (`unit` 2), a part-read boundary that would end
+/// after the high surrogate of a non-BMP code point backs off that unit so the
+/// pair stays whole for the next call; the indicator and `01004` rule still
+/// describe the bytes remaining at the start of the call.
 #[allow(clippy::too_many_arguments)]
 unsafe fn write_character(
     cursor: &mut Cursor,
@@ -584,7 +589,18 @@ unsafe fn write_character(
         0
     };
     let capacity_bytes = capacity_units * unit;
-    let copied = capacity_bytes.min(remaining);
+    let mut copied = capacity_bytes.min(remaining);
+
+    // Pair safety: a `SQL_C_WCHAR` part read must not end after a high
+    // surrogate when the value continues, so hold that unit for the next call.
+    // A high surrogate that is the value's last unit is ordinary data.
+    if unit == 2 && copied > 0 && copied < remaining {
+        let last = offset + copied;
+        let high = u16::from_le_bytes([encoded[last - 2], encoded[last - 1]]);
+        if (0xD800..=0xDBFF).contains(&high) {
+            copied -= 2;
+        }
+    }
 
     if copied > 0 {
         // SAFETY: the caller guarantees the target buffer is writable for
@@ -636,7 +652,7 @@ mod tests {
     use flex_odbc_proto::{Cell, Column, Page, Result as ResultMeta, Row, Value, value};
 
     use super::{CursorStep, ReadState, ResultSet};
-    use crate::odbc::convert::types::{SQL_C_CHAR, SQL_C_SLONG};
+    use crate::odbc::convert::types::{SQL_C_CHAR, SQL_C_SLONG, SQL_C_WCHAR};
     use crate::odbc::descriptor::ColumnBinding;
     use crate::odbc::diag::DiagSink;
     use crate::odbc::{
@@ -1012,5 +1028,115 @@ mod tests {
         };
         assert_eq!(return_code, SQL_NO_DATA);
         assert_eq!(text, [0xFF; 8], "a consumed column writes nothing");
+    }
+
+    #[test]
+    fn wchar_part_read_holds_a_split_surrogate_pair() {
+        // "ab😀cd" is six UTF-16LE units (12 bytes); an 8-byte buffer has room
+        // for three units, but the third is the high surrogate of the pair.
+        let mut result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("ab😀cd".to_owned())),
+        );
+        let mut data = [0xFFu8; 8];
+        let mut indicator: SQLLEN = 0;
+
+        let diags = DiagSink::new();
+        // SAFETY: the target holds 8 bytes and the indicator is live.
+        let return_code = unsafe {
+            result_set.get_data(
+                &diags,
+                1,
+                SQL_C_WCHAR,
+                data.as_mut_ptr() as SQLPOINTER,
+                8,
+                &mut indicator,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(indicator, 12);
+        assert_eq!(&data[..6], &[0x61, 0x00, 0x62, 0x00, 0x00, 0x00]);
+        assert_eq!(&data[6..], &[0xFF, 0xFF], "the held pair is not written");
+        assert_eq!(diags.records()[0].state_str(), "01004");
+
+        let diags = DiagSink::new();
+        // SAFETY: as above.
+        let return_code = unsafe {
+            result_set.get_data(
+                &diags,
+                1,
+                SQL_C_WCHAR,
+                data.as_mut_ptr() as SQLPOINTER,
+                8,
+                &mut indicator,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(indicator, 8);
+        assert_eq!(&data, &[0x3d, 0xd8, 0x00, 0xde, 0x63, 0x00, 0x00, 0x00]);
+        assert_eq!(diags.records()[0].state_str(), "01004");
+
+        let diags = DiagSink::new();
+        // SAFETY: as above.
+        let return_code = unsafe {
+            result_set.get_data(
+                &diags,
+                1,
+                SQL_C_WCHAR,
+                data.as_mut_ptr() as SQLPOINTER,
+                8,
+                &mut indicator,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(indicator, 2);
+        assert_eq!(&data[..4], &[0x64, 0x00, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn wchar_part_read_with_one_unit_capacity_writes_only_the_terminator() {
+        // "😀" is one pair; a 4-byte buffer holds only one unit, so the pair is
+        // held and the call writes just the NUL terminator.
+        let mut result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("😀".to_owned())),
+        );
+        let mut data = [0xFFu8; 4];
+        let mut indicator: SQLLEN = 0;
+
+        let diags = DiagSink::new();
+        // SAFETY: the target holds 4 bytes and the indicator is live.
+        let return_code = unsafe {
+            result_set.get_data(
+                &diags,
+                1,
+                SQL_C_WCHAR,
+                data.as_mut_ptr() as SQLPOINTER,
+                4,
+                &mut indicator,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(indicator, 4);
+        assert_eq!(&data, &[0x00, 0x00, 0xFF, 0xFF]);
+        assert_eq!(diags.records()[0].state_str(), "01004");
+
+        let mut data = [0xFFu8; 6];
+        let mut indicator: SQLLEN = 0;
+        let diags = DiagSink::new();
+        // SAFETY: the target holds 6 bytes and the indicator is live.
+        let return_code = unsafe {
+            result_set.get_data(
+                &diags,
+                1,
+                SQL_C_WCHAR,
+                data.as_mut_ptr() as SQLPOINTER,
+                6,
+                &mut indicator,
+            )
+        };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(indicator, 4);
+        assert_eq!(&data, &[0x3d, 0xd8, 0x00, 0xde, 0x00, 0x00]);
     }
 }

@@ -27094,6 +27094,419 @@ fn get_data_c_targets_through_the_dll() {
     env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
+/// `SQL_C_WCHAR` part reads hold a split surrogate pair for the next call:
+/// `"ab😀cd"` in an 8-byte buffer copies `ab` first, then `😀c`, then `d`.
+#[test]
+fn get_data_wchar_pair_part_read() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+
+    let library = library();
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let exec_direct_w: Symbol<'_, ExecDirectWFn> =
+        unsafe { library.get(b"SQLExecDirectW\0") }.expect("SQLExecDirectW");
+    let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+    let get_data: Symbol<'_, GetDataFn> =
+        unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut indicator: isize = 0;
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        // The wide entrypoint carries the non-BMP literal without CP_ACP loss.
+        let mut wide: Vec<u16> = "select 'ab😀cd' as pair_text".encode_utf16().collect();
+        wide.push(0);
+        assert_eq!(exec_direct_w(stmt, wide.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+
+        // Call 1: three units fit, but the third is the high surrogate.
+        let mut data = [0xFFu8; 8];
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_WCHAR,
+                data.as_mut_ptr().cast(),
+                8,
+                &mut indicator,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            b"01004"
+        );
+        assert_eq!(indicator, 12);
+        assert_eq!(&data, &[0x61, 0x00, 0x62, 0x00, 0x00, 0x00, 0xFF, 0xFF]);
+
+        // Call 2: the held pair plus the next unit fill the buffer.
+        let mut data = [0xFFu8; 8];
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_WCHAR,
+                data.as_mut_ptr().cast(),
+                8,
+                &mut indicator,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            b"01004"
+        );
+        assert_eq!(indicator, 8);
+        assert_eq!(&data, &[0x3D, 0xD8, 0x00, 0xDE, 0x63, 0x00, 0x00, 0x00]);
+
+        // Call 3: only the final unit remains.
+        let mut data = [0xFFu8; 8];
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_WCHAR,
+                data.as_mut_ptr().cast(),
+                8,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            diagnostic_return(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            SQL_NO_DATA
+        );
+        assert_eq!(indicator, 2);
+        assert_eq!(&data[..4], &[0x64, 0x00, 0x00, 0x00]);
+        assert_eq!(&data[4..], &[0xFF, 0xFF, 0xFF, 0xFF]);
+
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    env_guard.remove("FLEX_ODBC_CONFIG");
+}
+
+/// A whole surrogate pair that exactly fits the `SQL_C_WCHAR` capacity succeeds
+/// without a truncation warning.
+#[test]
+fn get_data_wchar_pair_exact_fit() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+
+    let library = library();
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let exec_direct_w: Symbol<'_, ExecDirectWFn> =
+        unsafe { library.get(b"SQLExecDirectW\0") }.expect("SQLExecDirectW");
+    let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+    let get_data: Symbol<'_, GetDataFn> =
+        unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut indicator: isize = 0;
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        let mut wide: Vec<u16> = "select '😀' as pair_text".encode_utf16().collect();
+        wide.push(0);
+        assert_eq!(exec_direct_w(stmt, wide.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+
+        let mut data = [0xFFu8; 6];
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_WCHAR,
+                data.as_mut_ptr().cast(),
+                6,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            diagnostic_return(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            SQL_NO_DATA
+        );
+        assert_eq!(indicator, 4);
+        assert_eq!(&data, &[0x3D, 0xD8, 0x00, 0xDE, 0x00, 0x00]);
+
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    env_guard.remove("FLEX_ODBC_CONFIG");
+}
+
+/// A `SQL_C_WCHAR` buffer with room for only one unit copies no data, writes
+/// just the terminator, reports the remaining length, and a later larger buffer
+/// completes the pair.
+#[test]
+fn get_data_wchar_pair_insufficient_buffer() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+
+    let library = library();
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let exec_direct_w: Symbol<'_, ExecDirectWFn> =
+        unsafe { library.get(b"SQLExecDirectW\0") }.expect("SQLExecDirectW");
+    let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+    let get_data: Symbol<'_, GetDataFn> =
+        unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut indicator: isize = 0;
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        let mut wide: Vec<u16> = "select '😀' as pair_text".encode_utf16().collect();
+        wide.push(0);
+        assert_eq!(exec_direct_w(stmt, wide.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+
+        // Call 1: one unit of capacity cannot hold the pair.
+        let mut data = [0xFFu8; 4];
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_WCHAR,
+                data.as_mut_ptr().cast(),
+                4,
+                &mut indicator,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            b"01004"
+        );
+        assert_eq!(indicator, 4);
+        assert_eq!(&data, &[0x00, 0x00, 0xFF, 0xFF]);
+
+        // Call 2: a larger buffer completes the pair.
+        let mut data = [0xFFu8; 6];
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_WCHAR,
+                data.as_mut_ptr().cast(),
+                6,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            diagnostic_return(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            SQL_NO_DATA
+        );
+        assert_eq!(indicator, 4);
+        assert_eq!(&data, &[0x3D, 0xD8, 0x00, 0xDE, 0x00, 0x00]);
+
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    env_guard.remove("FLEX_ODBC_CONFIG");
+}
+
 /// Sets `FLEX_ODBC_CONFIG` under `CONFIG_ENV_LOCK` for the lifetime of the
 /// guard and restores the previous value on drop, so a panic cannot leak the
 /// process-global variable.
