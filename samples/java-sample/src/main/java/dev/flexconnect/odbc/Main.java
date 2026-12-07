@@ -2,6 +2,7 @@ package dev.flexconnect.odbc;
 
 import dev.flexconnect.odbc.backend.CsvBackend;
 import dev.flexconnect.odbc.backend.SidecarBackend;
+import dev.flexconnect.odbc.server.GrpcOptions;
 import dev.flexconnect.odbc.server.SidecarServer;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -15,6 +16,11 @@ public final class Main {
     }
 
     public static void main(String[] args) throws IOException {
+        if (GrpcOptions.isGrpcRequested(args)) {
+            System.exit(GrpcOptions.run(args));
+            return;
+        }
+
         SidecarBackend backend;
         try {
             backend = CsvBackend.loadFromEnvironment();

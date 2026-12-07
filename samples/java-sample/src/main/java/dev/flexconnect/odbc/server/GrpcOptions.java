@@ -1,0 +1,230 @@
+package dev.flexconnect.odbc.server;
+
+import dev.flexconnect.odbc.backend.CsvBackend;
+import dev.flexconnect.odbc.backend.SidecarBackend;
+import dev.flexconnect.odbc.controller.RequestRouter;
+import dev.flexconnect.odbc.controller.RoutingResult;
+import dev.flexconnect.odbc.proto.Request;
+import dev.flexconnect.odbc.server.GrpcConfig.AuthToken;
+import dev.flexconnect.odbc.server.GrpcConfig.GrpcConfigException;
+import dev.flexconnect.odbc.server.GrpcConfig.GrpcServerConfig;
+import dev.flexconnect.odbc.server.GrpcConfig.TlsIdentity;
+import dev.flexconnect.odbc.server.GrpcSession.SessionFactory;
+import dev.flexconnect.odbc.server.GrpcSession.SessionHandler;
+import dev.flexconnect.odbc.server.GrpcSession.SessionReply;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+/** The parsed {@code --grpc} command line and the sample mode glue. */
+public final class GrpcOptions {
+    private static final String DEFAULT_BIND = "127.0.0.1:8443";
+
+    private static final String USAGE =
+        "usage: java-sidecar --grpc --tls-cert <PEM> --tls-key <PEM>\n"
+        + "           [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]\n"
+        + "           [--idle-timeout-ms <N>]";
+
+    private GrpcOptions() {
+    }
+
+    /** The parsed {@code --grpc} flags. Paths are not read here. */
+    public record Options(
+        InetSocketAddress bind,
+        Path tlsCert,
+        Path tlsKey,
+        Path clientCa,
+        Path tokenFile,
+        long idleTimeoutMs) {
+    }
+
+    public static boolean isGrpcRequested(String[] args) {
+        for (String arg : args) {
+            if ("--grpc".equals(arg)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Parse the flags. Throws {@link GrpcUsageException} on a usage error. */
+    public static Options parse(String[] args) {
+        if (args.length == 0 || !"--grpc".equals(args[0])) {
+            throw new GrpcUsageException("`--grpc` must be the first argument");
+        }
+
+        InetSocketAddress bind = null;
+        Path tlsCert = null;
+        Path tlsKey = null;
+        Path clientCa = null;
+        Path tokenFile = null;
+        long idleTimeoutMs = GrpcConfig.DEFAULT_IDLE_TIMEOUT_MS;
+
+        int index = 1;
+        while (index < args.length) {
+            String flag = args[index];
+            if (index + 1 >= args.length) {
+                throw new GrpcUsageException(flag + " requires a value");
+            }
+            String value = args[index + 1];
+            switch (flag) {
+                case "--tls-cert":
+                    tlsCert = Path.of(value);
+                    break;
+                case "--tls-key":
+                    tlsKey = Path.of(value);
+                    break;
+                case "--client-ca":
+                    clientCa = Path.of(value);
+                    break;
+                case "--token-file":
+                    tokenFile = Path.of(value);
+                    break;
+                case "--bind":
+                    bind = parseBind(value);
+                    break;
+                case "--idle-timeout-ms":
+                    try {
+                        idleTimeoutMs = Long.parseLong(value);
+                    } catch (NumberFormatException ex) {
+                        throw new GrpcUsageException(
+                            "invalid --idle-timeout-ms value: " + value);
+                    }
+                    if (idleTimeoutMs < 0) {
+                        throw new GrpcUsageException(
+                            "invalid --idle-timeout-ms value: " + value);
+                    }
+                    break;
+                default:
+                    throw new GrpcUsageException("unknown flag: " + flag);
+            }
+            index += 2;
+        }
+
+        if (tlsCert == null) {
+            throw new GrpcUsageException("--tls-cert is required");
+        }
+        if (tlsKey == null) {
+            throw new GrpcUsageException("--tls-key is required");
+        }
+        if (clientCa == null && tokenFile == null) {
+            throw new GrpcUsageException(
+                "at least one of --client-ca or --token-file is required");
+        }
+
+        return new Options(
+            bind == null ? parseBind(DEFAULT_BIND) : bind,
+            tlsCert,
+            tlsKey,
+            clientCa,
+            tokenFile,
+            idleTimeoutMs);
+    }
+
+    /** Serve the sample over gRPC until the process ends. */
+    public static int run(String[] args) {
+        try {
+            Options options = parse(args);
+            byte[] certPem = readFile(options.tlsCert());
+            byte[] keyPem = readFile(options.tlsKey());
+            byte[] clientCaPem = options.clientCa() == null
+                ? null
+                : readFile(options.clientCa());
+            AuthToken token = options.tokenFile() == null
+                ? null
+                : AuthToken.fromFirstLine(readFile(options.tokenFile()));
+
+            GrpcServerConfig config = new GrpcServerConfig(
+                options.bind(),
+                new TlsIdentity(certPem, keyPem, clientCaPem),
+                token,
+                options.idleTimeoutMs());
+            try (GrpcServer.BoundServer bound =
+                    GrpcServer.bind(config, new CsvSessionFactory())) {
+                System.err.println(
+                    "java-sidecar: grpc listening on " + bound.localAddress());
+                bound.serve();
+            }
+            return 0;
+        } catch (GrpcUsageException ex) {
+            System.err.println(ex.getMessage());
+            System.err.println(USAGE);
+            return 2;
+        } catch (GrpcConfigException ex) {
+            System.err.println(ex.getMessage());
+            return 2;
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            return 1;
+        } catch (RuntimeException ex) {
+            System.err.println("java-sidecar: " + ex.getMessage());
+            return 1;
+        }
+    }
+
+    private static byte[] readFile(Path path) {
+        try {
+            return Files.readAllBytes(path);
+        } catch (IOException ex) {
+            throw new GrpcUsageException(
+                "could not read " + path + ": " + ex.getMessage());
+        }
+    }
+
+    private static InetSocketAddress parseBind(String value) {
+        int colon = value.lastIndexOf(':');
+        if (colon <= 0 || colon == value.length() - 1) {
+            throw new GrpcUsageException("invalid --bind address: " + value);
+        }
+        String host = value.substring(0, colon);
+        if (host.startsWith("[") && host.endsWith("]")) {
+            host = host.substring(1, host.length() - 1);
+        }
+        int port;
+        try {
+            port = Integer.parseInt(value.substring(colon + 1));
+        } catch (NumberFormatException ex) {
+            throw new GrpcUsageException("invalid --bind address: " + value);
+        }
+        if (port < 0 || port > 65535) {
+            throw new GrpcUsageException("invalid --bind address: " + value);
+        }
+        return new InetSocketAddress(host, port);
+    }
+
+    /** A command-line usage error: a stderr message and a non-zero exit. */
+    public static final class GrpcUsageException extends RuntimeException {
+        public GrpcUsageException(String message) {
+            super(message);
+        }
+    }
+
+    /** One channel's application session over the unchanged router. */
+    private static final class RouterSession implements SessionHandler {
+        private final SidecarBackend backend;
+
+        private RouterSession(SidecarBackend backend) {
+            this.backend = backend;
+        }
+
+        @Override
+        public SessionReply call(Request request) {
+            RoutingResult result = RequestRouter.route(request, backend);
+            return new SessionReply(result.response(), result.close());
+        }
+
+        @Override
+        public void close() {
+            backend.freeEnv();
+        }
+    }
+
+    /** Loads the fixture data per accepted channel. */
+    private static final class CsvSessionFactory implements SessionFactory {
+        @Override
+        public SessionHandler create() {
+            return new RouterSession(CsvBackend.loadFromEnvironment());
+        }
+    }
+}

@@ -13,8 +13,13 @@
     <!-- 2.85.0 is the latest published Grpc.Core.Api; Grpc.Tools 2.86.0 only
          supplies the generator, and its stubs compile against 2.85.0. -->
     <PackageReference Include="Grpc.Core.Api" Version="2.85.0" />
+    <PackageReference Include="Grpc.AspNetCore.Server" Version="2.85.0" />
     <PackageReference Include="Grpc.Tools" Version="2.86.0" PrivateAssets="All" />
     <PackageReference Include="System.Data.Odbc" Version="10.0.15" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
   <ItemGroup>

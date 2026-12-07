@@ -28,11 +28,36 @@ The CSV backend loads `customers.csv` and `orders.csv` from the directory named
 by `FLEX_ODBC_SAMPLE_DATA` at startup; an unset variable, missing file, or
 malformed CSV is a startup failure on stderr with a non-zero exit.
 
+## gRPC mode
+
+`--grpc` serves the same backend through the unary `Sidecar.Call` over TLS
+instead of stdin/stdout (ADR 0007, ADR 0008):
+
+```powershell
+dotnet samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll --grpc `
+  --tls-cert server.pem --tls-key server-key.pem `
+  [--bind 127.0.0.1:8443] [--client-ca client-ca.pem] `
+  [--token-file token.txt] [--idle-timeout-ms 300000] [--odbc]
+```
+
+`--grpc` must be the first argument. `--tls-cert` and `--tls-key` are required,
+and at least one of `--client-ca` (mutual TLS) or `--token-file` (bearer token)
+is required; there is no anonymous or plaintext mode. `--bind` defaults to
+`127.0.0.1:8443` and `--idle-timeout-ms` to 300000 (0 disables the idle close).
+`--odbc` selects `OdbcBackend` per session. A successful bind writes
+`csharp-sidecar: grpc listening on <addr>` to stderr. Each accepted channel
+gets one session; `free_env`, channel close, idle close, and shutdown run its
+cleanup exactly once. Log to stderr only.
+
 ## Test
 
 ```powershell
 dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj --nologo
 ```
+
+The suite includes the gRPC server tests: TLS loopback with a generated client,
+per-channel sessions and cleanup, auth before dispatch, cancel/`HY008`,
+configuration validation and redaction, and flag parsing.
 
 The harness can drive the compiled DLL as an external process:
 
@@ -60,7 +85,9 @@ Program  ->  server  ->  controller  ->  backend  ->  model
 - `Controller/` — `RequestRouter` and the environment/connection/statement
   handlers.
 - `Transport/` — `FrameCodec` (4-byte little-endian length, 64 MiB cap).
-- `Server/` — `SidecarServer` owns the read/decode/route/write loop.
+- `Server/` — `SidecarServer` owns the pipe read/decode/route/write loop;
+  `Grpc*.cs` owns the TLS listener, per-channel session, auth, cancel
+  interception, and idle close for `--grpc`.
 
 Log to stderr only; stdout is the frame stream. Answer every request in order
 and echo the request id.

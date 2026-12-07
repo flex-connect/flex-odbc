@@ -1,8 +1,8 @@
 # ADR 0008: gRPC authentication material and configuration shape
 
-- **Status:** Accepted (design). The host client is landed and the Rust gRPC
-  server SDK implements the server side; the C#/Java server SDKs and
-  deployment are queued and not implemented.
+- **Status:** Accepted (design). The host client is landed and the Rust, C#,
+  and Java gRPC server SDKs implement the server side; deployment is queued
+  and not implemented.
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `7-grpc-auth-adr`)

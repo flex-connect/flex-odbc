@@ -245,8 +245,8 @@ The test tiers are:
 | gRPC CLI usage (default build) | `test-harness/tests/cli_usage.rs` | 1 | `--grpc` names the missing feature instead of falling back to pipe |
 | Client simulator | `tools/client-simulator/src/**` | 32 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
-| C# sample | `samples/csharp-sample/test` | 88 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 83 | Envelope routing, `CsvBackend`, and parameter substitution |
+| C# sample | `samples/csharp-sample/test` | 102 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 97 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
 
 `docs/conformance-matrix.md` maps each of the 83 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
@@ -261,6 +261,19 @@ mismatched-id, wrong-body, and oversize faults, then drives the same
 `DriverApi` lifecycle, query, and function-replay tiers. The default-build
 half of the CLI usage scenario is the ungated `test-harness/tests/cli_usage.rs`;
 the feature-build half is in the gated file.
+
+The C# and Java samples carry the same server contract natively. Each sample's
+gRPC server tests run in its normal suite (no feature gate): a real TLS
+loopback listener with a generated client driving the real `CsvBackend` and
+`RequestRouter` for the handshake/`alloc_env`/`free_env` path, per-channel
+session creation and exactly-once cleanup, bearer-token auth before dispatch,
+cancel/`HY008`, configuration validation and redaction, and `--grpc` flag
+parsing. The tests mint their TLS material at run time; no private key is
+checked in. Mutual TLS is implemented (client CA required when configured) but
+its end-to-end handshake path is not part of this minimal run; see
+`docs/deferred.md`. The minimal handshake path is the cross-language
+conformance bar for these SDKs; the full lifecycle, query, and function-replay
+matrix stays on the Rust in-process tier above.
 
 The setup tiers are added by ADR 0005: unit tests under `sdk/src/setup/**`
 (schema, DSN registry, merge/normalize, provider contract, the engine's mode
@@ -515,12 +528,14 @@ layers as the Rust sample:
   `Backend/CsvBackend.cs` is the default, and `Backend/OdbcBackend.cs` (chosen
   with `--odbc`) uses `System.Data.Odbc`; `Controller/RequestRouter.cs` owns
   envelope routing and the per-domain handlers; `Transport/FrameCodec.cs` and
-  `Server/SidecarServer.cs` handle framing and the loop. Its xunit tests live in
-  `test/Backend` and `test/Controller`.
+  `Server/SidecarServer.cs` handle framing and the loop. `Server/Grpc*.cs` is
+  the `--grpc` listener, service, and session surface. Its xunit tests live in
+  `test/Backend`, `test/Controller`, and `test/Server`.
 - `samples/java-sample/src/main/java/dev/flexconnect/odbc/Main.java` is the
   composition root with the same packages (`model`, `data`, `view`, `backend`,
-  `controller`, `transport`, `server`). Its JUnit tests live in
-  `src/test/java/dev/flexconnect/odbc/{backend,controller,support}`.
+  `controller`, `transport`, `server`). `server/Grpc*.java` is the `--grpc`
+  listener, service, and session surface. Its JUnit tests live in
+  `src/test/java/dev/flexconnect/odbc/{backend,controller,server,support}`.
   `mvn package` produces the executable `target/java-sidecar.jar` whose manifest
   class is `dev.flexconnect.odbc.Main`.
 - The Rust sample is a library (`src/lib.rs`) plus a thin `src/main.rs`; its
@@ -620,8 +635,8 @@ cargo build -p flex-odbc-test-harness                          # CLI + mock side
 cargo test -p flex-odbc-rust-sample -- --test-threads=1        # sample unit tests
 cargo test -p flex-odbc-abi-tests                              # ABI (build both DLLs first)
 cargo test -p flex-odbc-test-harness -- --test-threads=1       # harness unit + SDK -> mock
-dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj    # C# sample
-mvn -B -f samples\java-sample\pom.xml test                     # Java sample
+dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj    # C# sample, including gRPC
+mvn -B -f samples\java-sample\pom.xml verify                   # Java sample, including gRPC and checkstyle
 .\scripts\test.ps1                                             # Rust, all samples, replay, queries, exports
 .\scripts\build-sdk.ps1 -Register                              # build and register the 64-bit driver locally (elevated)
 .\scripts\cleanup-local.ps1 -WhatIf                            # preview leftover worktree/target cleanup; no destructive action
