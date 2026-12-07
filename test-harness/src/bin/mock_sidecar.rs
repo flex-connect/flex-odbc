@@ -1845,6 +1845,10 @@ fn demo_result(query: &str) -> ResultMeta {
     let (name, type_code, column_size, nullable) =
         if query.contains("select cast(null as int) as nullable_value") {
             ("nullable_value", 4, 10, true)
+        } else if query.contains("select 'ab😀cd' as pair_text") {
+            ("pair_text", -9, 6, false)
+        } else if query.contains("select '😀' as pair_text") {
+            ("pair_text", -9, 2, false)
         } else if query.contains("select name from customers where customer_id = ")
             || query.contains("select name from customers order by customer_id")
             || query.contains("select name from customers where 1 = 0")
@@ -1868,6 +1872,12 @@ fn demo_result(query: &str) -> ResultMeta {
 fn demo_page(query: &str) -> Page {
     if query.contains("where 1 = 0") {
         return Page::default();
+    }
+    if query.contains("select 'ab😀cd' as pair_text") {
+        return page_from_typed(&["ab😀cd"], SQL_WVARCHAR, 0);
+    }
+    if query.contains("select '😀' as pair_text") {
+        return page_from_typed(&["😀"], SQL_WVARCHAR, 0);
     }
     if let Some(case) = golden_case(query) {
         return page_from_rows(case.rows, case.columns);
@@ -2147,6 +2157,8 @@ fn modeled_query(query: &str) -> bool {
     golden_case(query).is_some()
         || normalized.contains("where 1 = 0")
         || normalized.contains("select cast(null as int) as nullable_value")
+        || normalized.contains("select 'ab😀cd' as pair_text")
+        || normalized.contains("select '😀' as pair_text")
         || normalized.contains("select name from customers order by customer_id")
         || normalized.contains("select customer_id from customers order by customer_id")
         || normalized.contains("select name from customers where customer_id = ")
