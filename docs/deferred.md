@@ -544,7 +544,15 @@ driver behavior to resolve an item silently.
   (`SQLExecDirect`, result metadata, mixed `SQLBindCol`/`SQLFetch`/`SQLGetData`,
   NULL, and truncation) through the Driver Manager on the lifecycle's
   connection; the bound-column `SQLGetData` `07009` screening is expected and
-  is not a gap. Follow-up `6-dm-harness-diagnostics` extends the same tier.
+  is not a gap. That screen, and the mixed-binding reads of unbound columns
+  below a higher bound column, rely on the Driver Manager honoring the
+  driver's `SQL_GETDATA_EXTENSIONS` of `SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER`
+  (no `SQL_GD_BOUND`); a DM build that relaxes the screen takes the harness's
+  `NOTE` and failure path instead of passing silently. Local validation of
+  `6-dm-harness-query` reached the skip path only (the permission layer
+  blocked `test-dm.ps1 -Provision`), so the provisioned runtime run remains
+  with this CI item. Follow-up `6-dm-harness-diagnostics` extends the same
+  tier.
 
 ### 2026-12-02 — Power BI Import trace pins the Phase 4/5 gap as PENDING, not failure — open
 - Found by: coder, while implementing `tools/client-simulator`
