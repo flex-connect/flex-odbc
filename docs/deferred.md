@@ -2317,8 +2317,16 @@ driver behavior to resolve an item silently.
   cancel the RPC instead of killing the session
   (`7-grpc-session-composition`, ADR 0007 §3), and the TLS/mTLS/bearer-token
   client with endpoint classification, credential rules, and the `08001`/`08S01`
-  mapping (`7-grpc-client-auth`, ADR 0008), all behind the `flex-odbc` `grpc`
-  feature. The Rust server SDK and deployment are still queued. The transport imposes an
+  mapping (`7-grpc-client-auth`, ADR 0008), and the Rust server SDK
+  (`7-grpc-server-sdk-rust`): `crates/flex-odbc-server` (feature `grpc`)
+  serves TLS channels with token and/or mutual-TLS authentication before
+  dispatch, one session per channel, cancel interception with `HY008`, the
+  64 MiB bound, an idle close, and exactly-once cleanup, and the Rust sample
+  serves its pipe backend through `--grpc`. The C#/Java server SDKs, the
+  end-to-end conformance path, and deployment are still queued. The
+  feature-gated server/sample tests run through the branch's explicit
+  `--features grpc` commands; the default `scripts/test.ps1` and CI job do not
+  yet enable the feature (`7-grpc-conformance` adds that path). The transport imposes an
   internal 1 s connect timeout so an unreachable endpoint fails fast; the
   eventual timeout and auth policy may revisit the value. A default build has
   no gRPC transport: `transport.type=grpc` is parsed and validated but
@@ -2327,6 +2335,13 @@ driver behavior to resolve an item silently.
   transport's own setting, not a transport switch. A socket or gRPC transport
   exposes a local endpoint, needs a per-spawn token and TLS/mTLS for remote
   use, and changes process/lifecycle semantics (ADR 0002, ADR 0007).
+- **The Rust sample's gRPC cancel is not an interruptible backend.** The
+  server SDK advertises `supports_cancel` on the gRPC hello and answers the
+  cancelled call with `HY008` as soon as a cancel arrives, but the sample's
+  `CsvBackend` runs on a blocking handler that cannot be interrupted. The late
+  handler result is discarded and the next call proceeds after it returns.
+  This is the sample backend's limitation, not a protocol change; a backend
+  that can stop work can use the same SDK surface.
 - **ODBC asynchronous execution is out of scope.** `SQL_ATTR_ASYNC_ENABLE`,
   `SQL_STILL_EXECUTING`, `SQLCompleteAsync`, and polling are not implemented; the
   Driver Manager's per-handle rules are recorded in ADR 0002.

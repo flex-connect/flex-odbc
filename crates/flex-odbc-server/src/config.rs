@@ -1,0 +1,204 @@
+//! Listener, TLS, and token configuration, including secret redaction.
+
+use std::fmt;
+use std::time::Duration;
+
+use flex_odbc_proto::tonic::transport::{Certificate, Identity, ServerTlsConfig};
+use zeroize::Zeroize;
+
+/// The maximum encoded message size accepted in either direction: 64 MiB,
+/// the same bound the pipe codec and the gRPC client enforce.
+pub const MAX_MESSAGE_SIZE: usize = 64 * 1024 * 1024;
+
+/// How long a channel may stay quiet before the server closes it.
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The server certificate material. Certificates and keys are unencrypted PEM.
+#[derive(Clone)]
+pub struct TlsIdentity {
+    /// Server certificate chain, leaf first.
+    pub cert_pem: Vec<u8>,
+    /// Unencrypted private key.
+    pub key_pem: Vec<u8>,
+    /// When set, a client certificate signed by these roots is required.
+    pub client_ca_pem: Option<Vec<u8>>,
+}
+
+impl fmt::Debug for TlsIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let client_ca = match &self.client_ca_pem {
+            Some(pem) => format!("<{} bytes>", pem.len()),
+            None => "None".to_owned(),
+        };
+        f.debug_struct("TlsIdentity")
+            .field("cert_pem", &format!("<{} bytes>", self.cert_pem.len()))
+            .field("key_pem", &"***")
+            .field("client_ca_pem", &client_ca)
+            .finish()
+    }
+}
+
+impl Drop for TlsIdentity {
+    fn drop(&mut self) {
+        // Best-effort zeroization of the private key (ADR 0008 §7).
+        self.key_pem.zeroize();
+    }
+}
+
+/// A bearer token. `Debug`, `Display`, and errors never expose its bytes.
+#[derive(Clone)]
+pub struct AuthToken(String);
+
+impl AuthToken {
+    pub fn new(token: impl Into<String>) -> Self {
+        Self(token.into())
+    }
+
+    /// The raw token. Only the credential comparison and the wire call use it.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// Read a token from the first line of `bytes`, with leading and trailing
+    /// ASCII whitespace removed. An empty line is a configuration error.
+    pub fn from_first_line(bytes: &[u8]) -> Result<Self, ServerError> {
+        let line = bytes.split(|byte| *byte == b'\n').next().unwrap_or(&[]);
+        let mut line = line;
+        while let Some((first, rest)) = line.split_first() {
+            if !first.is_ascii_whitespace() {
+                break;
+            }
+            line = rest;
+        }
+        while let Some((last, rest)) = line.split_last() {
+            if !last.is_ascii_whitespace() {
+                break;
+            }
+            line = rest;
+        }
+        if line.is_empty() {
+            return Err(ServerError::Config(
+                "the token source was empty after trimming".to_owned(),
+            ));
+        }
+        let token = std::str::from_utf8(line)
+            .map_err(|_| ServerError::Config("the token is not valid UTF-8".to_owned()))?;
+        Ok(Self(token.to_owned()))
+    }
+
+    /// Whether an `authorization` metadata value presents this bearer token.
+    ///
+    /// Compared in place so no second copy of the secret is allocated.
+    pub(crate) fn authorizes(&self, presented: &str) -> bool {
+        presented
+            .strip_prefix("Bearer ")
+            .is_some_and(|token| token == self.0)
+    }
+}
+
+impl fmt::Debug for AuthToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuthToken(***)")
+    }
+}
+
+impl fmt::Display for AuthToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AuthToken(***)")
+    }
+}
+
+impl Drop for AuthToken {
+    fn drop(&mut self) {
+        // Best-effort zeroization of the token buffer (ADR 0008 §7).
+        self.0.zeroize();
+    }
+}
+
+/// One listener's configuration.
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    /// The address to bind. A port of 0 asks the OS for an ephemeral port.
+    pub bind: std::net::SocketAddr,
+    pub tls: TlsIdentity,
+    /// When set, every call must carry `authorization: Bearer <token>`.
+    pub token: Option<AuthToken>,
+    /// `Duration::ZERO` disables the idle close.
+    pub idle_timeout: Duration,
+}
+
+/// A server configuration or listener error. The message never contains a
+/// secret.
+#[derive(Debug, thiserror::Error)]
+pub enum ServerError {
+    #[error("gRPC server configuration error: {0}")]
+    Config(String),
+    #[error("gRPC server I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+impl ServerConfig {
+    /// Validate the TLS PEM material and require at least one credential.
+    ///
+    /// An anonymous listener is rejected: there is no anonymous gRPC mode
+    /// (ADR 0008 §2).
+    pub fn validate(&self) -> Result<(), ServerError> {
+        validate_cert_pem(&self.tls.cert_pem)?;
+        validate_key_pem(&self.tls.key_pem)?;
+        if let Some(ca) = &self.tls.client_ca_pem {
+            validate_cert_pem(ca)?;
+        }
+        if self.token.is_none() && self.tls.client_ca_pem.is_none() {
+            return Err(ServerError::Config(
+                "a bearer token or a client CA is required; there is no anonymous mode".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl TlsIdentity {
+    /// Build the tonic TLS configuration from validated material.
+    pub(crate) fn server_tls(&self) -> Result<ServerTlsConfig, ServerError> {
+        if self.cert_pem.is_empty() || self.key_pem.is_empty() {
+            return Err(ServerError::Config(
+                "the certificate or private-key PEM is empty".to_owned(),
+            ));
+        }
+        let identity = Identity::from_pem(&self.cert_pem, &self.key_pem);
+        let mut tls = ServerTlsConfig::new().identity(identity);
+        if let Some(ca) = &self.client_ca_pem {
+            tls = tls
+                .client_ca_root(Certificate::from_pem(ca))
+                .client_auth_optional(false);
+        }
+        Ok(tls)
+    }
+}
+
+fn validate_cert_pem(pem: &[u8]) -> Result<(), ServerError> {
+    let mut reader = std::io::BufReader::new(pem);
+    let mut found = false;
+    for certificate in rustls_pemfile::certs(&mut reader) {
+        certificate.map_err(|_| {
+            ServerError::Config("the certificate PEM could not be parsed".to_owned())
+        })?;
+        found = true;
+    }
+    if !found {
+        return Err(ServerError::Config(
+            "the certificate PEM contained no certificate".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_key_pem(pem: &[u8]) -> Result<(), ServerError> {
+    let mut reader = std::io::BufReader::new(pem);
+    match rustls_pemfile::private_key(&mut reader) {
+        Ok(Some(_)) => Ok(()),
+        _ => Err(ServerError::Config(
+            "the private-key PEM could not be parsed".to_owned(),
+        )),
+    }
+}

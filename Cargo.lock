@@ -310,8 +310,27 @@ name = "flex-odbc-rust-sample"
 version = "0.1.0"
 dependencies = [
  "flex-odbc-proto",
+ "flex-odbc-server",
  "prost",
+ "rcgen",
  "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "flex-odbc-server"
+version = "0.1.0"
+dependencies = [
+ "flex-odbc-proto",
+ "prost",
+ "rcgen",
+ "rustls-pemfile",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "zeroize",
 ]
 
 [[package]]
