@@ -4,7 +4,8 @@
   [ADR 0007](../adr/0007-grpc-transport.md) §2–§4; no implementation is
   committed.
 - **Decision:** Build the future `SessionTransport` on tonic/tokio behind a
-  blocking bridge, not on a natively blocking gRPC client (`grpcio`).
+  blocking bridge, not on a gRPC client whose generated synchronous methods
+  block (`grpcio`).
 - **Prototype:** a throwaway crate under `target/grpc-spike/` (git-ignored, not
   part of this PR). Reproduce with
   `cargo run --quiet --manifest-path target/grpc-spike/Cargo.toml`.
