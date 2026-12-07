@@ -220,8 +220,9 @@ statement-scoped request and keys cursor state by
 they are scoped to their connection in every message.
 
 **D2 — one PR per function, one commit pair per function.** Shared files
-(`proto/*.proto`, the dispatch `match`, `ffi/`, the export lists in `sdk/abi-tests`
-and `scripts/test.ps1`, `tools/sqlserver-baseline/`, and the three sample
+(`proto/*.proto`, the dispatch `match`, `ffi/`, the export list
+`sdk/abi-tests/exported-symbols.txt` (mirrored in `sdk/abi-tests/tests/exports.rs`
+and `scripts/test.ps1`), `tools/sqlserver-baseline/`, and the three sample
 dispatchers) change once per PR instead of colliding across functions. Within
 the function PR: the tester's fixture commit (scenarios, captured JSON,
 `REQUIRED_SCENARIOS`, test spec — green, adds no replay assertion) precedes

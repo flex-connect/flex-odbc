@@ -83,14 +83,16 @@ or bytes?**
 ## Related found task: the Power BI acceptance fixture (deferred decision)
 
 `test-data/power-bi/import/power-bi-import.json` still lists
-`SQLColumnsW`, `SQLGetDiagRecW`, `SQLGetInfoW`, `SQLTablesW`, and
-`SQLGetTypeInfo` in `knownMissingFunctions`. Every one of those now exists, and
-`tools/client-simulator/src/direct.rs::supports_call` already dispatches some —
-but not the catalog calls. The replay filters the list through
+`SQLColumnsW`, `SQLGetDiagRecW`, `SQLTablesW`, and `SQLGetTypeInfo` in
+`knownMissingFunctions` (the dispatched `SQLGetInfoW` was removed). Every one of
+those now exists in the driver, and
+`tools/client-simulator/src/direct.rs::supports_call` dispatches some — but not
+the catalog calls. The replay filters the list through
 `supports_call`, so `SQLTablesW`/`SQLColumnsW`/`SQLGetTypeInfo` still report as
 missing even though the driver implements them.
 
-Finishing it needs more than adding names to `DISPATCH_CALLS`:
+Finishing it needs more than marking names `direct` in
+`sdk/abi-tests/exported-symbols.txt`:
 
 - `fixture::StepArgs` has no catalog filter fields (its `column` is a column
   *number* for `SQLGetData`/`SQLColAttribute`), so `SQLTables`/`SQLColumns`

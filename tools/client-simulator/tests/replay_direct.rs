@@ -169,15 +169,12 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
         "SQL_ATTR_CONNECTION_POOLING must stay DM-only"
     );
 
-    // The fixture documents the wider missing surface observed at extraction
-    // time, including the catalog probes on other Power BI threads. The replay
-    // report filters out functions that have since landed.
+    // The fixture records the functions direct replay still does not dispatch;
+    // a call direct replay dispatches must not be listed.
     for function in [
         "SQLColumnsW",
         "SQLForeignKeysW",
         "SQLGetDiagRecW",
-        "SQLGetFunctions",
-        "SQLGetInfoW",
         "SQLGetTypeInfo",
         "SQLMoreResults",
         "SQLPrimaryKeysW",
@@ -190,6 +187,14 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
                 .known_missing_functions
                 .contains(&function.to_owned()),
             "fixture does not list {function}"
+        );
+    }
+    for function in ["SQLGetFunctions", "SQLGetInfoW"] {
+        assert!(
+            !fixture
+                .known_missing_functions
+                .contains(&function.to_owned()),
+            "fixture still lists the dispatched call {function}"
         );
     }
 }

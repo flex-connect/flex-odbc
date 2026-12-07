@@ -12,8 +12,6 @@
     "SQLColumnsW",
     "SQLForeignKeysW",
     "SQLGetDiagRecW",
-    "SQLGetFunctions",
-    "SQLGetInfoW",
     "SQLGetTypeInfo",
     "SQLMoreResults",
     "SQLPrimaryKeysW",

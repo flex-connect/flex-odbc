@@ -81,14 +81,15 @@ driver wide calls.
 flex-odbc had no wide entrypoints when this trace was captured (Phase 5). The
 simulator therefore:
 
-- normalizes a wide call to its ANSI export **when that export exists and the
-  simulator dispatches it** (`SQLDriverConnectW`, `SQLExecDirectW`,
-  `SQLColAttributeW`, and `SQLGetInfoW` since Phase 4 added `SQLGetInfo`),
-  decodes the captured UTF-16 text, and notes the thunk;
-- reports a wide call whose ANSI export does not exist as PENDING
-  (`SQLSetConnectAttrW`, `SQLSetStmtAttrW`, catalog functions);
-- reports `SQLGetDiagRecW` as a Phase 5 wide-entrypoint gap even though the ANSI
-  `SQLGetDiagRec` is exported, because direct replay does not dispatch it.
+- normalizes a wide call to its ANSI export when the call is marked `direct`
+  in the checked-in export list (`SQLDriverConnectW`, `SQLExecDirectW`,
+  `SQLColAttributeW`, and `SQLGetInfoW`), decodes the captured UTF-16 text, and
+  notes the thunk;
+- reports a call in the checked-in export list that is not marked `direct` as
+  PENDING because direct replay does not dispatch it (`SQLSetConnectAttrW`,
+  `SQLSetStmtAttrW`, `SQLGetDiagRecW`, and the catalog functions);
+- reports a wide call whose W form is absent from the checked-in export list
+  but whose ANSI base is exported as a missing W entrypoint.
 
 `SQLGetData` is not a wide entrypoint, but the fixture uses `SQL_C_WCHAR` as a
 C target. The ANSI `SQLGetData` supports it; the simulator decodes the UTF-16
@@ -100,15 +101,16 @@ Direct replay does not implement these functions, so they are PENDING, not
 failures:
 
 - `SQLGetFunctions` — now dispatched; its two calls PASS.
-- `SQLSetConnectAttrW` / `SQLSetStmtAttrW` (no ANSI attribute exports).
+- `SQLSetConnectAttrW` / `SQLSetStmtAttrW` (exported, but direct replay does not
+  dispatch the wide forms).
 - `SQLMoreResults`.
 - Catalog probes: `SQLTablesW`, `SQLColumnsW`, `SQLPrimaryKeysW`,
   `SQLForeignKeysW`, `SQLGetTypeInfo` (the catalog calls are on Power BI's
   metadata threads, not the two data sessions, so they appear in the fixture's
   `knownMissingFunctions`, not as steps).
-- The wide form of `SQLGetDiagRec` (Phase 5). `SQLDriverConnectW`,
-  `SQLExecDirectW`, `SQLColAttributeW`, and `SQLGetInfoW` are normalized to
-  ANSI and replayed.
+- `SQLGetDiagRecW` is exported but direct replay does not dispatch it.
+  `SQLDriverConnectW`, `SQLExecDirectW`, `SQLColAttributeW`, and `SQLGetInfoW`
+  are normalized to ANSI and replayed.
 
 The catalog calls are in the raw trace — `SQLTablesW` 6, `SQLColumnsW` 5,
 `SQLPrimaryKeysW` 4, `SQLForeignKeysW` 7, `SQLGetTypeInfo` 3 occurrences — but
@@ -119,14 +121,14 @@ without a surrounding session (3 and 6 calls), so they could not be replayed
 even if their threads were selected. Extracting the catalog threads is a
 bounded follow-up, not part of this fixture.
 
-`SQLGetInfoW` was in this set when the trace was captured; Phase 4 added the
-ANSI `SQLGetInfo`, so its 14 calls now PASS through the W→ANSI thunk. It stays
-in the fixture's historical `knownMissingFunctions` record.
+`SQLGetInfoW` and `SQLGetFunctions` were in this set when the trace was
+captured; both are now dispatched, so their calls PASS and they were removed
+from the fixture's `knownMissingFunctions`.
 
-The fixture's `knownMissingFunctions` records the whole observed list:
-`SQLColumnsW`, `SQLForeignKeysW`, `SQLGetDiagRecW`, `SQLGetFunctions`,
-`SQLGetInfoW`, `SQLGetTypeInfo`, `SQLMoreResults`, `SQLPrimaryKeysW`,
-`SQLSetConnectAttrW`, `SQLSetStmtAttrW`, `SQLTablesW`.
+The fixture's `knownMissingFunctions` records the functions direct replay still
+does not dispatch: `SQLColumnsW`, `SQLForeignKeysW`, `SQLGetDiagRecW`,
+`SQLGetTypeInfo`, `SQLMoreResults`, `SQLPrimaryKeysW`, `SQLSetConnectAttrW`,
+`SQLSetStmtAttrW`, `SQLTablesW`.
 
 ## SQL mapping
 
