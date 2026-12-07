@@ -5,8 +5,8 @@
 //! anything a sidecar prints there would be read as a frame.
 //!
 //! One reader thread owns stdout and dispatches each response to its waiter by
-//! `request_id`; a writer thread owns stdin and writes queued frames in order,
-//! so a caller never blocks in a frame write without a deadline. The
+//! `request_id`; a writer thread owns stdin and writes queued requests in
+//! order, so a caller never blocks in a message write without a deadline. The
 //! environment clones this handle so the registry lock is never held across a
 //! round trip (ADR 0002 decision 3).
 
@@ -19,11 +19,10 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use flex_odbc_proto::{CancelRequest, Request, Response, request, response};
-use prost::Message;
 
 use crate::error::{IpcError, SidecarError};
-use crate::ipc::PROTOCOL_VERSION;
-use crate::ipc::pipe::{PipeReader, PipeTransport, PipeWriter};
+use crate::ipc::pipe::PipeTransport;
+use crate::ipc::{PROTOCOL_VERSION, SessionReceiver, SessionSender, SessionTransport};
 use crate::platform::CommandSpec;
 
 /// Which channel a pending response belongs to.
@@ -219,9 +218,9 @@ pub struct Sidecar {
     /// not be created or the child could not be assigned; `terminate` then
     /// falls back to killing the direct child, and logs the reason at spawn.
     job: Mutex<Option<crate::platform::Job>>,
-    /// Frames queued for the writer thread. Only this thread touches the pipe,
-    /// so frames stay atomic and FIFO.
-    writer: Mutex<Option<Sender<Vec<u8>>>>,
+    /// Requests queued for the writer thread. Only this thread touches the
+    /// session, so messages stay atomic and FIFO.
+    writer: Mutex<Option<Sender<Request>>>,
     pending: Pending,
     /// Set when the reader or writer thread stops, or the deadline fires.
     dead: Arc<AtomicBool>,
@@ -288,20 +287,28 @@ impl Sidecar {
             return Err(SidecarError::MissingStdio);
         };
 
-        let (writer, reader) = PipeTransport::new(stdin, stdout).into_split();
+        let transport: Box<dyn SessionTransport> = Box::new(PipeTransport::new(stdin, stdout));
+        let (session_sender, session_receiver) = transport.into_split();
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let dead = Arc::new(AtomicBool::new(false));
         let in_flight: Arc<Mutex<Option<InFlight>>> = Arc::new(Mutex::new(None));
 
-        // The writer thread is the only writer, so frames stay atomic and FIFO.
-        // Enqueueing is non-blocking even when the sidecar has stopped reading.
-        let (frame_sender, frame_receiver) = mpsc::channel::<Vec<u8>>();
+        // The writer thread is the only writer, so messages stay atomic and
+        // FIFO. Enqueueing is non-blocking even when the sidecar has stopped
+        // reading.
+        let (request_sender, request_receiver) = mpsc::channel::<Request>();
         let writer_dead = Arc::clone(&dead);
         let writer_pending = Arc::clone(&pending);
         let writer_thread = match std::thread::Builder::new()
             .name("flex-odbc-sidecar-writer".to_owned())
-            .spawn(move || write_loop(writer, frame_receiver, writer_dead, writer_pending))
-        {
+            .spawn(move || {
+                write_loop(
+                    session_sender,
+                    request_receiver,
+                    writer_dead,
+                    writer_pending,
+                )
+            }) {
             Ok(handle) => handle,
             Err(error) => {
                 let _ = child.kill();
@@ -315,13 +322,19 @@ impl Sidecar {
         let reader_in_flight = Arc::clone(&in_flight);
         let reader_handle = match std::thread::Builder::new()
             .name("flex-odbc-sidecar-reader".to_owned())
-            .spawn(move || read_loop(reader, reader_pending, reader_dead, reader_in_flight))
-        {
+            .spawn(move || {
+                read_loop(
+                    session_receiver,
+                    reader_pending,
+                    reader_dead,
+                    reader_in_flight,
+                )
+            }) {
             Ok(handle) => handle,
             Err(error) => {
                 // The child is already running; dropping the sender ends the
                 // writer thread and reaping the child unblocks it.
-                drop(frame_sender);
+                drop(request_sender);
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = writer_thread.join();
@@ -332,7 +345,7 @@ impl Sidecar {
         Ok(Self {
             child: Mutex::new(Some(child)),
             job: Mutex::new(job),
-            writer: Mutex::new(Some(frame_sender)),
+            writer: Mutex::new(Some(request_sender)),
             pending,
             dead,
             slot: Mutex::new(()),
@@ -379,17 +392,16 @@ impl Sidecar {
             return Err(IpcError::Closed);
         }
 
-        // Publish the in-flight record and enqueue the frame under the same
+        // Publish the in-flight record and enqueue the request under the same
         // short lock. Enqueueing is non-blocking, so the caller is never stuck
         // in a write; a concurrent cancel goes through the same channel, so
-        // its frame cannot be written before the request it targets.
-        let payload = request.encode_to_vec();
+        // its request cannot be written before the request it targets.
         let sent = {
             let sender = lock(&self.writer);
             match sender.as_ref() {
                 Some(sender) => {
                     lock(&self.in_flight).replace(in_flight);
-                    sender.send(payload).is_ok()
+                    sender.send(request).is_ok()
                 }
                 None => false,
             }
@@ -432,15 +444,15 @@ impl Sidecar {
             .ok_or_else(|| IpcError::Protocol("response carried no body".to_owned()))
     }
 
-    /// Enqueue one frame for the writer thread.
+    /// Enqueue one request for the writer thread.
     ///
     /// The short writer mutex serializes enqueueing with the request path, so
-    /// a cancel frame cannot overtake the data frame it targets. Enqueueing is
-    /// non-blocking and the writer thread keeps frames whole.
-    fn write(&self, payload: &[u8]) -> Result<(), IpcError> {
+    /// a cancel request cannot overtake the data request it targets. Enqueueing
+    /// is non-blocking and the writer thread keeps messages whole.
+    fn write(&self, request: Request) -> Result<(), IpcError> {
         let sender = lock(&self.writer);
         let sender = sender.as_ref().ok_or(IpcError::Closed)?;
-        sender.send(payload.to_vec()).map_err(|_| IpcError::Closed)
+        sender.send(request).map_err(|_| IpcError::Closed)
     }
 
     /// Clear the in-flight record if it still names this request.
@@ -451,7 +463,7 @@ impl Sidecar {
     /// Cancel the in-flight request `target` names, without taking the
     /// round-trip slot (ADR 0002 decision 4).
     ///
-    /// The frame goes out only when the sidecar advertised support and the
+    /// The request goes out only when the sidecar advertised support and the
     /// target matches the in-flight record.
     pub fn cancel(&self, request_id: u64, target: CancelTarget) -> CancelOutcome {
         let in_flight = *lock(&self.in_flight);
@@ -490,7 +502,7 @@ impl Sidecar {
             lock(&self.pending).remove(&request_id);
             return CancelOutcome::Transport;
         }
-        if self.write(&request.encode_to_vec()).is_err() {
+        if self.write(request).is_err() {
             lock(&self.pending).remove(&request_id);
             return CancelOutcome::Transport;
         }
@@ -672,19 +684,20 @@ fn malformed_cancel() -> CancelOutcome {
     }
 }
 
-/// Write queued frames to the pipe, in order.
+/// Write queued requests to the session, in order.
 ///
-/// This is the only writer, so frames stay whole and FIFO. A write error means
-/// the pipe is gone: mark the transport dead and wake every waiter, exactly as
-/// the reader loop does. The loop also ends when `terminate` drops the sender.
+/// This is the only writer, so messages stay whole and FIFO. A write error
+/// means the connection is gone: mark the transport dead and wake every waiter,
+/// exactly as the reader loop does. The loop also ends when `terminate` drops
+/// the sender.
 fn write_loop(
-    mut writer: PipeWriter,
-    receiver: Receiver<Vec<u8>>,
+    mut sender: Box<dyn SessionSender>,
+    receiver: Receiver<Request>,
     dead: Arc<AtomicBool>,
     pending: Pending,
 ) {
-    while let Ok(payload) = receiver.recv() {
-        if writer.send_frame(&payload).is_err() {
+    while let Ok(request) = receiver.recv() {
+        if sender.send(&request).is_err() {
             break;
         }
     }
@@ -693,25 +706,21 @@ fn write_loop(
     lock(&pending).clear();
 }
 
-/// Decode responses and hand each to the waiter registered for its id.
+/// Receive responses and hand each to the waiter registered for its id.
 ///
 /// The in-flight record is cleared as soon as its response is dispatched, so a
-/// cancel cannot frame a request the reader already finished.
+/// cancel cannot target a request the reader already finished.
 ///
-/// On any read or decode failure the loop stops, marks the transport dead, and
-/// clears the pending map so waiters fail promptly.
+/// On any receive or decode failure the loop stops, marks the transport dead,
+/// and clears the pending map so waiters fail promptly. A decode failure
+/// surfaces as `IpcError::Decode` from `recv`.
 fn read_loop(
-    mut reader: PipeReader,
+    mut receiver: Box<dyn SessionReceiver>,
     pending: Pending,
     dead: Arc<AtomicBool>,
     in_flight: Arc<Mutex<Option<InFlight>>>,
 ) {
-    while let Ok(payload) = reader.recv_frame() {
-        let response = match Response::decode(payload.as_slice()) {
-            Ok(response) => response,
-            Err(_) => break,
-        };
-
+    while let Ok(response) = receiver.recv() {
         clear_in_flight_record(&in_flight, response.request_id);
         let mut waiters = lock(&pending);
         dispatch_response(&mut waiters, response);
