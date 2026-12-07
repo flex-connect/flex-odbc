@@ -442,6 +442,34 @@ mod tests {
     }
 
     #[test]
+    fn setup_flags_serialize_test_and_required_only() {
+        assert!(!SetupFlags::default().test);
+        assert!(!SetupFlags::default().required_only);
+
+        let flags = SetupFlags {
+            test: true,
+            required_only: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&flags).expect("serialize flags"),
+            serde_json::json!({"test": true, "required_only": true})
+        );
+
+        let parsed: SetupFlags =
+            serde_json::from_str(r#"{"test": true, "required_only": false}"#).expect("parse flags");
+        assert!(parsed.test);
+        assert!(!parsed.required_only);
+        assert_eq!(
+            serde_json::from_str::<SetupFlags>("{}").expect("parse defaults"),
+            SetupFlags::default()
+        );
+
+        // The engine, not the constructor, turns Test on.
+        let request = SetupRequest::new(SetupMode::Add, "flex-odbc", serde_json::json!({}));
+        assert!(!request.flags.test);
+    }
+
+    #[test]
     fn a_request_serializes_every_key() {
         let mut request =
             SetupRequest::new(SetupMode::Configure, "flex-odbc", serde_json::json!({}));

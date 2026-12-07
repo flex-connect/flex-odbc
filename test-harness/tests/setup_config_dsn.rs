@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flex_odbc::platform::registry as platform_registry;
 use flex_odbc::setup::engine::{
-    Confirmation, DialogOutcome, Mode, ScriptedConfirm, ScriptedDialog,
+    Confirmation, DialogOutcome, Mode, ScriptedConfirm, ScriptedDialog, SetupEngine,
 };
 use flex_odbc::setup::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
 use flex_odbc_setup::attributes::Attributes;
@@ -1110,4 +1110,48 @@ fn opening_a_dialog_spawns_no_sidecar() {
 
     assert!(!marker.exists(), "the setup dialog spawned the sidecar");
     let _ = std::fs::remove_file(&marker);
+}
+
+#[test]
+fn provider_requests_carry_the_test_flag_for_every_dialog_mode() {
+    let _fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
+    let config = flex_odbc::config::DriverConfig::load()
+        .expect("driver config")
+        .config;
+    let engine = SetupEngine::from_config("Sample Driver", &config).expect("engine");
+
+    for (mode, required_only) in [
+        (Mode::Add, true),
+        (Mode::Configure, false),
+        (Mode::ConnectPrompt, true),
+    ] {
+        let request = engine
+            .provider_request(
+                mode,
+                Some("Sales"),
+                Scope::User,
+                Some("42"),
+                &BTreeMap::new(),
+                None,
+                required_only,
+            )
+            .expect("a dialog-mode request");
+        assert!(request.flags.test, "{mode:?}");
+        assert_eq!(request.flags.required_only, required_only, "{mode:?}");
+    }
+
+    assert!(
+        engine
+            .provider_request(
+                Mode::Remove,
+                Some("Sales"),
+                Scope::User,
+                None,
+                &BTreeMap::new(),
+                None,
+                false,
+            )
+            .is_none(),
+        "remove is host-owned and sends no provider request"
+    );
 }

@@ -6,14 +6,19 @@
 //! validates through [`engine::validate_values`], so a value the dialog accepts
 //! is exactly a value the engine persists.
 //!
-//! The module has no sidecar, IPC, or proto dependency. Rendering a dialog
-//! never spawns a sidecar; `Win32Dialog::new` allocates nothing.
+//! The Test button runs a live connection only on an explicit click. Its
+//! behavior lives in [`DialogModel::test_connection`] behind the
+//! [`ConnectionTester`] seam: the model validates the current values first and
+//! then calls the tester exactly once. The production tester performs one
+//! environment allocation -> connect (`SQL_DRIVER_NOPROMPT`) -> free and frees
+//! the DBC and then the ENV on every path; rendering a dialog spawns no
+//! sidecar. The model itself has no sidecar, IPC, or proto dependency.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::setup::engine::{
-    self, DialogOutcome, DialogPlan, ModePolicy, NameField, PWD_KEY, ProblemKind, PropertyProblem,
-    SetupDialog, TerminalAction,
+    self, DialogOutcome, DialogPlan, Mode, ModePolicy, NameField, PWD_KEY, ProblemKind,
+    PropertyProblem, SetupDialog, TerminalAction,
 };
 use crate::setup::{dsn, schema};
 
@@ -47,13 +52,92 @@ pub struct DialogTab {
     pub fields: Vec<DialogField>,
 }
 
+/// The current inline Test state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TestStatus {
+    /// No Test has run in this dialog.
+    Idle,
+    /// The last Test click had invalid values; `problems()` carries them.
+    Invalid,
+    /// The last live test connected.
+    Success,
+    /// The last live test failed; the driver's details when available.
+    Failed {
+        sql_state: Option<String>,
+        message: String,
+    },
+}
+
+/// One live test request: the dialog's current values, secrets included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestRequest {
+    pub mode: Mode,
+    pub driver: String,
+    pub dsn: Option<String>,
+    pub values: BTreeMap<String, String>,
+    pub secret_keys: Vec<String>,
+}
+
+/// A live environment -> connect (`NOPROMPT`) -> free.
+pub trait ConnectionTester {
+    /// Never panics; a discovery/spawn/connect failure is `TestOutcome::Failed`.
+    fn test(&mut self, request: &TestRequest) -> TestOutcome;
+}
+
+/// The result of one live test.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TestOutcome {
+    Success,
+    Failed {
+        sql_state: Option<String>,
+        message: String,
+    },
+}
+
+/// Headless tester: one outcome per call; an empty script fails.
+pub struct ScriptedConnectionTester {
+    outcomes: VecDeque<TestOutcome>,
+    observed: Vec<TestRequest>,
+}
+
+impl ScriptedConnectionTester {
+    pub fn new(outcomes: impl IntoIterator<Item = TestOutcome>) -> Self {
+        Self {
+            outcomes: outcomes.into_iter().collect(),
+            observed: Vec::new(),
+        }
+    }
+
+    /// The requests passed to `test`, in order.
+    pub fn observed(&self) -> &[TestRequest] {
+        &self.observed
+    }
+}
+
+impl ConnectionTester for ScriptedConnectionTester {
+    /// Pops the next outcome; an empty script fails.
+    fn test(&mut self, request: &TestRequest) -> TestOutcome {
+        self.observed.push(request.clone());
+        self.outcomes
+            .pop_front()
+            .unwrap_or_else(|| TestOutcome::Failed {
+                sql_state: None,
+                message: "the scripted connection tester has no outcome".to_owned(),
+            })
+    }
+}
+
 /// The headless model: all dialog behavior outside any window procedure.
 pub struct DialogModel {
+    mode: Mode,
     policy: ModePolicy,
     schema: schema::Schema,
+    driver: String,
     dsn: String,
     values: BTreeMap<String, String>,
+    secret_keys: Vec<String>,
     problems: Vec<PropertyProblem>,
+    test_status: TestStatus,
     active_tab: usize,
     scroll: i32,
     required_only: bool,
@@ -74,11 +158,15 @@ impl DialogModel {
             }
         }
         Self {
+            mode: plan.mode,
             policy: plan.policy,
             schema: plan.schema.clone(),
+            driver: plan.driver.clone(),
             dsn: plan.dsn.clone().unwrap_or_default(),
             values,
+            secret_keys: plan.secret_keys.clone(),
             problems: Vec::new(),
+            test_status: TestStatus::Idle,
             active_tab: 0,
             scroll: 0,
             required_only: plan.required_only,
@@ -185,14 +273,86 @@ impl DialogModel {
         }
     }
 
-    /// The problems from the last `try_submit`, in `validate_values` order.
+    /// The problems from the last `try_submit` or `test_connection`, in
+    /// `validate_values` order.
     pub fn problems(&self) -> &[PropertyProblem] {
         &self.problems
+    }
+
+    /// Whether this mode shows the Test button (`Add`/`Configure`/
+    /// `ConnectPrompt`; never `Remove`).
+    pub fn test_visible(&self) -> bool {
+        self.mode != Mode::Remove
+    }
+
+    pub fn test_status(&self) -> &TestStatus {
+        &self.test_status
+    }
+
+    /// Human-readable status line; never contains a secret value.
+    pub fn test_status_text(&self) -> String {
+        let text = match &self.test_status {
+            TestStatus::Idle => "Not tested.".to_owned(),
+            TestStatus::Invalid => "The current values are invalid.".to_owned(),
+            TestStatus::Success => "Connection succeeded.".to_owned(),
+            TestStatus::Failed {
+                sql_state: Some(state),
+                message,
+            } => format!("Connection failed ({state}): {message}"),
+            TestStatus::Failed {
+                sql_state: None,
+                message,
+            } => format!("Connection failed: {message}"),
+        };
+        self.redact_secrets(text)
+    }
+
+    /// Validate the model's current values with `try_submit`'s rules and, when
+    /// valid, call `tester` exactly once.
+    ///
+    /// It never returns a `DialogOutcome`, so the dialog stays open regardless
+    /// of the outcome.
+    pub fn test_connection(&mut self, tester: &mut dyn ConnectionTester) -> &TestStatus {
+        let problems = self.validation_problems();
+        if !problems.is_empty() {
+            self.problems = problems;
+            self.test_status = TestStatus::Invalid;
+            return &self.test_status;
+        }
+        self.problems.clear();
+
+        let request = TestRequest {
+            mode: self.mode,
+            driver: self.driver.clone(),
+            dsn: (self.policy.name_field != NameField::Absent).then(|| self.dsn.clone()),
+            values: self.values.clone(),
+            secret_keys: self.secret_keys.clone(),
+        };
+        self.test_status = match tester.test(&request) {
+            TestOutcome::Success => TestStatus::Success,
+            TestOutcome::Failed { sql_state, message } => TestStatus::Failed { sql_state, message },
+        };
+        &self.test_status
     }
 
     /// `None` when a problem blocks submission (and stores it); otherwise the
     /// outcome to return.
     pub fn try_submit(&mut self) -> Option<DialogOutcome> {
+        let problems = self.validation_problems();
+        if !problems.is_empty() {
+            self.problems = problems;
+            return None;
+        }
+        self.problems.clear();
+        let dsn = (self.policy.name_field != NameField::Absent).then(|| self.dsn.clone());
+        Some(DialogOutcome::Submit {
+            dsn,
+            values: self.values.clone(),
+        })
+    }
+
+    /// The DSN-name rule for an editable name, then the schema validation.
+    fn validation_problems(&self) -> Vec<PropertyProblem> {
         let mut problems = Vec::new();
         if self.name_editable() {
             if is_blank(&self.dsn) {
@@ -210,17 +370,19 @@ impl DialogModel {
             }
         }
         problems.extend(engine::validate_values(&self.schema, &self.values));
+        problems
+    }
 
-        if !problems.is_empty() {
-            self.problems = problems;
-            return None;
+    /// Replace every secret value in text with a placeholder.
+    fn redact_secrets(&self, mut text: String) -> String {
+        for key in &self.secret_keys {
+            if let Some(value) = lookup(&self.values, key)
+                && !value.is_empty()
+            {
+                text = text.replace(value, "***");
+            }
         }
-        self.problems.clear();
-        let dsn = (self.policy.name_field != NameField::Absent).then(|| self.dsn.clone());
-        Some(DialogOutcome::Submit {
-            dsn,
-            values: self.values.clone(),
-        })
+        text
     }
 
     pub fn cancel(&self) -> DialogOutcome {
@@ -320,11 +482,12 @@ mod win32 {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
         GetMessageW, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindow, MSG,
-        MessageBoxW, MoveWindow, RegisterClassW, SendMessageW, SetWindowLongPtrW, ShowWindow,
-        TranslateMessage, WNDCLASSW,
+        MessageBoxW, MoveWindow, RegisterClassW, SendMessageW, SetWindowLongPtrW, SetWindowTextW,
+        ShowWindow, TranslateMessage, WNDCLASSW,
     };
 
     use super::{DialogModel, DialogOutcome, DialogPlan, HELP_HEIGHT, ROW_HEIGHT};
+    use crate::odbc::ffi::HostConnectionTester;
     use crate::setup::schema::PropertyType;
 
     // Window styles and messages; pinned so the adapter does not depend on the
@@ -405,6 +568,8 @@ mod win32 {
     const TERMINAL_ID: i32 = 1;
     const CANCEL_ID: i32 = 2;
     const NAME_ID: i32 = 3;
+    const TEST_ID: i32 = 4;
+    const STATUS_ID: i32 = 5;
     const FIELD_ID_BASE: i32 = 100;
 
     const WINDOW_WIDTH: i32 = 700;
@@ -437,6 +602,8 @@ mod win32 {
         name_edit: HWND,
         terminal: HWND,
         cancel: HWND,
+        test: HWND,
+        status: HWND,
         controls: Vec<Control>,
         field_top: i32,
         field_page: i32,
@@ -455,6 +622,8 @@ mod win32 {
             name_edit: ptr::null_mut(),
             terminal: ptr::null_mut(),
             cancel: ptr::null_mut(),
+            test: ptr::null_mut(),
+            status: ptr::null_mut(),
             controls: Vec::new(),
             field_top: MARGIN,
             field_page: 0,
@@ -634,6 +803,20 @@ mod win32 {
             unsafe { child(hwnd, "BUTTON", terminal_label, BS_PUSHBUTTON, TERMINAL_ID) };
         // SAFETY: as above.
         state.cancel = unsafe { child(hwnd, "BUTTON", "Cancel", BS_PUSHBUTTON, CANCEL_ID) };
+        if state.model.test_visible() {
+            // SAFETY: `hwnd` is a live parent and the class/text are terminated.
+            state.test = unsafe { child(hwnd, "BUTTON", "Test", BS_PUSHBUTTON, TEST_ID) };
+        }
+        // SAFETY: as above; the status area starts with the model's Idle text.
+        state.status = unsafe {
+            child(
+                hwnd,
+                "STATIC",
+                &state.model.test_status_text(),
+                0,
+                STATUS_ID,
+            )
+        };
 
         // SAFETY: `hwnd` and `state` are the live pair passed by the caller.
         unsafe {
@@ -801,8 +984,28 @@ mod win32 {
         }
 
         let button_y = height - MARGIN - BUTTON_HEIGHT;
-        // SAFETY: the terminal and cancel buttons are live children of `hwnd`.
+        let buttons_width = if state.test.is_null() { 200 } else { 300 };
+        // SAFETY: the status, test, terminal, and cancel controls are live
+        // children of `hwnd` (the test control may be null).
         unsafe {
+            MoveWindow(
+                state.status,
+                MARGIN,
+                button_y + 4,
+                (width - 2 * MARGIN - buttons_width).max(0),
+                18,
+                1,
+            );
+            if !state.test.is_null() {
+                MoveWindow(
+                    state.test,
+                    width - MARGIN - 300,
+                    button_y,
+                    90,
+                    BUTTON_HEIGHT,
+                    1,
+                );
+            }
             MoveWindow(
                 state.terminal,
                 width - MARGIN - 200,
@@ -1036,6 +1239,14 @@ mod win32 {
                     }
                 }
             }
+            TEST_ID => {
+                if notification == BN_CLICKED {
+                    // SAFETY: `hwnd` is live and `state` owns the controls.
+                    unsafe {
+                        test_connection(state);
+                    }
+                }
+            }
             NAME_ID => {
                 if notification == EN_CHANGE {
                     // SAFETY: the name edit is a live child of `hwnd`.
@@ -1086,6 +1297,41 @@ mod win32 {
                     );
                 }
             }
+        }
+    }
+
+    // SAFETY: `state` owns the live controls and model. The tester allocates
+    // and frees its own handles; the dialog holds no handle or registry lock
+    // across the call.
+    unsafe fn test_connection(state: &mut DialogState) {
+        // SAFETY: the controls are live children of the dialog window.
+        unsafe {
+            sync_all(state);
+        }
+        let mut tester = HostConnectionTester::new();
+        let _ = state.model.test_connection(&mut tester);
+        // SAFETY: the status area is a live child of the dialog window.
+        unsafe {
+            show_test_status(state);
+        }
+    }
+
+    /// Render the inline Test status and any validation problems.
+    ///
+    /// SAFETY: `state.status` is a live control of the dialog window.
+    unsafe fn show_test_status(state: &DialogState) {
+        let mut text = state.model.test_status_text();
+        for problem in state.model.problems() {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(&problem.message);
+        }
+        let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: the buffer is NUL-terminated and outlives the call; the
+        // status control is live.
+        unsafe {
+            SetWindowTextW(state.status, text.as_ptr());
         }
     }
 
@@ -1613,5 +1859,197 @@ mod tests {
         assert!(model.try_submit().is_none());
         assert_eq!(model.problems()[0].key, "Authentication");
         assert_eq!(model.problems()[0].kind, ProblemKind::NotAChoice);
+    }
+
+    #[test]
+    fn a_new_model_is_idle_and_never_calls_a_tester() {
+        let model = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        let tester = ScriptedConnectionTester::new([TestOutcome::Success]);
+
+        assert_eq!(model.test_status(), &TestStatus::Idle);
+        assert!(tester.observed().is_empty());
+    }
+
+    #[test]
+    fn the_test_button_is_visible_for_every_dialog_mode_but_remove() {
+        for (mode, visible) in [
+            (Mode::Add, true),
+            (Mode::Configure, true),
+            (Mode::ConnectPrompt, true),
+            (Mode::Remove, false),
+        ] {
+            let model = model_with(mode, Some("Sales"), &[]);
+            assert_eq!(model.test_visible(), visible, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_valid_click_calls_the_tester_once_and_succeeds() {
+        let mut model = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        let mut tester = ScriptedConnectionTester::new([TestOutcome::Success]);
+
+        assert_eq!(model.test_connection(&mut tester), &TestStatus::Success);
+        assert_eq!(tester.observed().len(), 1);
+        assert_eq!(model.test_status(), &TestStatus::Success);
+        assert!(model.problems().is_empty());
+    }
+
+    #[test]
+    fn invalid_values_store_the_submit_problems_and_never_call_the_tester() {
+        let invalid = &[
+            ("Port", "abc"),
+            ("Encrypt", "maybe"),
+            ("Authentication", "other"),
+        ];
+        let mut tested = model_with(Mode::Add, Some("Sales"), invalid);
+        let mut submitted = model_with(Mode::Add, Some("Sales"), invalid);
+        let mut tester = ScriptedConnectionTester::new([TestOutcome::Success]);
+
+        assert_eq!(tested.test_connection(&mut tester), &TestStatus::Invalid);
+        assert!(tester.observed().is_empty());
+
+        assert!(submitted.try_submit().is_none());
+        assert_eq!(tested.problems(), submitted.problems());
+    }
+
+    #[test]
+    fn add_validates_the_dsn_name_before_testing() {
+        for name in ["  ", "Sales;Prod"] {
+            let mut model = model_with(Mode::Add, Some(name), &[("Server", "db")]);
+            let mut tester = ScriptedConnectionTester::new([TestOutcome::Success]);
+
+            assert_eq!(
+                model.test_connection(&mut tester),
+                &TestStatus::Invalid,
+                "{name:?}"
+            );
+            assert_eq!(model.problems()[0].key, "DSN");
+            assert!(tester.observed().is_empty(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn the_current_values_and_secrets_reach_the_tester_unchanged() {
+        let mut model = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        model.set_text("Port", "1433");
+        model.set_checked("Encrypt", true);
+        model.set_choice("Authentication", "windows");
+        model.set_text("ApiKey", "key-1");
+        model.set_text("PWD", "hunter2");
+        model.set_dsn("Renamed");
+        let mut tester = ScriptedConnectionTester::new([TestOutcome::Success]);
+
+        assert_eq!(model.test_connection(&mut tester), &TestStatus::Success);
+        let request = &tester.observed()[0];
+        assert_eq!(request.mode, Mode::Add);
+        assert_eq!(request.driver, "Sample Driver");
+        assert_eq!(request.dsn.as_deref(), Some("Renamed"));
+        assert_eq!(request.values.get("Port").map(String::as_str), Some("1433"));
+        assert_eq!(
+            request.values.get("Encrypt").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            request.values.get("Authentication").map(String::as_str),
+            Some("windows")
+        );
+        assert_eq!(
+            request.values.get("ApiKey").map(String::as_str),
+            Some("key-1")
+        );
+        assert_eq!(
+            request.values.get("PWD").map(String::as_str),
+            Some("hunter2")
+        );
+        assert_eq!(request.secret_keys, vec!["ApiKey", "PWD"]);
+    }
+
+    #[test]
+    fn a_failed_outcome_stays_inline_and_never_echoes_a_secret() {
+        let mut model = model_with(
+            Mode::Add,
+            Some("Sales"),
+            &[("Server", "db"), ("PWD", "hunter2")],
+        );
+        let mut tester = ScriptedConnectionTester::new([TestOutcome::Failed {
+            sql_state: Some("08001".to_owned()),
+            message: "mock connection failure".to_owned(),
+        }]);
+
+        let status = model.test_connection(&mut tester).clone();
+        assert_eq!(
+            status,
+            TestStatus::Failed {
+                sql_state: Some("08001".to_owned()),
+                message: "mock connection failure".to_owned(),
+            }
+        );
+        assert_eq!(model.test_status(), &status);
+        assert!(model.problems().is_empty());
+
+        let text = model.test_status_text();
+        assert!(text.contains("08001"), "{text}");
+        assert!(text.contains("mock connection failure"), "{text}");
+        assert!(!text.contains("hunter2"), "{text}");
+    }
+
+    #[test]
+    fn every_click_runs_again_and_replaces_the_status() {
+        let mut model = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        let mut tester = ScriptedConnectionTester::new([
+            TestOutcome::Success,
+            TestOutcome::Failed {
+                sql_state: None,
+                message: "second try".to_owned(),
+            },
+        ]);
+
+        assert_eq!(model.test_connection(&mut tester), &TestStatus::Success);
+        assert_eq!(
+            model.test_connection(&mut tester),
+            &TestStatus::Failed {
+                sql_state: None,
+                message: "second try".to_owned(),
+            }
+        );
+        assert_eq!(tester.observed().len(), 2);
+    }
+
+    #[test]
+    fn a_spawn_failure_is_an_inline_failure_not_a_panic() {
+        let mut model = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        let mut tester = ScriptedConnectionTester::new([TestOutcome::Failed {
+            sql_state: None,
+            message: "Cannot spawn the sidecar: the system cannot find the file".to_owned(),
+        }]);
+
+        let status = model.test_connection(&mut tester).clone();
+        assert_eq!(
+            status,
+            TestStatus::Failed {
+                sql_state: None,
+                message: "Cannot spawn the sidecar: the system cannot find the file".to_owned(),
+            }
+        );
+        assert!(
+            model
+                .test_status_text()
+                .contains("Cannot spawn the sidecar")
+        );
+    }
+
+    #[test]
+    fn success_text_is_non_empty_and_never_echoes_a_secret() {
+        let mut model = model_with(
+            Mode::Add,
+            Some("Sales"),
+            &[("Server", "db"), ("PWD", "hunter2")],
+        );
+        let mut tester = ScriptedConnectionTester::new([TestOutcome::Success]);
+
+        model.test_connection(&mut tester);
+        let text = model.test_status_text();
+        assert!(!text.is_empty());
+        assert!(!text.contains("hunter2"), "{text}");
     }
 }
