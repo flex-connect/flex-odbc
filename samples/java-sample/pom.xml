@@ -13,6 +13,8 @@
         <maven.compiler.target>17</maven.compiler.target>
         <!-- Runtime version; the build downloads the matching protoc below. -->
         <protobuf.version>4.34.1</protobuf.version>
+        <!-- gRPC service stubs for proto/service.proto (ADR 0007 section 2). -->
+        <grpc.version>1.76.0</grpc.version>
     </properties>
 
     <dependencies>
@@ -20,6 +22,21 @@
             <groupId>com.google.protobuf</groupId>
             <artifactId>protobuf-java</artifactId>
             <version>${protobuf.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.grpc</groupId>
+            <artifactId>grpc-api</artifactId>
+            <version>${grpc.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.grpc</groupId>
+            <artifactId>grpc-stub</artifactId>
+            <version>${grpc.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.grpc</groupId>
+            <artifactId>grpc-protobuf</artifactId>
+            <version>${grpc.version}</version>
         </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
@@ -58,6 +75,15 @@
                 <executions>
                     <execution>
                         <goals><goal>compile</goal></goals>
+                    </execution>
+                    <!-- Service stubs for the unary gRPC binding. -->
+                    <execution>
+                        <id>compile-custom</id>
+                        <goals><goal>compile-custom</goal></goals>
+                        <configuration>
+                            <pluginId>grpc-java</pluginId>
+                            <pluginArtifact>io.grpc:protoc-gen-grpc-java:${grpc.version}:exe:${os.detected.classifier}</pluginArtifact>
+                        </configuration>
                     </execution>
                 </executions>
             </plugin>
