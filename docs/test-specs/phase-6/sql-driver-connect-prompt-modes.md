@@ -96,6 +96,10 @@ the driver-side check is a host choice mirroring the DM.
 | `SQL_DRIVER_PROMPT` | always | prefilled even when complete |
 | `SQL_DRIVER_COMPLETE_REQUIRED` | only when schema-required values are missing | same decision as COMPLETE; the prompt disables non-required controls |
 
+- When the application string carries an explicit `DRIVER`, the DSN lookup is
+  suppressed (`connect-dsn-resolution.md` §G): "DSN + explicit merge" in the
+  table means the explicit application keywords only, with no DSN-entry values.
+  The matrix itself is unchanged.
 - "Required" means schema-required. With no setup schema configured there are
   no schema-required values, so COMPLETE and COMPLETE_REQUIRED never prompt
   (this preserves the shipped `driver.properties` behavior and the phase-3a
@@ -113,8 +117,9 @@ the driver-side check is a host choice mirroring the DM.
 
 - Prompting runs the shared setup engine in `Mode::ConnectPrompt`. Engine
   identity: the `DRIVER` keyword, else the resolved DSN's `Driver=` value, per
-  ADR 0005 §9; default `flex-odbc`. The engine is loaded lazily, only when a
-  prompt is needed.
+  ADR 0005 §9; default `flex-odbc`. With an explicit `DRIVER` the DSN term is
+  absent (`connect-dsn-resolution.md` §G), so identity is the explicit keyword.
+  The engine is loaded lazily, only when a prompt is needed.
 - The configured provider runs when present; otherwise the built-in Win32
   dialog runs, parented to the decimal `HWND`.
 - Cancel (provider `action: "cancel"` or dialog cancel) returns `SQL_NO_DATA`
@@ -127,14 +132,18 @@ the driver-side check is a host choice mirroring the DM.
 - A sidecar rejection after a successful prompt maps through the existing
   operation reply and must not re-open the dialog or re-invoke the provider.
 - Prefill: resolved DSN values + explicit application keywords (winning) +
-  schema defaults.
+  schema defaults. With an explicit `DRIVER` the DSN lookup is suppressed
+  (`connect-dsn-resolution.md` §G), so the DSN term is empty and only explicit
+  keywords + schema defaults prefill.
 
 ### OutConnectionString after a prompt
 
 - Start from the phase-3a merged keyword set: explicit application keywords
-  keep input order and win; DSN-entry keywords fill gaps. Overlay every
-  prompted/defaulted value, then append prompted keys not already present in
-  schema document order.
+  keep input order and win; DSN-entry keywords fill gaps. With an explicit
+  `DRIVER` there is no DSN merge (`connect-dsn-resolution.md` §G): start from
+  the raw input's explicit keywords, and no DSN-entry value appears. Overlay
+  every prompted/defaulted value, then append prompted keys not already present
+  in schema document order.
 - Render `key=value;` with the existing brace-quoting; `DSN` first and `DRIVER`
   next; reserved keys (`DSN`, `DRIVER`, `UID`, `PWD`) upper-cased; values
   case-sensitive.
@@ -174,7 +183,9 @@ The captures cannot observe flex's driver-side matrix, the prompt, cancel, or
 the completed string. These are frozen as host tests the coder adds in
 `test-harness/tests/connection_driver_connect_prompt.rs`, using the mock
 sidecar, the stub setup provider, and the `ScriptedDialog` seam from
-`flex_odbc::setup::engine`. One line per test.
+`flex_odbc::setup::engine`. One line per test. The explicit-`DRIVER`
+suppression tests are frozen in `connect-dsn-resolution.md` §H; the tests below
+that seed a DSN without an explicit `DRIVER` are unchanged.
 
 ### Matrix and null HWND
 
@@ -279,3 +290,6 @@ sidecar, the stub setup provider, and the `ScriptedDialog` seam from
   This is a coverage gap, not a reference/capture conflict.
 - Phase 3a's `driver_connect_registered_dsn_truncated_output` stays in the
   golden replay set; this spec adds no `PENDING_REPLAY` entry.
+- The explicit-`DRIVER`/DSN suppression and its reference tension are recorded
+  and resolved in `connect-dsn-resolution.md` (§G and "Conflicts / pending").
+  This spec's DriverCompletion matrix, captures, and replay set are unchanged.

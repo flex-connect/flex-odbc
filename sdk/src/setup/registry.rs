@@ -194,13 +194,22 @@ impl OdbcIni {
     /// Resolve the application's `DSN` keyword against ODBC.INI and return the
     /// canonical completed connection string.
     ///
-    /// `None` means the input carries no usable `DSN`, names an unregistered
-    /// data source, or the registry cannot be read; the caller forwards and
-    /// echoes the input unchanged in every one of those cases. A blank `DSN`
-    /// is treated as absent. Resolution reads only the parser and the registry:
-    /// it never consults the setup schema.
+    /// `None` means the input carries an explicit `DRIVER`, no usable `DSN`,
+    /// names an unregistered data source, or the registry cannot be read; the
+    /// caller forwards and echoes the input unchanged in every one of those
+    /// cases. A blank `DSN` is treated as absent. Resolution reads only the
+    /// parser and the registry: it never consults the setup schema.
+    ///
+    /// An explicit `DRIVER` suppresses the lookup entirely: the reference's
+    /// Driver Guidelines say a driver that receives the `DRIVER` keyword cannot
+    /// retrieve data-source information from the system information. Detection
+    /// is presence-based and ASCII case-insensitive, so `DRIVER=` (blank) and
+    /// either keyword order suppress. No ODBC.INI scope is read in that case.
     pub fn resolve(&self, input: &str) -> Option<String> {
         let explicit = ConnectionString::parse(input).ok()?;
+        if explicit.get("DRIVER").is_some() {
+            return None;
+        }
         let name = explicit.dsn_name()?;
         if name.trim().is_empty() {
             return None;
@@ -807,5 +816,57 @@ mod tests {
             ini.resolve("DSN=Sales;"),
             Some("DSN=Sales;DRIVER=Driver;Server=stored;".to_owned())
         );
+    }
+
+    #[test]
+    fn resolve_skips_registry_when_driver_is_explicit() {
+        let (ini, _root, _env) = fixture();
+        ini.write_dsn(
+            Scope::User,
+            "Sales",
+            "Stored Driver",
+            &values(&[("Server", "stored")]),
+        )
+        .expect("write");
+
+        // The registered DSN would resolve to a merged string; `None` proves
+        // the lookup was skipped and the caller forwards the raw input.
+        let raw = "DSN=Sales;DRIVER=App Driver;Server=explicit;";
+        assert_eq!(ini.resolve(raw), None);
+        assert!(raw.contains("DSN=Sales;"), "the raw input keeps its DSN");
+    }
+
+    #[test]
+    fn resolve_detects_driver_case_insensitively() {
+        let (ini, _root, _env) = fixture();
+        ini.write_dsn(Scope::User, "Sales", "Stored Driver", &BTreeMap::new())
+            .expect("write");
+
+        for key in ["DRIVER", "Driver", "driver"] {
+            let raw = format!("DSN=Sales;{key}=App Driver;");
+            assert_eq!(ini.resolve(&raw), None, "{key}");
+            assert!(raw.contains(key), "the raw spelling is preserved");
+        }
+    }
+
+    #[test]
+    fn resolve_blank_driver_still_suppresses_lookup() {
+        let (ini, _root, _env) = fixture();
+        ini.write_dsn(Scope::User, "Sales", "Stored Driver", &BTreeMap::new())
+            .expect("write");
+
+        assert_eq!(ini.resolve("DSN=Sales;DRIVER=;"), None);
+        assert_eq!(ini.resolve("DSN=Sales;DRIVER={};"), None);
+        assert_eq!(ini.resolve("DSN=Sales;DRIVER=   ;"), None);
+    }
+
+    #[test]
+    fn resolve_driver_position_does_not_matter() {
+        let (ini, _root, _env) = fixture();
+        ini.write_dsn(Scope::User, "Sales", "Stored Driver", &BTreeMap::new())
+            .expect("write");
+
+        assert_eq!(ini.resolve("DSN=Sales;DRIVER=App Driver;"), None);
+        assert_eq!(ini.resolve("DRIVER=App Driver;DSN=Sales;"), None);
     }
 }

@@ -1,9 +1,12 @@
 # Connect-time DSN resolution and OutConnectionString (Phase 6, ADR 0005 phase 3a)
 
 Task: `6-setup-dsn-resolution`. Branch: `feat/setup-dsn-resolution`.
+Follow-up: `6-setup-explicit-driver-dsn`, branch `feat/setup-explicit-driver-dsn`.
 
 Scope: `driver_connect` and `connect` resolve `DSN=` from ODBC.INI and complete
-`OutConnectionString`. This is phase 3a only. Phase 3b
+`OutConnectionString`. This is phase 3a only. The follow-up is spec-only: an
+explicit `DRIVER` keyword suppresses the ODBC.INI lookup entirely (§G). It adds
+no capture, no `REQUIRED_SCENARIOS` entry, and no replay change. Phase 3b
 (`6-setup-prompt-modes`) owns the `DriverCompletion` matrix, the prompting
 dialog, null-`HWND` `IM008`, `SQL_NO_DATA` on cancel, and `NOPROMPT`
 missing-required `08001`. No `sdk/`, `proto/`, mock, sample, or script change is
@@ -184,6 +187,24 @@ If the user cancels a dialog box presented by the Driver Manager or the driver, 
 
 For information about how the Driver Manager and the driver interact during the connection process, see [SQLConnect Function](sqlconnect-function).
 
+#### Explicit `DRIVER` and the system information (the lines this follow-up turns on)
+
+Verbatim from the same page (already quoted in full above; repeated here because
+§G turns on it):
+
+> The driver checks whether the connection string passed to it by the Driver Manager contains the **DSN** or **DRIVER** keyword. If the connection string contains the **DRIVER** keyword, the driver cannot retrieve information about the data source from the system information. If the connection string contains the **DSN** keyword or does not contain either the **DSN** or the **DRIVER** keyword, the driver can retrieve information about the data source from the system information as follows:
+>
+> 1. If the connection string contains the **DSN** keyword, the driver retrieves the information for the specified data source.
+> 2. If the connection string does not contain the **DSN** keyword, the specified data source is not found, or the **DSN** keyword is set to "DEFAULT", the driver retrieves the information for the Default data source.
+
+The tension §G resolves is the Comments line:
+
+> If any keywords are repeated in the connection string, the driver uses the value associated with the first occurrence of the keyword. If the **DSN** and **DRIVER** keywords are included in the same connection string, the Driver Manager and the driver use whichever keyword appears first.
+
+and the Driver Manager Guidelines line:
+
+> If the connection string specified by the application contains the **DRIVER** keyword, the Driver Manager copies the connection string specified by the application.
+
 ### SQLConnect
 
 #### Arguments
@@ -263,7 +284,8 @@ noted) and the reference digest.
 
 ### A. DSN lookup and merge
 
-1. Resolve `DSN=` in `driver_connect` and in `connect`'s `ServerName`. Read the
+1. Resolve `DSN=` in `driver_connect` and in `connect`'s `ServerName`, unless
+   the application string carries an explicit `DRIVER` (§G). Read the
    user DSN (`HKCU\SOFTWARE\ODBC\ODBC.INI\<DSN>`), then the system DSN
    (`HKLM\...`), matching `SQLGetConfigMode`'s `BOTH` order; reuse
    `setup::registry::OdbcIni::read_dsn`. The scan stops at the first scope that
@@ -279,12 +301,17 @@ noted) and the reference digest.
      associated with the first occurrence of the keyword").
    - `DRIVER` comes from the DSN entry's `Driver` value when the application
      supplies no `DRIVER`; an explicit `DRIVER`/`Driver=` wins over the DSN's
-     value (ADR 0005 §9). The DSN entry's `Driver` value is not forwarded as
-     `Driver=` under its registry spelling; it is the `DRIVER` keyword.
+     value (ADR 0005 §9) — but an explicit `DRIVER` suppresses the lookup
+     entirely, so this merge never runs (§G). The DSN entry's `Driver` value is
+     not forwarded as `Driver=` under its registry spelling; it is the
+     `DRIVER` keyword.
    - `DSN=` is retained from the application string.
 3. Forward the merged keyword set to the sidecar as the `connect` request's
    connection string. The sidecar receives the merged set, not the raw input.
-4. A DSN absent from both scopes is forwarded unchanged, byte for byte. The
+   When §G suppresses the lookup, the raw application string is forwarded
+   instead.
+4. A DSN absent from both scopes, or an input carrying an explicit `DRIVER`
+   (§G), is forwarded unchanged, byte for byte. The
    driver does not synthesize `IM002`; the Driver Manager owns that lookup
    (ADR 0005 §6; capture `driver_connect_dsn_not_found_noprompt`,
    `sqlconnect_dsn_not_found`).
@@ -296,10 +323,11 @@ noted) and the reference digest.
 
 1. When a DSN was resolved, `OutConnectionString` is the merged/completed
    string in canonical `key=value;` form. When no DSN was resolved (for example
-   a `NOPROMPT` connect whose input has no `DSN=`), it is the raw echo of the
-   input, preserving today's captured behavior, including
-   `connect_truncated_output`. The replay runner substitutes `DSN=replay;` for
-   every captured `"default"`/`"given"` input, so `connect_truncated_output`
+   a `NOPROMPT` connect whose input has no `DSN=` or carries an explicit
+   `DRIVER`, §G), it is the raw echo of the input, preserving today's captured
+   behavior, including `connect_truncated_output`. The replay runner substitutes
+   `DSN=replay;` for every captured `"default"`/`"given"` input, so
+   `connect_truncated_output`
    does not pin the no-DSN raw bytes; the coder pins the no-DSN raw echo with a
    host unit test that passes the original string.
 2. Canonical form (frozen for host unit tests):
@@ -324,7 +352,9 @@ noted) and the reference digest.
 
 ### C. `connect` (SQLConnect)
 
-1. `ServerName` is the DSN. Resolve it with the same algorithm. `UserName` and
+1. `SQLConnect` has no `DRIVER` keyword, so §G never applies to it; the
+   `ServerName` resolution below is unchanged. `ServerName` is the DSN. Resolve
+   it with the same algorithm. `UserName` and
    `Authentication` become explicit `UID`/`PWD` keywords, so they win over a
    DSN value; a null pointer or zero length supplies none.
 2. The merged set is forwarded to the sidecar. `SQLConnect` has no output
@@ -365,9 +395,90 @@ must not change them without the architect.
 ### F. Empty or blank `DSN` (architect-confirmed)
 
 A `DSN` keyword whose value is empty or blank is treated as absent: the input
-is forwarded unchanged, as with an unregistered DSN. `SQLConnect`'s empty
-`ServerName` keeps its existing `IM002` before resolution. The Driver Manager
-owns the reference's invalid-DSN diagnostics for direct callers.
+is forwarded unchanged, as with an unregistered DSN. An explicit `DRIVER`
+takes precedence over this section: the lookup is skipped even when `DSN=` is
+present and valid (§G). `SQLConnect`'s empty `ServerName` keeps its existing
+`IM002` before resolution. The Driver Manager owns the reference's invalid-DSN
+diagnostics for direct callers.
+
+### G. Explicit `DRIVER` suppresses the DSN lookup (follow-up `6-setup-explicit-driver-dsn`)
+
+The deferred item `2026-12-06 — Explicit DRIVER with DSN` is decided. The
+driver-side Driver Guidelines govern.
+
+1. Detection. The trigger is the presence of a `DRIVER` attribute key in the
+   application connection string, matched ASCII case-insensitively (`DRIVER`,
+   `Driver`, `driver`). It is presence-based: a blank value (`DRIVER=`) still
+   counts, because the reference says "If the connection string contains the
+   **DRIVER** keyword, ..." (host choice following that wording). Position
+   relative to `DSN` does not matter: `DSN=...;DRIVER=...` and
+   `DRIVER=...;DSN=...` both suppress.
+2. Suppression. `OdbcIni::resolve` (and `resolved_connection_string`) returns
+   `None` before reading ODBC.INI: no user-scope read, no system-scope read, no
+   `read_dsn`. The merge helper `dsn::complete_connection_string` is not called
+   and stays a pure function; its unit tests keep their expectations.
+3. Forwarding and echo. The application string is forwarded to the sidecar as
+   the `connect` request's connection string, and `OutConnectionString` is the
+   byte-for-byte raw echo of the application string: original keyword order,
+   spelling/case, braces, whitespace, and trailing semicolon preserved. `DSN=`
+   stays present when the application supplied it. There is no canonical
+   re-render, no synthesized `DRIVER`, and no DSN `Driver=` value. This is the
+   same path as an unregistered DSN today.
+4. No merge, no DSN prefill. No DSN-entry value merges into the connect request
+   or the prompting prefill. The prefill is the explicit application keywords
+   plus schema defaults only; the completed string after a prompt contains no
+   DSN-entry values. The prompt engine identity remains the explicit `DRIVER`
+   (ADR 0005 §9), else `flex-odbc`.
+5. Schema-required values. A schema-required value supplied only by the DSN is
+   missing. `SQL_DRIVER_NOPROMPT` returns `SQL_ERROR`/`08001` naming it in
+   schema order, with no `connect` request; `SQL_DRIVER_COMPLETE` and
+   `SQL_DRIVER_COMPLETE_REQUIRED` prompt; `SQL_DRIVER_PROMPT` prefills without
+   it. The DriverCompletion matrix is unchanged (phase 3b).
+6. Wide form. `driver_connect_w` shares the resolver and applies the same
+   suppression and raw UTF-16LE echo.
+7. `SQLConnect` (ANSI and wide) has no `DRIVER` keyword and is unchanged: its
+   `ServerName` resolution keeps merging the registered DSN (§C).
+
+### H. Host-conformance tests (frozen names, follow-up)
+
+Resolver-level unit tests beside the existing `resolve_*` tests in
+`sdk/src/setup/registry.rs`:
+
+- `resolve_skips_registry_when_driver_is_explicit` - a registered `DSN=` plus an explicit `DRIVER` returns `None`, proving the lookup was skipped, and the raw input (including `DSN=`) is forwarded/echoed unchanged.
+- `resolve_detects_driver_case_insensitively` - `DRIVER`, `Driver`, and `driver` all suppress; the raw spelling is preserved in the echo.
+- `resolve_blank_driver_still_suppresses_lookup` - `DRIVER=` with an empty value suppresses (presence-based).
+- `resolve_driver_position_does_not_matter` - `DRIVER` before or after `DSN` suppresses; there is no first-keyword-wins.
+
+Boundary tests with the mock sidecar (`test-harness/tests/connection_driver_connect_prompt.rs` or a sibling `connection_explicit_driver.rs`):
+
+- `driver_connect_noprompt_explicit_driver_forwards_raw_and_echoes_raw` - NOPROMPT with a registered DSN and explicit `DRIVER` sends the raw input to the sidecar and echoes it byte for byte.
+- `driver_connect_w_explicit_driver_suppresses_lookup` - the wide form forwards and echoes the raw UTF-16LE input unchanged.
+- `driver_connect_prompt_explicit_driver_prefill_omits_dsn_values` - PROMPT prefills from explicit keywords + schema defaults only; no DSN-entry value.
+- `driver_connect_prompt_explicit_driver_completed_string_omits_dsn_values` - the completed string contains the explicit `DRIVER` and prompted values but no DSN-entry values.
+- `driver_connect_complete_explicit_driver_echoes_raw_when_complete` - COMPLETE with enough explicit values connects without a dialog and echoes the raw input.
+- `driver_connect_complete_explicit_driver_prompts_when_dsn_only_required_missing` - a DSN-only schema-required value is missing, so COMPLETE prompts; prefill and completed string omit the DSN value.
+- `driver_connect_noprompt_explicit_driver_dsn_only_required_08001` - the same input under NOPROMPT is `SQL_ERROR`/`08001` naming the value, with no `connect` request.
+- `connect_resolution_unchanged_by_driver_suppression` - `connect` still merges the registered DSN because SQLConnect has no `DRIVER` keyword.
+- `connect_w_resolution_unchanged_by_driver_suppression` - the wide form does the same.
+
+Existing phase-3a host tests whose expectation changes: none. The existing
+`resolve_*` unit tests in `sdk/src/setup/registry.rs`
+(`resolve_merges_the_registry_entry_and_completes_the_string`,
+`resolve_prefers_explicit_values_and_the_first_occurrence`,
+`resolve_prefers_the_user_scope`,
+`resolve_returns_none_for_absent_blank_or_unregistered_dsns`,
+`resolve_treats_a_registry_read_error_as_absent`,
+`resolve_without_a_driver_still_uses_the_other_values`,
+`resolve_uses_sqlconnect_arguments_as_explicit_uid_and_pwd`,
+`resolve_does_not_require_a_setup_schema`) pass no explicit `DRIVER` and keep
+their expectations. The pure merge-helper tests in `sdk/src/setup/dsn.rs`,
+including `completion_prefers_an_explicit_driver_over_the_stored_value`, keep
+their expectations because suppression is pinned at the resolver boundary,
+before the helper. The phase-3b prompt tests that seed a DSN
+(`driver_connect_prompt_always_prompts_even_when_complete`,
+`driver_connect_prompt_completed_string_merge_order_and_quoting`,
+`driver_connect_prompt_does_not_persist`) pass no explicit `DRIVER` and keep
+their expectations.
 
 ## Scenarios
 
@@ -383,6 +494,12 @@ removes it in a `finally`; no credentials are written to the registry (the
 `Uid`/`Pwd` values travel only in the connection string, which the capture
 never records) and no DSN survives the run.
 
+The follow-up adds no capture. The suppression is not headlessly observable
+through `odbc32.dll` and the installed SQL Server driver: with `DRIVER` present
+the Driver Manager copies the application string, and the installed driver
+cannot reveal whether flex consulted ODBC.INI. The six scenarios above keep
+their names, order, and classification.
+
 ## Expected outcomes
 
 | Call | Return | SQLSTATE | Match |
@@ -395,9 +512,14 @@ never records) and no DSN survives the run.
 | `sqlconnect_registered_dsn` `SQLConnect` | `SQL_SUCCESS_WITH_INFO` | `01000` | `return`, `sql_state` |
 
 The `01000` rows assert only the first informational record; the SQL Server
-message text and native errors stay unmatched.
+message text and native errors stay unmatched. The follow-up adds no row: the
+table is unchanged.
 
 ## Replay plan
+
+The follow-up adds no scenario, no `DriverApi` method, no `REQUIRED_SCENARIOS`
+entry, and no `PENDING_REPLAY` entry; `replayable_scenarios_are_the_expected_set`
+is unchanged. The per-scenario outcomes below are unchanged.
 
 - `DriverApi` methods needed: none new. `driver_connect` and `connect` already
   exist in `test-harness/src/function_baseline_replay.rs`
@@ -443,12 +565,12 @@ message text and native errors stay unmatched.
 
 ## Conflicts / pending
 
-- The capture cannot establish flex's driver-side merge or its canonical
-  `OutConnectionString`: the baseline runs through `odbc32.dll` and the legacy
-  SQL Server driver, and the only observable text would contain credentials.
-  The ADR §6 and reference expectations above are therefore host-conformance
-  assertions, not captures. This is a coverage gap, not a reference/capture
-  conflict.
+- The capture cannot establish flex's driver-side merge, its explicit-`DRIVER`
+  suppression, or its canonical `OutConnectionString`: the baseline runs
+  through `odbc32.dll` and the legacy SQL Server driver, and the only
+  observable text would contain credentials. The ADR §6 and reference
+  expectations above are therefore host-conformance assertions, not captures.
+  This is a coverage gap, not a reference/capture conflict.
 - The reference's Driver Guidelines describe a Default-data-source fallback for
   an absent `DSN` (or `DSN=DEFAULT`). ADR 0005 §6 deliberately leaves that
   fallback to the Driver Manager by forwarding an absent DSN unchanged; the
@@ -456,17 +578,25 @@ message text and native errors stay unmatched.
   capture conflict.
 - Where the reference's "first occurrence" rule and the Driver Guidelines'
   explicit-value rule meet, this spec freezes explicit values winning and the
-  DSN entry filling the gaps (§A.2). An explicit `DRIVER` wins over the DSN's
-  `Driver` value; this is how ADR 0005 §9's "the `DRIVER` keyword or the
-  resolved DSN's `Driver=` value" ordering reads, and it supersedes a literal
-  "`Driver=` comes from the DSN entry" in §6.
-- Reference vs ADR, recorded in `docs/deferred.md` (2026-12-06): the Driver
-  Guidelines also say "If the connection string contains the DRIVER keyword,
-  the driver cannot retrieve information about the data source from the system
-  information." ADR 0005 §6 asks the host to merge the DSN regardless; §A.2
-  keeps that behavior (explicit `DRIVER` wins, the rest of the DSN still
-  fills). Whether an explicit `DRIVER` should suppress the lookup is an open
-  product decision; behavior does not change until it is settled.
+  DSN entry filling the gaps (§A.2) only when the application string carries no
+  `DRIVER`. An explicit `DRIVER` suppresses the lookup entirely (§G), so the
+  DSN's `Driver` value is never consulted. This supersedes the earlier reading
+  of ADR 0005 §9's "the `DRIVER` keyword or the resolved DSN's `Driver=` value"
+  ordering and the literal "`Driver=` comes from the DSN entry" in §6.
+- **Reference tension, resolved by the queue decision
+  (`6-setup-explicit-driver-dsn`):** the Comments line says "If the DSN and
+  DRIVER keywords are included in the same connection string, the Driver
+  Manager and the driver use whichever keyword appears first", while the Driver
+  Guidelines say a `DRIVER` keyword prevents the driver from retrieving
+  information from the system information. For `DSN=...;DRIVER=...` the two
+  cannot both hold (the Comments line would have the driver resolve the DSN
+  when `DSN` is first). The driver-side Driver Guidelines govern: presence of
+  `DRIVER` suppresses the lookup regardless of keyword order. The Driver
+  Manager's own "whichever appears first" choice is outside the driver ABI
+  (the DM has already constructed `InConnectionString`), so the DM path is
+  unchanged. Recorded as resolved in `docs/deferred.md`.
 - Phase 3b items (prompting, `IM008`, `SQL_NO_DATA` on cancel,
-  `NOPROMPT` missing-required `08001`) remain out of scope and are not
-  asserted here.
+  `NOPROMPT` missing-required `08001`) are owned by
+  `sql-driver-connect-prompt-modes.md`; the capture scenarios here do not
+  assert them. §G.5 and §H reuse the phase-3b `08001` rule for the
+  explicit-`DRIVER` case.

@@ -765,10 +765,11 @@ pub unsafe extern "system" fn SQLFreeConnect(connection_handle: SQLHDBC) -> SQLR
 /// Resolve the application's `DSN` keyword against ODBC.INI.
 ///
 /// Returns the canonical completed connection string when a data source
-/// section resolves, or `None` when the input has no usable `DSN`, names an
-/// unregistered data source, or the registry cannot be read. `None` means the
-/// shared connect path forwards and echoes the input unchanged. Resolution is
-/// the setup parser plus the registry only; it never reads the setup schema.
+/// section resolves, or `None` when the input carries an explicit `DRIVER`, has
+/// no usable `DSN`, names an unregistered data source, or the registry cannot
+/// be read. `None` means the shared connect path forwards and echoes the input
+/// unchanged. Resolution is the setup parser plus the registry only; it never
+/// reads the setup schema.
 #[cfg(windows)]
 fn resolved_connection_string(connection_string: &str) -> Option<String> {
     crate::setup::registry::OdbcIni::from_env().resolve(connection_string)
@@ -934,10 +935,18 @@ fn plan_connect(
     };
 
     let ini = OdbcIni::from_env();
-    let dsn_name = explicit
-        .dsn_name()
-        .filter(|name| !name.trim().is_empty())
-        .map(str::to_owned);
+    // An explicit `DRIVER` suppresses the DSN lookup (`OdbcIni::resolve` and
+    // the reference's Driver Guidelines): the prompt must not read the DSN
+    // entry, pass a DSN to the engine/provider, or use DSN values for prefill.
+    // The identity below is then the explicit `DRIVER`, else `flex-odbc`.
+    let dsn_name = if explicit.get("DRIVER").is_some() {
+        None
+    } else {
+        explicit
+            .dsn_name()
+            .filter(|name| !name.trim().is_empty())
+            .map(str::to_owned)
+    };
     let stored = match dsn_name.as_deref() {
         Some(name) => match ini.read_dsn(name) {
             Ok(entry) => entry,

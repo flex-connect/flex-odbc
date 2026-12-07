@@ -154,7 +154,7 @@ driver behavior to resolve an item silently.
   `FLEX_ODBC_CONFIG` setup in the ABI and mock-conformance tests (a shared
   helper), in a test-only PR. Low; no driver behavior change.
 
-### 2026-12-06 — Explicit DRIVER with DSN: reference says no system-information lookup — open
+### 2026-12-06 — Explicit DRIVER with DSN: reference says no system-information lookup — resolved
 - Found by: reviewer, while reviewing `6-setup-dsn-resolution`
 - Observed: `setup::dsn::complete_connection_string` merges the DSN entry even
   when the application supplies an explicit `DRIVER`, with the explicit
@@ -165,10 +165,19 @@ driver behavior to resolve an item silently.
   and §9 says a connection uses "the `DRIVER` keyword or the resolved DSN's
   `Driver=` value"; the phase-6 spec freezes explicit values winning and the
   DSN filling the gaps.
-- Needed: decide whether an explicit `DRIVER` should suppress the DSN lookup
-  (reference-literal) or keep the merge (ADR/current behavior). Current
-  behavior is the ADR/spec one and does not change until the decision. Not
-  captured; escalate with the next setup/connect review.
+- Resolved: `6-setup-explicit-driver-dsn` (queue decision). The driver-side
+  Driver Guidelines govern. A `DRIVER` keyword present in the application
+  connection string (ASCII case-insensitive, any position relative to `DSN`)
+  suppresses the ODBC.INI lookup entirely: no DSN values merge, no DSN-driven
+  prefill, and the raw input is forwarded and echoed unchanged. A
+  schema-required value supplied only by the DSN is missing. `SQLConnect` has
+  no `DRIVER` keyword and keeps merging. The reference's Comments line "If the
+  DSN and DRIVER keywords are included in the same connection string, the
+  Driver Manager and the driver use whichever keyword appears first" is in
+  tension with the Driver Guidelines; the fixture records the tension and
+  follows the Driver Guidelines. Not captured (not headlessly observable);
+  host tests are frozen in `docs/test-specs/phase-6/connect-dsn-resolution.md`
+  §G-§H.
 
 ### 2026-12-06 — Two connection-string `quote_value` implementations — resolved
 - Found by: coder, while implementing `6-setup-schema-dsn`
