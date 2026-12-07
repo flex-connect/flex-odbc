@@ -3,9 +3,9 @@
 //! A [`Session`] is the protocol half of a sidecar connection: it holds the
 //! pending waiters, the one-data and one-cancel round-trip slots, the in-flight
 //! record cancel reads, request-id routing, the `supports_cancel` capability,
-//! and the per-request deadline. Process supervision (spawn, threads, abort)
-//! lives in [`crate::supervisor::ProcessSupervisor`], which shares a `Session`
-//! with its reader and writer threads.
+//! and the per-request deadline. Session supervision (spawn or connect,
+//! threads, abort) lives in [`crate::supervisor::SessionSupervisor`], which
+//! shares a `Session` with its reader and writer threads.
 //!
 //! ## Dispatch
 //!
@@ -26,9 +26,10 @@
 //! ## Deadlines
 //!
 //! Every request and cancel acknowledgement waits under the per-request
-//! deadline from `ipc.timeout.ms`. A missed deadline loses the session: the
-//! caller aborts through the transport seam, and later calls fail fast
-//! (ADR 0002 decision 2).
+//! deadline from `ipc.timeout.ms`. A missed deadline follows the transport's
+//! fate: the pipe kills the session, so later calls fail fast (ADR 0002
+//! decision 2), while gRPC cancels only the request and keeps the session
+//! usable (ADR 0007 §3).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -1,19 +1,20 @@
-//! Sidecar process supervision.
+//! Sidecar session supervision.
 //!
-//! A [`ProcessSupervisor`] owns the process half of a sidecar connection: the
-//! spawned child and its job, the transport abort action that kills it, the
-//! writer queue, and the reader and writer threads. The protocol half lives in
+//! A [`SessionSupervisor`] owns the transport half of a sidecar connection: the
+//! split send and receive halves, the transport abort action, the writer queue,
+//! the reader and writer threads, and the [`SessionFate`] the transport selects
+//! for a missed deadline. The protocol half lives in
 //! [`crate::session::Session`], which the supervisor shares with both threads.
 //!
-//! The sidecar is spawned with `std::process::Command`. Its stderr is kept
-//! separate from stdout because stdout carries the framed protobuf stream:
-//! anything a sidecar prints there would be read as a frame.
+//! The pipe constructor spawns the sidecar with `std::process::Command`. Its
+//! stderr is kept separate from stdout because stdout carries the framed
+//! protobuf stream: anything a sidecar prints there would be read as a frame.
 //!
-//! One reader thread owns stdout and dispatches each response to its waiter by
-//! `request_id`; a writer thread owns stdin and writes queued requests in
-//! order, so a caller never blocks in a message write without a deadline. The
-//! environment clones the sidecar handle so the registry lock is never held
-//! across a round trip (ADR 0002 decision 3).
+//! One reader thread owns the receive half and dispatches each response to its
+//! waiter by `request_id`; a writer thread owns the send half and writes queued
+//! requests in order, so a caller never blocks in a message write without a
+//! deadline. The environment clones the sidecar handle so the registry lock is
+//! never held across a round trip (ADR 0002 decision 3).
 
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -28,9 +29,21 @@ use crate::ipc::{SessionAbort, SessionParts, SessionReceiver, SessionSender, Ses
 use crate::platform::CommandSpec;
 use crate::session::{Session, lock};
 
-pub(crate) struct ProcessSupervisor {
-    /// The transport action a missed deadline requires. It owns the child and
-    /// its job after spawn.
+/// How a missed `ipc.timeout.ms` deadline affects the session (ADR 0007 §3).
+#[derive(Clone, Copy)]
+pub(crate) enum SessionFate {
+    /// The pipe cannot interrupt a blocking read, so kill and reap the child.
+    KillsSession,
+    /// gRPC can cancel the RPC, so the session stays usable.
+    #[cfg(feature = "grpc")]
+    AbortsRequest,
+}
+
+pub(crate) struct SessionSupervisor {
+    /// The action a missed deadline takes for this transport.
+    fate: SessionFate,
+    /// The transport's abort and close action. For the pipe it owns the child
+    /// and its job after spawn.
     abort: Box<dyn SessionAbort>,
     /// Requests queued for the writer thread. Only this thread touches the
     /// transport, so messages stay atomic and FIFO.
@@ -39,8 +52,9 @@ pub(crate) struct ProcessSupervisor {
     writer_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
-impl ProcessSupervisor {
-    pub(crate) fn spawn(spec: &CommandSpec, session: Arc<Session>) -> Result<Self, SidecarError> {
+impl SessionSupervisor {
+    /// Spawn the pipe sidecar and supervise its stdin/stdout session.
+    pub(crate) fn pipe(spec: &CommandSpec, session: Arc<Session>) -> Result<Self, SidecarError> {
         let mut command = Command::new(&spec.program);
         command
             .args(&spec.args)
@@ -94,6 +108,23 @@ impl ProcessSupervisor {
 
         let transport: Box<dyn SessionTransport> =
             Box::new(PipeTransport::new(stdin, stdout, abort));
+        Self::start(transport, SessionFate::KillsSession, session)
+    }
+
+    /// Connect to a gRPC sidecar endpoint and supervise its channel session.
+    #[cfg(feature = "grpc")]
+    pub(crate) fn grpc(endpoint: &str, session: Arc<Session>) -> Result<Self, SidecarError> {
+        let transport =
+            crate::ipc::grpc::GrpcTransport::connect(endpoint).map_err(SidecarError::Connect)?;
+        Self::start(Box::new(transport), SessionFate::AbortsRequest, session)
+    }
+
+    /// Split the transport seam and start the writer and reader threads.
+    fn start(
+        transport: Box<dyn SessionTransport>,
+        fate: SessionFate,
+        session: Arc<Session>,
+    ) -> Result<Self, SidecarError> {
         let SessionParts {
             sender: session_sender,
             receiver: session_receiver,
@@ -101,7 +132,7 @@ impl ProcessSupervisor {
         } = transport.into_split();
 
         // The writer thread is the only writer, so messages stay atomic and
-        // FIFO. Enqueueing is non-blocking even when the sidecar has stopped
+        // FIFO. Enqueueing is non-blocking even when the peer has stopped
         // reading.
         let (request_sender, request_receiver) = mpsc::channel::<Request>();
         let writer_session = Arc::clone(&session);
@@ -111,7 +142,7 @@ impl ProcessSupervisor {
         {
             Ok(handle) => handle,
             Err(error) => {
-                abort.abort();
+                abort.close();
                 return Err(SidecarError::Spawn(error));
             }
         };
@@ -123,16 +154,17 @@ impl ProcessSupervisor {
         {
             Ok(handle) => handle,
             Err(error) => {
-                // The child is already running; dropping the sender ends the
-                // writer thread and aborting the session unblocks it.
+                // The transport is already open; dropping the sender ends the
+                // writer thread and closing unblocks it.
                 drop(request_sender);
-                abort.abort();
+                abort.close();
                 let _ = writer_thread.join();
                 return Err(SidecarError::Spawn(error));
             }
         };
 
         Ok(Self {
+            fate,
             abort,
             writer: Mutex::new(Some(request_sender)),
             reader: Mutex::new(Some(reader_handle)),
@@ -173,19 +205,49 @@ impl ProcessSupervisor {
         let _ = lock(&self.writer).take();
     }
 
-    /// Kill and reap the sidecar tree.
+    /// Apply the transport's deadline policy after a missed request or cancel
+    /// acknowledgement.
+    pub(crate) fn deadline_missed(&self, session: &Session) {
+        match self.fate {
+            SessionFate::KillsSession => self.kill_session(session),
+            #[cfg(feature = "grpc")]
+            SessionFate::AbortsRequest => self.abort.abort(),
+        }
+    }
+
+    /// Terminate the transport and join the threads.
     ///
-    /// Delegates to the transport abort action, which closes the pipe and
-    /// unblocks both a writer stuck in `write_all` and the reader blocked on
-    /// stdout. Idempotent.
-    pub(crate) fn abort(&self) {
+    /// Both transports close the transport for good: the pipe's default close
+    /// kills and reaps the child, and gRPC cancels in-flight calls and wakes
+    /// the reader with `Closed` so it exits. Idempotent.
+    pub(crate) fn terminate(&self, session: &Session) {
+        session.mark_dead();
+        // Stop queueing first. The sender sits behind a short mutex and the
+        // channel is unbounded, so this cannot wait behind a writer that is
+        // blocked on a full pipe.
+        self.close_writer();
+        self.abort.close();
+        session.wake_waiters();
+        session.clear_in_flight();
+        self.join();
+    }
+
+    /// The pipe's fate: kill and reap the sidecar and mark the session dead.
+    ///
+    /// Closing the transport unblocks both a writer stuck in `write_all` and
+    /// the reader blocked on stdout.
+    fn kill_session(&self, session: &Session) {
+        session.mark_dead();
+        self.close_writer();
         self.abort.abort();
+        session.wake_waiters();
+        session.clear_in_flight();
     }
 
     /// Join the writer thread, then the reader thread.
     ///
-    /// The caller aborts first so both threads are unblocked.
-    pub(crate) fn join(&self) {
+    /// The caller closes the transport first so both threads are unblocked.
+    fn join(&self) {
         if let Some(handle) = lock(&self.writer_thread).take() {
             let _ = handle.join();
         }
@@ -195,16 +257,24 @@ impl ProcessSupervisor {
     }
 
     /// A supervisor with finished thread handles, a live writer channel, and a
-    /// caller-supplied abort action, so policy can be tested without spawning a
-    /// process.
+    /// caller-supplied abort action, so pipe policy can be tested without
+    /// spawning a process.
     #[cfg(test)]
     pub(crate) fn from_parts(abort: Box<dyn SessionAbort>, writer: Sender<Request>) -> Self {
         Self {
+            fate: SessionFate::KillsSession,
             abort,
             writer: Mutex::new(Some(writer)),
             reader: Mutex::new(Some(std::thread::spawn(|| {}))),
             writer_thread: Mutex::new(Some(std::thread::spawn(|| {}))),
         }
+    }
+
+    /// Run the per-request abort action directly, so the reader-loop fate can
+    /// be tested without a deadline.
+    #[cfg(all(test, feature = "grpc"))]
+    pub(crate) fn abort_request(&self) {
+        self.abort.abort();
     }
 
     #[cfg(test)]
@@ -243,12 +313,18 @@ fn write_loop(
 /// The in-flight record is cleared as soon as its response is dispatched, so a
 /// cancel cannot target a request the reader already finished.
 ///
-/// On any receive or decode failure the loop stops, marks the transport dead,
-/// and clears the pending map so waiters fail promptly. A decode failure
-/// surfaces as `IpcError::Decode` from `recv`.
+/// `IpcError::Aborted` is a per-request event: the request's own waiter has
+/// already stopped waiting, so the reader discards it and keeps receiving. This
+/// is how a gRPC timeout leaves the session usable. Every other receive error
+/// or a clean EOF stops the loop and marks the transport dead, so waiters fail
+/// promptly; a decode failure surfaces as `IpcError::Decode` from `recv`.
 fn read_loop(mut receiver: Box<dyn SessionReceiver>, session: Arc<Session>) {
-    while let Ok(response) = receiver.recv() {
-        session.dispatch(response);
+    loop {
+        match receiver.recv() {
+            Ok(response) => session.dispatch(response),
+            Err(IpcError::Aborted) => continue,
+            Err(_) => break,
+        }
     }
 
     session.transport_stopped();

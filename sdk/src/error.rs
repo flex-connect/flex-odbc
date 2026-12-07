@@ -151,6 +151,9 @@ pub enum SidecarError {
 
     #[error("the sidecar did not expose stdin/stdout pipes")]
     MissingStdio,
+
+    #[error("failed to connect to the gRPC sidecar: {0}")]
+    Connect(#[source] IpcError),
 }
 
 #[derive(Debug, thiserror::Error)]

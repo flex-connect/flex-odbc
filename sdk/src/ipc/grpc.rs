@@ -77,6 +77,7 @@ impl GrpcTransport {
         let shared = Arc::new(Shared {
             dead: AtomicBool::new(false),
             abort_sent: AtomicBool::new(false),
+            close_sent: AtomicBool::new(false),
             in_flight: Mutex::new(HashMap::new()),
             results_tx,
         });
@@ -127,6 +128,7 @@ struct TransportState {
 struct Shared {
     dead: AtomicBool,
     abort_sent: AtomicBool,
+    close_sent: AtomicBool,
     in_flight: Mutex<HashMap<u64, CancellationToken>>,
     results_tx: Sender<Result<Response, IpcError>>,
 }
@@ -222,12 +224,32 @@ impl SessionAbort for GrpcAbort {
             return;
         }
 
-        let tokens: Vec<CancellationToken> = lock(&shared.in_flight).values().cloned().collect();
-        for token in tokens {
-            token.cancel();
+        cancel_in_flight(shared);
+        let _ = shared.results_tx.send(Err(IpcError::Aborted));
+    }
+
+    fn close(&self) {
+        let shared = &self.state.shared;
+        // The terminal close happens once: a second call finds the flag set
+        // and queues no second sentinel.
+        if shared.close_sent.swap(true, Ordering::AcqRel) {
+            return;
         }
 
-        let _ = shared.results_tx.send(Err(IpcError::Aborted));
+        // Fail fast from now on and wake the reader with a terminal error.
+        // `abort_sent` keeps a later per-request abort from queueing again.
+        shared.dead.store(true, Ordering::Release);
+        shared.abort_sent.store(true, Ordering::Release);
+        cancel_in_flight(shared);
+        let _ = shared.results_tx.send(Err(IpcError::Closed));
+    }
+}
+
+/// Cancel every call still registered in flight.
+fn cancel_in_flight(shared: &Shared) {
+    let tokens: Vec<CancellationToken> = lock(&shared.in_flight).values().cloned().collect();
+    for token in tokens {
+        token.cancel();
     }
 }
 
@@ -307,33 +329,32 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// An in-process loopback tonic server shared by the transport, sidecar, and
+/// environment tests.
 #[cfg(all(test, feature = "grpc"))]
-mod tests {
-    use super::*;
-
-    use std::net::TcpListener;
-    use std::sync::atomic::AtomicUsize;
-    use std::time::{Duration, Instant};
+pub(crate) mod test_support {
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     use flex_odbc_proto::grpc::sidecar_server::{Sidecar, SidecarServer};
-    use flex_odbc_proto::tonic::codegen::async_trait;
     use flex_odbc_proto::tonic::transport::Server;
-    use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse};
-    use flex_odbc_proto::{ConnectRequest, request};
     use tokio::net::TcpListener as TokioTcpListener;
     use tokio_stream::wrappers::TcpListenerStream;
 
-    const WAIT: Duration = Duration::from_secs(2);
+    use super::MAX_MESSAGE_SIZE;
+
+    /// Bound on every test wait, so a regression fails instead of hanging.
+    pub(crate) const WAIT: Duration = Duration::from_secs(2);
 
     /// A tonic server on its own runtime, listening on loopback.
-    struct TestServer {
+    pub(crate) struct TestServer {
         endpoint: String,
         shutdown: Option<tokio::sync::oneshot::Sender<()>>,
         runtime: Option<tokio::runtime::Runtime>,
     }
 
     impl TestServer {
-        fn start<S: Sidecar>(service: S) -> Self {
+        pub(crate) fn start<S: Sidecar>(service: S) -> Self {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
@@ -373,12 +394,12 @@ mod tests {
             }
         }
 
-        fn endpoint(&self) -> &str {
+        pub(crate) fn endpoint(&self) -> &str {
             &self.endpoint
         }
 
         /// Stop the listener and forcibly close its remaining connections.
-        fn shutdown(mut self) {
+        pub(crate) fn shutdown(mut self) {
             self.stop();
         }
 
@@ -397,6 +418,22 @@ mod tests {
             self.stop();
         }
     }
+}
+
+#[cfg(all(test, feature = "grpc"))]
+mod tests {
+    use super::*;
+
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::{Duration, Instant};
+
+    use flex_odbc_proto::grpc::sidecar_server::Sidecar;
+    use flex_odbc_proto::tonic::codegen::async_trait;
+    use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse};
+    use flex_odbc_proto::{ConnectRequest, request};
+
+    use super::test_support::{TestServer, WAIT};
 
     /// Echo the request id with protocol version 1.
     struct Echo;
