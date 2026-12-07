@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "groups": [
+    {
+      "name": "Connection",
+      "properties": [
+        {
+          "key": "Description",
+          "label": "Description",
+          "type": "string",
+          "help": "Optional description for this data source."
+        }
+      ]
+    }
+  ]
+}

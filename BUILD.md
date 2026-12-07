@@ -48,6 +48,15 @@ sidecar:
 .\scripts\build-sdk.ps1
 ```
 
+`.\scripts\build-sdk.ps1 -Register` additionally registers the built 64-bit
+driver and setup DLL in `HKLM\SOFTWARE\ODBC\ODBCINST.INI`, stages
+`config\setup-schema.json` beside the driver, and sets the user
+`FLEX_ODBC_SAMPLE_DATA` to `test-data`. Registration requires elevation; run the
+script from an elevated shell to avoid the prompt. The default build does not
+register, which keeps the CI `dm-tier` job's own provisioning precondition
+intact. The registered setup DLL uses the generic DSN dialog described by the
+staged schema.
+
 The driver resolves its sidecar configuration at `SQLAllocHandle(SQL_HANDLE_ENV)`
 in this order (highest precedence first):
 

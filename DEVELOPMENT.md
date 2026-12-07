@@ -278,8 +278,8 @@ connect failure, or discovery/spawn failure), so the sidecar is reaped and a
 configuration failure is inline rather than a panic. The headless
 `ScriptedConnectionTester` covers the model without a window.
 
-A manual 64-bit `odbcad32.exe` smoke is documented and opt-in: build with
-`.\scripts\build-sdk.ps1`, register the setup DLL and a driver/DSN, then Add
+A manual 64-bit `odbcad32.exe` smoke is documented and opt-in: build and
+register with `.\scripts\build-sdk.ps1 -Register`, then Add
 (tabs, scrolling, masked secrets), click **Test** and see the inline success,
 Save over the existing name and confirm the overwrite, reopen to Configure, and
 Remove with confirmation.
@@ -608,6 +608,7 @@ cargo test -p flex-odbc-test-harness -- --test-threads=1       # harness unit + 
 dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj    # C# sample
 mvn -B -f samples\java-sample\pom.xml test                     # Java sample
 .\scripts\test.ps1                                             # Rust, all samples, replay, queries, exports
+.\scripts\build-sdk.ps1 -Register                              # build and register the 64-bit driver locally (elevated)
 .\scripts\test-dm.ps1                                          # DM lifecycle + query coverage against an already-provisioned DSN
 .\scripts\test-dm.ps1 -Provision                               # create the missing HKLM driver and HKCU DSN (elevated), run, clean up
 .\scripts\build-sdk.ps1; .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup   # the CI dm-tier job sequence
