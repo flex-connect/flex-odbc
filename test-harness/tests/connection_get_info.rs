@@ -37,8 +37,18 @@ fn connection_get_info() {
     let env = alloc_env();
     let dbc = alloc_connect(env);
 
-    // An allocated but unconnected connection is 08003.
-    assert_eq!(get_info(dbc, SQL_DRIVER_NAME, 256, false).0, SQL_ERROR);
+    // Host-owned values are available on an allocated-but-unconnected DBC:
+    // the Windows DM probes SQL_DRIVER_ODBC_VER before connect to classify
+    // the driver as ODBC 3.x. Forwarded values still require a connection.
+    for (info_type, expected_length) in [
+        (SQL_DRIVER_NAME, 13),
+        (SQL_DRIVER_VER, 10),
+        (SQL_DRIVER_ODBC_VER, 5),
+    ] {
+        let (code, _, length) = get_info(dbc, info_type, 256, false);
+        assert_eq!((code, length), (SQL_SUCCESS, expected_length));
+    }
+    assert_eq!(get_info(dbc, SQL_DBMS_NAME, 256, false).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_DBC, dbc, "08003", "get_info before connect");
 
     connect(dbc);

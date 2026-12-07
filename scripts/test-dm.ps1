@@ -5,19 +5,23 @@
 # Default: run the harness DM lifecycle and query coverage through odbc32.dll
 # (cargo builds the harness when it is stale) against the DLLs staged by
 # .\scripts\build-sdk.ps1 and an already-registered driver and test DSN. It
-# skips (exit 0) with a provisioning hint when the staged files or the HKCU
-# user-scope keys are absent, and propagates the harness exit code otherwise.
+# skips (exit 0) with a provisioning hint when the staged files or the
+# system-scope driver registration / user-scope DSN are absent, and propagates
+# the harness exit code otherwise.
 #
 #   .\scripts\test-dm.ps1                 # lifecycle + query coverage against a provisioned setup
-#   .\scripts\test-dm.ps1 -Provision      # create the missing HKCU keys first
+#   .\scripts\test-dm.ps1 -Provision      # create the missing HKLM driver and HKCU DSN (elevated)
 #   .\scripts\test-dm.ps1 -RequireRun     # a skip or a harness SKIP/no-PASS is a failure
 #   .\scripts\test-dm.ps1 -VerifyCleanup  # assert this invocation left nothing behind
 #   .\scripts\test-dm.ps1 -SetupSmoke     # interactive odbcad32 Test-button smoke
 #
-# -Provision creates only the HKCU user-scope keys and values that are absent
-# and removes exactly what this invocation created. It never writes HKLM and
-# modifies no pre-existing driver or DSN key. -RequireRun turns every skip into
-# a FAIL, and -VerifyCleanup checks only the resources this invocation created.
+# -Provision writes the system-scope driver key and ODBC Drivers value under
+# HKLM (requires an elevated shell) and the user DSN under HKCU, creating only
+# missing keys and removing exactly what this invocation created. The Windows
+# DM resolves driver names from HKLM ODBCINST.INI; HKCU is not consulted for
+# driver definitions. A pre-existing driver key is never modified. -RequireRun
+# turns every skip into a FAIL, and -VerifyCleanup checks only the resources
+# this invocation created.
 # -SetupSmoke keeps the manual %SystemRoot%\System32\odbcad32.exe flow: a human
 # adds a user DSN, clicks the setup dialog's Test button, sees the inline
 # success, and removes the DSN.
@@ -51,6 +55,40 @@ function Test-Value([string]$Key, [string]$Name) {
     return ($null -ne $item -and $null -ne $item.PSObject.Properties[$Name])
 }
 
+function Test-Elevated {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Write-DmDiagnostics {
+    Write-Host "DM diagnostics:" -ForegroundColor Yellow
+    foreach ($cmdlet in @("Get-OdbcDriver", "Get-OdbcDsn")) {
+        if (-not (Get-Command $cmdlet -ErrorAction SilentlyContinue)) {
+            Write-Host "  $cmdlet is not available." -ForegroundColor Yellow
+            continue
+        }
+        try {
+            if ($cmdlet -eq "Get-OdbcDriver") {
+                Get-OdbcDriver -Name $DriverName -ErrorAction Stop | Format-List | Out-Host
+            } else {
+                Get-OdbcDsn -Name $DsnName -ErrorAction Stop | Format-List | Out-Host
+            }
+        } catch {
+            Write-Host "  ${cmdlet}: $($_.Exception.Message)" -ForegroundColor Yellow
+        }
+    }
+    foreach ($key in @($DriverKey, $DriverListKey, $DsnKey)) {
+        $item = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
+        if ($item) {
+            Write-Host "  $key =" -ForegroundColor Yellow
+            $item | Format-List | Out-Host
+        } else {
+            Write-Host "  $key is absent" -ForegroundColor Yellow
+        }
+    }
+}
+
 # --- 64-bit host -----------------------------------------------------------
 if (-not [Environment]::Is64BitOperatingSystem) {
     Fail "32-bit Windows is not supported; this tier needs a 64-bit ODBC setup."
@@ -64,8 +102,10 @@ $Dll = Join-Path $RepoRoot "target\release\flex_odbc.dll"
 $SetupDll = Join-Path $RepoRoot "target\release\flex_odbc_setup.dll"
 $Config = Join-Path $RepoRoot "target\release\config\driver.properties"
 
-# --- Registry keys (HKCU user scope only) ----------------------------------
-$InstallerRoot = "HKCU:\SOFTWARE\ODBC\ODBCINST.INI"
+# --- Registry keys ---------------------------------------------------------
+# The Driver Manager resolves driver names from HKLM ODBCINST.INI; user DSNs
+# live under HKCU ODBC.INI.
+$InstallerRoot = "HKLM:\SOFTWARE\ODBC\ODBCINST.INI"
 $DriverKey = Join-Path $InstallerRoot $DriverName
 $DriverListKey = Join-Path $InstallerRoot "ODBC Drivers"
 $IniRoot = "HKCU:\SOFTWARE\ODBC\ODBC.INI"
@@ -99,18 +139,30 @@ function Invoke-Lifecycle {
     # keys existed before the run so the cleanup removes only what this
     # invocation created, deepest first.
     $existedBefore = @{}
-    foreach ($key in @("HKCU:\SOFTWARE", "HKCU:\SOFTWARE\ODBC", $InstallerRoot, $DriverKey, $DriverListKey, $IniRoot, $SourcesKey, $DsnKey)) {
+    foreach ($key in @("HKCU:\SOFTWARE", "HKCU:\SOFTWARE\ODBC", $IniRoot, $DriverKey, $DriverListKey, $SourcesKey, $DsnKey)) {
         $existedBefore[$key] = Test-Path $key
     }
 
     try {
         if ($Provision) {
+            if (-not (Test-Elevated)) {
+                Fail "HKLM driver registration requires an elevated shell; rerun from an elevated 64-bit PowerShell."
+            }
+
             # Populate only a driver key this invocation created; an existing
-            # registration is never modified and never removed.
-            if (-not (Test-Path $DriverKey)) {
+            # registration is never modified. If it exists, it must point at
+            # the staged DLLs so the harness does not test a stale install.
+            if (Test-Path $DriverKey) {
+                $existing = Get-ItemProperty -Path $DriverKey -ErrorAction SilentlyContinue
+                if ($null -eq $existing -or $existing.Driver -ne $Dll -or $existing.Setup -ne $SetupDll) {
+                    $existingDriver = if ($null -ne $existing) { $existing.Driver } else { '<missing>' }
+                    $existingSetup = if ($null -ne $existing) { $existing.Setup } else { '<missing>' }
+                    Fail "the pre-existing driver key $DriverKey points at '$existingDriver' / '$existingSetup', not the staged DLLs; remove it or run on a clean machine."
+                }
+            } else {
                 New-Item -Path $DriverKey -Force | Out-Null
-                New-ItemProperty -Path $DriverKey -Name "Driver" -Value "`"$Dll`"" -PropertyType String -Force | Out-Null
-                New-ItemProperty -Path $DriverKey -Name "Setup" -Value "`"$SetupDll`"" -PropertyType String -Force | Out-Null
+                New-ItemProperty -Path $DriverKey -Name "Driver" -Value $Dll -PropertyType String -Force | Out-Null
+                New-ItemProperty -Path $DriverKey -Name "Setup" -Value $SetupDll -PropertyType String -Force | Out-Null
                 $createdDriverKey = $true
             }
 
@@ -141,13 +193,13 @@ function Invoke-Lifecycle {
         }
 
         if (-not (Test-Path $DriverKey)) {
-            Skip "no HKCU driver key $DriverKey; rerun with -Provision or register the driver."
+            Skip "no HKLM driver key $DriverKey; rerun with -Provision from an elevated shell or register the driver."
         }
         if (-not (Test-Value $DriverKey "Driver") -or -not (Test-Value $DriverKey "Setup")) {
-            Skip "the HKCU driver key $DriverKey is missing Driver/Setup; rerun with -Provision after removing it."
+            Skip "the HKLM driver key $DriverKey is missing Driver/Setup; rerun with -Provision from an elevated shell after removing it."
         }
         if (-not (Test-Value $DriverListKey $DriverName)) {
-            Skip "the driver is not listed under $DriverListKey; rerun with -Provision."
+            Skip "the driver is not listed under $DriverListKey; rerun with -Provision from an elevated shell."
         }
         if (-not (Test-Path $DsnKey)) {
             Skip "no HKCU user DSN '$DsnName'; rerun with -Provision."
@@ -188,6 +240,9 @@ function Invoke-Lifecycle {
         }
     }
     finally {
+        if ($failure -or $exitCode -ne 0) {
+            Write-DmDiagnostics
+        }
         # Remove only the keys and values this invocation created.
         if ($createdSourcesValue) {
             Remove-ItemProperty -Path $SourcesKey -Name $DsnName -ErrorAction SilentlyContinue
@@ -215,7 +270,7 @@ function Invoke-Lifecycle {
         }
         # A Remove-Item on a non-empty registry key fails and is ignored, so a
         # parent another process populated meanwhile survives.
-        foreach ($key in @($IniRoot, $InstallerRoot, "HKCU:\SOFTWARE\ODBC", "HKCU:\SOFTWARE")) {
+        foreach ($key in @($IniRoot, "HKCU:\SOFTWARE\ODBC", "HKCU:\SOFTWARE")) {
             if (-not $existedBefore[$key]) {
                 Remove-Item -Path $key -Force -ErrorAction SilentlyContinue
             }
@@ -235,6 +290,9 @@ function Invoke-Lifecycle {
         }
         if ($createdDriverListValue -and (Test-Value $DriverListKey $DriverName)) {
             $leftovers += "$DriverListKey\$DriverName"
+        }
+        if ($createdDriverListKey -and (Test-Path $DriverListKey)) {
+            $leftovers += $DriverListKey
         }
         if ($createdSourcesValue -and (Test-Value $SourcesKey $DsnName)) {
             $leftovers += "$SourcesKey\$DsnName"
@@ -268,15 +326,24 @@ function Invoke-SetupSmoke {
 
     try {
         if ($Provision) {
-            if (-not (Test-Path $DriverKey)) {
-                New-Item -Path $DriverKey -Force | Out-Null
-                $createdDriverKey = $true
+            if (-not (Test-Elevated)) {
+                Fail "HKLM driver registration requires an elevated shell; rerun from an elevated 64-bit PowerShell."
             }
-            # Only a key the script created is populated, so an existing setup
-            # is never modified and cleanup cannot remove another user's values.
-            if ($createdDriverKey) {
-                New-ItemProperty -Path $DriverKey -Name "Driver" -Value "`"$Dll`"" -PropertyType String -Force | Out-Null
-                New-ItemProperty -Path $DriverKey -Name "Setup" -Value "`"$SetupDll`"" -PropertyType String -Force | Out-Null
+            # Populate only a driver key this invocation created; an existing
+            # registration is never modified, but it must point at the staged
+            # DLLs so the smoke does not test a stale install.
+            if (Test-Path $DriverKey) {
+                $existing = Get-ItemProperty -Path $DriverKey -ErrorAction SilentlyContinue
+                if ($null -eq $existing -or $existing.Driver -ne $Dll -or $existing.Setup -ne $SetupDll) {
+                    $existingDriver = if ($null -ne $existing) { $existing.Driver } else { '<missing>' }
+                    $existingSetup = if ($null -ne $existing) { $existing.Setup } else { '<missing>' }
+                    Fail "the pre-existing driver key $DriverKey points at '$existingDriver' / '$existingSetup', not the staged DLLs; remove it or run on a clean machine."
+                }
+            } else {
+                New-Item -Path $DriverKey -Force | Out-Null
+                New-ItemProperty -Path $DriverKey -Name "Driver" -Value $Dll -PropertyType String -Force | Out-Null
+                New-ItemProperty -Path $DriverKey -Name "Setup" -Value $SetupDll -PropertyType String -Force | Out-Null
+                $createdDriverKey = $true
             }
 
             if (-not (Test-Path $DriverListKey)) {
@@ -294,13 +361,13 @@ function Invoke-SetupSmoke {
 
         # Preconditions for the smoke: a driver key and a user DSN tree.
         if (-not (Test-Path $DriverKey)) {
-            Skip "no HKCU driver key $DriverKey; rerun with -Provision or register the driver."
+            Skip "no HKLM driver key $DriverKey; rerun with -Provision from an elevated shell or register the driver."
         }
         if (-not (Test-Value $DriverKey "Driver") -or -not (Test-Value $DriverKey "Setup")) {
-            Skip "the HKCU driver key $DriverKey is missing Driver/Setup; rerun with -Provision."
+            Skip "the HKLM driver key $DriverKey is missing Driver/Setup; rerun with -Provision from an elevated shell."
         }
         if (-not (Test-Value $DriverListKey $DriverName)) {
-            Skip "the driver is not listed under $DriverListKey; rerun with -Provision."
+            Skip "the driver is not listed under $DriverListKey; rerun with -Provision from an elevated shell."
         }
         if (-not (Test-Path $IniRoot)) {
             Skip "no HKCU user DSN tree at $IniRoot; rerun with -Provision."

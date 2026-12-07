@@ -367,8 +367,12 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   and `SQL_GETDATA_EXTENSIONS` (`SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER`,
   `SQLUINTEGER` 3) are host-local; `SQL_DBMS_NAME` and `SQL_DBMS_VER` are
   forwarded to the sidecar through the `get_info` request. Every other InfoType
-  is `SQL_ERROR`/`HYC00`. An open connection is required (`08003` before
-  connect or after disconnect; a stale token is `SQL_INVALID_HANDLE`).
+  is `SQL_ERROR`/`HYC00`. An open connection is required for sidecar-forwarded
+  values (`08003` before connect or after disconnect; a stale token is
+  `SQL_INVALID_HANDLE`); host-owned values are available on an
+  allocated-but-never-connected DBC because the Windows DM probes
+  `SQL_DRIVER_ODBC_VER` before connect to classify the driver as ODBC 3.x, and
+  are `08003` after a later disconnect.
   Character output always reports the untruncated ANSI byte count in
   `StringLengthPtr` (even for a null `InfoValuePtr`), copies at most
   `BufferLength - 1` bytes plus a terminator, and is

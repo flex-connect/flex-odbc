@@ -79,7 +79,8 @@ and are appended to `Catalog.All` after `Bind`.
 - `get_info_invalid_info_type` — InfoType 9999; the capture is
   `SQL_ERROR`/`HYC00` (see Conflicts).
 - `get_info_before_connect` — allocated but not connected DBC; DM-screened
-  `08003`.
+  `08003`. The host answers host-owned values before the first connect for the
+  DM's classification probe; see Connection state and the host-only test.
 - `get_info_after_disconnect` — connect, disconnect, then `SQLGetInfo`;
   DM-screened `08003`.
 - `get_info_negative_buffer_length` — `SQL_DRIVER_NAME` with
@@ -145,9 +146,14 @@ Values recorded for reference only (never matched):
 - **Null InfoValuePtr.** Reference-defined: no value is written, but
   `StringLengthPtr` still receives the available length; the return is
   `SQL_SUCCESS`.
-- **Connection state.** Every call needs an open connection except the
-  Driver-Manager-only `SQL_ODBC_VER`; before connect and after disconnect the
-  reference's `08003` applies. The Windows DM screens both paths.
+- **Connection state.** Forwarded values (`SQL_DBMS_NAME`, `SQL_DBMS_VER`)
+  need an open connection; before connect and after disconnect the reference's
+  `08003` applies. Host-owned values are available on an
+  allocated-but-never-connected DBC because the Windows DM probes
+  `SQL_DRIVER_ODBC_VER` before connect to classify the driver as ODBC 3.x;
+  this is a documented DM-required deviation from the reference's
+  open-connection rule. After a successful connect and a later disconnect,
+  `08003` applies again. The Windows DM screens its own pre-connect paths.
 - **Error precedence.** A negative `BufferLength` is `HY090` for character
   output with a non-null `InfoValuePtr` (DM-screened); numeric output and a
   null `InfoValuePtr` ignore `BufferLength`. A null handle is
@@ -205,7 +211,7 @@ Per-scenario replay outcome:
 | `get_info_buffer_length_zero` | pending | green |
 | `get_info_null_info_value` | pending | green |
 | `get_info_invalid_info_type` | pending | green (the host returns HYC00 for an unsupported InfoType) |
-| `get_info_before_connect` | never replays (dm) | never replays; host-only test pins `08003` |
+| `get_info_before_connect` | never replays (dm) | never replays; host-only test pins host-owned values succeeding pre-connect and forwarded values `08003` |
 | `get_info_after_disconnect` | never replays (dm) | never replays; host-only test pins `08003` |
 | `get_info_negative_buffer_length` | never replays (dm) | never replays; host-only test pins `HY090` |
 | `get_info_invalid_handle` | never replays (dm) | never replays; host-only test pins `SQL_INVALID_HANDLE` |
@@ -233,10 +239,13 @@ portably assert them:
 - Numeric semantics: `BufferLength` is ignored; the buffer is read as
   `SQLUSMALLINT`/`SQLUINTEGER` by InfoType.
 - Unimplemented InfoTypes → `SQL_ERROR`/`HYC00` in this slice.
-- Direct-FFI error paths the DM screens: unconnected/after-disconnect →
-  `SQL_ERROR`/`08003`; a negative `BufferLength` on character output with a
-  non-null `InfoValuePtr` → `SQL_ERROR`/`HY090` (numeric output and a null
-  `InfoValuePtr` ignore it); null connection handle → `SQL_INVALID_HANDLE`.
+- Direct-FFI error paths the DM screens: forwarded values on an
+  unconnected/after-disconnect connection → `SQL_ERROR`/`08003`; host-owned
+  values are available before the first connect (the DM classification probe)
+  and are `08003` after a later disconnect; a negative `BufferLength` on
+  character output with a non-null `InfoValuePtr` → `SQL_ERROR`/`HY090`
+  (numeric output and a null `InfoValuePtr` ignore it); null connection handle
+  → `SQL_INVALID_HANDLE`.
 
 ## Conflicts / pending
 
