@@ -490,7 +490,11 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
             Start-Sleep -Seconds 10
             continue
         }
-        gh pr checks $PrNumber --watch --interval 30
+        # Keep the watch output out of this function's return value. PowerShell
+        # collects uncaptured native output into the pipeline, so without
+        # Out-Host a failed check returns @('<check lines>', $false) and the
+        # caller's -not sees a non-empty array instead of false.
+        gh pr checks $PrNumber --watch --interval 30 2>&1 | Out-Host
         $watchCode = $LASTEXITCODE
         $json = gh pr view $PrNumber --json statusCheckRollup 2>$null
         $viewCode = $LASTEXITCODE
