@@ -214,7 +214,7 @@ sidecar, the stub setup provider, and the `ScriptedDialog` seam from
 - `driver_connect_prompt_validation_retry_exhausted_08001` - host validation failing after the engine's one retry is `SQL_ERROR`/`08001`.
 - `driver_connect_prompt_registry_read_error_08001` - a registry read error is `SQL_ERROR`/`08001`.
 - `driver_connect_prompt_no_sidecar_spawn` - opening the prompt spawns no sidecar.
-- `driver_connect_prompt_engine_loaded_lazily` - a NOPROMPT connect with no prompt never loads the setup schema or provider.
+- `driver_connect_prompt_engine_loaded_lazily` - a NOPROMPT connect with no prompt never runs the dialog or the provider. (The schema is still read to enforce the schema-required `08001` rule above.)
 - `driver_connect_sidecar_rejection_does_not_reprompt` - a sidecar rejection after a successful prompt maps through the operation reply and neither re-opens the dialog nor re-invokes the provider (invocation count stays 1).
 
 ### Completed OutConnectionString and wide form
