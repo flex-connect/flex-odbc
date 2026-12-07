@@ -256,10 +256,10 @@ pub const SQL_PARAM_OUTPUT_STREAM: SQLSMALLINT = 16;
 pub const PAGE_SIZE: u32 = 100;
 
 /// Row status values `SQLFetch` writes into the `SQL_ATTR_ROW_STATUS_PTR`
-/// array.
+/// array. The values match the Windows SDK (`um/sqlext.h`).
 pub const SQL_ROW_SUCCESS: SQLUSMALLINT = 0;
-pub const SQL_ROW_SUCCESS_WITH_INFO: SQLUSMALLINT = 1;
-pub const SQL_ROW_ERROR: SQLUSMALLINT = 2;
+pub const SQL_ROW_SUCCESS_WITH_INFO: SQLUSMALLINT = 6;
+pub const SQL_ROW_ERROR: SQLUSMALLINT = 5;
 pub const SQL_ROW_NOROW: SQLUSMALLINT = 3;
 
 /// `SQLGetInfo` information types implemented by the host and the sidecar.

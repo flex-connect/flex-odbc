@@ -159,7 +159,15 @@ impl Cursor {
         self.next_row = 0;
         self.exhausted = false;
         self.reset_read_position();
-        !self.page.rows.is_empty()
+        let has_rows = !self.page.rows.is_empty();
+        if !has_rows {
+            // An empty page ends the result set (even when `has_more` is set,
+            // which a malformed sidecar could report): no row stays current,
+            // and later fetches answer `SQL_NO_DATA` without another request.
+            self.exhausted = true;
+            self.current = None;
+        }
+        has_rows
     }
 
     /// Replace the buffered page with one returned by the sidecar and consume
@@ -968,11 +976,17 @@ mod tests {
 
     #[test]
     fn loading_an_empty_page_with_more_stops_the_page_loop() {
-        let mut result_set = ResultSet::new(result(), page(0, true));
+        let mut result_set = ResultSet::new(result(), page(1, true));
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert!(result_set.cursor.current_row().is_some());
         assert_eq!(result_set.cursor.advance(), CursorStep::More);
         // An empty page reports no rows even when `has_more` is set, so the
-        // fetch loop stops rather than asking again without bound.
+        // fetch loop stops rather than asking again without bound. It also
+        // ends the result set and clears the prior current row.
         assert!(!result_set.cursor.load_page(page(0, true)));
+        assert!(result_set.cursor.exhausted);
+        assert!(result_set.cursor.current_row().is_none());
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
     }
 
     fn read_state() -> ReadState {
@@ -1340,7 +1354,7 @@ mod tests {
         // Error rows are counted; SQL_ROW_NOROW is not.
         let outcomes = [RowOutcome::Error, RowOutcome::Success, RowOutcome::Error];
         let statuses = rowset_statuses(&outcomes, 5);
-        assert_eq!(statuses, [2, 0, 2, 3, 3]);
+        assert_eq!(statuses, [5, 0, 5, 3, 3]);
         assert_eq!(outcomes.len(), 3);
     }
 

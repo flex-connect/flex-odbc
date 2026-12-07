@@ -374,8 +374,8 @@ const SQL_ATTR_ROW_ARRAY_SIZE: i32 = 27;
 const SQL_ATTR_ROW_STATUS_PTR: i32 = 25;
 const SQL_ATTR_ROWS_FETCHED_PTR: i32 = 26;
 const SQL_ROW_SUCCESS: u16 = 0;
-const SQL_ROW_SUCCESS_WITH_INFO: u16 = 1;
-const SQL_ROW_ERROR: u16 = 2;
+const SQL_ROW_SUCCESS_WITH_INFO: u16 = 6;
+const SQL_ROW_ERROR: u16 = 5;
 const SQL_ROW_NOROW: u16 = 3;
 const SQL_ATTR_APP_ROW_DESC: i32 = 10010;
 const SQL_ATTR_APP_PARAM_DESC: i32 = 10011;
@@ -25251,6 +25251,18 @@ fn set_stmt_attr_row_array_size_through_the_dll() {
                 SQL_SUCCESS
             );
 
+            // A null statement handle is SQL_INVALID_HANDLE for set and get.
+            assert_eq!(
+                set_stmt_attr(
+                    std::ptr::null_mut(),
+                    SQL_ATTR_ROW_ARRAY_SIZE,
+                    4usize as *mut c_void,
+                    0
+                ),
+                SQL_INVALID_HANDLE
+            );
+            assert_eq!(get(std::ptr::null_mut()).0, SQL_INVALID_HANDLE);
+
             // A freed statement is SQL_INVALID_HANDLE for set and get.
             let mut freed: SqlHandle = std::ptr::null_mut();
             assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut freed), SQL_SUCCESS);
@@ -25409,6 +25421,18 @@ fn set_stmt_attr_row_status_and_rows_fetched_ptr_through_the_dll() {
                 assert_eq!(
                     get_stmt_attr(stmt, attribute, std::ptr::null_mut(), 0, &mut length),
                     SQL_SUCCESS
+                );
+            }
+
+            // A null statement handle is SQL_INVALID_HANDLE for set and get.
+            for attribute in [SQL_ATTR_ROW_STATUS_PTR, SQL_ATTR_ROWS_FETCHED_PTR] {
+                assert_eq!(
+                    set_stmt_attr(std::ptr::null_mut(), attribute, std::ptr::null_mut(), 0),
+                    SQL_INVALID_HANDLE
+                );
+                assert_eq!(
+                    get_stmt_pointer(*get_stmt_attr, std::ptr::null_mut(), attribute).0,
+                    SQL_INVALID_HANDLE
                 );
             }
 

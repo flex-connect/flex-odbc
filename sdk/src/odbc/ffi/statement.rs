@@ -1111,7 +1111,10 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
         // Consume up to `rowset_size` rows. A page is requested only while the
         // rowset still needs rows and the buffered page reports more; the
         // result lock is released before each sidecar round trip.
-        let mut rows: Vec<Row> = Vec::with_capacity(rowset_size);
+        // The consumption bound is the application's rowset size, but the
+        // pre-allocation is capped: that value is unbounded and must not let
+        // one call reserve an arbitrary amount of memory.
+        let mut rows: Vec<Row> = Vec::with_capacity(rowset_size.min(64));
         let mut first_number = 0usize;
         loop {
             let mut need_page = false;
