@@ -561,13 +561,19 @@ their rows are read with `SQLGetData(SQL_C_CHAR)` and compared with
 and `SQLRowCount` are checked; one case also runs `SQLExecDirectW`,
 `SQLDescribeColW`, and `SQLColAttributeW`; and `SQLBindCol`/`SQLFetch` are
 covered through a mixed integer/bit/double binding, a NULL cell, and
-character/wide truncation. It prints `PASS` per step and exits 0, prints `SKIP`
-with the reason and exits 0 when the host or the registration is unavailable,
-and prints `FAIL <step>: <SQLSTATE> <message>` and exits 1 otherwise. Only
-`IM002`/`IM003` from the first `SQLConnectW` diagnostic are skips;
-`IM004`/`IM005`/`IM006` and all driver, statement, or transport errors after
-that fail. `--dm` conflicts with `--library`, `--dll`, `--replay`, `--queries`,
-and `--sidecar`, `--dsn` requires `--dm`, and the Driver Manager path requires
+character/wide truncation. It then covers diagnostics: a statement error is
+triggered and its records are walked with `SQLGetDiagRec`/`SQLGetDiagField`
+(header and record fields, ANSI and wide, and ANSI/wide truncation). Finally it
+checks the disconnect/cleanup sequence: freeing the ENV with a live DBC is
+`HY010`, freeing the DBC while connected is `HY010`, the first disconnect
+succeeds, and a second disconnect is `08003`. It prints `PASS` per step and
+exits 0, prints `SKIP` with the reason and exits 0 when the host or the
+registration is unavailable, and prints `FAIL <step>: <SQLSTATE> <message>` and
+exits 1 otherwise. Only `IM002`/`IM003` from the first `SQLConnectW` diagnostic
+are skips; `IM004`/`IM005`/`IM006` and all driver, statement, or transport
+errors after that fail. `--dm` conflicts with `--library`, `--dll`, `--replay`,
+`--queries`, and `--sidecar`, `--dsn` requires `--dm`, and the Driver Manager
+path requires
 no sidecar command because the driver discovers its own.
 `scripts/test-dm.ps1` provisions the HKCU registration and invokes it; CI does
 not run the tier yet (see `docs/deferred.md`).
