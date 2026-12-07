@@ -2,11 +2,13 @@
 
 - **Status:** Accepted (design). The design prerequisites and the config/frame
   follow-ups are landed; the gRPC transport, sidecar SDKs, and authentication
-  work are queued and not implemented.
+  work are queued and not implemented. ADR 0008 fixes the authentication
+  material and its configuration shape (decision 4 below).
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `7-grpc-adr`)
-- **Related:** ADR 0001 (sidecar per environment), ADR 0002 §2, §6, and §7
+- **Related:** ADR 0008 (gRPC authentication material and configuration
+  shape), ADR 0001 (sidecar per environment), ADR 0002 §2, §6, and §7
   (deadlines, pull/unary fetch, pipe-only transport),
   `docs/architecture/design-review.md` findings G1–G5,
   `docs/architecture/code-map.md` §1.5–§1.8, `docs/roadmap.md` D12,
@@ -208,11 +210,14 @@ is not. The security model is part of the transport, not an optional layer:
 - **The host is always the client.** The driver never listens. The sidecar
   owns the listener and its configuration. The host connects to
   `transport.endpoint` at `SQLAllocHandle(ENV)`.
-- **No anonymous mode.** Every connection is authenticated before the `hello`
-  or `alloc_env` request is sent. A failed authentication is a transport
-  failure: the environment is returned without a session and records the
-  failure for the connect entrypoints, as an unusable configuration does
-  today.
+- **No anonymous mode.** Every call is authenticated before it is dispatched:
+  TLS completes before the first request (with mutual TLS when a client
+  certificate is configured), and a bearer token, when configured, accompanies
+  every call and is validated before dispatch.
+  A `hello` or `alloc_env` request is never processed on an unauthenticated
+  channel. A failed authentication is a transport failure: the environment is
+  returned without a session and records the failure for the connect
+  entrypoints, as an unusable configuration does today.
 - **Local (same-host) endpoints.** A loopback listener is reachable by any
   local process, including other users unless the platform restricts it.
   Local deployments use mTLS, or a per-spawn bearer token delivered to the
@@ -238,7 +243,9 @@ is not. The security model is part of the transport, not an optional layer:
 
 Explicitly out of this ADR: certificate management UI, token provisioning
 mechanics for a particular deployment, authorization policy language, and
-remote audit-log shipping.
+remote audit-log shipping. ADR 0008 fixes the client-side property keys,
+material shapes, endpoint scheme rules, auth-failure SQLSTATEs, and the abort
+grace period for the model above.
 
 ### 5. One environment, one session, one channel
 
@@ -329,4 +336,5 @@ For gRPC:
   carries them as separate tasks (runtime spike, ADR 0008, service definition,
   transport client, session composition, client auth, Rust/C#/Java server
   SDKs, conformance, and deployment docs). This ADR records the decisions they
-  must follow; it does not implement them.
+  must follow; it does not implement them. The authentication-material
+  contract is now recorded in ADR 0008.
