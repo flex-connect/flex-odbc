@@ -747,6 +747,29 @@ impl Descriptor {
         }
     }
 
+    /// `SQL_DESC_BIND_TYPE`: the row-wise element size, or `SQL_BIND_BY_COLUMN`
+    /// (0) for column-wise binding.
+    pub fn bind_type(&self) -> SQLLEN {
+        lock(&self.header).bind_type
+    }
+
+    /// Store `SQL_DESC_BIND_TYPE` directly. This is the header the statement
+    /// attributes and `SQLSetDescField` share.
+    pub fn set_bind_type(&self, value: SQLLEN) {
+        lock(&self.header).bind_type = value;
+    }
+
+    /// `SQL_DESC_BIND_OFFSET_PTR`: the application's binding-offset pointer, or
+    /// 0 when none is set.
+    pub fn bind_offset_ptr(&self) -> usize {
+        lock(&self.header).bind_offset_ptr
+    }
+
+    /// Store `SQL_DESC_BIND_OFFSET_PTR` directly; 0 clears it.
+    pub fn set_bind_offset_ptr(&self, pointer: usize) {
+        lock(&self.header).bind_offset_ptr = pointer;
+    }
+
     /// Whether this descriptor takes the application binding headers: the ARD,
     /// the APD, and an explicit descriptor whose role is not yet assigned.
     fn supports_bind_fields(&self) -> bool {
@@ -1908,6 +1931,52 @@ mod tests {
         );
         // A header write does not grow the record count.
         assert_eq!(ipd.record_count(), 0);
+    }
+
+    #[test]
+    fn bind_type_header_defaults_and_round_trips() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        assert_eq!(ard.bind_type(), 0);
+        assert_eq!(ard.header_numeric(SQL_DESC_BIND_TYPE), Some(0));
+        ard.set_bind_type(8);
+        assert_eq!(ard.bind_type(), 8);
+        assert_eq!(ard.header_numeric(SQL_DESC_BIND_TYPE), Some(8));
+    }
+
+    #[test]
+    fn bind_offset_ptr_header_defaults_and_round_trips() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        assert_eq!(ard.bind_offset_ptr(), 0);
+        assert_eq!(ard.header_pointer(SQL_DESC_BIND_OFFSET_PTR), Some(0));
+        ard.set_bind_offset_ptr(0x2000);
+        assert_eq!(ard.bind_offset_ptr(), 0x2000);
+        assert_eq!(ard.header_pointer(SQL_DESC_BIND_OFFSET_PTR), Some(0x2000));
+        ard.set_bind_offset_ptr(0);
+        assert_eq!(ard.bind_offset_ptr(), 0);
+    }
+
+    #[test]
+    fn set_stmt_attr_and_desc_field_share_the_bind_header() {
+        // The statement-attribute helpers and the descriptor-field API write
+        // and read one ARD header. `SQL_ATTR_APP_ROW_DESC` stays HYC00 for an
+        // explicit assignment, so this is an internal cross-check only.
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+
+        crate::odbc::attributes::set_row_bind_type(&ard, 8).expect("row bind type");
+        crate::odbc::attributes::set_row_bind_offset_ptr(&ard, 0x2000);
+        assert_eq!(ard.header_numeric(SQL_DESC_BIND_TYPE), Some(8));
+        assert_eq!(ard.header_pointer(SQL_DESC_BIND_OFFSET_PTR), Some(0x2000));
+
+        ard.set_field(0, SQL_DESC_BIND_TYPE, DescriptorFieldValue::Integer(16))
+            .expect("descriptor bind type");
+        ard.set_field(
+            0,
+            SQL_DESC_BIND_OFFSET_PTR,
+            DescriptorFieldValue::Pointer(0x3000),
+        )
+        .expect("descriptor bind offset");
+        assert_eq!(ard.bind_type(), 16);
+        assert_eq!(ard.bind_offset_ptr(), 0x3000);
     }
 
     #[test]

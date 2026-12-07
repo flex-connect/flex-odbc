@@ -55,7 +55,8 @@ host records these attributes locally and sends no sidecar frame.
 | `SQL_ATTR_RETRIEVE_DATA` | `SQL_RD_OFF`/`ON` stored | the stored value |
 | `SQL_ATTR_QUERY_TIMEOUT` | 0 only, else `HYC00` | 0 |
 | `SQL_ATTR_ROW_ARRAY_SIZE` | 1 only; 0 is `HY024`, above 1 is `SQL_SUCCESS_WITH_INFO`/`01S02` and stays 1 | 1 |
-| `SQL_ATTR_ROW_BIND_TYPE` | `SQL_BIND_BY_COLUMN` only; above 0 is `HYC00` | `SQL_BIND_BY_COLUMN` |
+| `SQL_ATTR_ROW_BIND_TYPE` | `SQL_BIND_BY_COLUMN` or any non-negative row size is stored; negative is `HY024` | the stored value, written at `SQLUINTEGER` width (a larger stored value reads back its low 32 bits) |
+| `SQL_ATTR_ROW_BIND_OFFSET_PTR` | a pointer is stored; a null pointer clears it | the stored pointer |
 | `SQL_ATTR_USE_BOOKMARKS` | `SQL_UB_OFF` only; `SQL_UB_ON` is `HYC00` | `SQL_UB_OFF` |
 | `SQL_ATTR_ASYNC_ENABLE` | off only, on is `HYC00` | off |
 | `SQL_ATTR_CURSOR_TYPE` | `SQL_CURSOR_FORWARD_ONLY` only; a scrollable type is `SQL_SUCCESS_WITH_INFO`/`01S02` and stays forward-only | `SQL_CURSOR_FORWARD_ONLY` |
@@ -79,8 +80,22 @@ result is installed and again whenever a later page arrives, so it holds across
 installed with, and the new value applies to later result sets.
 
 Integer output widths: `SQL_ATTR_MAX_ROWS`, `SQL_ATTR_ROW_ARRAY_SIZE`, and
-`SQL_ATTR_ROW_NUMBER` are `SQLULEN`; `SQL_ATTR_QUIET_MODE` is `SQLPOINTER`; the
-rest are `SQLUINTEGER`. The widths are pinned by unit tests.
+`SQL_ATTR_ROW_NUMBER` are `SQLULEN`; `SQL_ATTR_QUIET_MODE` and
+`SQL_ATTR_ROW_BIND_OFFSET_PTR` are `SQLPOINTER`; the rest
+(`SQL_ATTR_ROW_BIND_TYPE` included) are `SQLUINTEGER`. The widths are pinned by
+unit tests.
+
+`SQL_ATTR_ROW_BIND_TYPE` stores the ARD header field `SQL_DESC_BIND_TYPE` and
+`SQL_ATTR_ROW_BIND_OFFSET_PTR` stores `SQL_DESC_BIND_OFFSET_PTR`; both accept a
+set while prepared or with a cursor open, send nothing to the sidecar, and are
+read back by `SQLGetStmtAttr`. In row-wise mode (`SQL_ATTR_ROW_BIND_TYPE` above
+0) `SQLFetch` reads the offset fresh on each call and adds it to every bound
+data and indicator address; the stored row size does not itself shift a
+single-row fetch. In column-wise mode (`SQL_BIND_BY_COLUMN`) the binding offset
+is 0, so the pointer is stored and read back but neither applied nor
+dereferenced. The full rules are in
+`docs/test-specs/phase-5/sql-row-wise-binding.md` (reference-derived, no
+capture).
 
 Setting `SQL_ATTR_CONCURRENCY`, `SQL_ATTR_CURSOR_TYPE`,
 `SQL_ATTR_SIMULATE_CURSOR`, or `SQL_ATTR_USE_BOOKMARKS` while a cursor is open is
@@ -137,14 +152,19 @@ because the attribute has no default.
 - `sdk/abi-tests/tests/exports.rs::attributes_through_the_dll` — the same
   behavior through the real DLL and C ABI, including that the four entrypoints
   are exported.
+- `sdk/abi-tests/tests/exports.rs::{set_stmt_attr_row_bind_type_through_the_dll, set_stmt_attr_row_bind_offset_ptr_through_the_dll, fetch_applies_bind_offset_through_the_dll}` — the two attributes and the fetch address arithmetic through the DLL and the C ABI.
 - `sdk/src/odbc/attributes.rs` unit tests pin the tables and the output widths.
 - `test-harness/tests/connection_get_functions.rs` reports the four functions as
   supported and keeps the whole supported-function surface pinned.
 
 ## Deferred
 
-- Row-wise and array binding, bind offsets, and the descriptor field API
-  (`SQLGetDescField`/`SQLSetDescField`); their attributes are `HYC00`.
+- Array binding (`SQL_ATTR_ROW_ARRAY_SIZE` above 1), block cursors,
+  `SQL_ATTR_ROWS_FETCHED_PTR`, `SQL_ATTR_ROW_STATUS_PTR`, APD/parameter bind
+  offsets and types, and explicit-descriptor assignment; those attributes stay
+  `HYC00`. Row-wise binding and `SQL_ATTR_ROW_BIND_OFFSET_PTR` are specified in
+  `docs/test-specs/phase-5/sql-row-wise-binding.md` (reference-derived, no
+  capture).
 - The `...W` attribute entrypoints.
 - `SQL_ATTR_ASYNC_ENABLE`/`SQL_ATTR_QUERY_TIMEOUT` behavior awaits cancellation
   and timeouts (#1, ADR 0002).

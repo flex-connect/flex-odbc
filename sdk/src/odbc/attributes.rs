@@ -7,6 +7,8 @@
 //! The tables below are the whole policy:
 //!
 //! - an attribute whose behavior the host honors is stored and read back;
+//!   `SQL_ATTR_MAX_ROWS` caps the cursor, and the row bind type and bind
+//!   offset pointer are stored in the statement's ARD header;
 //! - an attribute with a fixed value the host already provides reads back that
 //!   value and rejects any other with `HYC00`;
 //! - an attribute that is defined but whose behavior is not implemented is
@@ -20,6 +22,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 
+use crate::odbc::descriptor::Descriptor;
 use crate::odbc::*;
 
 // The disconnect-behavior values are `SQLUSMALLINT` constants; patterns need
@@ -93,8 +96,9 @@ pub enum AttributeError {
 
 /// The width of an attribute's integer output.
 ///
-/// The row-count attributes are `SQLULEN` values; the rest are `SQLUINTEGER`,
-/// and the quiet-mode window handle is a pointer.
+/// The row-count attributes are `SQLULEN` values; the quiet-mode window handle
+/// and the row bind offset pointer are pointers, and the rest are
+/// `SQLUINTEGER`.
 pub fn value_width(attribute: SQLINTEGER) -> usize {
     match attribute {
         SQL_ATTR_MAX_ROWS
@@ -104,9 +108,34 @@ pub fn value_width(attribute: SQLINTEGER) -> usize {
         | SQL_ATTR_APP_PARAM_DESC
         | SQL_ATTR_IMP_ROW_DESC
         | SQL_ATTR_IMP_PARAM_DESC => std::mem::size_of::<SQLULEN>(),
-        SQL_ATTR_QUIET_MODE => std::mem::size_of::<SQLPOINTER>(),
+        SQL_ATTR_QUIET_MODE | SQL_ATTR_ROW_BIND_OFFSET_PTR => std::mem::size_of::<SQLPOINTER>(),
         _ => std::mem::size_of::<SQLUINTEGER>(),
     }
+}
+
+/// Validate and store `SQL_ATTR_ROW_BIND_TYPE` in the statement's ARD header
+/// `SQL_DESC_BIND_TYPE`.
+///
+/// `SQL_BIND_BY_COLUMN` (0) selects column-wise binding and any positive value
+/// is a row-wise element size; a negative value is `HY024` and leaves the
+/// stored header unchanged.
+pub(crate) fn set_row_bind_type(
+    ard: &Descriptor,
+    value: isize,
+) -> Result<AttributeSet, AttributeError> {
+    if value < 0 {
+        return Err(AttributeError::InvalidValue(
+            "SQL_ATTR_ROW_BIND_TYPE must be SQL_BIND_BY_COLUMN or a row size".to_owned(),
+        ));
+    }
+    ard.set_bind_type(value as SQLLEN);
+    Ok(AttributeSet::Applied)
+}
+
+/// Store `SQL_ATTR_ROW_BIND_OFFSET_PTR` in the statement's ARD header
+/// `SQL_DESC_BIND_OFFSET_PTR`; a null pointer clears it.
+pub(crate) fn set_row_bind_offset_ptr(ard: &Descriptor, pointer: usize) {
+    ard.set_bind_offset_ptr(pointer);
 }
 
 /// The statement attributes the host can honor or report.
@@ -173,19 +202,10 @@ impl StatementAttributes {
             SQL_ATTR_ROW_ARRAY_SIZE => match value {
                 1 => Ok(AttributeSet::Applied),
                 value if value > 1 => Ok(AttributeSet::Substituted(
-                    "row-wise binding and block cursors are not implemented; the array size stays 1",
+                    "block cursors are not implemented; the array size stays 1",
                 )),
                 _ => Err(AttributeError::InvalidValue(
                     "SQL_ATTR_ROW_ARRAY_SIZE must be at least 1".to_owned(),
-                )),
-            },
-            SQL_ATTR_ROW_BIND_TYPE => match value {
-                SQL_BIND_BY_COLUMN => Ok(AttributeSet::Applied),
-                value if value > 0 => Err(AttributeError::Unsupported(
-                    "row-wise binding is not implemented",
-                )),
-                _ => Err(AttributeError::InvalidValue(
-                    "SQL_ATTR_ROW_BIND_TYPE must be SQL_BIND_BY_COLUMN or a row size".to_owned(),
                 )),
             },
             SQL_ATTR_USE_BOOKMARKS => match value {
@@ -272,7 +292,6 @@ impl StatementAttributes {
             | SQL_ATTR_PARAM_STATUS_PTR
             | SQL_ATTR_PARAMS_PROCESSED_PTR
             | SQL_ATTR_PARAMSET_SIZE
-            | SQL_ATTR_ROW_BIND_OFFSET_PTR
             | SQL_ATTR_ROW_OPERATION_PTR
             | SQL_ATTR_ROW_STATUS_PTR
             | SQL_ATTR_ROWS_FETCHED_PTR => Err(AttributeError::Unsupported(
@@ -298,7 +317,6 @@ impl StatementAttributes {
             SQL_ATTR_RETRIEVE_DATA => integer(self.retrieve_data.load(Ordering::Acquire)),
             SQL_ATTR_QUERY_TIMEOUT => integer(0),
             SQL_ATTR_ROW_ARRAY_SIZE => integer(1),
-            SQL_ATTR_ROW_BIND_TYPE => integer(SQL_BIND_BY_COLUMN),
             SQL_ATTR_USE_BOOKMARKS => integer(SQL_UB_OFF),
             SQL_ATTR_ASYNC_ENABLE => integer(SQL_ASYNC_ENABLE_OFF),
             SQL_ATTR_CURSOR_TYPE => integer(SQL_CURSOR_FORWARD_ONLY),
@@ -322,7 +340,6 @@ impl StatementAttributes {
             | SQL_ATTR_PARAM_STATUS_PTR
             | SQL_ATTR_PARAMS_PROCESSED_PTR
             | SQL_ATTR_PARAMSET_SIZE
-            | SQL_ATTR_ROW_BIND_OFFSET_PTR
             | SQL_ATTR_ROW_OPERATION_PTR
             | SQL_ATTR_ROW_STATUS_PTR
             | SQL_ATTR_ROWS_FETCHED_PTR => Err(AttributeError::Unsupported(
@@ -534,6 +551,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::odbc::descriptor::DescriptorKind;
 
     #[test]
     fn statement_defaults_are_reported() {
@@ -617,7 +635,7 @@ mod tests {
         assert_eq!(
             attributes.set(SQL_ATTR_ROW_ARRAY_SIZE, 2),
             Ok(AttributeSet::Substituted(
-                "row-wise binding and block cursors are not implemented; the array size stays 1"
+                "block cursors are not implemented; the array size stays 1"
             ))
         );
         assert_eq!(
@@ -771,6 +789,37 @@ mod tests {
     }
 
     #[test]
+    fn row_bind_type_accepts_column_and_positive_sizes() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        // Column-wise (0) and positive row sizes are stored in the ARD header;
+        // the statement getter writes only the value's low 32 bits.
+        for value in [0, 8, (SQLUINTEGER::MAX as isize) + 1] {
+            assert_eq!(set_row_bind_type(&ard, value), Ok(AttributeSet::Applied));
+            assert_eq!(ard.bind_type(), value as SQLLEN);
+        }
+        assert_eq!(ard.bind_type() as SQLUINTEGER, 0);
+        // A negative value is HY024 and leaves the stored header unchanged.
+        assert!(matches!(
+            set_row_bind_type(&ard, -1),
+            Err(AttributeError::InvalidValue(_))
+        ));
+        assert_eq!(ard.bind_type(), (SQLUINTEGER::MAX as isize) + 1);
+    }
+
+    #[test]
+    fn row_bind_offset_ptr_is_a_pointer_attribute() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        set_row_bind_offset_ptr(&ard, 0x2000);
+        assert_eq!(ard.bind_offset_ptr(), 0x2000);
+        set_row_bind_offset_ptr(&ard, 0);
+        assert_eq!(ard.bind_offset_ptr(), 0);
+        assert_eq!(
+            value_width(SQL_ATTR_ROW_BIND_OFFSET_PTR),
+            std::mem::size_of::<SQLPOINTER>()
+        );
+    }
+
+    #[test]
     fn value_widths_match_the_reference() {
         assert_eq!(
             value_width(SQL_ATTR_MAX_ROWS),
@@ -783,6 +832,14 @@ mod tests {
         assert_eq!(
             value_width(SQL_ATTR_NOSCAN),
             std::mem::size_of::<SQLUINTEGER>()
+        );
+        assert_eq!(
+            value_width(SQL_ATTR_ROW_BIND_TYPE),
+            std::mem::size_of::<SQLUINTEGER>()
+        );
+        assert_eq!(
+            value_width(SQL_ATTR_ROW_BIND_OFFSET_PTR),
+            std::mem::size_of::<SQLPOINTER>()
         );
         assert_eq!(
             value_width(SQL_ATTR_QUIET_MODE),

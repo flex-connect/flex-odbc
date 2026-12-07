@@ -379,6 +379,8 @@ impl ResultSet {
         &self,
         diags: &DiagSink,
         bindings: &[(usize, ColumnBinding)],
+        bind_type: SQLLEN,
+        offset: isize,
     ) -> SQLRETURN {
         let Some(row) = self.cursor.current_row() else {
             diags.set(
@@ -410,14 +412,21 @@ impl ResultSet {
                 }
             };
 
+            // The reference's buffer address is the bound address plus the
+            // row-wise binding offset; a single-row fetch contributes no
+            // element-size term. A missing indicator stays 0 so the 22002 rule
+            // below still fires.
+            let target_value = bound_address(binding.target_value, offset, bind_type, 0);
+            let indicator = bound_address(binding.indicator, offset, bind_type, 0);
+
             if value == SqlValue::Null {
-                if binding.indicator == 0 {
+                if indicator == 0 {
                     diags.set("22002", 0, "Indicator variable required but not supplied");
                     return SQL_ERROR;
                 }
                 // SAFETY: the binding stores a non-zero indicator address the
                 // application supplied for a writable SQLLEN.
-                unsafe { *(binding.indicator as *mut SQLLEN) = SQL_NULL_DATA };
+                unsafe { *(indicator as *mut SQLLEN) = SQL_NULL_DATA };
                 continue;
             }
 
@@ -433,7 +442,7 @@ impl ResultSet {
             // SAFETY: a null TargetValuePtr unbinds instead of storing a
             // binding, so every bound target address is non-null and writable
             // for the conversion the driver selected.
-            let target_value = binding.target_value as *mut u8;
+            let target_value = target_value as *mut u8;
             match conversion.data {
                 TargetData::Fixed(bytes) => {
                     // SAFETY: a fixed target ignores BufferLength and the
@@ -441,9 +450,9 @@ impl ResultSet {
                     unsafe {
                         std::ptr::copy_nonoverlapping(bytes.as_ptr(), target_value, bytes.len());
                     }
-                    if binding.indicator != 0 {
+                    if indicator != 0 {
                         // SAFETY: as above, for the writable indicator.
-                        unsafe { *(binding.indicator as *mut SQLLEN) = bytes.len() as SQLLEN };
+                        unsafe { *(indicator as *mut SQLLEN) = bytes.len() as SQLLEN };
                     }
                     if let Some(warning) = conversion.warning {
                         let message = if warning == SQL_STATE_FRACTIONAL_TRUNCATION {
@@ -462,7 +471,7 @@ impl ResultSet {
                         write_bound_character(
                             target_value,
                             binding.buffer_length,
-                            binding.indicator,
+                            indicator,
                             &encode_ansi(&text),
                             1,
                         )
@@ -486,7 +495,7 @@ impl ResultSet {
                         write_bound_character(
                             target_value,
                             binding.buffer_length,
-                            binding.indicator,
+                            indicator,
                             &bytes,
                             2,
                         )
@@ -504,6 +513,47 @@ impl ResultSet {
         }
         return_code
     }
+}
+
+/// The address a bound buffer is written at on the current row, from the
+/// reference formula `Bound Address + Binding Offset + ((Row Number - 1) x
+/// Element Size)`.
+///
+/// A single-row fetch passes the 0-based row index 0, so the element-size term
+/// is always 0: the row bind type does not itself shift a single-row fetch. A
+/// bound address of 0 (no indicator pointer) stays 0 so the missing-indicator
+/// rule still fires.
+pub(crate) fn bound_address(
+    base: usize,
+    offset: isize,
+    element_size: SQLLEN,
+    row_index: usize,
+) -> usize {
+    if base == 0 {
+        return 0;
+    }
+    let row_term = (row_index as isize).wrapping_mul(element_size);
+    (base as isize).wrapping_add(offset).wrapping_add(row_term) as usize
+}
+
+/// The row-wise binding offset `SQLFetch` applies: the value stored at
+/// `SQL_DESC_BIND_OFFSET_PTR`, or 0 when the binding is column-wise
+/// (`bind_type` is not positive) or the pointer is null.
+///
+/// A negative pointed-to value subtracts. The pointer is dereferenced only for
+/// row-wise binding.
+///
+/// # Safety
+///
+/// A non-null `offset_pointer` must point at a readable native integer. The
+/// application owns the offset cell and the reference makes the resulting
+/// buffer addresses its responsibility.
+pub(crate) unsafe fn bind_offset(bind_type: SQLLEN, offset_pointer: usize) -> isize {
+    if bind_type <= 0 || offset_pointer == 0 {
+        return 0;
+    }
+    // SAFETY: forwarded from the caller.
+    unsafe { *(offset_pointer as *const isize) }
 }
 
 /// Write a complete encoded character target into a bound buffer.
@@ -651,7 +701,7 @@ unsafe fn write_character(
 mod tests {
     use flex_odbc_proto::{Cell, Column, Page, Result as ResultMeta, Row, Value, value};
 
-    use super::{CursorStep, ReadState, ResultSet};
+    use super::{CursorStep, ReadState, ResultSet, bind_offset, bound_address};
     use crate::odbc::convert::types::{SQL_C_CHAR, SQL_C_SLONG, SQL_C_WCHAR};
     use crate::odbc::descriptor::ColumnBinding;
     use crate::odbc::diag::DiagSink;
@@ -861,7 +911,7 @@ mod tests {
         )];
 
         // SAFETY: the buffers are sized for the binding above.
-        let return_code = unsafe { result_set.write_bound_columns(&diags, &bindings) };
+        let return_code = unsafe { result_set.write_bound_columns(&diags, &bindings, 0, 0) };
 
         assert_eq!(return_code, SQL_SUCCESS);
         assert_eq!(indicator, 5);
@@ -887,7 +937,7 @@ mod tests {
         )];
 
         // SAFETY: the buffers are sized for the binding above.
-        let return_code = unsafe { result_set.write_bound_columns(&diags, &bindings) };
+        let return_code = unsafe { result_set.write_bound_columns(&diags, &bindings, 0, 0) };
 
         assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
         assert_eq!(indicator, 5);
@@ -912,7 +962,7 @@ mod tests {
         )];
 
         // SAFETY: the buffers are sized for the binding above.
-        let return_code = unsafe { result_set.write_bound_columns(&diags, &bindings) };
+        let return_code = unsafe { result_set.write_bound_columns(&diags, &bindings, 0, 0) };
 
         assert_eq!(return_code, SQL_SUCCESS);
         assert_eq!(indicator, 4);
@@ -947,7 +997,7 @@ mod tests {
             },
         )];
         // SAFETY: the buffers are sized for the binding above.
-        let return_code = unsafe { result_set.write_bound_columns(&diags, &with_indicator) };
+        let return_code = unsafe { result_set.write_bound_columns(&diags, &with_indicator, 0, 0) };
         assert_eq!(return_code, SQL_SUCCESS);
         assert_eq!(indicator, SQL_NULL_DATA);
         assert_eq!(data, [0xAA; 4], "a NULL cell leaves the data buffer alone");
@@ -961,9 +1011,167 @@ mod tests {
         )];
         // SAFETY: the target buffer is sized for the fixed target; the missing
         // indicator is the condition under test.
-        let return_code = unsafe { result_set.write_bound_columns(&diags, &without_indicator) };
+        let return_code =
+            unsafe { result_set.write_bound_columns(&diags, &without_indicator, 0, 0) };
         assert_eq!(return_code, SQL_ERROR);
         assert_eq!(diags.records()[0].state_str(), "22002");
+    }
+
+    #[test]
+    fn null_bind_offset_uses_the_bound_addresses() {
+        assert_eq!(unsafe { bind_offset(0, 0) }, 0);
+        assert_eq!(bound_address(0x1000, 0, 0, 0), 0x1000);
+    }
+
+    #[test]
+    fn bind_offset_shifts_data_and_indicator_addresses() {
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("Alice".to_owned())),
+        );
+        let mut data = [0xFFu8; 128];
+        let mut indicators = [7isize; 3];
+        let bindings = [(
+            1,
+            binding(
+                data.as_mut_ptr() as usize + 8,
+                64,
+                std::ptr::addr_of_mut!(indicators[1]) as usize,
+            ),
+        )];
+
+        // A row-wise bind type of 32 with an offset of 8 writes at data + 16
+        // and indicator + 8; the row-1 element-size term contributes nothing.
+        let return_code = unsafe { result_set.write_bound_columns(&diags, &bindings, 32, 8) };
+
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(
+            &data[..16],
+            &[0xFF; 16],
+            "the unshifted bytes stay untouched"
+        );
+        assert_eq!(&data[16..22], b"Alice\0");
+        assert_eq!(indicators[0], 7);
+        assert_eq!(indicators[1], 7, "the unshifted indicator stays untouched");
+        assert_eq!(indicators[2], 5);
+    }
+
+    #[test]
+    fn bind_offset_is_ignored_in_column_wise_mode() {
+        // A non-zero offset cell is never read for a column-wise binding (bind
+        // type 0): SQLFetch passes offset 0 and the bound addresses are used.
+        let offset_cell = 8isize;
+        assert_eq!(
+            unsafe { bind_offset(0, std::ptr::addr_of!(offset_cell) as usize) },
+            0
+        );
+
+        let diags = DiagSink::new();
+        let result_set = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("Alice".to_owned())),
+        );
+        let mut data = [0xFFu8; 8];
+        let mut indicator: SQLLEN = 0;
+        let bindings = [(
+            1,
+            binding(
+                data.as_mut_ptr() as usize,
+                data.len() as SQLLEN,
+                std::ptr::addr_of_mut!(indicator) as usize,
+            ),
+        )];
+
+        let return_code = unsafe { result_set.write_bound_columns(&diags, &bindings, 0, 0) };
+
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(&data[..6], b"Alice\0");
+        assert_eq!(indicator, 5);
+    }
+
+    #[test]
+    fn row_wise_element_size_does_not_shift_a_single_row_fetch() {
+        // The reference formula's element-size term is (Row Number - 1), which
+        // is 0 for a single-row fetch whatever the row-wise bind type.
+        assert_eq!(bound_address(0x1000, 0, 32, 0), 0x1000);
+    }
+
+    #[test]
+    fn bind_offset_reads_the_current_value_each_fetch() {
+        let first = 0isize;
+        assert_eq!(
+            unsafe { bind_offset(32, std::ptr::addr_of!(first) as usize) },
+            0
+        );
+        let second = 8isize;
+        assert_eq!(
+            unsafe { bind_offset(32, std::ptr::addr_of!(second) as usize) },
+            8
+        );
+        let negative = -8isize;
+        assert_eq!(
+            unsafe { bind_offset(32, std::ptr::addr_of!(negative) as usize) },
+            -8
+        );
+    }
+
+    #[test]
+    fn bind_offset_preserves_null_and_truncation_rules() {
+        let diags = DiagSink::new();
+        let null_result = positioned(
+            text_result(4),
+            Page {
+                rows: vec![Row {
+                    cells: vec![Cell {
+                        null: true,
+                        ..Default::default()
+                    }],
+                }],
+                has_more: false,
+            },
+        );
+        let mut data = [0xAAu8; 128];
+        let mut indicators = [7isize; 3];
+        let null_bindings = [(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_SLONG,
+                target_value: data.as_mut_ptr() as usize + 8,
+                buffer_length: 0,
+                indicator: std::ptr::addr_of_mut!(indicators[1]) as usize,
+            },
+        )];
+        // SAFETY: the shifted data buffer and indicator are in bounds.
+        let return_code = unsafe { null_result.write_bound_columns(&diags, &null_bindings, 32, 8) };
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert_eq!(indicators[2], SQL_NULL_DATA);
+        assert_eq!(data, [0xAAu8; 128], "a NULL cell leaves the data alone");
+
+        let truncating = positioned(
+            text_result(-9),
+            one_cell(value::Kind::Text("Alice".to_owned())),
+        );
+        let truncation_bindings = [(
+            1,
+            binding(
+                data.as_mut_ptr() as usize + 8,
+                3,
+                std::ptr::addr_of_mut!(indicators[1]) as usize,
+            ),
+        )];
+        // SAFETY: the shifted character buffer and indicator are in bounds.
+        let return_code =
+            unsafe { truncating.write_bound_columns(&diags, &truncation_bindings, 32, 8) };
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+        assert_eq!(&data[16..19], b"Al\0");
+        assert_eq!(indicators[2], 5);
+        assert_eq!(diags.records()[0].state_str(), "01004");
+    }
+
+    #[test]
+    fn negative_bind_offset_subtracts() {
+        assert_eq!(bound_address(0x1000, -8, 0, 0), 0x0FF8);
     }
 
     #[test]
