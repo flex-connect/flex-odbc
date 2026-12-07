@@ -4,10 +4,13 @@
 process per ODBC environment and talks to it over length-prefixed protobuf
 frames on stdin/stdout.
 
-`ipc.mode=pipe` is the only accepted transport. A remote/gRPC sidecar is not a
-configuration switch; see ADR 0002. `ipc.timeout.ms` (default 30000, `0` = no
-deadline) bounds the wait for a response to every cross-process request; on
-expiry the host kills and reaps the sidecar.
+`transport.type` selects the transport: `pipe` (the default when absent) or
+`grpc`. Only the pipe transport is implemented; a `grpc` configuration is
+parsed and validated but environment allocation stores `IM001` until that
+transport lands (ADR 0007). `ipc.mode=pipe` is the pipe transport's own
+setting, not a transport switch. `ipc.timeout.ms` (default 30000, `0` = no
+deadline) bounds the wait for a response to every pipe request; on expiry the
+host kills and reaps the sidecar.
 
 ## Prerequisites
 
@@ -57,10 +60,14 @@ in this order (highest precedence first):
 3. `<dll>\config\driver.properties`, then `<dll>\driver.properties`.
 
 A registry key that is present but omits a value falls through to
-`driver.properties` for that value; if neither source supplies it, environment
-allocation fails with the missing-property error on stderr. `ipc.timeout.ms` has
-no registry value and is read from `driver.properties` only. The process current
-directory is never searched. Relative sidecar commands resolve against the
+`driver.properties` for that value; if neither source supplies a required
+value, environment allocation fails with the missing-property error on stderr.
+The required keys depend on `transport.type`: `protocol.type` is always
+required; `implementation.cmd` and `ipc.mode` are required for `pipe` and must
+be absent for `grpc`; `transport.endpoint` is required for `grpc` and must be
+absent for `pipe`. `transport.type`, `transport.endpoint`, and `ipc.timeout.ms`
+have no registry value and are read from `driver.properties` only. The process
+current directory is never searched. Relative sidecar commands resolve against the
 directory of the property file that was consulted, or against the DLL directory
 when only the registry supplied configuration.
 
