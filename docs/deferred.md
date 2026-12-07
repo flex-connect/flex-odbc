@@ -552,7 +552,7 @@ driver behavior to resolve an item silently.
 
 ## Driver Manager compatibility (DM tier)
 
-### 2026-12-07 — No CI job runs the DM lifecycle on a provisioned runner — open
+### 2026-12-07 — No CI job runs the DM lifecycle on a provisioned runner — resolved
 - Found by: coder, while implementing `6-dm-harness-mode`
 - Observed: `flex-odbc-test-harness --dm --dsn <name>` and
   `.\scripts\test-dm.ps1` are opt-in. `scripts/test.ps1` stays hermetic and
@@ -576,6 +576,14 @@ driver behavior to resolve an item silently.
   blocked `test-dm.ps1 -Provision`), so the provisioned runtime run remains
   with this CI item. Follow-up `6-dm-harness-diagnostics` extends the same
   tier.
+- Resolved (task `6-dm-ci`): `.github/workflows/ci.yml` adds the required
+  `dm-tier` job (`CI / Driver Manager tier (provisioned)`). On every push to
+  `main` and every pull request it runs `.\scripts\build-sdk.ps1` then
+  `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on a
+  GitHub-hosted `windows-latest` runner. The job fails when an HKCU registration
+  already exists, provisions only user-scope keys, requires the run to pass,
+  and verifies that the cleanup removed what it created. `scripts/test.ps1`
+  stays hermetic and DM-free.
 
 ### 2026-12-07 — DM diagnostics and cleanup coverage is implemented; the provisioned run is pending — open
 - Found by: architect, while implementing `6-dm-harness-diagnostics`
@@ -585,7 +593,7 @@ driver behavior to resolve an item silently.
   DBC still valid, and a second `SQLDisconnect` is expected to return
   `SQL_ERROR`/`08003`. The tier pins both; local validation reached the skip
   path only (the permission layer blocked `test-dm.ps1 -Provision`), so the
-  provisioned runtime run remains with the required-CI item above.
+  provisioned runtime run is left to the required `dm-tier` CI job above.
 - Reference-derived, not yet observed locally: the wide diagnostics entrypoints
   now run through the DM. `SQLGetDiagRecW` is expected to return the UTF-16
   `HY000` record with its unit-count `TextLengthPtr`; `SQLGetDiagFieldW` is
@@ -607,8 +615,14 @@ driver behavior to resolve an item silently.
   host rules for the wide diagnostics fields. The tier prints a `NOTE` beside
   the connected-DBC-free check and takes the failure path if the DM stops
   returning `HY010`.
-- Needed: run `test-dm.ps1 -Provision` on a provisioned runner (the required-CI
-  item) and confirm the reference-derived expectations; no host change.
+- Local validation (task `6-dm-ci`): the permission layer blocked invoking
+  `test-dm.ps1` entirely, including the unprovisioned skip path, so the skip and
+  `-RequireRun` behavior and the provisioning/cleanup contract were reviewed by
+  inspection only. The pull request's own `dm-tier` check is the first
+  provisioned run.
+- Needed: the required `dm-tier` CI job is the confirming run; its first result
+  is the pull request's own `dm-tier` check. Do not treat the reference-derived
+  expectations as confirmed until that run passes; no host change.
 
 ### 2026-12-02 — Power BI Import trace pins the Phase 4/5 gap as PENDING, not failure — open
 - Found by: coder, while implementing `tools/client-simulator`

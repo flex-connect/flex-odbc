@@ -1,5 +1,6 @@
-# Opt-in 64-bit ODBC Driver Manager tier (not referenced by scripts/test.ps1
-# and not run in CI).
+# 64-bit ODBC Driver Manager tier. scripts/test.ps1 stays hermetic and does not
+# reference this script; CI's required `dm-tier` job runs it on a provisioned
+# hosted Windows runner.
 #
 # Default: run the harness DM lifecycle and query coverage through odbc32.dll
 # (cargo builds the harness when it is stale) against the DLLs staged by
@@ -9,15 +10,21 @@
 #
 #   .\scripts\test-dm.ps1                 # lifecycle + query coverage against a provisioned setup
 #   .\scripts\test-dm.ps1 -Provision      # create the missing HKCU keys first
+#   .\scripts\test-dm.ps1 -RequireRun     # a skip or a harness SKIP/no-PASS is a failure
+#   .\scripts\test-dm.ps1 -VerifyCleanup  # assert this invocation left nothing behind
 #   .\scripts\test-dm.ps1 -SetupSmoke     # interactive odbcad32 Test-button smoke
 #
 # -Provision creates only the HKCU user-scope keys and values that are absent
 # and removes exactly what this invocation created. It never writes HKLM and
-# modifies no pre-existing driver or DSN key. -SetupSmoke keeps the manual
-# %SystemRoot%\System32\odbcad32.exe flow: a human adds a user DSN, clicks the
-# setup dialog's Test button, sees the inline success, and removes the DSN.
+# modifies no pre-existing driver or DSN key. -RequireRun turns every skip into
+# a FAIL, and -VerifyCleanup checks only the resources this invocation created.
+# -SetupSmoke keeps the manual %SystemRoot%\System32\odbcad32.exe flow: a human
+# adds a user DSN, clicks the setup dialog's Test button, sees the inline
+# success, and removes the DSN.
 param(
     [switch]$Provision,
+    [switch]$RequireRun,
+    [switch]$VerifyCleanup,
     [switch]$SetupSmoke,
     [string]$DriverName = "flex-odbc",
     [string]$DsnName = "flex-odbc Test"
@@ -27,6 +34,9 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 
 function Skip([string]$Message) {
+    if ($RequireRun) {
+        Fail $Message
+    }
     Write-Host "SKIP: $Message" -ForegroundColor Yellow
     exit 0
 }
@@ -82,6 +92,8 @@ function Invoke-Lifecycle {
     $createdSourcesValue = $false
     $createdDsnKey = $false
     $exitCode = 0
+    $failure = $null
+    $harnessOutput = @()
 
     # New-Item -Force creates missing parent keys implicitly. Remember which
     # keys existed before the run so the cleanup removes only what this
@@ -146,11 +158,33 @@ function Invoke-Lifecycle {
 
         Push-Location $RepoRoot
         try {
-            & cargo run -q -p flex-odbc-test-harness -- --dm --dsn $DsnName
+            $harnessOutput = & cargo run -q -p flex-odbc-test-harness -- --dm --dsn $DsnName 2>&1
             $exitCode = $LASTEXITCODE
         }
         finally {
             Pop-Location
+        }
+
+        # Echo the captured output so the caller sees the harness report, then
+        # require it when -RequireRun is set. A skip or a run with no PASS line
+        # fails; the cleanup in the outer finally still runs.
+        foreach ($line in $harnessOutput) {
+            Write-Host "$line"
+        }
+        if ($RequireRun) {
+            $sawPass = $false
+            foreach ($line in $harnessOutput) {
+                $text = [string]$line
+                if ($text.StartsWith("SKIP:")) {
+                    $failure = "the harness skipped: $text"
+                }
+                elseif ($text.StartsWith("PASS")) {
+                    $sawPass = $true
+                }
+            }
+            if (-not $failure -and -not $sawPass) {
+                $failure = "the harness printed no PASS line."
+            }
         }
     }
     finally {
@@ -185,6 +219,31 @@ function Invoke-Lifecycle {
             if (-not $existedBefore[$key]) {
                 Remove-Item -Path $key -Force -ErrorAction SilentlyContinue
             }
+        }
+    }
+
+    if ($failure) {
+        Fail $failure
+    }
+
+    if ($VerifyCleanup) {
+        # Check only the resources this invocation created; a pre-existing key or
+        # a parent another process populated is not ours to remove.
+        $leftovers = @()
+        if ($createdDriverKey -and (Test-Path $DriverKey)) {
+            $leftovers += $DriverKey
+        }
+        if ($createdDriverListValue -and (Test-Value $DriverListKey $DriverName)) {
+            $leftovers += "$DriverListKey\$DriverName"
+        }
+        if ($createdSourcesValue -and (Test-Value $SourcesKey $DsnName)) {
+            $leftovers += "$SourcesKey\$DsnName"
+        }
+        if ($createdDsnKey -and (Test-Path $DsnKey)) {
+            $leftovers += $DsnKey
+        }
+        if ($leftovers) {
+            Fail "cleanup left $($leftovers -join ', ')"
         }
     }
 

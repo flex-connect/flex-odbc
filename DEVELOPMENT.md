@@ -279,22 +279,28 @@ A manual 64-bit `odbcad32.exe` smoke is documented and opt-in: build with
 Save over the existing name and confirm the overwrite, reopen to Configure, and
 Remove with confirmation.
 
-`.\scripts\test-dm.ps1` is the opt-in Driver Manager tier runner; it is never
-referenced by `scripts/test.ps1` or CI. By default it checks the staged
-DLLs/config and the HKCU driver/DSN keys, skips cleanly (exit 0, with the
-provisioning command) when anything is missing, and otherwise runs the harness
-DM lifecycle and query coverage (`--dm --dsn <DsnName>`) and propagates its
-exit code.
-`-Provision` creates only the absent HKCU user-scope keys and values (the
-driver key with Driver/Setup, the `ODBC Drivers` list and `ODBC Data Sources`
-entries, and the DSN key with DSN/Driver), never writes HKLM, never modifies a
-pre-existing driver or DSN key, and removes exactly what that invocation
-created. `-SetupSmoke` keeps the interactive `SystemRoot\System32\odbcad32.exe`
-Test-button flow unchanged; it rejects the 32-bit SysWOW64 administrator and
-verifies that no DSN was left behind. The default hermetic gate stays DM-free:
-the CLI argument validation and the skip/fail SQLSTATE classification are
-ordinary `cargo test --workspace` cases, and a real connect is never attempted
-there.
+`.\scripts\test-dm.ps1` is the Driver Manager tier runner. It is not
+referenced by `scripts/test.ps1`, which stays the hermetic local gate. By
+default it checks the staged DLLs/config and the HKCU driver/DSN keys, skips
+cleanly (exit 0, with the provisioning command) when anything is missing, and
+otherwise runs the harness DM lifecycle and query coverage (`--dm --dsn
+<DsnName>`) and propagates its exit code. `-RequireRun` turns every skip, and a
+harness `SKIP:` or a run with no `PASS` line, into a failure. `-Provision`
+creates only the absent HKCU user-scope keys and values (the driver key with
+Driver/Setup, the `ODBC Drivers` list and `ODBC Data Sources` entries, and the
+DSN key with DSN/Driver), never writes HKLM, never modifies a pre-existing
+driver or DSN key, and removes exactly what that invocation created.
+`-VerifyCleanup` fails when any resource this invocation created is still
+present after that cleanup. `-SetupSmoke` keeps the interactive
+`SystemRoot\System32\odbcad32.exe` Test-button flow unchanged; it rejects the
+32-bit SysWOW64 administrator and verifies that no DSN was left behind. CI's
+required `dm-tier` job runs `.\scripts\build-sdk.ps1` and then
+`.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on a
+GitHub-hosted `windows-latest` runner (the
+`CI / Driver Manager tier (provisioned)` check). The default hermetic gate
+stays DM-free: the CLI argument validation and the skip/fail SQLSTATE
+classification are ordinary `cargo test --workspace` cases, and a real connect
+is never attempted there.
 
 Unit tests by file: `config.rs` (29), `ipc/frame.rs` (8), `odbc/convert/` (60),
 `setup/` (118: dsn 32, dialog 24, registry 22, schema 12, provider 6, engine 22),
@@ -575,8 +581,13 @@ errors after that fail. `--dm` conflicts with `--library`, `--dll`, `--replay`,
 `--queries`, and `--sidecar`, `--dsn` requires `--dm`, and the Driver Manager
 path requires
 no sidecar command because the driver discovers its own.
-`scripts/test-dm.ps1` provisions the HKCU registration and invokes it; CI does
-not run the tier yet (see `docs/deferred.md`).
+`scripts/test-dm.ps1` provisions the HKCU registration and invokes it. The
+required `dm-tier` job runs it on every push to `main` and every pull request
+against a GitHub-hosted `windows-latest` runner: `.\scripts\build-sdk.ps1`
+stages the DLLs and config, then
+`.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` provisions only
+the HKCU user-scope keys (no administrator rights, no HKLM), requires the run
+to pass, and verifies the cleanup.
 
 ### Running
 
@@ -590,9 +601,10 @@ cargo test -p flex-odbc-test-harness -- --test-threads=1       # harness unit + 
 dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj    # C# sample
 mvn -B -f samples\java-sample\pom.xml test                     # Java sample
 .\scripts\test.ps1                                             # Rust, all samples, replay, queries, exports
-.\scripts\test-dm.ps1                                          # opt-in DM lifecycle + query coverage against a provisioned DSN (not CI)
+.\scripts\test-dm.ps1                                          # DM lifecycle + query coverage against an already-provisioned DSN
 .\scripts\test-dm.ps1 -Provision                               # create the missing HKCU driver/DSN keys first, run, clean up
-.\scripts\test-dm.ps1 -SetupSmoke                              # interactive odbcad32 Test-button smoke (not CI)
+.\scripts\build-sdk.ps1; .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup   # the CI dm-tier job sequence
+.\scripts\test-dm.ps1 -SetupSmoke                              # interactive odbcad32 Test-button smoke (local only)
 dotnet run --project tools\sqlserver-baseline -c Release -- all   # re-capture both baselines
 ```
 

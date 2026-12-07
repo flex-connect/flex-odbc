@@ -81,6 +81,62 @@ jobs:
       - name: Client simulator tests
         run: cargo test -p client-simulator -- --test-threads=1
 
+  dm-tier:
+    name: Driver Manager tier (provisioned)
+    needs: build-test
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Check for a pre-existing HKCU registration
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $driverKey = "HKCU:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc"
+          $driverListKey = "HKCU:\SOFTWARE\ODBC\ODBCINST.INI\ODBC Drivers"
+          $sourcesKey = "HKCU:\SOFTWARE\ODBC\ODBC.INI\ODBC Data Sources"
+          $dsnKey = "HKCU:\SOFTWARE\ODBC\ODBC.INI\flex-odbc Test"
+
+          $leftovers = @()
+          if (Test-Path $driverKey) { $leftovers += $driverKey }
+          if (Test-Path $dsnKey) { $leftovers += $dsnKey }
+          foreach ($check in @(
+              @{ Key = $driverListKey; Name = "flex-odbc" },
+              @{ Key = $sourcesKey; Name = "flex-odbc Test" })) {
+              $item = Get-ItemProperty -Path $check.Key -ErrorAction SilentlyContinue
+              if ($null -ne $item -and $null -ne $item.PSObject.Properties[$check.Name]) {
+                  $leftovers += "$($check.Key)\$($check.Name)"
+              }
+          }
+          if ($leftovers) {
+              throw "a pre-existing HKCU registration exists: $($leftovers -join ', ')"
+          }
+
+      - name: Build SDK
+        shell: pwsh
+        run: .\scripts\build-sdk.ps1
+
+      - name: Driver Manager tier
+        shell: pwsh
+        run: .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup
+
   rust-sample:
     needs: build-test
     runs-on: windows-latest
