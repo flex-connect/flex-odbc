@@ -147,6 +147,17 @@ starting point for a remote sidecar; see `crates/flex-odbc-server/src/lib.rs`.
 The sample's `--grpc` flags are documented in
 `samples/rust-sample/README.md`.
 
+The C# and Java samples implement the same server surface natively (Kestrel /
+ASP.NET Core gRPC in C#, `NettyServerBuilder` in Java) and expose the same
+`--grpc` flags; see `samples/csharp-sample/README.md` and
+`samples/java-sample/README.md`. Their gRPC server tests run as part of the
+normal sample suites:
+
+```powershell
+dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj --nologo
+mvn -B -f samples\java-sample\pom.xml verify
+```
+
 The end-to-end gRPC conformance tier runs the harness against an in-process TLS
 server with minted PKI and the unchanged `DriverApi` lifecycle and golden tiers.
 It also builds the feature-on driver DLL, so the export and DLL-loading paths
@@ -272,10 +283,12 @@ every file must be passed to codegen, not just `driver.proto`.
   (`src/lib.rs`) with a thin `src/main.rs`.
 - `samples/csharp-sample` — a working C# sidecar (requires .NET 10); the
   default backend is CSV-backed and `--odbc` selects `System.Data.Odbc`.
-  `src/Program.cs` is the entry point.
+  `src/Program.cs` is the entry point. `--grpc` serves the same backend over
+  TLS with `Server/Grpc*.cs`.
 - `samples/java-sample` — a working Java sidecar with a CSV-backed backend
   (requires JDK 21 and Maven). `dev.flexconnect.odbc.Main` is the shaded jar's
-  entry point.
+  entry point. `--grpc` serves the same backend over TLS with
+  `server/Grpc*.java`.
 
 All three sample sources share one layout: `model` (protobuf-free domain and
 query evaluation), `data` (CSV loading), `view` (protobuf projection and
@@ -304,8 +317,13 @@ the fixture directory; the harness sets it for every sidecar it launches.
 
 ```powershell
 dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj --nologo
-mvn -B -f samples\java-sample\pom.xml test
+mvn -B -f samples\java-sample\pom.xml verify
 ```
+
+Both suites include the gRPC server tests: a TLS loopback listener with
+generated client stubs, per-channel session and cleanup, auth before dispatch,
+cancel/`HY008`, configuration validation and redaction, and flag parsing. TLS
+material is minted at test time; no private key is checked in.
 
 ## Registering the driver
 

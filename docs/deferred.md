@@ -2318,7 +2318,8 @@ driver behavior to resolve an item silently.
   (`7-grpc-session-composition`, ADR 0007 §3), the TLS/mTLS/bearer-token client
   with endpoint classification, credential rules, and the `08001`/`08S01`
   mapping (`7-grpc-client-auth`, ADR 0008), the Rust server SDK
-  (`7-grpc-server-sdk-rust`), and the end-to-end harness
+  (`7-grpc-server-sdk-rust`), the C# and Java server SDKs
+  (`7-grpc-server-sdks-csharp-java`), and the end-to-end harness
   (`7-grpc-conformance`): `test-harness/tests/grpc_conformance.rs` (feature
   `grpc`) runs the lifecycle, query, and function-replay tiers against an
   in-process TLS listener with minted PKI, and the harness CLI's `--grpc` path
@@ -2327,9 +2328,15 @@ driver behavior to resolve an item silently.
   `scripts/test.ps1` remain feature-free. The host's mid-operation error arms
   now skip `env.shutdown()` for `IpcError::Timeout`/`IpcError::Aborted`, because
   the transport has already applied its fate (pipe: killed and reaped, session
-  dead; gRPC: RPC cancelled, session alive). Remaining work: the C#/Java server
-  SDKs; deployment (remote endpoint provisioning, certificate and token
-  distribution, rotation); and a server-side idle-session policy. The transport
+  dead; gRPC: RPC cancelled, session alive). Remaining work: deployment
+  (remote endpoint provisioning, certificate and token distribution,
+  rotation), a server-side idle-session policy beyond the bounded close, and a
+  full cross-language conformance matrix — the C# and Java SDKs prove the
+  minimal handshake/`alloc_env`/`free_env` path and the shared auth, cancel,
+  cleanup, and bounds behavior, not every host scenario. The C# server loads
+  the leaf certificate and key from the PEM; an intermediate chain must be
+  reachable through the platform trust store until a deployment task adds
+  explicit chain loading. The transport
   imposes an internal 1 s connect timeout so an unreachable endpoint fails
   fast; the eventual timeout and auth policy may revisit the value. A default
   build has no gRPC transport: `transport.type=grpc` is parsed and validated

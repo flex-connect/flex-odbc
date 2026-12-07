@@ -1,0 +1,410 @@
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using FlexConnect.Odbc.Proto;
+using FlexOdbc.Sidecar.CSharp.Server;
+using FlexOdbc.Sidecar.CSharp.View;
+using Grpc.Core;
+using Grpc.Net.Client;
+using Xunit;
+using ProtoSidecar = FlexConnect.Odbc.Proto.Sidecar;
+
+namespace FlexOdbc.Sidecar.CSharp.Tests
+{
+    /// <summary>Shared TLS material, a controllable session, and a client.</summary>
+    internal static class GrpcTestSupport
+    {
+        public const string Token = "test-token";
+
+        public static GrpcServerConfig Config(
+            TestPki pki,
+            string? token,
+            bool mutualTls = false,
+            TimeSpan? idle = null)
+        {
+            return new GrpcServerConfig
+            {
+                Bind = new IPEndPoint(IPAddress.Loopback, 0),
+                Tls = new TlsIdentity(
+                    Encoding.UTF8.GetBytes(pki.ServerCertPem),
+                    Encoding.UTF8.GetBytes(pki.ServerKeyPem),
+                    mutualTls ? Encoding.UTF8.GetBytes(pki.CaCertPem) : null),
+                Token = token is null
+                    ? null
+                    : AuthToken.FromFirstLine(Encoding.UTF8.GetBytes(token)),
+                IdleTimeout = idle ?? TimeSpan.Zero,
+            };
+        }
+
+        public static TestConnection Connect(
+            GrpcBoundServer bound,
+            TestPki pki,
+            bool withClientCertificate = false)
+        {
+            var handler = new SocketsHttpHandler();
+            X509Certificate2 ca = pki.CaCertificate;
+            handler.SslOptions.RemoteCertificateValidationCallback =
+                (_, certificate, _, errors) => ValidateServer(certificate, ca, errors);
+            if (withClientCertificate)
+            {
+                handler.SslOptions.ClientCertificates =
+                    new X509CertificateCollection { pki.ClientCertificate };
+            }
+            GrpcChannel channel = GrpcChannel.ForAddress(
+                $"https://{bound.LocalAddress}",
+                new GrpcChannelOptions { HttpHandler = handler });
+            return new TestConnection(channel, handler);
+        }
+
+        public static Task<Response> Call(
+            ProtoSidecar.SidecarClient client,
+            Request request,
+            string? token)
+        {
+            Metadata? headers = token is null
+                ? null
+                : new Metadata { { "authorization", $"Bearer {token}" } };
+            return client.CallAsync(request, headers).ResponseAsync;
+        }
+
+        public static Request Hello(ulong requestId)
+        {
+            return new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = requestId,
+                Hello = new HelloRequest
+                {
+                    MinVersion = 1,
+                    MaxVersion = 1,
+                    SupportsCancel = true,
+                },
+            };
+        }
+
+        public static Request AllocEnv(ulong requestId)
+        {
+            return new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = requestId,
+                AllocEnv = new AllocEnvRequest(),
+            };
+        }
+
+        public static Request FreeEnv(ulong requestId)
+        {
+            return new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = requestId,
+                FreeEnv = new FreeEnvRequest(),
+            };
+        }
+
+        public static Request Cancel(ulong requestId, ulong target)
+        {
+            return new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = requestId,
+                Cancel = new CancelRequest { TargetRequestId = target },
+            };
+        }
+
+        /// <summary>Poll a predicate up to two seconds so a regression fails.</summary>
+        public static async Task WaitFor(Func<bool> predicate, string what)
+        {
+            DateTime deadline = DateTime.UtcNow.AddSeconds(2);
+            while (!predicate() && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(10);
+            }
+            Assert.True(predicate(), what);
+        }
+
+        private static bool ValidateServer(
+            X509Certificate? certificate,
+            X509Certificate2 ca,
+            SslPolicyErrors errors)
+        {
+            if (certificate is not X509Certificate2 leaf)
+            {
+                return false;
+            }
+            if ((errors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0)
+            {
+                return false;
+            }
+            using var chain = new X509Chain();
+            chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+            chain.ChainPolicy.CustomTrustStore.Add(ca);
+            chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            return chain.Build(leaf);
+        }
+    }
+
+    /// <summary>A channel plus the handler it uses, disposed together.</summary>
+    internal sealed class TestConnection : IDisposable
+    {
+        private readonly GrpcChannel channel;
+        private readonly SocketsHttpHandler handler;
+
+        public TestConnection(GrpcChannel channel, SocketsHttpHandler handler)
+        {
+            this.channel = channel;
+            this.handler = handler;
+            Client = new ProtoSidecar.SidecarClient(channel);
+        }
+
+        public ProtoSidecar.SidecarClient Client { get; }
+
+        public void Dispose()
+        {
+            channel.Dispose();
+            handler.Dispose();
+        }
+    }
+
+    internal enum TestMode
+    {
+        Echo,
+        BlockOperations,
+        CloseOnFreeEnv,
+    }
+
+    internal sealed class TestMetrics
+    {
+        public int Creates;
+        public int Calls;
+        public int Closes;
+    }
+
+    internal sealed class TestGate
+    {
+        private readonly ManualResetEventSlim started = new(false);
+        private readonly ManualResetEventSlim open = new(false);
+
+        public void WaitStarted(TimeSpan timeout)
+        {
+            Assert.True(started.Wait(timeout), "the handler did not start");
+        }
+
+        public void Block()
+        {
+            started.Set();
+            Assert.True(open.Wait(TimeSpan.FromSeconds(10)), "the test gate did not open");
+        }
+
+        public void Release()
+        {
+            open.Set();
+        }
+    }
+
+    internal sealed class TestSessionFactory : ISessionFactory
+    {
+        private readonly TestMode mode;
+        private readonly TestGate? gate;
+
+        public TestSessionFactory(TestMode mode = TestMode.Echo, TestGate? gate = null)
+        {
+            this.mode = mode;
+            this.gate = gate;
+        }
+
+        public TestMetrics Metrics { get; } = new();
+
+        public ISessionHandler Create()
+        {
+            int id = Interlocked.Increment(ref Metrics.Creates);
+            return new TestSession(id, Metrics, mode, gate);
+        }
+    }
+
+    internal sealed class TestSession : ISessionHandler
+    {
+        private readonly int id;
+        private readonly TestMetrics metrics;
+        private readonly TestMode mode;
+        private readonly TestGate? gate;
+
+        public TestSession(int id, TestMetrics metrics, TestMode mode, TestGate? gate)
+        {
+            this.id = id;
+            this.metrics = metrics;
+            this.mode = mode;
+            this.gate = gate;
+        }
+
+        public SessionReply Call(Request request)
+        {
+            Interlocked.Increment(ref metrics.Calls);
+            if (request.BodyCase == Request.BodyOneofCase.Hello)
+            {
+                return new SessionReply(
+                    ResponseFactory.Hello(request.RequestId, $"test-session-{id}"),
+                    false);
+            }
+            if (request.BodyCase == Request.BodyOneofCase.FreeEnv
+                && mode == TestMode.CloseOnFreeEnv)
+            {
+                return new SessionReply(
+                    ResponseFactory.Operation(
+                        request.RequestId,
+                        ResponseFactory.Success()),
+                    true);
+            }
+            if (mode == TestMode.BlockOperations)
+            {
+                gate!.Block();
+            }
+            return new SessionReply(
+                ResponseFactory.Operation(request.RequestId, ResponseFactory.Success()),
+                false);
+        }
+
+        public void Close()
+        {
+            Interlocked.Increment(ref metrics.Closes);
+        }
+    }
+
+    /// <summary>Minted TLS material: a CA, a server leaf, and a client leaf.</summary>
+    internal sealed class TestPki : IDisposable
+    {
+        private TestPki(
+            RSA caKey,
+            X509Certificate2 caCertificate,
+            RSA serverKey,
+            X509Certificate2 serverCertificate,
+            RSA clientKey,
+            X509Certificate2 clientCertificate)
+        {
+            CaKey = caKey;
+            CaCertificate = caCertificate;
+            ServerKey = serverKey;
+            ServerCertificate = serverCertificate;
+            ClientKey = clientKey;
+            ClientCertificate = clientCertificate;
+        }
+
+        public RSA CaKey { get; }
+
+        public X509Certificate2 CaCertificate { get; }
+
+        public RSA ServerKey { get; }
+
+        public X509Certificate2 ServerCertificate { get; }
+
+        public RSA ClientKey { get; }
+
+        public X509Certificate2 ClientCertificate { get; }
+
+        public string CaCertPem => CaCertificate.ExportCertificatePem();
+
+        public string ServerCertPem => ServerCertificate.ExportCertificatePem();
+
+        public string ServerKeyPem => ServerKey.ExportPkcs8PrivateKeyPem();
+
+        public string ClientCertPem => ClientCertificate.ExportCertificatePem();
+
+        public string ClientKeyPem => ClientKey.ExportPkcs8PrivateKeyPem();
+
+        public static TestPki Generate()
+        {
+            RSA caKey = RSA.Create(2048);
+            var caRequest = new CertificateRequest(
+                "CN=flex-odbc-test-ca",
+                caKey,
+                HashAlgorithmName.SHA256,
+                RSASignaturePadding.Pkcs1);
+            caRequest.CertificateExtensions.Add(
+                new X509BasicConstraintsExtension(true, false, 0, true));
+            caRequest.CertificateExtensions.Add(
+                new X509KeyUsageExtension(
+                    X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign,
+                    true));
+            X509Certificate2 ca = caRequest.CreateSelfSigned(
+                DateTimeOffset.UtcNow.AddMinutes(-5),
+                DateTimeOffset.UtcNow.AddHours(2));
+
+            RSA serverKey = RSA.Create(2048);
+            X509Certificate2 server = CreateLeaf(
+                "CN=localhost",
+                serverKey,
+                ca,
+                new[] { "localhost" },
+                new[] { "127.0.0.1" },
+                "1.3.6.1.5.5.7.3.1");
+
+            RSA clientKey = RSA.Create(2048);
+            X509Certificate2 client = CreateLeaf(
+                "CN=flex-odbc-test-client",
+                clientKey,
+                ca,
+                new[] { "flex-odbc-test-client" },
+                Array.Empty<string>(),
+                "1.3.6.1.5.5.7.3.2");
+
+            return new TestPki(caKey, ca, serverKey, server, clientKey, client);
+        }
+
+        public void Dispose()
+        {
+            ClientCertificate.Dispose();
+            ServerCertificate.Dispose();
+            CaCertificate.Dispose();
+            ClientKey.Dispose();
+            ServerKey.Dispose();
+            CaKey.Dispose();
+        }
+
+        private static X509Certificate2 CreateLeaf(
+            string subject,
+            RSA key,
+            X509Certificate2 issuer,
+            IReadOnlyList<string> dnsNames,
+            IReadOnlyList<string> ipAddresses,
+            string extendedKeyUsage)
+        {
+            var request = new CertificateRequest(
+                subject,
+                key,
+                HashAlgorithmName.SHA256,
+                RSASignaturePadding.Pkcs1);
+            var san = new SubjectAlternativeNameBuilder();
+            foreach (string name in dnsNames)
+            {
+                san.AddDnsName(name);
+            }
+            foreach (string address in ipAddresses)
+            {
+                san.AddIpAddress(IPAddress.Parse(address));
+            }
+            request.CertificateExtensions.Add(san.Build());
+            request.CertificateExtensions.Add(
+                new X509BasicConstraintsExtension(false, false, 0, true));
+            request.CertificateExtensions.Add(
+                new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+            request.CertificateExtensions.Add(
+                new X509EnhancedKeyUsageExtension(
+                    new OidCollection { new Oid(extendedKeyUsage) },
+                    false));
+            byte[] serial = new byte[16];
+            RandomNumberGenerator.Fill(serial);
+            X509Certificate2 certificate = request.Create(
+                issuer,
+                DateTimeOffset.UtcNow.AddMinutes(-5),
+                DateTimeOffset.UtcNow.AddHours(1),
+                serial);
+            return certificate.CopyWithPrivateKey(key);
+        }
+    }
+}

@@ -2,10 +2,10 @@
 
 - **Status:** Accepted (design). The design prerequisites, the config/frame
   follow-ups, the unary service definition, the blocking transport client, the
-  session composition, TLS/token client authentication, and the Rust server
-  SDK are landed; the C#/Java server SDKs and deployment are queued and not
-  implemented. ADR 0008 fixes the authentication material and its
-  configuration shape (decision 4 below).
+  session composition, TLS/token client authentication, and the Rust, C#, and
+  Java server SDKs are landed; deployment is queued and not implemented.
+  ADR 0008 fixes the authentication material and its configuration shape
+  (decision 4 below).
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `7-grpc-adr`)
@@ -377,9 +377,19 @@ For gRPC:
   the session. The harness CLI's `--grpc` path runs the lifecycle and golden
   tiers against the in-process CSV session, and a new CI `grpc-conformance`
   job keeps the feature build green.
-- **Not implemented:** the C# and Java server SDKs
-  (`7-grpc-server-sdks-csharp-java`) and deployment. There is no remote
-  endpoint provisioning, certificate rotation, or server-side idle session
-  policy beyond the bounded close. This ADR records the decisions they must
-  follow; it does not implement them. The authentication-material contract is
-  recorded in ADR 0008.
+- **Server SDKs (C# and Java), landed
+  (`7-grpc-server-sdks-csharp-java`):** each sample serves the same unary
+  `Sidecar.Call` over a TLS-only listener with bearer-token and/or mutual-TLS
+  authentication before dispatch, one application session per accepted
+  channel, cancel interception with `HY008` on the cancelled call, the 64 MiB
+  message bound, a bounded idle close, exactly-once session cleanup, and
+  stderr-only logging. The C# sample uses Kestrel/ASP.NET Core gRPC and the
+  Java sample `NettyServerBuilder`; both keep their unchanged
+  `RequestRouter`/backend and expose the same `--grpc` flag surface as the Rust
+  sample. A minimal handshake/`alloc_env`/`free_env` conformance run per
+  language is in each sample's test suite.
+- **Not implemented:** deployment. There is no remote endpoint provisioning,
+  certificate rotation, or server-side idle session policy beyond the bounded
+  close, and no full cross-language conformance matrix beyond the minimal
+  handshake path. This ADR records the decisions they must follow; it does not
+  implement them. The authentication-material contract is recorded in ADR 0008.

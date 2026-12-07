@@ -9,6 +9,11 @@ namespace FlexOdbc.Sidecar.CSharp
     {
         private static int Main(string[] args)
         {
+            if (GrpcOptions.IsGrpcRequested(args))
+            {
+                return GrpcMode.Run(args);
+            }
+
             ISidecarBackend backend;
             try
             {
