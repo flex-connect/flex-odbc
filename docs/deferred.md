@@ -1534,15 +1534,22 @@ driver behavior to resolve an item silently.
 - Needed: none; the ABI and replay tests read diagnostics through the
   descriptor handle.
 
-### 2026-12-05 — Header-field RecNumber is not ignored for the return code — resolved
+### 2026-12-05 — Header-field RecNumber is ignored for header fields — resolved in the reference's favor
 - Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)
 - Observed: `SQLGetDescField(ARD, 7, SQL_DESC_COUNT)` returns `SQL_NO_DATA`
-  (`get_desc_field_header_with_rec_number`) although the reference states that
+  (`get_desc_field_header_with_rec_number` and the wide
+  `get_desc_field_w_header_with_rec_number`) although the reference states that
   `RecNumber` is ignored for header fields; the same reference also returns
   `SQL_NO_DATA` when `RecNumber` exceeds the record count.
-- Decision (architect): follow the capture. The out-of-range check precedes
-  the header-field read; the value still comes from the header.
-- Needed: none.
+- Decision (reference-first, `docs/spec-precedence-audit.md` A2): the explicit
+  header-field rule wins. The host ignores `RecNumber` for every header field,
+  removes the application-descriptor positive out-of-range gate, and returns
+  `SQL_SUCCESS` with the header value. The Returns out-of-range rule applies to
+  record fields only. The negative-`RecNumber` 07009 check is explicit and
+  stays. The SQLSRV32 `SQL_NO_DATA` capture stays frozen in the baseline as a
+  documented deviation; both scenarios are `PENDING_REPLAY`.
+- Needed: none; landed 2026-12-06 by `7-spec-fix-desc-header-recnum` (host
+  read path, host unit test and ABI test; the capture stays frozen).
 
 ### 2026-12-05 — IRD reads before prepare or after close return SQL_NO_DATA with HY007 — resolved
 - Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)

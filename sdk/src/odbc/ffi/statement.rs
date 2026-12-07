@@ -4574,10 +4574,11 @@ unsafe fn get_stmt_attr(
 /// `SQLGetDescField` (ANSI): read one header or record field of a descriptor.
 ///
 /// Host-local: the descriptor is host state and no sidecar frame is sent. A
-/// header field's `RecNumber` is ignored unless it exceeds the record count
-/// (the capture answers `SQL_NO_DATA` there). Record fields are addressed by a
-/// 1-based `RecNumber`; 0 is the bookmark record, which this driver rejects on
-/// the IRD and IPD. Diagnostics are posted on the descriptor handle.
+/// header field's `RecNumber` is ignored, so any non-negative value reads the
+/// header value; a negative `RecNumber` is still `07009`. Record fields are
+/// addressed by a 1-based `RecNumber`; 0 is the bookmark record, which this
+/// driver rejects on the IRD and IPD. Diagnostics are posted on the descriptor
+/// handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLGetDescField(
     descriptor_handle: SQLHDESC,
@@ -4679,17 +4680,9 @@ unsafe fn get_desc_field(
             desc.diags.set("07009", 0, "Invalid descriptor index");
             return SQL_ERROR;
         }
-        // The reference says a header field ignores RecNumber. The capture
-        // answers SQL_NO_DATA once an application descriptor's RecNumber is
-        // past the record count; the implementation descriptors keep the
-        // reference rule, so an IPD header set at record 1 reads back.
-        let implementation = matches!(
-            desc.kind(),
-            Some(DescriptorKind::Ird) | Some(DescriptorKind::Ipd)
-        );
-        if !implementation && record_number as usize > desc.record_count() {
-            return SQL_NO_DATA;
-        }
+        // The reference says a header field ignores RecNumber, so a header
+        // value reads back whatever the record number (the out-of-range
+        // SQL_NO_DATA rule applies to record fields only).
         if let Some(value) = desc.header_numeric(field) {
             // SAFETY: forwarded from the caller.
             return unsafe { write_descriptor_integer(field, value, value_pointer) };
@@ -5389,6 +5382,50 @@ unsafe fn write_descriptor_pointer(value_pointer: SQLPOINTER, value: usize) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_field_ignores_rec_number_on_ard_and_explicit_descriptor() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        let ard = handles::get_stmt(stmt).expect("stmt").descriptor_handles()[0];
+        let explicit = handles::alloc_desc(dbc).expect("explicit descriptor");
+
+        // A header field ignores RecNumber, so record 7 reads SQL_DESC_COUNT.
+        for handle in [ard, explicit] {
+            let mut value: SQLUSMALLINT = 1;
+            // SAFETY: `value` is a writable SQLUSMALLINT buffer for COUNT.
+            let return_code = unsafe {
+                SQLGetDescField(
+                    handles::to_handle(handle),
+                    7,
+                    SQL_DESC_COUNT as SQLSMALLINT,
+                    std::ptr::addr_of_mut!(value).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS);
+            assert_eq!(value, 0);
+        }
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DESC, handles::to_handle(explicit)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            SQL_SUCCESS
+        );
+    }
 
     #[test]
     fn cursor_name_copy_keeps_whole_encoded_characters() {

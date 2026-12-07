@@ -275,8 +275,16 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "known capture/host deviation: SQL_DESC_ROWS_PROCESSED_PTR is IRD/IPD R/W with a null default in the reference; SQLSRV32 returns HY091 on the IPD and the host follows the reference (docs/deferred.md)",
     ),
     (
+        "get_desc_field_header_with_rec_number",
+        "known capture/host deviation: the reference says RecNumber is ignored for header fields; SQLSRV32 returns SQL_NO_DATA for ARD RecNumber 7 / SQL_DESC_COUNT and the host follows the reference and returns the header value (docs/deferred.md)",
+    ),
+    (
         "get_desc_field_w_header_defaults",
         "known capture/host deviation: SQL_DESC_ROWS_PROCESSED_PTR is IRD/IPD R/W with a null default in the reference; SQLSRV32 returns HY091 on the IPD and the host follows the reference (docs/deferred.md)",
+    ),
+    (
+        "get_desc_field_w_header_with_rec_number",
+        "known capture/host deviation: the reference says RecNumber is ignored for header fields; SQLSRV32 returns SQL_NO_DATA for ARD RecNumber 7 / SQL_DESC_COUNT and the host follows the reference and returns the header value (docs/deferred.md)",
     ),
     (
         "set_desc_field_ipd_name_character",
@@ -3190,7 +3198,6 @@ mod tests {
                 "get_desc_field_ard_count_after_bind",
                 "get_desc_field_bookmark_rec_number_ird",
                 "get_desc_field_explicit_descriptor_empty",
-                "get_desc_field_header_with_rec_number",
                 "get_desc_field_ipd_parameter_type_after_bind_param",
                 "get_desc_field_ird_after_close_cursor",
                 "get_desc_field_ird_after_prepare",
@@ -3204,7 +3211,6 @@ mod tests {
                 "get_desc_field_w_bookmark_rec_number_ird",
                 "get_desc_field_w_character_null_value_ptr",
                 "get_desc_field_w_character_truncation",
-                "get_desc_field_w_header_with_rec_number",
                 "get_desc_field_w_ird_after_close_cursor",
                 "get_desc_field_w_ird_before_prepare",
                 "get_desc_field_w_ird_metadata_after_execute",
