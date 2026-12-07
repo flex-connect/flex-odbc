@@ -177,10 +177,15 @@ capture pinning what SQL Server actually does:
   `"nvarchar"`), matching `SQLColAttribute`; SQLSRV32 reports 16 (the UTF-16
   byte count) in `SQLGetDescField`, which is captured as a known deviation and
   pending, not mirrored.
-- Diagnostics are posted on the descriptor handle passed by the caller
-  (`SQL_HANDLE_DESC`), matching the capture; the reference's
-  `SQL_HANDLE_STMT` wording presumes an associated statement and does not
-  apply to a standalone explicit descriptor.
+- Diagnostics are cleared and posted on the parent statement's sink
+  (`SQL_HANDLE_STMT`) for the four implicit descriptors, where the reference
+  says `SQLGetDiagRec` reads them. A standalone explicit descriptor that is not
+  bound to a statement has no statement handle, so it keeps posting on
+  `SQL_HANDLE_DESC`; the reference wording presumes an association, and this is
+  the documented driver choice. Superseding note (2026-12-07,
+  `7-spec-fix-desc-diagnostics-handle`): this replaces the original
+  "post on the descriptor handle, following the capture" rule; the captured
+  `SQL_HANDLE_DESC` origin is a documented deviation.
 
 ## Out of scope this slice
 
