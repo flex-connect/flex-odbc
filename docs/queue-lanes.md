@@ -71,6 +71,29 @@ both lanes share them.
 validates them afterwards, but it does not select or run a lane. Do not run it
 while a lane is running.
 
+## CI check wait
+
+Delivery waits for checks in two sequential budgets. Both default to the
+queue-level `check_wait_minutes` (integer minutes, `15` when absent), so the
+worst case is `2 x n` minutes:
+
+1. **registration** — poll `gh pr checks <pr>` every 10 seconds until a check
+   run appears; on expiry the task fails with
+   `CI checks did not register for PR #<pr> within <n> minute(s)`;
+2. **completion** — a fresh `n`-minute budget bounds
+   `gh pr checks <pr> --watch --interval 30`; then `gh pr view <pr> --json
+   statusCheckRollup` decides, and only an `Ok` rollup is merged. A timed-out
+   watch is logged and is not treated as success by itself.
+
+`-CheckWaitMinutes N` overrides `check_wait_minutes` for one run. The
+`-Plan` skeleton writes `check_wait_minutes = 15`. The deterministic helper
+self-tests need no queue file or network:
+
+```powershell
+.\scripts\queue-runner.ps1 -SelfTestCheckWait
+# six PASS lines, then: all check-wait self-tests passed
+```
+
 ## Locking contract
 
 `target/queue/tasks.json` is one file shared by both lane runners, the

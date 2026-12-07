@@ -49,6 +49,13 @@ Pass the same absolute `-QueuePath` from every lane worktree. It selects the
 shared queue file, its `tasks.json.lock`, and its `logs/` directory; a relative
 path would resolve inside each worktree's own `target/`.
 
+Delivery waits for CI in two sequential budgets: first for a queued check run
+to register, then a fresh budget for it to finish. Each is
+`check_wait_minutes` (default 15) from the queue; `-CheckWaitMinutes N`
+overrides it for one run. The rollup verdict, not the watch exit code, decides
+the merge. `-SelfTestCheckWait` runs the check-wait self-tests (no queue file
+or network) and exits 0 on success, 1 on failure.
+
 A lane runner creates its branch from `origin/main` (`git fetch origin` then
 `git checkout -b <branch> origin/main`) and never checks out local `main`.
 Delivery merges from the feature branch, then fetches; it leaves the worktree
@@ -73,6 +80,7 @@ it to the task architect.
 .\scripts\queue-runner.ps1 -Unblock 5-sqlgetcursornamew
 .\scripts\queue-runner.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
 .\scripts\queue-runner.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder'
+.\scripts\queue-runner.ps1 -SelfTestCheckWait
 #>
 [CmdletBinding()]
 param(
@@ -81,9 +89,11 @@ param(
     [string]$ClaudePath = '',
     [int]$TaskTimeoutMinutes = 0,
     [int]$StageTimeoutMinutes = 0,
+    [int]$CheckWaitMinutes = 0,
     [int]$MaxTasks = 0,
     [int]$QueueNumber = 0,
     [switch]$Plan,
+    [switch]$SelfTestCheckWait,
     [switch]$Once,
     [switch]$Status,
     [switch]$Progress,
@@ -238,6 +248,14 @@ function Get-StageTimeout($queue) {
     if ($StageTimeoutMinutes -gt 0) { return $StageTimeoutMinutes }
     if ($queue.PSObject.Properties['stage_timeout_minutes'] -and $queue.stage_timeout_minutes) { return [int]$queue.stage_timeout_minutes }
     return 40
+}
+
+function Get-CheckWaitMinutes($queue) {
+    if ($CheckWaitMinutes -gt 0) { return $CheckWaitMinutes }
+    if ($queue.PSObject.Properties['check_wait_minutes'] -and [int]$queue.check_wait_minutes -gt 0) {
+        return [int]$queue.check_wait_minutes
+    }
+    return 15
 }
 
 function Get-LeaseMinutes($queue) {
@@ -482,42 +500,78 @@ function Get-CheckVerdict($Rollup) {
     return [pscustomobject]@{ Ok = ($failures.Count -eq 0); Failures = @($failures) }
 }
 
-function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
-    for ($attempt = 0; $attempt -lt 18; $attempt++) {
-        $output = gh pr checks $PrNumber 2>&1
-        $code = $LASTEXITCODE
-        if ($output -match 'no checks reported') {
-            Start-Sleep -Seconds 10
-            continue
+function Wait-ForCheckRegistration {
+    param(
+        [string]$PrNumber,
+        [int]$WaitMinutes,
+        [scriptblock]$Probe,
+        [scriptblock]$Sleep,
+        [scriptblock]$UtcNow
+    )
+    $deadline = (& $UtcNow).AddMinutes($WaitMinutes)
+    while ((& $UtcNow) -lt $deadline) {
+        $result = & $Probe
+        if ($null -eq $result -or -not (@($result.Output) -match 'no checks reported')) {
+            return $result
         }
-        # Keep the watch output out of this function's return value. PowerShell
-        # collects uncaptured native output into the pipeline, so without
-        # Out-Host a failed check returns @('<check lines>', $false) and the
-        # caller's -not sees a non-empty array instead of false.
-        gh pr checks $PrNumber --watch --interval 30 2>&1 | Out-Host
-        $watchCode = $LASTEXITCODE
-        $json = gh pr view $PrNumber --json statusCheckRollup 2>$null
-        $viewCode = $LASTEXITCODE
-        if ($viewCode -ne 0 -or -not $json) {
-            $failure = ('could not read the check rollup (gh pr view exit {0})' -f $viewCode)
-            Write-RunnerLog ('    PR #{0}: {1}' -f $PrNumber, $failure)
-            Add-DeliveryProgress $TaskId 'checks-failed' ('PR #{0} checks failed: {1}' -f $PrNumber, $failure)
-            return $false
-        }
-        $verdict = Get-CheckVerdict (($json | ConvertFrom-Json).statusCheckRollup)
-        if (-not $verdict.Ok) {
-            $names = ($verdict.Failures -join ', ')
-            Write-RunnerLog ('    PR #{0}: checks failed - {1}' -f $PrNumber, $names)
-            Add-DeliveryProgress $TaskId 'checks-failed' ('PR #{0} checks failed: {1}' -f $PrNumber, $names)
-            return $false
-        }
-        if ($watchCode -ne 0) {
-            Write-RunnerLog ('    PR #{0}: gh pr checks --watch exited {1}' -f $PrNumber, $watchCode)
-        }
-        Add-DeliveryProgress $TaskId 'checks-passed' ('PR #{0} checks passed' -f $PrNumber)
-        return $true
+        $remaining = ($deadline - (& $UtcNow)).TotalSeconds
+        if ($remaining -le 0) { break }
+        & $Sleep ([Math]::Min(10, $remaining))
     }
-    throw "CI checks did not register for PR #$PrNumber"
+    return $null
+}
+
+function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
+    $n = Get-CheckWaitMinutes (Read-Queue)
+
+    $probe = {
+        $lines = @(gh pr checks $PrNumber 2>&1)
+        [pscustomobject]@{ Output = $lines; Code = $LASTEXITCODE }
+    }
+    $sleep = { param($Seconds) Start-Sleep -Milliseconds ([int][Math]::Ceiling(1000 * [double]$Seconds)) }
+    $utcNow = { [DateTime]::UtcNow }
+    $registration = Wait-ForCheckRegistration -PrNumber $PrNumber -WaitMinutes $n -Probe $probe -Sleep $sleep -UtcNow $utcNow
+    if ($null -eq $registration) {
+        throw "CI checks did not register for PR #$PrNumber within $n minute(s)"
+    }
+
+    $ghCommand = Get-Command gh -ErrorAction SilentlyContinue
+    if (-not $ghCommand) { throw 'gh was not found on PATH.' }
+    $completionDeadline = ([DateTime]::UtcNow).AddMinutes($n)
+    $watchMs = [int][Math]::Max(0, ($completionDeadline - [DateTime]::UtcNow).TotalMilliseconds)
+    $watch = Start-Process -FilePath $ghCommand.Source `
+        -ArgumentList @('pr', 'checks', $PrNumber, '--watch', '--interval', '30') `
+        -NoNewWindow -PassThru
+    $watchExited = if ($watchMs -gt 0) { $watch.WaitForExit($watchMs) } else { $false }
+    if (-not $watchExited) {
+        try { $watch.Kill() } catch { }
+        $watch.WaitForExit()
+        Write-RunnerLog ('    PR #{0}: gh pr checks --watch did not finish within {1} minute(s); checking the rollup' -f $PrNumber, $n)
+    }
+    $watchCode = if ($watchExited) { $watch.ExitCode } else { $null }
+
+    # Keep native output out of this function's return value. The watch runs in
+    # its own process, so nothing it prints reaches this pipeline (the #195 bug).
+    $json = gh pr view $PrNumber --json statusCheckRollup 2>$null
+    $viewCode = $LASTEXITCODE
+    if ($viewCode -ne 0 -or -not $json) {
+        $failure = ('could not read the check rollup (gh pr view exit {0})' -f $viewCode)
+        Write-RunnerLog ('    PR #{0}: {1}' -f $PrNumber, $failure)
+        Add-DeliveryProgress $TaskId 'checks-failed' ('PR #{0} checks failed: {1}' -f $PrNumber, $failure)
+        return $false
+    }
+    $verdict = Get-CheckVerdict (($json | ConvertFrom-Json).statusCheckRollup)
+    if (-not $verdict.Ok) {
+        $names = ($verdict.Failures -join ', ')
+        Write-RunnerLog ('    PR #{0}: checks failed - {1}' -f $PrNumber, $names)
+        Add-DeliveryProgress $TaskId 'checks-failed' ('PR #{0} checks failed: {1}' -f $PrNumber, $names)
+        return $false
+    }
+    if ($watchExited -and $watchCode -ne 0) {
+        Write-RunnerLog ('    PR #{0}: gh pr checks --watch exited {1}' -f $PrNumber, $watchCode)
+    }
+    Add-DeliveryProgress $TaskId 'checks-passed' ('PR #{0} checks passed' -f $PrNumber)
+    return $true
 }
 
 function Invoke-Delivery([string]$TaskId) {
@@ -786,6 +840,17 @@ function Write-ProgressReport($Tasks, [int]$LaneFilter) {
 $script:RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $script:ClaudePath = $ClaudePath
 
+if ($SelfTestCheckWait) {
+    try {
+        & (Join-Path $PSScriptRoot 'queue-runner.check-wait.tests.ps1')
+        Write-Host 'all check-wait self-tests passed'
+        exit 0
+    } catch {
+        Write-Host $_.Exception.Message
+        exit 1
+    }
+}
+
 if ($script:QueueNumberSet) { Assert-QueueNumber $QueueNumber }
 
 if ($Plan) {
@@ -799,6 +864,7 @@ if ($Plan) {
             [pscustomobject]@{
                 version = 1; updated_at = (Get-UtcNow); lease_minutes = 120
                 task_timeout_minutes = 90; stage_timeout_minutes = 40
+                check_wait_minutes = 15
                 max_attempts = 3; tasks = @()
             } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $QueuePath -Encoding utf8
         }
