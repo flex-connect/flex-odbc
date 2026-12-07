@@ -137,6 +137,9 @@ pub enum IpcError {
     #[error("the sidecar transport is closed")]
     Closed,
 
+    #[error("the request was aborted")]
+    Aborted,
+
     #[error("the sidecar did not respond within {deadline_ms} ms")]
     Timeout { deadline_ms: u64 },
 }

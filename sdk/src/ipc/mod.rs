@@ -59,6 +59,8 @@
 //! message parses successfully as almost anything.
 
 pub mod frame;
+#[cfg(feature = "grpc")]
+pub mod grpc;
 pub mod pipe;
 
 use flex_odbc_proto::{Request, Response};
