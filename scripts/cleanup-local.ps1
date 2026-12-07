@@ -317,14 +317,20 @@ foreach ($live in @(Get-LiveLaneState)) {
     $refusals.Add($live)
 }
 $driverKey = 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc'
-if ((Test-Path $driverKey) -and -not ($Register -or $RegisterOnly)) {
+if (-not ($Register -or $RegisterOnly)) {
     $registered = $null
+    $readFailed = $false
     try {
-        $registered = Get-ItemProperty -Path $driverKey
+        if (Test-Path $driverKey) {
+            $registered = Get-ItemProperty -Path $driverKey
+        }
     } catch {
         Write-Warning "Could not read $driverKey`: $_"
+        $readFailed = $true
     }
-    if ($registered) {
+    if ($readFailed) {
+        $refusals.Add("could not read registered Setup/SetupSchema from $driverKey; pass -Register (or -RegisterOnly) to re-point registration first")
+    } elseif ($registered) {
         foreach ($name in 'Setup', 'SetupSchema') {
             $value = $registered.$name
             if (-not $value) { continue }
@@ -341,7 +347,7 @@ if ($refusals.Count -gt 0) {
     $message = "Cleanup refused: $($refusals -join '; '). " +
         "Check out 'main' in $Primary, make it clean, and stop the lanes; " +
         'or pass -Force to downgrade this to a warning.'
-    if ($Force) {
+    if ($Force -or $WhatIfPreference) {
         Write-Warning $message
     } else {
         throw $message

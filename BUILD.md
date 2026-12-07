@@ -291,7 +291,7 @@ cleanup refuses (`-Force` warns instead) while the installed `Setup` or
 to re-point first.
 
 ```powershell
-.\scripts\cleanup-local.ps1 -WhatIf        # preview; no build, registry, removal, or branch delete
+.\scripts\cleanup-local.ps1 -WhatIf        # preview even when the gate would refuse; warnings state what a real run needs
 .\scripts\cleanup-local.ps1 -Register      # re-register from the primary root, then clean up
 .\scripts\cleanup-local.ps1 -RegisterOnly  # re-register only
 .\scripts\cleanup-local.ps1 -PruneBranch feat/name  # also delete that merged, unchecked-out branch
