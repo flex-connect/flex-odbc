@@ -1,0 +1,558 @@
+# ADR 0009: Data-source authentication
+
+- **Status:** Accepted (design). No implementation yet; the Phase 8 tasks are
+  queued (`8-auth-test-spec`, `8-auth-wire-static`, `8-oauth-engine`,
+  `8-oauth-interactive`, `8-oauth-host`, `8-auth-docs-status`).
+- **Date:** 2026-12-07
+- **Deciders:** project owner (delegated to the task architect for queue task
+  `8-auth-adr`)
+- **Related:** ADR 0001 (sidecar per environment), ADR 0002 (IPC concurrency,
+  deadlines, cancellation), ADR 0003 (ODBC object model), ADR 0004 (parameter
+  values on the wire), ADR 0005 (DSN and setup dialog), ADR 0007 (gRPC
+  transport), ADR 0008 (gRPC authentication material)
+- **Amends:** none. ADR 0008 authenticates the host to the sidecar over gRPC;
+  this ADR authenticates the sidecar to the data source. The two layers are
+  independent and may be used together: a gRPC deployment can use mutual TLS
+  or a bearer token between host and sidecar *and* OAuth2 between sidecar and
+  data source.
+- **Wire impact:** additive to protocol version 1. `ConnectRequest` gains an
+  `AuthMaterial` field (`auth = 3`); the envelope gains an `auth_config`
+  request/reply (`Request.auth_config = 35`, `Response.auth_config = 14`); the
+  `hello` handshake gains `supports_auth_material` and `supports_auth_config`
+  capability bits. No existing field changes and no `PROTOCOL_VERSION` bump.
+
+## Context
+
+The driver must authenticate to the data source behind the sidecar. Today the
+host forwards the application's connection string unchanged, and a sidecar
+that wants credentials parses `UID`/`PWD` (or a vendor key) itself. That is
+sufficient for Basic authentication and anonymous access, but not for:
+
+- bearer tokens and API keys delivered through files, environment variables,
+  or literals;
+- OAuth2, where the host owns the interactive browser flow, PKCE, token
+  caching, and refresh, and the sidecar must never see a refresh token or a
+  client secret;
+- a data source that needs to tell the host which authentication it accepts
+  and where its OAuth2 endpoints are.
+
+The host is the trusted component: it runs in the application's process, owns
+the connection string and any secret material, and can open a browser. The
+sidecar is the data-source adapter: it needs only the material for the
+connection it is establishing, and it may be written in a language without
+Windows UI or credential APIs. This ADR therefore puts **acquisition and
+policy in the host** and **application of the credential in the sidecar**.
+
+This is a different layer from ADR 0008. ADR 0008 covers the gRPC channel
+between host and sidecar (TLS, client certificates, bearer tokens as gRPC
+metadata). This ADR covers the credential the sidecar presents to the data
+source. Neither replaces the other; the pipe transport has no ADR 0008 layer,
+and a pipe deployment can still use every data-source method here.
+
+## Decisions
+
+### 1. Credential families and inference
+
+There is **no `Authentication`, `AuthType`, `AuthMethod`, or `AuthMode`
+selector**. The family is inferred from the family-specific keys present in
+the completed connection string (the application's string plus DSN values and
+the `SQLConnect` `UID`/`PWD` arguments, per ADR 0005 §6). Keys are ASCII
+case-insensitive and first occurrence wins, like every other connection-string
+attribute.
+
+Families, highest precedence first:
+
+| Precedence | Family | Defining condition | Material |
+|---|---|---|---|
+| 1 | OAuth2 | any `OAuth2*` key | `OAuth2Auth` access token |
+| 2 | API key | any of `ApiKey`, `ApiKeyFile`, `ApiKeyEnv`, `ApiKeyName`, `ApiKeyLocation` | `ApiKeyAuth` |
+| 3 | Bearer | any of `BearerToken`, `BearerTokenFile`, `BearerTokenEnv` | `BearerAuth` |
+| 4 | Basic | `UID` and `PWD` both present | `BasicAuth` |
+| 5 | UID-only | `UID` present and `PWD` absent | `UidOnlyAuth` |
+| 6 | Anonymous | no credential key | `AnonymousAuth` |
+
+Rules:
+
+- The **highest-precedence family whose defining condition is met is
+  selected**. Keys belonging to lower families are ignored; they are not an
+  error, so a connection string may carry a `UID` for the data source
+  alongside a bearer token.
+- A selected family with a missing or invalid required key is a configuration
+  defect (`IM001`). The host does **not** fall through to a lower family: a
+  typo in an OAuth2 key must not silently authenticate with `UID`/`PWD`.
+- `PWD` without `UID` is `IM001` (no family's condition is met, but a
+  credential key is present). A `UID` with an empty `PWD` value is Basic with
+  an empty password (the application supplied the key); a `PWD` key that is
+  absent selects UID-only.
+- An empty value counts as absent for the token-source keys in decision 2; it
+  does not count as absent for `UID`/`PWD`, whose presence is the signal.
+- An unknown key, including a vendor `Authentication=...` key, is forwarded
+  like any other attribute and does not select a family.
+
+Inference runs in the host before the auth-config exchange (decision 4), so
+the host knows which family it *would* use and can merge the sidecar's answer.
+
+### 2. Secret sources and precedence
+
+Bearer tokens, API keys, and pre-acquired OAuth2 access/refresh tokens may
+come from three sources, in this precedence order **(highest first)**:
+
+1. `<prefix>File` — the value is a path; the secret is the file's first line
+   with leading and trailing ASCII whitespace removed.
+2. `<prefix>Env` — the value is the *name* of an environment variable; the
+   host reads that variable.
+3. `<prefix>` — the literal value in the connection string or DSN.
+
+Only the highest-precedence key with a non-empty value is resolved.
+Lower-precedence keys are ignored and not validated. If the selected source
+cannot yield a value — an unreadable or empty file, or a named variable that
+is unset or empty — the connect fails with `IM001`; it does not fall through.
+This mirrors ADR 0008 §3 and prevents a typo from silently selecting a
+checked-in literal.
+
+- A file path is absolute, or relative to the configuration directory the
+  property loader consulted (never the process CWD), following ADR 0008 §1.
+  No `~` or environment expansion is performed.
+- A literal secret in an application connection string is normal: the
+  application supplied it. It is still never logged (decision 9). The setup
+  engine does not persist `PWD` or schema properties marked `secret` (ADR
+  0005).
+- API keys additionally require `ApiKeyName` (the header or query parameter
+  name). `ApiKeyLocation` is `header` (the default) or `query`; any other
+  value is `IM001`.
+- Bearer material is sent by the sidecar as `Authorization: Bearer <token>`.
+  An API key is sent as the named header or query parameter. Basic is the
+  data source's native user/password mechanism (for HTTP sources,
+  `Authorization: Basic`); UID-only supplies the user without a password.
+  The sidecar maps the material to its adapter's mechanism; the host contract
+  is the family, not the HTTP header.
+
+### 3. `AuthMaterial` wire shape
+
+`ConnectRequest` gains an optional `auth` field. When present it is
+**authoritative**: the sidecar uses it for the connection and must not parse
+credential keys out of `connection_string`. When absent, the sidecar keeps
+the legacy behavior of parsing the connection string, so an older host and a
+newer sidecar still interoperate.
+
+```proto
+message ConnectRequest {
+    string connection_string = 1;
+    uint64 connection_id = 2;
+    AuthMaterial auth = 3;          // new
+}
+
+message AuthMaterial {
+    oneof kind {
+        AnonymousAuth anonymous = 1;
+        BasicAuth basic = 2;
+        UidOnlyAuth uid_only = 3;
+        BearerAuth bearer = 4;
+        ApiKeyAuth api_key = 5;
+        OAuth2Auth oauth2 = 6;
+    }
+}
+message AnonymousAuth {}
+message BasicAuth { string user = 1; string password = 2; }
+message UidOnlyAuth { string user = 1; }
+message BearerAuth { string token = 1; }
+message ApiKeyAuth {
+    string name = 1;
+    string value = 2;
+    ApiKeyLocation location = 3;
+}
+enum ApiKeyLocation {
+    API_KEY_LOCATION_HEADER = 0;
+    API_KEY_LOCATION_QUERY = 1;
+}
+message OAuth2Auth {
+    string access_token = 1;
+    string token_type = 2;          // "Bearer"
+    int64 expires_at_unix_seconds = 3; // 0 = unknown
+    string scope = 4;
+    string issuer = 5;
+}
+```
+
+- Exactly one `kind` is set. A missing kind, an empty required field, or a
+  `token_type` other than `Bearer` (case-insensitive) is a protocol error
+  (`SQL_ERROR`/`HY000`). The host validates the token response before it
+  builds this message, so a well-behaved host never sends a non-Bearer type.
+- The material is per connection, sent once on `connect`. The sidecar holds
+  only what the connection needs and zeroizes it on disconnect or free.
+- **Refresh tokens, client secrets, and `code_verifier` values never cross
+  the wire.** The host owns OAuth2 refresh and the token cache (decision 6).
+  The sidecar receives one access token with its expiry.
+- The connection string is still forwarded unchanged (the application's
+  contract and the existing `OutConnectionString` echo, ADR 0005 §6). A
+  sidecar must not log it.
+
+### 4. Auth-config exchange
+
+A sidecar may tell the host which methods it accepts and what OAuth2 provider
+metadata it has. This is a **pre-connect** exchange: after `alloc_connect`,
+before `connect`, once per connect.
+
+Capability negotiation, like cancellation (ADR 0002):
+
+```proto
+message HelloRequest {
+    // existing fields 1-3
+    bool supports_auth_material = 4;   // host can send ConnectRequest.auth
+    bool supports_auth_config = 5;     // host can send auth_config
+}
+message HelloResponse {
+    // existing fields 1-3
+    bool supports_auth_material = 4;   // sidecar understands ConnectRequest.auth
+    bool supports_auth_config = 5;     // sidecar understands auth_config
+}
+```
+
+- The host sends `auth_config` only when the sidecar advertises
+  `supports_auth_config`, and sends `ConnectRequest.auth` only when it
+  advertises `supports_auth_material`. Structured auth requires both bits;
+  `supports_auth_config` without `supports_auth_material` is ignored. A
+  sidecar with neither keeps the legacy connection-string path; an inferred
+  bearer, API-key, or OAuth2 family then fails with `IM001` (the sidecar
+  cannot receive it).
+- `AuthConfigRequest` carries the `connection_id` and the raw connection
+  string. The sidecar already receives that string on `connect`; it must not
+  log it. The request carries no secret field of its own.
+
+```proto
+message AuthConfigRequest {
+    uint64 connection_id = 1;
+    string connection_string = 2;
+}
+message AuthConfigResponse {
+    bool success = 1;
+    string sql_state = 2;
+    string error_message = 3;
+    repeated AuthMethod methods = 4;   // accepted families
+    AuthMethod required = 5;           // AUTH_METHOD_UNSPECIFIED = none
+    OAuth2Provider oauth2 = 6;
+}
+enum AuthMethod {
+    AUTH_METHOD_UNSPECIFIED = 0;
+    AUTH_METHOD_ANONYMOUS = 1;
+    AUTH_METHOD_BASIC = 2;
+    AUTH_METHOD_UID_ONLY = 3;
+    AUTH_METHOD_BEARER = 4;
+    AUTH_METHOD_API_KEY = 5;
+    AUTH_METHOD_OAUTH2 = 6;
+}
+message OAuth2Provider {
+    string issuer = 1;
+    string authorization_endpoint = 2;
+    string token_endpoint = 3;
+    string default_scope = 4;
+    string default_client_id = 5;      // public client id, never a secret
+    repeated OAuth2Flow flows = 6;
+}
+enum OAuth2Flow {
+    OAUTH2_FLOW_UNSPECIFIED = 0;
+    OAUTH2_FLOW_AUTHORIZATION_CODE = 1;
+    OAUTH2_FLOW_CLIENT_CREDENTIALS = 2;
+}
+```
+
+Merge rules:
+
+- An **empty `methods` list** means the sidecar has no auth configuration;
+  the host uses only its own inference, presets, and explicit keys, and
+  behaves as if the exchange had not happened.
+- Explicit connection-string/DSN values always win. The sidecar fills only
+  values the application and the preset leave absent. A client secret,
+  refresh token, or access token is never taken from the sidecar.
+- If the application supplied no family key (the anonymous candidate) and the
+  sidecar sets `required`, the host selects that family and acquires its
+  material using the sidecar's provider metadata. This is how a DSN whose
+  provider needs OAuth2 works without the application knowing the endpoints.
+- If the application supplied an explicit family and the sidecar does not
+  list it, or lists a different `required`, the connect is rejected by the
+  sidecar with `SQL_ERROR`/`28000`; the host does not silently switch
+  families.
+- Exchange transport failure is `08001`. A `success = false` reply is surfaced
+  on the DBC with its own `sql_state` and no `connect` is sent. A malformed
+  reply is `HY000`.
+
+The exchange is advisory for acquisition and authoritative for the sidecar's
+acceptance: the sidecar still validates the material it receives on `connect`.
+
+### 5. OAuth2 configuration surface
+
+OAuth2 is selected by any `OAuth2*` key (decision 1). The following keys are
+defined; all are ASCII case-insensitive connection-string/DSN attributes.
+
+| Key | Required | Meaning |
+|---|---|---|
+| `OAuth2Preset` | no | `oidc`, `authorization_code`, or `client_credentials` |
+| `OAuth2Flow` | no | `authorization_code` (the default unless a preset selects another flow) or `client_credentials` |
+| `OAuth2ClientId` | conditional | public client identifier; required unless the sidecar auth-config supplies `default_client_id` |
+| `OAuth2ClientSecret` | conditional | secret for a confidential client; required for client credentials |
+| `OAuth2ClientAuth` | no | `basic` (default) or `post` |
+| `OAuth2Issuer` | conditional | issuer for OIDC discovery |
+| `OAuth2AuthorizationEndpoint` | conditional | authorization endpoint (https) |
+| `OAuth2TokenEndpoint` | conditional | token endpoint (https) |
+| `OAuth2Scope` | no | space-delimited scope string |
+| `OAuth2RedirectUri` | no | loopback redirect; default `http://127.0.0.1:<ephemeral>/callback` |
+| `OAuth2AccessToken` / `OAuth2AccessTokenFile` / `OAuth2AccessTokenEnv` | no | pre-acquired access token sources (decision 2) |
+| `OAuth2RefreshToken` / `OAuth2RefreshTokenFile` / `OAuth2RefreshTokenEnv` | no | refresh token sources (decision 2) |
+| `OAuth2HttpTimeoutMs` | no | HTTP deadline; default 30000 |
+| `OAuth2InteractiveTimeoutMs` | no | consent wait; default 300000 |
+
+Presets supply only non-secret defaults:
+
+| Preset | Flow | Requires |
+|---|---|---|
+| `oidc` | authorization code unless `OAuth2Flow` overrides | `OAuth2Issuer` (discovery supplies the endpoints) |
+| `authorization_code` | authorization code | authorization and token endpoints |
+| `client_credentials` | client credentials | token endpoint, client id, client secret |
+
+- `OAuth2Flow` overrides the preset's flow. `client_credentials` requires a
+  token endpoint and a client secret. `authorization_code` requires an
+  authorization endpoint, a token endpoint (or an issuer for discovery), and
+  a client id; the client secret is optional for a public client using PKCE.
+- `OAuth2ClientAuth` selects how a configured secret is presented at the
+  token endpoint: HTTP Basic (default, RFC 6749 §2.3.1) or form
+  `client_secret_post`. A public client sends only `client_id`.
+- An unknown preset or flow, a missing required key, a non-https endpoint, a
+  non-loopback redirect, or a timeout that is not a positive integer is
+  `IM001`.
+- Pre-acquired token sources (`OAuth2AccessToken*`) skip discovery and token
+  acquisition; the token is sent as-is with unknown expiry. A pre-acquired
+  refresh token may be used for a silent refresh.
+- A vendor preset catalog is not part of v1: provider metadata comes from the
+  sidecar's auth-config (decision 4) or explicit keys. It is deferred
+  (decision 10).
+
+### 6. OAuth2 acquisition, cache, and refresh
+
+**Discovery.** When an endpoint is absent and `OAuth2Issuer` is known, the
+host fetches `<issuer>/.well-known/openid-configuration` over HTTPS. The
+document's `issuer` must match the configured issuer exactly (a trailing
+slash is normalized); a mismatch is `IM001`. `authorization_endpoint` and
+`token_endpoint` must be https and present; malformed metadata is `HY000`, a
+network or TLS failure is `08001`. Metadata is cached per issuer for the
+process lifetime; a new process re-fetches.
+
+**Token requests.**
+
+- Client credentials: `POST` to the token endpoint with
+  `grant_type=client_credentials` and `scope` when set, plus the client
+  authentication selected by `OAuth2ClientAuth`.
+- Authorization code: generate a `code_verifier` of 43-128 characters from a
+  CSPRNG and `code_challenge = base64url(SHA-256(verifier))` (S256 only;
+  `plain` is rejected). Generate a CSPRNG `state`. Open the system browser at
+  the authorization endpoint with `response_type=code`, `client_id`,
+  `redirect_uri`, `scope`, `state`, `code_challenge`, and
+  `code_challenge_method=S256`. Receive exactly one callback on the loopback
+  listener, validate `state`, then exchange the `code` with `grant_type=
+  authorization_code`, `code`, `redirect_uri`, `client_id`, `code_verifier`,
+  and the client secret when configured.
+- The token response must carry `access_token` and a `token_type` of `Bearer`
+  (case-insensitive); a missing or different value is `HY000` (malformed
+  response). `expires_in` and `refresh_token` are optional. An OAuth `error`
+  response is classified by its `error` code (decision 8), never by echoing
+  the raw body.
+
+**Cache.** The token cache is in-memory and process-global; nothing is
+persisted. An entry is partitioned by a SHA-256 key over the client identity
+and grant: issuer (or token endpoint), client id, scope, flow, a hash of the
+client secret, and the application `UID` when supplied. Entries hold the
+access token, expiry, refresh token, and scope; they are zeroized on
+eviction, expiry, or process exit. A token with a known expiry is reused
+while `expires_at - now > 60 seconds`; a token with an unknown expiry (a
+response without `expires_in`) is not reused from the cache. Concurrent
+connects with the same partition key share one acquisition (single-flight).
+
+**Refresh.** An expired entry with a refresh token is refreshed with
+`grant_type=refresh_token`; a rotated refresh token replaces the cached one.
+An `invalid_grant` response evicts the entry and falls back to a fresh flow,
+which is interactive only when the connect call allows it (decision 7).
+Without a refresh token or a permitted interactive flow, the connect fails
+with `28000`.
+
+**Mid-session.** The host acquires the token at connect only. There is no
+mid-session refresh or token push in v1; a token the data source rejects
+after the connection is established surfaces as `28000` on that call, and a
+new connection refreshes. This limitation is recorded in `docs/deferred.md`.
+
+### 7. Interactive flow and NOPROMPT
+
+Only the authorization-code flow is interactive.
+
+- `SQL_DRIVER_NOPROMPT` and `SQLConnect` never open a browser. A cached,
+  unexpired access token, a silent refresh, the client-credentials flow, and
+  a pre-acquired token are allowed; otherwise the connect fails with
+  `SQL_ERROR`/`28000` and a diagnostic saying interactive consent is
+  required. A background service therefore uses client credentials, a
+  pre-acquired token, or a configured refresh token.
+- `SQL_DRIVER_PROMPT`, `SQL_DRIVER_COMPLETE`, and
+  `SQL_DRIVER_COMPLETE_REQUIRED` may open the system browser. The connect
+  call's completion mode is the consent policy; there is no separate
+  `OAuth2Interactive` key.
+- The loopback listener binds `127.0.0.1` on an ephemeral port unless
+  `OAuth2RedirectUri` fixes the port, serves exactly one request, validates
+  `state`, returns a minimal HTML page, and closes. A redirect URI must be
+  `http` on a loopback host (`127.0.0.1`, `[::1]`, or `localhost`), have no
+  query or fragment, and default its path to `/callback`; a non-loopback or
+  `https` redirect is `IM001`. A custom application scheme is deferred.
+- The consent wait is bounded by `OAuth2InteractiveTimeoutMs`. A timeout or a
+  local cancellation is `SQL_ERROR`/`HY008`; a failure to launch the browser
+  is `SQL_ERROR`/`HY000`. The application can retry.
+- The browser launch is a `BrowserLauncher` seam so tests can drive the
+  callback without a real browser.
+
+### 8. SQLSTATE mapping
+
+| Condition | SQLSTATE |
+|---|---|
+| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch | `IM001` |
+| Sidecar lacks `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family | `IM001` |
+| Sidecar rejects the material at connect (family not accepted) | `28000` |
+| Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |
+| Malformed `AuthConfigResponse` or `AuthMaterial` | `HY000` |
+| Auth-config exchange transport failure | `08001` |
+| Data source rejects Basic, UID-only, anonymous, bearer, API key, or OAuth2 material | `28000` |
+| OAuth2 `access_denied`, state/PKCE mismatch, `invalid_grant` with no permitted fallback | `28000` |
+| OAuth2 token/discovery endpoint network or TLS failure | `08001` |
+| Malformed OAuth2 HTTP or JSON response, or a missing/non-Bearer token type | `HY000` |
+| Interactive consent timeout or local cancellation | `HY008` |
+| Browser launch failure | `HY000` |
+| Token rejected by the data source after connect | `28000` on that call |
+
+`28000` is the ODBC "invalid authorization specification" state and is the
+default for a credential the data source rejects. `IM001` remains the repo's
+state for a host-side configuration defect (the same rule ADR 0008 §5 uses
+for transport material). `08001` is a connection-establishment failure;
+`08S01` is reserved for the transport layer (ADR 0002), not for data-source
+authorization.
+
+### 9. Secret handling and redaction
+
+- All secret material is held behind the existing `Secret<T>` type
+  (`sdk/src/secret.rs`), whose `Debug` is redacted and whose value is
+  zeroized on drop. `AuthMaterial` construction uses it; the proto message
+  itself cannot zeroize, so the host drops it promptly after send and the
+  sidecar drops it after use (best effort).
+- Diagnostics name the key or source that failed and never the value. A
+  rejected credential is reported by category ("authentication failed"), with
+  the OAuth `error` code when the authorization server supplied one, never
+  the raw response body.
+- The OAuth2 HTTP client logs only the endpoint host, the HTTP status, and
+  the OAuth `error` code. It never logs `Authorization`, request or response
+  bodies, `code`, `code_verifier`, `state`, access or refresh tokens,
+  `id_token`, `client_secret`, an API key, or a password.
+- The connection string is forwarded to the sidecar unchanged; neither the
+  host nor the sidecar logs it, and no wire trace may print it. A future
+  trace facility must redact `PWD`, `OAuth2ClientSecret`, `OAuth2AccessToken*`,
+  `OAuth2RefreshToken*`, `BearerToken*`, and `ApiKey*`.
+- The `SQLDriverConnect` `OutConnectionString` echo keeps ADR 0005's rule: a
+  secret is echoed only when the application supplied it, and a secret the
+  application did not supply is never added. The echo is never logged.
+- Token cache entries and the `code_verifier` are zeroized when dropped.
+
+### 10. Deferred
+
+Recorded in `docs/deferred.md`; none is required to implement the queued
+Phase 8 slices:
+
+- Vendor OAuth2 presets in the host. v1 provider metadata comes from the
+  sidecar's auth-config or explicit keys.
+- Persistent token cache and save-password / protected storage; v1 is
+  in-memory only.
+- Mid-session token refresh and a wire message to push a refreshed token.
+- Device authorization grant, JWT bearer grant, token exchange, DPoP/token
+  binding, and OAuth2 over mutual TLS to the data source.
+- Windows integrated authentication (`Trusted_Connection` / SSPI) and
+  certificate-based data-source authentication.
+- Encrypted client secrets, Windows Credential Manager, and certificate-store
+  selection.
+- A custom CA or proxy configuration for the OAuth2 HTTP client; v1 uses the
+  Windows system trust store and system proxy.
+- A discovery-metadata TTL; v1 caches per issuer for the process lifetime.
+- Cancel-during-connect for the interactive consent wait; v1 bounds it by
+  `OAuth2InteractiveTimeoutMs`.
+- Authorization policy (which principal may use which DSN) and audit logging;
+  these are sidecar-owned.
+- Custom-scheme redirect URIs and app-registered protocol handlers.
+
+## Alternatives considered
+
+- **A generic `Authentication=` selector.** Rejected by the task's premise and
+  on its merits: it duplicates what the family-specific keys already say,
+  creates two sources of truth, and makes precedence and redaction harder.
+  Inference from keys is unambiguous because the families have disjoint key
+  sets.
+- **Sidecar-owned OAuth2.** Rejected: the sidecar may be a headless service
+  written in any language, cannot reliably open a browser or hold the token
+  cache, and would need the refresh token and client secret, widening the
+  secret surface.
+- **Put the refresh token and client secret in `AuthMaterial`.** Rejected: the
+  host owns refresh and the cache; the sidecar needs only one access token,
+  and sending more secrets over the wire increases exposure for no gain.
+- **One opaque `AuthConfig` blob in the connection string.** Rejected: it
+  cannot be validated at connect, hides which key is missing, and makes
+  redaction and precedence ambiguous (the same reason ADR 0008 rejected one
+  opaque transport-auth blob).
+- **A `PROTOCOL_VERSION = 2` bump for auth.** Rejected: the additions are new
+  optional fields and new oneof entries gated by hello capabilities. A v1
+  sidecar that does not advertise them never receives them, and the legacy
+  connection-string path is unchanged.
+- **Plaintext or loopback-exempt OAuth2 HTTP.** Rejected: tokens travel in
+  the authorization code exchange and bearer headers; a local process could
+  bind the endpoint and harvest them. Endpoints are HTTPS, including
+  loopback, and tests use a trusted test CA or an injected transport.
+- **Password grant and implicit flow.** Rejected: both are deprecated by
+  OAuth 2.1 and unsafe for native clients; authorization code with PKCE and
+  client credentials cover the supported cases.
+- **Silently falling through to Basic when an OAuth2 key is malformed.**
+  Rejected: it hides a configuration error and can authenticate with a weaker
+  credential than the application intended.
+
+## Consequences and risks
+
+- The additions are additive and capability-gated, so existing pipe and gRPC
+  configurations, sidecars, and samples are unaffected until they advertise
+  the new bits.
+- A sidecar that wants OAuth2 must implement the auth-config exchange and
+  accept `AuthMaterial`; the CSV samples can advertise both and accept
+  anonymous/basic without change to their data path.
+- The host now performs network I/O during `SQLDriverConnect` (discovery,
+  token requests) and may block on user consent. Both are bounded by the new
+  timeouts, and NOPROMPT never prompts.
+- The process-global token cache keeps secrets in memory for the process
+  lifetime. Partitioning by client identity and scope prevents cross-client
+  reuse; a multi-user process must use distinct client ids or scopes, which
+  is recorded as a limitation.
+- Inference precedence is a compatibility contract: adding a new family later
+  needs an explicit precedence slot, and a key that overlaps an existing
+  family must not be introduced silently.
+- `PROTOCOL_VERSION = 1` and the pipe frame format are unchanged.
+
+## References
+
+- ODBC Programmer's Reference, `SQLDriverConnect` (completion modes,
+  connection-string grammar, SQLSTATEs):
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldriverconnect-function?view=sql-server-ver17
+- ODBC Programmer's Reference, `SQLConnect` (UID/PWD arguments and SQLSTATEs):
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlconnect-function?view=sql-server-ver17
+- ODBC error codes (`28000`, `08001`, `08S01`, `HY000`, `HY008`, `IM001`):
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/appendix-a-odbc-error-codes?view=sql-server-ver17
+- RFC 6749 (OAuth 2.0), RFC 7636 (PKCE), RFC 8252 (native apps and loopback
+  redirects), and OpenID Connect Discovery 1.0.
+
+## Implementation status
+
+- **Design accepted (this ADR).** No code, proto, mock, or sample change has
+  landed.
+- **Queued, in order:** `8-auth-test-spec` freezes the tests; then
+  `8-auth-wire-static` adds the messages, capability bits, inference,
+  Basic/UID-only/anonymous, bearer/API-key sources, the auth-config exchange,
+  redaction, and the mock/sample routing defaults; `8-oauth-engine` adds the
+  OAuth2 engine, discovery, PKCE, token requests, cache, and HTTP transport;
+  `8-oauth-interactive` adds the browser, loopback callback, and NOPROMPT
+  policy; `8-oauth-host` wires auth into `SQLConnect`/`SQLDriverConnect` and
+  the SQLSTATE mapping; `8-auth-docs-status` updates the status, guides, and
+  deferred log.

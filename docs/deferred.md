@@ -89,6 +89,109 @@ driver behavior to resolve an item silently.
 - Needed: apply the edits above before `7-spec-precedence-audit` and the
   `7-spec-fix-*` tasks rely on the new rule.
 
+## Data-source authentication (Phase 8)
+
+### 2026-12-07 — Vendor OAuth2 presets are not built into the host — open
+- Found by: architect, while writing ADR 0009
+- Observed: v1 presets are flow bundles (`oidc`, `authorization_code`,
+  `client_credentials`); vendor endpoints come from explicit keys or the
+  sidecar's `AuthConfigResponse.oauth2` metadata. There is no host-side
+  `salesforce`/`azure`/`snowflake` catalog.
+- Expected: ADR 0009 decision 5; the sidecar auth-config is the intended
+  provider-metadata source, and a host catalog is additive.
+- Needed: add vendor presets only if a sidecar cannot supply the metadata;
+  they are non-secret defaults and need no wire change.
+
+### 2026-12-07 — The OAuth2 token cache is in-memory only — open
+- Found by: architect, while writing ADR 0009
+- Observed: ADR 0009 decision 6 caches access/refresh tokens per process,
+  partitioned by client identity, and persists nothing. Save-password and a
+  protected store are not implemented (ADR 0005 already defers secret
+  persistence).
+- Expected: a persistent, protected cache would need a storage design and a
+  threat model; v1 accepts one interactive consent per process lifetime.
+- Needed: decide the store (DPAPI, Credential Manager, or none) in a later
+  ADR; no Phase 8 task depends on it.
+
+### 2026-12-07 — Mid-session OAuth2 token refresh is not defined — open
+- Found by: architect, while writing ADR 0009
+- Observed: the host acquires a token at connect and sends one
+  `OAuth2Auth` access token. There is no message to push a refreshed token to
+  the sidecar, so a token rejected after connect returns `28000` on that
+  call; a new connection refreshes.
+- Expected: ADR 0009 decision 6 records this as a v1 limitation.
+- Needed: design a mid-session auth refresh (a new request/reply or a
+  reconnect handshake) before supporting long-lived connections that outlive
+  the access token.
+
+### 2026-12-07 — OAuth2 grants beyond code+PKCE and client credentials are out of v1 — open
+- Found by: architect, while writing ADR 0009
+- Observed: the device authorization grant, JWT bearer grant, token exchange,
+  DPoP/token binding, and OAuth2 over mutual TLS to the data source are not
+  part of the inference or acquisition surface.
+- Expected: ADR 0009 decisions 1 and 5; each adds keys and flow logic.
+- Needed: a later ADR per grant if a target data source requires it.
+
+### 2026-12-07 — Windows integrated and certificate data-source authentication are out of v1 — open
+- Found by: architect, while writing ADR 0009
+- Observed: `Trusted_Connection`/SSPI and certificate-based data-source
+  authentication have no family or wire shape. They are separate from the
+  gRPC mutual TLS in ADR 0008.
+- Expected: ADR 0009 decision 1 lists only anonymous, Basic, UID-only,
+  bearer, API key, and OAuth2.
+- Needed: design the family, the `AuthMaterial` variant, and the SSPI/UI
+  behavior before adding either.
+
+### 2026-12-07 — OAuth2 HTTP proxy and custom CA configuration are deferred — open
+- Found by: architect, while writing ADR 0009
+- Observed: the OAuth2 HTTP client uses the Windows system trust store and
+  system proxy, and endpoints must be https. There is no `OAuth2Proxy` or
+  `OAuth2TlsCa` key. Integration tests use a local HTTPS mock OIDC server
+  whose test CA the harness installs and removes, or the injected transport
+  seam for unit tests.
+- Expected: ADR 0009 decision 6 and the deferred list; enterprise IdPs with a
+  private CA or a required proxy need a key.
+- Needed: add the keys with a certificate-validation design; do not add an
+  insecure or plaintext mode.
+
+### 2026-12-07 — OIDC discovery metadata has no TTL — open
+- Found by: architect, while writing ADR 0009
+- Observed: ADR 0009 decision 6 caches discovery metadata per issuer for the
+  process lifetime. A changed endpoint needs a new process.
+- Expected: discovery is stable; a TTL or re-fetch on token failure is
+  additive.
+- Needed: choose a TTL and a refresh trigger if operation shows a need.
+
+### 2026-12-07 — Cancel-during-connect for interactive consent is not defined — open
+- Found by: architect, while writing ADR 0009
+- Observed: the consent wait is bounded by `OAuth2InteractiveTimeoutMs`; there
+  is no `SQLCancelHandle(SQL_HANDLE_DBC, ...)` path to abort it. `SQLCancel`
+  takes a statement handle, and connect has no statement.
+- Expected: ADR 0009 decision 7; a timeout is `HY008`.
+- Needed: decide whether a connection-handle cancel should interrupt the
+  consent wait, and whether the reference permits it.
+
+### 2026-12-07 — Data-source authorization policy and audit are sidecar-owned — open
+- Found by: architect, while writing ADR 0009
+- Observed: the host authenticates the sidecar to the data source; which
+  principal may use which DSN, and audit shipping, remain the sidecar
+  deployment's responsibility (ADR 0007 decision 4 already defers the gRPC
+  equivalent).
+- Expected: ADR 0009 decision 10.
+- Needed: a server-side authorization and audit design, not a host change.
+
+### 2026-12-07 — `.claude/rules/wire-protocol.md` does not name the auth entries — open
+- Found by: architect, while writing ADR 0009
+- Observed: the path-scoped wire rule lists the envelope entries and says the
+  host sends every entry today; it does not mention `auth_config`,
+  `ConnectRequest.auth`, or the two hello capability bits. The harness guards
+  writes under `.claude/`.
+- Expected: the rule should name `Request.auth_config = 35` /
+  `Response.auth_config = 14`, `ConnectRequest.auth = 3`, and
+  `supports_auth_material`/`supports_auth_config`, and say the host sends the
+  exchange and the material only when the sidecar advertises the capability.
+- Needed: apply when writes under `.claude/` are permitted; no code change.
+
 ## Setup engine
 
 ### 2026-12-07 — SQLPostInstallerError: Learn page says RETCODE, SDK header declares BOOL — resolved (G7 corrected)
