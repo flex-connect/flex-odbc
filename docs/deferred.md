@@ -228,15 +228,20 @@ driver behavior to resolve an item silently.
   character set is rejected. The name rule stays limited to the DSN name;
   schema-typed values may contain commas and semicolons.
 
-### 2026-12-06 — `SQLWriteDSNToIni` `Default` DSN special case is not modeled — open
+### 2026-12-06 — `SQLWriteDSNToIni` `Default` DSN special case is not modeled — resolved
 - Found by: reviewer, while reviewing `6-setup-odbcini-config`
 - Observed: the SQLWriteDSNToIni reference also creates the default driver
   specification section when the data source name is `Default`;
   `OdbcIni::write_dsn` writes only the `<DSN>` section and the
   `[ODBC Data Sources]` entry.
 - Expected: the SQLWriteDSNToIni reference.
-- Needed: phase 2 decides whether the `Default` section is written; no capture
-  exercises it.
+- Resolved: `6-setup-dsn-ini-overrides`. `OdbcIni::write_dsn` writes the
+  `Default` section with `Driver` and its values like any data source, but the
+  reserved name is not listed in `[ODBC Data Sources]` and a stale listing is
+  removed (Default Subkey: "it is not listed as a value under the ODBC Data
+  Sources subkey"). The driver-side `DSN=DEFAULT` lookup already resolves the
+  section through the ordinary `OdbcIni::resolve` path. Spec:
+  `docs/test-specs/phase-6/setup-default-dsn.md`.
 
 ### 2026-12-06 — Engine `run` does not assert the HWND handoff end to end — resolved
 - Found by: reviewer, while reviewing `6-setup-engine-core`
@@ -406,16 +411,19 @@ driver behavior to resolve an item silently.
   persistence are separate surfaces.
 - Needed: decide each in its own ADR after the v1 setup dialog lands.
 
-### 2026-12-04 — DSN-level ODBC.INI overrides are deferred — open
+### 2026-12-04 — DSN-level ODBC.INI overrides are deferred — resolved
 - Found by: coder, while implementing driver-level ODBCINST.INI discovery
 - Observed: the configuration is resolved during
   `SQLAllocHandle(SQL_HANDLE_ENV)`, which spawns the sidecar before any DSN is
   supplied.
 - Expected: `ODBC.INI\<DSN>` values are per-connection configuration applied at
   `SQLConnect`/`SQLDriverConnect`.
-- Needed: ADR 0005 settles this as host-side, connection-level resolution at
-  connect (`SQLConnect`/`SQLDriverConnect`), so no sidecar-spawn deferral is
-  needed; implementation is phase 3 of `docs/setup-dialog-plan.md`.
+- Resolved: `6-setup-dsn-resolution` implements host-side, connection-level
+  resolution at connect (`OdbcIni::resolve`: user scope then system, explicit
+  connection-string values win, canonical completed `OutConnectionString`),
+  per ADR 0005 §6 and `docs/test-specs/phase-6/connect-dsn-resolution.md`. The
+  setup engine applies the same DSN values in its Configure/ConnectPrompt
+  prefill. No sidecar-spawn deferral was needed.
 
 ### 2026-12-04 — IM002/IM001 for a bad driver entry are deferred — resolved
 - Found by: coder, while implementing driver-level ODBCINST.INI discovery
