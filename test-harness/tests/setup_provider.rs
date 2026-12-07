@@ -3,7 +3,9 @@
 //! Every test drives the stub provider binary through `SetupProvider`, so the
 //! actual spawn, deadline, bounded read, and response validation run.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use flex_odbc::config::{DriverConfig, TransportType};
@@ -12,6 +14,7 @@ use flex_odbc::setup::provider::{
     DEFAULT_PROVIDER_TIMEOUT, MAX_PROVIDER_RESPONSE_BYTES, ProviderError, SETUP_CONTRACT,
     SetupAction, SetupMode, SetupProvider, SetupRequest,
 };
+use flex_odbc_test_harness::process_exited;
 
 const STUB: &str = env!("CARGO_BIN_EXE_flex-odbc-stub-provider");
 
@@ -196,4 +199,162 @@ fn stderr_is_not_parsed_as_the_response() {
     let response = provider("stderr").invoke(&request()).expect("invoke");
     assert_eq!(response.action, SetupAction::Ok);
     assert_eq!(response.contract, SETUP_CONTRACT);
+}
+
+fn helper_provider(mode: &str, pid_file: &Path, timeout: Duration) -> SetupProvider {
+    let raw = format!(
+        "{} --mode {mode} --pid-file \"{}\"",
+        quoted_stub(),
+        pid_file.display()
+    );
+    SetupProvider::from_command(&raw)
+        .expect("the helper stub provider command")
+        .with_timeout(timeout)
+}
+
+fn wait_for(deadline: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let started = Instant::now();
+    loop {
+        if done() {
+            return true;
+        }
+        if started.elapsed() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn read_pids(path: &Path, deadline: Duration) -> (u32, u32) {
+    let started = Instant::now();
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            let pids: Vec<u32> = text
+                .lines()
+                .filter_map(|line| line.trim().parse::<u32>().ok())
+                .collect();
+            if pids.len() == 2 {
+                return (pids[0], pids[1]);
+            }
+        }
+        assert!(
+            started.elapsed() < deadline,
+            "the stub did not write the provider and helper pids to {}",
+            path.display()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(windows)]
+fn process_thread_count() -> usize {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+
+    // SAFETY: a snapshot of every thread; the handle is closed below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return 0;
+    }
+    let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+    // SAFETY: no arguments to check.
+    let pid = unsafe { GetCurrentProcessId() };
+    let mut count = 0;
+    // SAFETY: `entry` carries the size Thread32First requires.
+    let mut present = unsafe { Thread32First(snapshot, &mut entry) } != 0;
+    while present {
+        if entry.th32OwnerProcessID == pid {
+            count += 1;
+        }
+        // SAFETY: `snapshot` is live and `entry` was initialized above.
+        present = unsafe { Thread32Next(snapshot, &mut entry) } != 0;
+    }
+    // SAFETY: `snapshot` came from CreateToolhelp32Snapshot and is owned here.
+    unsafe { CloseHandle(snapshot) };
+    count
+}
+
+#[cfg(not(windows))]
+fn process_thread_count() -> usize {
+    0
+}
+
+#[test]
+fn a_timeout_kills_the_inherited_stdout_helper_and_joins_the_reader() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let pid_file = directory.path().join("provider.pids");
+    let baseline_threads = process_thread_count();
+
+    let provider = helper_provider("helper-hold", &pid_file, Duration::from_secs(2));
+    let (result_tx, result_rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let _ = result_tx.send(provider.invoke(&request()));
+    });
+
+    let result = result_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("invoke must return on the deadline; a leaked reader blocks it");
+    let error = result.expect_err("the silent provider must time out");
+    assert!(matches!(error, ProviderError::Timeout), "got {error:?}");
+    worker.join().expect("the invoke thread");
+
+    let (provider_pid, helper_pid) = read_pids(&pid_file, Duration::from_secs(5));
+    assert!(
+        wait_for(Duration::from_secs(5), || process_exited(provider_pid)
+            && process_exited(helper_pid)),
+        "the helper inherited stdout and survived the timeout: provider {provider_pid} \
+         exited={}, helper {helper_pid} exited={}",
+        process_exited(provider_pid),
+        process_exited(helper_pid)
+    );
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            process_thread_count() <= baseline_threads
+        }),
+        "the provider reader thread was leaked: {} threads remain, baseline {baseline_threads}",
+        process_thread_count()
+    );
+}
+
+#[test]
+fn an_oversize_response_kills_the_inherited_stdout_helper_and_joins_the_reader() {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let pid_file = directory.path().join("provider.pids");
+    let baseline_threads = process_thread_count();
+
+    let provider = helper_provider("helper-oversize", &pid_file, Duration::from_secs(10));
+    let (result_tx, result_rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let _ = result_tx.send(provider.invoke(&request()));
+    });
+
+    let result = result_rx
+        .recv_timeout(Duration::from_secs(15))
+        .expect("invoke must return at the response cap; a leaked reader blocks it");
+    match result.expect_err("an oversize response must fail the invocation") {
+        ProviderError::ResponseTooLarge { limit } => assert_eq!(limit, MAX_PROVIDER_RESPONSE_BYTES),
+        other => panic!("expected ResponseTooLarge, got {other:?}"),
+    }
+    worker.join().expect("the invoke thread");
+
+    let (provider_pid, helper_pid) = read_pids(&pid_file, Duration::from_secs(5));
+    assert!(
+        wait_for(Duration::from_secs(5), || process_exited(provider_pid)
+            && process_exited(helper_pid)),
+        "the helper inherited stdout and survived the oversize failure: provider \
+         {provider_pid} exited={}, helper {helper_pid} exited={}",
+        process_exited(provider_pid),
+        process_exited(helper_pid)
+    );
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            process_thread_count() <= baseline_threads
+        }),
+        "the provider reader thread was leaked: {} threads remain, baseline {baseline_threads}",
+        process_thread_count()
+    );
 }
