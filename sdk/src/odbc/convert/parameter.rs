@@ -18,6 +18,7 @@ use super::types::{
     SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR,
 };
 use super::value::{integer_in_range, valid_timestamp};
+use crate::ipc::frame::MAX_FRAME_BYTES;
 use crate::odbc::descriptor::ParameterBinding;
 use crate::odbc::{
     SQL_DATA_AT_EXEC, SQL_DEFAULT_PARAM, SQL_LEN_DATA_AT_EXEC_OFFSET, SQL_NTS, SQL_NULL_DATA,
@@ -28,6 +29,10 @@ use crate::platform::decode_ansi;
 /// Upper bound for one parameter's character data, matching the other
 /// application-string reads.
 const MAX_PARAMETER_BYTES: usize = 1 << 20;
+
+/// Encoded overhead of one `repeated Parameter` entry: its field tag plus the
+/// length prefix, at the widest varint.
+const PARAMETER_FIELD_OVERHEAD: usize = 1 + 5;
 
 /// The ODBC `SQL_TIMESTAMP_STRUCT` layout (`um/sqltypes.h`).
 #[repr(C)]
@@ -62,23 +67,38 @@ enum InputValue {
 pub unsafe fn parameter_values(
     bindings: &[(usize, ParameterBinding)],
 ) -> Result<Vec<Parameter>, ConvertError> {
-    bindings
-        .iter()
-        .map(|(number, binding)| {
-            // SAFETY: forwarded from the caller; the APD binding contract
-            // guarantees the buffers outlive the execution.
-            let input = unsafe { read_input(binding)? };
-            let value = convert(input, binding)?;
-            let number = u32::try_from(*number).map_err(|_| {
-                ConvertError::out_of_range("parameter number exceeds the wire range")
+    use prost::Message as _;
+
+    let mut parameters = Vec::with_capacity(bindings.len());
+    let mut total = 0usize;
+    for (number, binding) in bindings {
+        // SAFETY: forwarded from the caller; the APD binding contract
+        // guarantees the buffers outlive the execution.
+        let input = unsafe { read_input(binding)? };
+        let value = convert(input, binding)?;
+        let number = u32::try_from(*number)
+            .map_err(|_| ConvertError::out_of_range("parameter number exceeds the wire range"))?;
+        let parameter = Parameter {
+            number,
+            sql_type: i32::from(binding.parameter_type),
+            value: Some(value),
+        };
+        let element_len = parameter
+            .encoded_len()
+            .checked_add(PARAMETER_FIELD_OVERHEAD)
+            .and_then(|element_len| total.checked_add(element_len))
+            .ok_or_else(|| {
+                ConvertError::invalid_length("the bound parameters exceed the 64 MiB request limit")
             })?;
-            Ok(Parameter {
-                number,
-                sql_type: i32::from(binding.parameter_type),
-                value: Some(value),
-            })
-        })
-        .collect()
+        if element_len > MAX_FRAME_BYTES {
+            return Err(ConvertError::invalid_length(
+                "the bound parameters exceed the 64 MiB request limit",
+            ));
+        }
+        total = element_len;
+        parameters.push(parameter);
+    }
+    Ok(parameters)
 }
 
 /// Read one binding's indicator and C value. `Ok(None)` is a NULL parameter.
@@ -814,5 +834,41 @@ mod tests {
                 scale: 2,
             })
         );
+    }
+
+    #[test]
+    fn aggregate_parameter_size_is_capped_before_the_frame() {
+        // `parameter_values` runs before the execute request is built, so an
+        // `Err` here means no frame is written and no late framing error.
+        const TEXT: usize = 1 << 20;
+
+        fn text_bindings(
+            text: &mut [u8],
+            indicator: &mut SQLLEN,
+            count: usize,
+        ) -> Vec<(usize, ParameterBinding)> {
+            (1..=count)
+                .map(|number| {
+                    let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+                    apd.value = text.as_mut_ptr() as usize;
+                    apd.buffer_length = text.len() as SQLLEN;
+                    apd.indicator = (indicator as *mut SQLLEN) as usize;
+                    (number, apd)
+                })
+                .collect()
+        }
+
+        let mut text = vec![b'a'; TEXT];
+        let mut indicator: SQLLEN = TEXT as SQLLEN;
+
+        let bindings = text_bindings(&mut text, &mut indicator, 63);
+        // SAFETY: the shared buffers above outlive the call.
+        let parameters = unsafe { parameter_values(&bindings) }.expect("under the aggregate cap");
+        assert_eq!(parameters.len(), 63);
+
+        let bindings = text_bindings(&mut text, &mut indicator, 65);
+        // SAFETY: the shared buffers above outlive the call.
+        let error = unsafe { parameter_values(&bindings) }.expect_err("over the aggregate cap");
+        assert_eq!(error.sql_state, "HY090");
     }
 }
