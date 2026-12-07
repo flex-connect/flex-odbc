@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+// Unary gRPC binding for the sidecar protocol (ADR 0007 section 2).
+//
+// The channel carries the same `Request` / `Response` envelope as the pipe
+// transport: one operation, including an out-of-band cancel, is one unary
+// `Call`. HTTP/2 frames the messages, so there is no 4-byte length prefix and
+// `PROTOCOL_VERSION` stays 1.
+package dev.flexconnect.odbc;
+
+// Language-specific options
+option java_package = "dev.flexconnect.odbc.proto";
+option java_multiple_files = true;
+option csharp_namespace = "FlexConnect.Odbc.Proto";
+
+import "driver.proto";
+
+service Sidecar {
+    rpc Call(Request) returns (Response);
+}

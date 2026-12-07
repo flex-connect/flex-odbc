@@ -196,16 +196,21 @@ checked-in files are the baselines it validates and uses.
 
 ## Protobuf contract
 
-`proto/*.proto` is the contract: `driver.proto` holds the versioned envelope and
+`proto/*.proto` is the contract: `driver.proto` holds the versioned envelope,
+`service.proto` the unary gRPC `Sidecar.Call` binding over that envelope, and
 the other files hold domain messages (env, connection, statement, result, page,
 row).
 Bindings are generated at build time and are never checked in:
 
-- Rust — `crates/flex-odbc-proto/build.rs`, using the vendored `protoc`.
+- Rust — `crates/flex-odbc-proto/build.rs`, using the vendored `protoc`. The
+  gRPC service binding is generated only with the `flex-odbc-proto` `grpc`
+  feature (`tonic-prost-build`), so a default build does not compile tonic.
 - C# — `samples/csharp-sample/src/Sidecar.csproj`, using `Grpc.Tools`, which
-  bundles a matching `protoc`.
+  bundles a matching `protoc`. Messages use `GrpcServices="None"`;
+  `service.proto` uses `GrpcServices="Both"`.
 - Java — `samples/java-sample/pom.xml`, using `protobuf-maven-plugin`, which
-  downloads a matching `protoc`.
+  downloads a matching `protoc`; a `compile-custom` execution with
+  `protoc-gen-grpc-java` generates the service stubs.
 
 To build your own sidecar, add the same `Protobuf` item or Maven plugin to your
 project and include `proto/*.proto` (for C#, a glob such as

@@ -10,6 +10,7 @@
 
   <ItemGroup>
     <PackageReference Include="Google.Protobuf" Version="3.36.2" />
+    <PackageReference Include="Grpc.Core.Api" Version="2.85.0" />
     <PackageReference Include="Grpc.Tools" Version="2.86.0" PrivateAssets="All" />
     <PackageReference Include="System.Data.Odbc" Version="10.0.15" />
   </ItemGroup>
@@ -20,6 +21,9 @@
 
   <!-- Bindings are generated from the repository contract at build time. -->
   <ItemGroup>
-    <Protobuf Include="../../../proto/*.proto" ProtoRoot="../../../proto" GrpcServices="None" />
+    <!-- Message bindings only; service.proto is handled separately below. -->
+    <Protobuf Include="../../../proto/*.proto" Exclude="../../../proto/service.proto" ProtoRoot="../../../proto" GrpcServices="None" />
+    <!-- The unary gRPC service reuses the message types above (ADR 0007). -->
+    <Protobuf Include="../../../proto/service.proto" ProtoRoot="../../../proto" GrpcServices="Both" />
   </ItemGroup>
 </Project>

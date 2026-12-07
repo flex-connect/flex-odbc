@@ -1,9 +1,10 @@
 # ADR 0007: gRPC/remote transport — selection, framing contract, and session fate
 
-- **Status:** Accepted (design). The design prerequisites and the config/frame
-  follow-ups are landed; the gRPC transport, sidecar SDKs, and authentication
-  work are queued and not implemented. ADR 0008 fixes the authentication
-  material and its configuration shape (decision 4 below).
+- **Status:** Accepted (design). The design prerequisites, the config/frame
+  follow-ups, and the unary service definition are landed; the gRPC transport,
+  sidecar SDKs, and authentication work are queued and not implemented.
+  ADR 0008 fixes the authentication material and its configuration shape
+  (decision 4 below).
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `7-grpc-adr`)
@@ -17,8 +18,8 @@
   `7-frame-conformance-vector`
 - **Amends:** ADR 0002 §2 (timeout fate) and §7 (transport selection) for a
   future remote transport. Pipe behavior is unchanged.
-- **Wire impact:** none today. A future gRPC service reuses `proto/*.proto`
-  and `PROTOCOL_VERSION = 1`; the envelope does not change.
+- **Wire impact:** none. The gRPC service reuses `proto/*.proto` and
+  `PROTOCOL_VERSION = 1`; the envelope does not change.
 
 ## Context
 
@@ -331,10 +332,17 @@ For gRPC:
   `transport.type`, conditional `implementation.cmd`, docs) and
   `7-frame-conformance-vector` (G5 part 1, host and Rust sample, #178) with its
   C#/Java part `7-frame-vector-csharp-java` (G5 part 2, #179).
-- **Not implemented:** the gRPC `SessionTransport`, the service definition and
-  sidecar SDKs, the authentication material, and deployment. The Phase 7 queue
-  carries them as separate tasks (runtime spike, ADR 0008, service definition,
-  transport client, session composition, client auth, Rust/C#/Java server
-  SDKs, conformance, and deployment docs). This ADR records the decisions they
-  must follow; it does not implement them. The authentication-material
-  contract is now recorded in ADR 0008.
+- **Service definition, landed (`7-grpc-service-definition`):**
+  `proto/service.proto` defines the single unary `Sidecar.Call(Request)`
+  binding over the same envelope. The Rust binding is behind the
+  `flex-odbc-proto` `grpc` feature (tonic/tonic-prost 0.14) and reuses the
+  crate's `Request`/`Response` through `extern_path`, so a default pipe build
+  does not compile tonic; the C# (`Grpc.Tools`) and Java
+  (`protoc-gen-grpc-java`) sample hooks generate the stubs. No envelope field
+  or `PROTOCOL_VERSION` changed.
+- **Not implemented:** the gRPC `SessionTransport`, sidecar SDKs, the
+  authentication material, and deployment. The Phase 7 queue carries them as
+  separate tasks (transport client, session composition, client auth,
+  Rust/C#/Java server SDKs, conformance, and deployment docs). This ADR
+  records the decisions they must follow; it does not implement them. The
+  authentication-material contract is now recorded in ADR 0008.

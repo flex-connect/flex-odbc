@@ -42,4 +42,29 @@ fn main() {
     prost_build::Config::new()
         .compile_protos(&protos, std::slice::from_ref(&proto_dir))
         .expect("failed to compile proto/*.proto");
+
+    // The gRPC service binding is generated only for the `grpc` feature, into
+    // its own OUT_DIR subdirectory so it cannot overwrite the message module
+    // above. `extern_path` maps the contract package to this crate, so the
+    // generated stubs use the existing message types and none are duplicated.
+    #[cfg(feature = "grpc")]
+    {
+        let out_dir = PathBuf::from(
+            std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR for build scripts"),
+        );
+        let grpc_dir = out_dir.join("grpc");
+        std::fs::create_dir_all(&grpc_dir)
+            .unwrap_or_else(|error| panic!("could not create {}: {error}", grpc_dir.display()));
+
+        let service = proto_dir.join("service.proto");
+        println!("cargo:rerun-if-changed={}", service.display());
+
+        tonic_prost_build::configure()
+            .build_client(true)
+            .build_server(true)
+            .out_dir(&grpc_dir)
+            .extern_path(".dev.flexconnect.odbc", "crate")
+            .compile_protos(&[service], std::slice::from_ref(&proto_dir))
+            .expect("failed to compile proto/service.proto");
+    }
 }
