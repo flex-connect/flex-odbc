@@ -31,6 +31,8 @@ pub struct DialogField {
     pub label: String,
     pub kind: schema::PropertyType,
     pub required: bool,
+    /// A non-required control under `SQL_DRIVER_COMPLETE_REQUIRED`.
+    pub disabled: bool,
     pub secret: bool,
     pub choices: Vec<String>,
     pub help: Option<String>,
@@ -54,6 +56,7 @@ pub struct DialogModel {
     problems: Vec<PropertyProblem>,
     active_tab: usize,
     scroll: i32,
+    required_only: bool,
 }
 
 impl DialogModel {
@@ -78,6 +81,7 @@ impl DialogModel {
             problems: Vec::new(),
             active_tab: 0,
             scroll: 0,
+            required_only: plan.required_only,
         }
     }
 
@@ -112,6 +116,7 @@ impl DialogModel {
             },
             kind: property.kind,
             required: property.required,
+            disabled: self.required_only && !property.required,
             secret: property.is_secret() || property.key.eq_ignore_ascii_case(PWD_KEY),
             choices: if property.kind == schema::PropertyType::Enum {
                 property.choices.clone()
@@ -334,6 +339,8 @@ mod win32 {
     const WS_POPUP: u32 = 0x8000_0000;
     const WS_EX_DLGMODALFRAME: u32 = 0x0000_0001;
     const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
+
+    const WM_ENABLE: u32 = 0x000A;
 
     const ES_AUTOHSCROLL: u32 = 0x0080;
     const ES_NUMBER: u32 = 0x2000;
@@ -712,6 +719,17 @@ mod win32 {
                     unsafe { child(hwnd, "EDIT", &field.text, style, id) }
                 }
             };
+            if field.disabled {
+                // SAFETY: the label, help, and input are live children of the
+                // dialog window; `WM_ENABLE` only changes their input state.
+                unsafe {
+                    SendMessageW(label, WM_ENABLE, 0, 0);
+                    if !help.is_null() {
+                        SendMessageW(help, WM_ENABLE, 0, 0);
+                    }
+                    SendMessageW(input, WM_ENABLE, 0, 0);
+                }
+            }
             state.controls.push(Control {
                 id,
                 key: field.key.clone(),
@@ -1242,6 +1260,7 @@ mod tests {
             schema,
             values,
             secret_keys: vec!["ApiKey".to_owned(), "PWD".to_owned()],
+            required_only: false,
         }
     }
 

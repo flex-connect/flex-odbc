@@ -142,7 +142,7 @@ Request (stdin, UTF-8 JSON):
   "schema": { "version": 1, "groups": [ { "name": "Connection", "properties": [ ] } ] },
   "values": { "Server": "localhost" },
   "secret_keys": ["PWD"],
-  "flags": { "test": true },
+  "flags": { "test": true, "required_only": false },
   "retry": { "reason": "missing_required", "keys": ["Server"] }
 }
 ```
@@ -166,6 +166,9 @@ Rules:
 - Nonzero exit, malformed JSON, a wrong contract id, or a timeout is a dialog
   failure (`IM008` for prompt, installer error for `ConfigDSN`).
 - `action` is `ok` or `cancel`; remove is host-owned and never sent.
+- `flags.required_only` is true for `SQL_DRIVER_COMPLETE_REQUIRED`: the
+  provider's UI keeps required controls enabled and disables the rest. It is
+  false in every other mode.
 - The provider validates first; the host re-validates and may re-invoke once
   with `retry`, then fails.
 - Properties and secrets never appear in argv or the command line.

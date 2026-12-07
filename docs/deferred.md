@@ -67,6 +67,22 @@ driver behavior to resolve an item silently.
 
 ## Setup engine
 
+### 2026-12-06 — PROMPT with a null HWND: capture HY024 vs reference HY092 — resolved (deviation)
+- Found by: tester, while authoring `6-setup-prompt-modes`
+- Observed: the installed 64-bit Windows Driver Manager returns
+  `SQL_ERROR`/`HY024` ("[Microsoft][ODBC Driver Manager] Invalid argument
+  value") for `SQLDriverConnect` with `SQL_DRIVER_PROMPT` and a null
+  `WindowHandle`, reproducing with a complete and a DRIVER-only string. The
+  SQLDriverConnect reference documents `HY092` for that case.
+- Expected: `HY092` is a (DM) check that never reaches the driver, and the
+  reference is authoritative over the capture, so the capture is not a host
+  expectation. The `driver_connect_prompt_null_window` baseline scenario is
+  dropped. Flex's driver-side rule is unchanged: a null `WindowHandle` in any
+  non-NOPROMPT mode is `SQL_ERROR`/`IM008` (ADR 0005 §7), covered by host
+  tests (`driver_connect_prompt_null_window_im008` and siblings).
+- Needed: none. The scenario is dropped and the reference governs; no driver
+  behavior change. Cite task `6-setup-prompt-modes`.
+
 ### 2026-12-06 — Direct-FFI and conformance connect tests read the real ODBC.INI — open
 - Found by: coder, while implementing `6-setup-dsn-resolution`
 - Observed: `sdk/abi-tests/tests/exports.rs` and the mock-conformance tests
@@ -995,28 +1011,6 @@ driver behavior to resolve an item silently.
 - Needed: capture an unnamed expression before relying on the derived value; the
   wire currently carries only a string name, so the derivation is the only
   signal available.
-
-## Connection (Phase 0)
-
-### 2026-12-02 — SQLDriverConnect ignores DriverCompletion and the window handle — open
-- Found by: architect, while reviewing the implemented connection surface
-- Observed: `SQLDriverConnect` in `sdk/src/odbc/ffi/connection.rs` binds
-  `_window_handle` and `_driver_completion` and never uses them. It always
-  reads the input connection string and calls the sidecar, so
-  `SQL_DRIVER_PROMPT`, `SQL_DRIVER_COMPLETE`, and
-  `SQL_DRIVER_COMPLETE_REQUIRED` behave like `SQL_DRIVER_NOPROMPT`: no dialog,
-  no completion of missing fields, and the input string is echoed back. The
-  captured function scenarios use `SQL_DRIVER_NO_PROMPT`.
-- Expected: the [SQLDriverConnect
-  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldriverconnect-function?view=sql-server-ver17)
-  defines `DriverCompletion` as selecting whether the driver prompts or
-  completes the connection string; `SQL_DRIVER_PROMPT` requires a dialog using
-  the window handle.
-- Needed: ADR 0005 and `docs/setup-dialog-plan.md` settle the design: the
-  driver hosts the dialog through the shared setup engine, honors all four
-  completion modes, returns `IM008` for a null `HWND` in a prompting mode and
-  `SQL_NO_DATA` on cancel, and resolves DSN values host-side. Implementation is
-  phase 3 of the plan; remove this entry when it lands.
 
 ## Descriptor handles (Phase 1)
 
@@ -2105,6 +2099,21 @@ driver behavior to resolve an item silently.
   prefetch.
 
 ## ODBC object model and host query pipeline (future)
+
+### 2026-12-06 — Connection and connect-prompt orchestration lives in the thin FFI adapter — open
+- Found by: reviewer, while reviewing `6-setup-prompt-modes`
+- Observed: `sdk/src/odbc/ffi/connection.rs` now holds `plan_connect`,
+  `run_prompt`, and the phase-3a `connect`, `connect_precheck`, and
+  `connect_forwarded` (roughly 250 lines of setup/DSN orchestration), not just
+  the C-shaped buffer and handle work that ADR 0003 section 4 assigns to
+  `sdk/src/odbc/ffi/`.
+- Expected: ADR 0003 section 4 and the `CLAUDE.md` placement rule — behavior
+  belongs on the owning object (a `Connection` method or a domain module); the
+  FFI entrypoint stays thin.
+- Needed: move the connection/connect-prompt behavior onto the connection
+  object or a `sdk/src/odbc/` domain module in a focused refactor PR. No
+  behavior change. Low; the phase-3a precedent is why this slice extends the
+  pattern rather than moving it here.
 
 ### 2026-12-02 — Host SQL parsing, rewriting, and optimization — open
 - Found by: architect, while designing the object model (ADR 0003)

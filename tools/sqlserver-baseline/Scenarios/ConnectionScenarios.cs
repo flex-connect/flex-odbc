@@ -458,6 +458,33 @@ internal static partial class Scenarios
                 context.RemoveUserDsn(name);
             }
         }),
+        new("driver_connect_invalid_driver_completion", 6, "flex", "dm", context =>
+        {
+            // A DriverCompletion outside the four ODBC values is HY110 (DM)
+            // before the driver sees the call (reference HY110). flex also
+            // checks the value driver-side for direct callers.
+            (_, IntPtr dbc) = Setup(context, connect: false);
+            context.Connect(
+                dbc,
+                role: "assert",
+                match: ["return", "sql_state"],
+                driverCompletion: 4);
+        }),
+        new("driver_connect_noprompt_missing_required", 6, "capture-only", "server", context =>
+        {
+            // A DRIVER-only connection string under NOPROMPT gives the
+            // installed driver no data source, server, or credentials. It
+            // must not prompt; the SQL Server driver answers
+            // SQL_ERROR/08001, the driver-side counterpart of the reference's
+            // IM007 "dialog prohibited" rule and the Driver Guidelines NOPROMPT
+            // branch.
+            (_, IntPtr dbc) = Setup(context, connect: false);
+            context.Connect(
+                dbc,
+                context.DriverOnlyConnectString(),
+                role: "assert",
+                match: ["return", "sql_state"]);
+        }),
     ];
 
     internal static IReadOnlyList<ScenarioDefinition> ConnectionTeardown { get; } =

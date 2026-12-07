@@ -25,7 +25,12 @@ internal static class Odbc
     internal const int SQL_ATTR_ODBC_VERSION = 200;
     internal const int SQL_OV_ODBC3 = 3;
     internal const short SQL_NTS = -3;
+    // DriverCompletion values from um/sqlext.h in the Windows SDK. A value
+    // outside these four is HY110 (reference), captured as a DM-only scenario.
     internal const ushort SQL_DRIVER_NOPROMPT = 0;
+    internal const ushort SQL_DRIVER_COMPLETE = 1;
+    internal const ushort SQL_DRIVER_PROMPT = 2;
+    internal const ushort SQL_DRIVER_COMPLETE_REQUIRED = 3;
 
     // SQLStatistics options from um/sqlext.h in the Windows SDK. Unique selects
     // the index type (SQL_INDEX_UNIQUE 0 / SQL_INDEX_ALL 1); Reserved selects

@@ -274,6 +274,69 @@ pub fn complete_connection_string<'a>(
     out
 }
 
+/// Render the completed connection string after a connect prompt.
+///
+/// The base is the phase-3a merge: `DSN` first, `DRIVER` next, the
+/// application's remaining keywords in input order, then the stored DSN values
+/// that are not already present, in registry order. Every prompted or defaulted
+/// value is then overlaid in place; a prompted key that was not present is
+/// appended in the schema's document order. Rendering uses the same
+/// [`write_attribute`] rule as [`complete_connection_string`], so reserved keys
+/// are upper-cased and values are brace-quoted. `PWD` appears only when it is
+/// in `explicit`/`stored` or in `prompted`.
+pub fn complete_prompted_connection_string<'a>(
+    explicit: &ConnectionString,
+    stored: impl IntoIterator<Item = (&'a str, &'a str)>,
+    prompted: &[(String, String)],
+) -> String {
+    let stored: Vec<(&str, &str)> = stored.into_iter().collect();
+    let mut entries: Vec<(String, String)> = Vec::new();
+
+    if let Some(name) = explicit.dsn_name() {
+        entries.push(("DSN".to_owned(), name.to_owned()));
+    }
+    let driver = match explicit.get("DRIVER") {
+        Some(value) => Some(value),
+        None => stored
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("Driver"))
+            .map(|(_, value)| *value)
+            .filter(|value| !value.trim().is_empty()),
+    };
+    if let Some(value) = driver {
+        entries.push(("DRIVER".to_owned(), value.to_owned()));
+    }
+    for (name, value) in explicit.iter() {
+        if name.eq_ignore_ascii_case("DSN") || name.eq_ignore_ascii_case("DRIVER") {
+            continue;
+        }
+        entries.push((name.to_owned(), value.to_owned()));
+    }
+    for (name, value) in &stored {
+        if name.eq_ignore_ascii_case("Driver") || explicit.get(name).is_some() {
+            continue;
+        }
+        entries.push(((*name).to_owned(), (*value).to_owned()));
+    }
+
+    for (name, value) in prompted {
+        if let Some(entry) = entries
+            .iter_mut()
+            .find(|(existing, _)| existing.eq_ignore_ascii_case(name))
+        {
+            entry.1 = value.clone();
+        } else {
+            entries.push((name.clone(), value.clone()));
+        }
+    }
+
+    let mut out = String::new();
+    for (name, value) in &entries {
+        write_attribute(&mut out, name, value);
+    }
+    out
+}
+
 fn write_attribute(out: &mut String, name: &str, value: &str) {
     let name = if ["DSN", "DRIVER", "UID", "PWD"]
         .iter()
