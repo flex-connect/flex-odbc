@@ -129,7 +129,7 @@ A gRPC transport maps one `Request` to one unary RPC and returns one
 `Response`:
 
 ```proto
-// Illustrative; the service definition lands with an implementation.
+// Defined in proto/service.proto.
 service Sidecar {
   rpc Call(Request) returns (Response);
 }

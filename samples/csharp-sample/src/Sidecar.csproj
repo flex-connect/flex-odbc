@@ -10,6 +10,8 @@
 
   <ItemGroup>
     <PackageReference Include="Google.Protobuf" Version="3.36.2" />
+    <!-- 2.85.0 is the latest published Grpc.Core.Api; Grpc.Tools 2.86.0 only
+         supplies the generator, and its stubs compile against 2.85.0. -->
     <PackageReference Include="Grpc.Core.Api" Version="2.85.0" />
     <PackageReference Include="Grpc.Tools" Version="2.86.0" PrivateAssets="All" />
     <PackageReference Include="System.Data.Odbc" Version="10.0.15" />
