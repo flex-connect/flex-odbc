@@ -49,10 +49,10 @@ executable and no process to spawn, so environment allocation failed before a
 transport could be chosen. This was design-review finding G4;
 `7-transport-config` (#176) landed Decision 1.
 
-The transport contract is also unrecorded. The host's seam is message-level,
-but each sidecar implementation owns its own copy of the length-prefix codec,
-and nothing states whether the framed stream is the protocol contract or a
-pipe detail. This is finding G5.
+The transport contract was also unrecorded when this ADR was written. The
+host's seam is message-level, but each sidecar implementation owned its own
+copy of the length-prefix codec, and nothing stated whether the framed stream
+was the protocol contract or a pipe detail. This was finding G5.
 
 The timeout policy is a pipe property presented as a protocol rule. ADR 0002
 §2's pipe rule is that a missed request deadline kills and reaps the sidecar.
@@ -290,8 +290,8 @@ For gRPC:
   decision 4: loopback is not a security boundary against local processes.
 - **Server streaming or background fetch.** Out of scope; contradicts the
   pull/unary fetch contract (ADR 0002 §6).
-- **Implement gRPC now.** Not scheduled. The ADR and the two follow-ups are
-  the deliverable; a gRPC transport is a later task with its own sidecar SDK.
+- **Implement gRPC now.** Not implemented; the Phase 7 queue carries it as a
+  later task with its own sidecar SDK and authentication work.
 
 ## Consequences and risks
 
