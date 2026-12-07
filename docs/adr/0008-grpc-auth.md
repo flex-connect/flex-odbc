@@ -70,9 +70,8 @@ the rule already applied to a `pipe` configuration that names
   requires it to be absolute.)
 - Certificates, keys, and trust roots are **PEM only** in v1. DER, PKCS#12,
   and the Windows certificate store are not read.
-- `transport.tls.cert` and `transport.tls.key` are TLS material and are
-  inapplicable (`IM001`) under an `http` endpoint; so are `transport.tls.ca`
-  and `transport.tls.server_name`.
+- Every endpoint is `https`, so TLS material applies to loopback and remote
+  alike; there is no plaintext mode in which TLS keys would be inapplicable.
 - There is no `transport.tls.insecure`, no skip-verify flag, no cipher or ALPN
   override, and no configurable minimum TLS version. ADR 0007 already rejects
   unauthenticated TLS; a key that disables verification is not part of the
@@ -80,8 +79,8 @@ the rule already applied to a `pipe` configuration that names
 
 ### 2. Server authentication and mutual TLS
 
-- `transport.endpoint` with an `https` scheme always uses TLS 1.2 or later,
-  with TLS 1.3 preferred. There is no plaintext remote mode.
+- `transport.endpoint` always uses `https` with TLS 1.2 or later, with TLS 1.3
+  preferred. There is no plaintext mode, for loopback or remote.
 - When `transport.tls.ca` is set, the server certificate chain is validated
   against exactly those roots; the system store is not also consulted. When it
   is absent, the Windows system trust store is used. The key selects the root
@@ -121,12 +120,13 @@ defined, in this precedence order **(highest first)**:
    the host reads that variable at `SQLAllocHandle(ENV)`.
 3. `transport.token` — the literal value in `driver.properties`.
 
-The highest-precedence **configured** source is authoritative. A configured
-source that yields no token is an `IM001`, not a silent fall-through: an
-unreadable or empty token file, or an unset or empty named variable, fails
-allocation even when a lower-precedence source is also configured. A
-typo therefore cannot silently select the checked-in literal. An empty-valued
-key (for example `transport.token.file=`) counts as not configured.
+Only the highest-precedence key with a non-empty value is resolved.
+Lower-precedence keys are ignored and not validated, including a lower key
+whose value is empty (an empty value counts as not configured, decision 1).
+If the selected source cannot yield a token — an unreadable or empty file, or
+a named variable that is unset or empty — allocation fails with `IM001`; it
+does not fall through. A typo therefore cannot silently select the checked-in
+literal.
 
 Precedence rationale: the file is the operator-provisioned, ACL-manageable
 secret; the environment variable is the deployment override but the weakest
@@ -151,9 +151,8 @@ loopback deployment, is a server-side provisioning concern (decision 9).
   `Call`, including the out-of-band cancel `Call`. It is never placed in a
   `Request` or `Response` field.
 - The token is required for a loopback endpoint only when no client
-  certificate is configured; with `http` it is the only possible credential
-  (decision 4). For a remote endpoint it is optional and never a substitute
-  for mutual TLS.
+  certificate is configured. For a remote endpoint it is optional and never a
+  substitute for mutual TLS.
 - The token is read once at environment allocation. There is no refresh. An
   expired or revoked token therefore surfaces mid-session as a `08S01`
   authentication failure (decision 5), not as a reconnect.
@@ -163,31 +162,29 @@ loopback deployment, is a server-side provisioning concern (decision 9).
 `transport.endpoint` has the grammar `scheme://host[:port]` with no userinfo,
 path, query, or fragment. A trailing `/` is accepted as the empty path; any
 other path is rejected. IPv6 literals are bracketed (`[::1]`). The port
-defaults to 443 for `https` and 80 for `http`.
+defaults to 443.
 
-- `https` is valid for every host. TLS is mandatory (decision 2).
-- `http` is valid **only** for a loopback host and **only** when a bearer
-  token is configured from the file source (decision 3). Plaintext is never
-  accepted for a non-loopback host, and a plaintext loopback endpoint without
-  a token is rejected. TLS keys are inapplicable under `http` (decision 1).
+- `https` is the only accepted scheme, for every host. TLS is mandatory
+  (decision 2). There is no plaintext mode: a loopback token travels inside
+  TLS, so a local process cannot bind the endpoint and harvest it.
 - A host is loopback when it is an IPv4 literal in `127.0.0.0/8`, the IPv6
   literal `::1`, or the name `localhost` **that resolves exclusively to such
   addresses**. Resolution happens at allocation; if `localhost` resolves to
-  any non-loopback address, the endpoint is treated as remote and `http` is
-  rejected. The resolved address set validated here is the one the channel
-  uses, so a hosts-file or DNS override cannot turn a remote peer into a
-  plaintext loopback. The unspecified addresses `0.0.0.0` and `::`,
-  multicast, and empty hosts are rejected.
-- Any other scheme, including `grpc`, `http+unix`, or a bare `host:port`, is a
-  configuration error (`IM001`). TLS is not enabled implicitly by a bare
-  host.
+  any non-loopback address, the endpoint is remote and requires mutual TLS
+  (decision 2). The resolved address set validated here is the one the channel
+  uses, so a hosts-file or DNS override cannot downgrade the credential rule.
+  The unspecified addresses `0.0.0.0` and `::`, multicast, and empty hosts are
+  rejected.
+- Any other scheme, including `grpc`, `http`, `http+unix`, or a bare
+  `host:port`, is a configuration error (`IM001`). TLS is not enabled
+  implicitly by a bare host.
 - Hostnames are resolved and channels connected at `SQLAllocHandle(ENV)`;
   syntax is validated when the configuration is parsed, so an invalid
   endpoint is `IM001` on the host-only environment before any I/O.
 
 | Aspect | Loopback | Remote |
 |---|---|---|
-| Scheme | `https`, or `http` with a token | `https` only |
+| Scheme | `https` | `https` |
 | Server authentication | `transport.tls.ca` or system roots | `transport.tls.ca` or system roots |
 | Host authentication | mutual TLS or bearer token | mutual TLS required; token optional |
 | Minimum TLS | 1.2 | 1.2 |
@@ -245,13 +242,16 @@ bound and the sequence:
   channel and shuts down the runtime task, which unblocks `recv`
   unconditionally, and marks the environment dead. Subsequent calls fail fast
   with `08S01`; there is no reconnect.
-- **Cancel backstop.** A cancel is a second unary `Call` with the same
-  `ipc.timeout.ms` deadline (ADR 0002 §4). If it cannot be delivered or
+- **User-issued cancel backstop.** A user's `SQLCancel`/`SQLCancelHandle`
+  (ADR 0002 §4) whose target is still in flight is a second unary `Call` with
+  the same `ipc.timeout.ms` deadline. If it cannot be delivered or
   acknowledged within that deadline plus `ABORT_GRACE`, the host follows
-  ADR 0002 §4's cancel-ack-timeout row: the original call and the cancel call
-  report `08001`, and the session is torn down. A request timeout and a
-  cancel-ack timeout therefore have distinct SQLSTATEs; the phase-based
-  `08001`/`08S01` split applies to the request itself.
+  ADR 0002 §4's cancel-ack-timeout row: the original in-flight call and the
+  cancel call report `08001`, and the session is torn down. This does not
+  change the SQLSTATE of a request that timed out on its own: the transport's
+  internal post-timeout cancellation has no ODBC call of its own, and the
+  timed-out request keeps the phase-based `08001` or `08S01` from the first
+  bullet.
 - `ABORT_GRACE` is a fixed 5-second transport constant in v1, not a property
   key. It is independent of `ipc.timeout.ms`; when `ipc.timeout.ms=0` disables
   the deadline, the grace never starts. A deployment-tunable key can be added
@@ -312,8 +312,9 @@ implement the host client:
   and `PROTOCOL_VERSION`, puts a secret in the message stream where redaction
   and logging are harder, and gRPC metadata is the transport-native place for
   it.
-- **Plaintext remote or plaintext loopback without a token.** Rejected:
-  loopback is not a trust boundary.
+- **Plaintext loopback with a token.** Rejected: a local process can bind the
+  endpoint and harvest the token; loopback still uses TLS, and loopback is not
+  a trust boundary.
 - **Environment-variable token only, or ranked above the file.** Rejected: an
   environment value is readable by same-user processes, so the file (with
   deployment ACLs) outranks it, and a loopback token must come from the file
@@ -333,9 +334,10 @@ implement the host client:
 - The keys are additive and grpc-only, so every existing pipe configuration
   and deployment is unaffected.
 - A remote deployment must provision a trust root and a client certificate.
-  A loopback deployment must provision either a client certificate or a
-  token; a loopback token must live in an ACL-restricted file, because the
-  environment and literal sources are rejected there.
+  A loopback deployment must provision a server certificate or trust root,
+  plus either a client certificate or a token; a loopback token must live in
+  an ACL-restricted file, because the environment and literal sources are
+  rejected there.
 - File-based material relies on deployment ACLs; the host can check
   readability but cannot enforce who else may read the file.
 - No in-process rotation or reconnect means a revoked credential is recovered
@@ -355,7 +357,8 @@ implement the host client:
   host-only environment reporting `IM001` (ADR 0007, `7-transport-config`
   #176). None of the authentication keys in decision 1 exists yet.
 - **Queued:** `7-grpc-client-auth` implements this contract in the host
-  (configuration, endpoint validation, TLS/mTLS/token client, auth-before-
-  handshake, SQLSTATE mapping, and channel close on `free_env`). The
-  `7-grpc-server-sdk-*` tasks implement the server side. ADR 0007 remains the
-  parent decision for selector, framing, session fate, and the security model.
+  (configuration, endpoint validation, TLS/mTLS/token client, auth before
+  dispatch — TLS/mTLS handshake, then the token on the first call — SQLSTATE
+  mapping, and channel close on `free_env`). The `7-grpc-server-sdk-*` tasks
+  implement the server side. ADR 0007 remains the parent decision for
+  selector, framing, session fate, and the security model.
