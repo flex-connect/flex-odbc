@@ -34,9 +34,11 @@ is copied to `BufferLength` minus a terminator, NUL-terminated, and the
 untruncated byte count is written to `StringLengthPtr`. A null `ValuePtr` writes
 no data but still returns the length. For an integer attribute `BufferLength`
 and `StringLengthPtr` are not used. An attribute with no default that was never
-set, `SQL_ATTR_CURRENT_CATALOG`, returns `SQL_NO_DATA`. The reference lists
-`24000` for `SQLGetStmtAttr(SQL_ATTR_ROW_NUMBER)` when no row is current; this
-host reports 0 instead (see "Deferred").
+set, `SQL_ATTR_CURRENT_CATALOG`, returns `SQL_NO_DATA`.
+`SQLGetStmtAttr(SQL_ATTR_ROW_NUMBER)` returns `SQL_ERROR`/`24000` when the
+cursor is not open, or is positioned before the first row or after the end of
+the result set; while a row is positioned it returns `SQL_SUCCESS` with the
+1-based row number (see `docs/test-specs/phase-5/sql-get-stmt-attr.md`).
 
 ## Scope of this slice
 
@@ -61,7 +63,7 @@ host records these attributes locally and sends no sidecar frame.
 | `SQL_ATTR_CURSOR_SCROLLABLE` | `SQL_NONSCROLLABLE` only, else `HYC00` | `SQL_NONSCROLLABLE` |
 | `SQL_ATTR_CURSOR_SENSITIVITY` | `SQL_SENSITIVITY_UNSPECIFIED` only, else `HYC00` | `SQL_SENSITIVITY_UNSPECIFIED` |
 | `SQL_ATTR_ENABLE_AUTO_IPD` | 0 only, 1 is `HYC00` | 0 |
-| `SQL_ATTR_ROW_NUMBER` | `HY092` (read-only) | the current 1-based row, 0 before a row |
+| `SQL_ATTR_ROW_NUMBER` | `HY092` (read-only) | the current 1-based row while a row is positioned; `SQL_ERROR`/`24000` when no cursor is open or the cursor is before the first row or past the end |
 | `SQL_ATTR_METADATA_ID`, `SQL_ATTR_MAX_LENGTH`, `SQL_ATTR_SIMULATE_CURSOR` | `HYC00` | `HYC00` |
 | parameter-array, bookmark-pointer, and explicit-descriptor attributes | `HYC00` | `HYC00` |
 | anything else | `HY092` | `HY092` |
@@ -122,7 +124,9 @@ because the attribute has no default.
 
 - `test-harness/tests/statement_attributes.rs` — defaults, read-backs, the
   `SQL_ATTR_MAX_ROWS` cursor cap (within a page, restored to unlimited, and the
-  `01S02` set on an open cursor), the live row number, the `01S02`
+  `01S02` set on an open cursor), the live row number and its `24000` states
+  (never prepared, prepared, executed but not fetched, past the end,
+  closed cursor, and non-query), the `01S02`
   substitutions, the `24000`/`HY011` sequencing gates, and every error path in
   the table.
 - `test-harness/tests/connection_attributes.rs` — pre-connect and post-connect
@@ -141,9 +145,6 @@ because the attribute has no default.
 
 - Row-wise and array binding, bind offsets, and the descriptor field API
   (`SQLGetDescField`/`SQLSetDescField`); their attributes are `HYC00`.
-- `SQL_ATTR_ROW_NUMBER` returns 0 rather than `24000` when no row is current;
-  the reference lists `24000` as a common answer, and a capture or a deliberate
-  decision is needed to change it.
 - The `...W` attribute entrypoints.
 - `SQL_ATTR_ASYNC_ENABLE`/`SQL_ATTR_QUERY_TIMEOUT` behavior awaits cancellation
   and timeouts (#1, ADR 0002).

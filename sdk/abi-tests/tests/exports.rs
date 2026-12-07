@@ -19410,6 +19410,12 @@ fn attributes_through_the_dll() {
         unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
     let exec_direct: Symbol<'_, ExecDirectFn> =
         unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let prepare: Symbol<'_, PrepareFn> =
+        unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+    let close_cursor: Symbol<'_, CloseCursorFn> =
+        unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+    let free_stmt: Symbol<'_, FreeStmtFn> =
+        unsafe { library.get(b"SQLFreeStmt\0") }.expect("SQLFreeStmt");
     let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
     let set_stmt_attr: Symbol<'_, SetAttrFn> =
         unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
@@ -19580,8 +19586,49 @@ fn attributes_through_the_dll() {
         );
         assert_eq!(dead, 0);
 
+        macro_rules! expect_row_number_24000 {
+            ($context:expr) => {{
+                let mut row_number: usize = 0;
+                assert_eq!(
+                    get_stmt_attr(
+                        stmt,
+                        SQL_ATTR_ROW_NUMBER,
+                        std::ptr::addr_of_mut!(row_number).cast(),
+                        std::mem::size_of::<usize>() as i32,
+                        &mut length,
+                    ),
+                    SQL_ERROR,
+                    $context
+                );
+                assert_eq!(
+                    diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                    *b"24000",
+                    $context
+                );
+            }};
+        }
+        macro_rules! assert_row_number {
+            ($expected:expr, $context:expr) => {{
+                let mut row_number: usize = 0;
+                assert_eq!(
+                    get_stmt_attr(
+                        stmt,
+                        SQL_ATTR_ROW_NUMBER,
+                        std::ptr::addr_of_mut!(row_number).cast(),
+                        std::mem::size_of::<usize>() as i32,
+                        &mut length,
+                    ),
+                    SQL_SUCCESS,
+                    $context
+                );
+                assert_eq!(row_number, $expected, $context);
+            }};
+        }
+
         // SQL_ATTR_MAX_ROWS limits how many rows the cursor returns.
         assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        // A statement with no cursor: SQL_ATTR_ROW_NUMBER is 24000.
+        expect_row_number_24000!("row number before any query");
         let mut max_rows: usize = 99;
         assert_eq!(
             get_stmt_attr(
@@ -19599,25 +19646,43 @@ fn attributes_through_the_dll() {
             set_stmt_attr(stmt, SQL_ATTR_MAX_ROWS, 2usize as *mut c_void, 0),
             SQL_SUCCESS
         );
+
+        // A prepared statement opens no cursor.
+        let mut prepared_text =
+            b"select customer_id from customers order by customer_id\0".to_vec();
+        assert_eq!(prepare(stmt, prepared_text.as_mut_ptr(), -3), SQL_SUCCESS);
+        expect_row_number_24000!("row number after prepare");
+
         let mut text = b"select customer_id from customers order by customer_id\0".to_vec();
         assert_eq!(exec_direct(stmt, text.as_mut_ptr(), -3), SQL_SUCCESS);
+        // The cursor is before the first row until SQLFetch returns one.
+        expect_row_number_24000!("row number before the first fetch");
         assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_row_number!(1, "row number on the first row");
         assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_row_number!(2, "row number on the second row");
         assert_eq!(fetch(stmt), SQL_NO_DATA);
+        expect_row_number_24000!("row number past the end");
+        // A repeated fetch stays SQL_NO_DATA and the get stays 24000.
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        expect_row_number_24000!("row number stays past the end");
 
-        // The row number is read-only and live.
-        let mut row_number: usize = 0;
-        assert_eq!(
-            get_stmt_attr(
-                stmt,
-                SQL_ATTR_ROW_NUMBER,
-                std::ptr::addr_of_mut!(row_number).cast(),
-                std::mem::size_of::<usize>() as i32,
-                &mut length,
-            ),
-            SQL_SUCCESS
-        );
-        assert_eq!(row_number, 2);
+        // SQLCloseCursor and SQLFreeStmt(SQL_CLOSE) both remove the cursor.
+        assert_eq!(exec_direct(stmt, text.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        expect_row_number_24000!("row number after SQLCloseCursor");
+        assert_eq!(exec_direct(stmt, text.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(free_stmt(stmt, SQL_CLOSE), SQL_SUCCESS);
+        expect_row_number_24000!("row number after SQLFreeStmt(SQL_CLOSE)");
+
+        // A non-query execute installs no result set.
+        let mut non_query = b"set nocount on\0".to_vec();
+        assert_eq!(exec_direct(stmt, non_query.as_mut_ptr(), -3), SQL_SUCCESS);
+        expect_row_number_24000!("row number after a non-query execute");
+
+        // The row number is read-only.
         assert_eq!(
             set_stmt_attr(stmt, SQL_ATTR_ROW_NUMBER, 2usize as *mut c_void, 0),
             SQL_ERROR

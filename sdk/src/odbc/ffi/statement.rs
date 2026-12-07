@@ -4546,7 +4546,14 @@ unsafe fn get_stmt_attr(
         // written at SQLULEN width.
         AttributeValue::Integer(handle as isize)
     } else if attribute == SQL_ATTR_ROW_NUMBER {
-        AttributeValue::Integer(stmt.row_number() as isize)
+        match stmt.row_number() {
+            Some(row) => AttributeValue::Integer(row as isize),
+            None => {
+                stmt.diags
+                    .set("24000", 0, "Invalid cursor state: no row is positioned");
+                return SQL_ERROR;
+            }
+        }
     } else {
         match stmt.attributes.get(attribute) {
             Ok(value) => value,
