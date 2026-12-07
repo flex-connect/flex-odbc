@@ -75,7 +75,7 @@ SQL_SUCCESS.
 - `get_desc_field_w_ird_metadata_after_execute` - numeric IRD record parity through SQLGetDescFieldW; integer fields ignore BufferLength.
 - `get_desc_field_w_ard_binding_after_bind_col` - numeric and pointer ARD record parity after SQLBindCol.
 - `get_desc_field_w_header_defaults` - application/IPD header defaults through the wide form; the unset IPD SQL_DESC_ROWS_PROCESSED_PTR is SQL_SUCCESS with a null pointer (reference; the capture's HY091 is a documented deviation). The unset IRD ROWS_PROCESSED_PTR default is the same host rule but is uncaptured.
-- `get_desc_field_w_header_with_rec_number` - the captured out-of-range-before-header rule: a header read past the record count is SQL_NO_DATA.
+- `get_desc_field_w_header_with_rec_number` - a header-field read with RecNumber 7 through the wide form returns SQL_SUCCESS with the ARD SQL_DESC_COUNT header value (0); RecNumber is ignored for header fields (reference; the capture's SQL_NO_DATA is a documented deviation, see conflict 6).
 - `get_desc_field_w_ird_before_prepare` - an IRD record read before prepare is SQL_NO_DATA with HY007.
 - `get_desc_field_w_ird_after_close_cursor` - after SQLExecDirect and SQLCloseCursor an IRD record read is SQL_NO_DATA with HY007.
 - `get_desc_field_w_negative_rec_number` - a negative RecNumber on a record field is 07009.
@@ -100,7 +100,7 @@ SQL_SUCCESS.
 | `get_desc_field_w_header_defaults`: ARD/APD ARRAY_STATUS_PTR, BIND_OFFSET_PTR; IPD ARRAY_STATUS_PTR | SQL_SUCCESS | - | return, result; set false (x5) |
 | `get_desc_field_w_header_defaults`: IPD COUNT | SQL_SUCCESS | - | return, result; value 0 |
 | `get_desc_field_w_header_defaults`: IPD ROWS_PROCESSED_PTR | SQL_SUCCESS | - | return, result; set false (host rule per the reference; capture says SQL_ERROR/HY091, pending) |
-| `get_desc_field_w_header_with_rec_number`: ARD RecNumber 7 COUNT | SQL_NO_DATA | - | return (only) |
+| `get_desc_field_w_header_with_rec_number`: ARD RecNumber 7 COUNT | SQL_SUCCESS | - | return, result; value 0 (host rule per the reference; capture says SQL_NO_DATA, pending) |
 | `get_desc_field_w_ird_before_prepare`: IRD rec 1 CONCISE_TYPE | SQL_NO_DATA | HY007 | return, sql_state |
 | `get_desc_field_w_ird_after_close_cursor`: IRD rec 1 CONCISE_TYPE | SQL_NO_DATA | HY007 | return, sql_state |
 | `get_desc_field_w_negative_rec_number`: ARD RecNumber -1 CONCISE_TYPE | SQL_ERROR | 07009 | return, sql_state |
@@ -140,22 +140,26 @@ SQLExecDirectW because the ANSI code page cannot encode U+1F600.
   `replayable_scenarios_are_the_expected_set`. Run
   `cargo test -p flex-odbc-test-harness -- --test-threads=1`.
 - Golden vs `PENDING_REPLAY` split:
-  - Green, in the golden array (14): every scenario except
-    `get_desc_field_w_header_defaults`.
-  - Explicit `PENDING_REPLAY` (1): `get_desc_field_w_header_defaults` - the
-    reference types `SQL_DESC_ROWS_PROCESSED_PTR` as `SQLULEN *` with IRD/IPD
-    R/W and a null default; SQLSRV32 returns HY091 on the IPD; the host follows
-    the reference (`docs/deferred.md`). Its name is removed from the golden
-    array.
+  - Green, in the golden array (13): every scenario except
+    `get_desc_field_w_header_defaults` and `get_desc_field_w_header_with_rec_number`.
+  - Explicit `PENDING_REPLAY` (2):
+    - `get_desc_field_w_header_defaults` - the reference types
+      `SQL_DESC_ROWS_PROCESSED_PTR` as `SQLULEN *` with IRD/IPD R/W and a null
+      default; SQLSRV32 returns HY091 on the IPD; the host follows the reference
+      (`docs/deferred.md`).
+    - `get_desc_field_w_header_with_rec_number` - the reference says `RecNumber`
+      is ignored for header fields; SQLSRV32 returns SQL_NO_DATA for ARD
+      RecNumber 7 / `SQL_DESC_COUNT`; the host follows the reference and returns
+      the header value (`docs/deferred.md`).
+    Both names are removed from the golden array.
   - Both truncation scenarios follow the capture (see conflicts 1 and 2).
 - Assertions: `step_matches` (exact `result` JSON, exact return code, exact
   SQLSTATE when matched); never drop a `match` field to make a deviation pass.
 - Per-scenario outcome:
-  - green, in the golden array (14):
+  - green, in the golden array (13):
     `get_desc_field_w_ird_names_after_execute`,
     `get_desc_field_w_ird_metadata_after_execute`,
     `get_desc_field_w_ard_binding_after_bind_col`,
-    `get_desc_field_w_header_with_rec_number`,
     `get_desc_field_w_ird_before_prepare`,
     `get_desc_field_w_ird_after_close_cursor`,
     `get_desc_field_w_negative_rec_number`,
@@ -166,9 +170,10 @@ SQLExecDirectW because the ANSI code page cannot encode U+1F600.
     `get_desc_field_w_character_null_value_ptr`,
     `get_desc_field_w_character_truncation`,
     `get_desc_field_w_truncation_across_surrogate`.
-  - explicit `PENDING_REPLAY` (1, stays red until resolved):
+  - explicit `PENDING_REPLAY` (2, stay red until resolved):
     `get_desc_field_w_header_defaults` (reference-first; the capture's IPD
-    HY091 is the deviation).
+    HY091 is the deviation) and `get_desc_field_w_header_with_rec_number`
+    (reference-first; the capture's SQL_NO_DATA is the deviation).
 
 ## Conflicts / pending
 1. Truncation across a surrogate pair - **resolved, follow the capture.** SQLSRV32
@@ -204,3 +209,17 @@ SQLExecDirectW because the ANSI code page cannot encode U+1F600.
    in the baseline. The IRD default is uncaptured and is covered by the host
    unit test, not the replay; the reference classifies it R/W too. Recorded in
    `docs/deferred.md`.
+6. Header-field RecNumber - **resolved in the reference's favor; the capture is
+   a documented deviation (PENDING_REPLAY).** The *RecNumber* argument rule
+   states, verbatim: "If the *FieldIdentifier* argument indicates a header
+   field, *RecNumber* is ignored." The separate Returns rule "SQL_NO_DATA is
+   returned if *RecNumber* is greater than the current number of descriptor
+   records" is reconciled as applying to record fields only; the explicit
+   header-field rule wins for header fields. The host ignores `RecNumber` for
+   every header field, removes the application-descriptor positive out-of-range
+   gate, and returns SQL_SUCCESS with the ARD SQL_DESC_COUNT header value (0).
+   SQLSRV32 returns SQL_NO_DATA for ARD RecNumber 7 / `SQL_DESC_COUNT` (captured
+   in `get_desc_field_w_header_with_rec_number`); that capture stays frozen in
+   the baseline. The negative-`RecNumber` rule is unaffected: the SQLSTATE
+   table's "The *RecNumber* argument was less than 0." (07009) is explicit and
+   the host keeps that check. Recorded in `docs/deferred.md`.
