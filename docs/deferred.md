@@ -540,8 +540,11 @@ driver behavior to resolve an item silently.
 - Needed: add a Windows CI job that runs `.\scripts\build-sdk.ps1` and then
   `.\scripts\test-dm.ps1 -Provision`, requiring exit 0 and the absence of
   leftover HKCU keys. Keep `scripts/test.ps1` unchanged so the default gate
-  stays hermetic. Follow-ups `6-dm-harness-query` and
-  `6-dm-harness-diagnostics` extend the same tier.
+  stays hermetic. The same invocation now covers the query flow
+  (`SQLExecDirect`, result metadata, mixed `SQLBindCol`/`SQLFetch`/`SQLGetData`,
+  NULL, and truncation) through the Driver Manager on the lifecycle's
+  connection; the bound-column `SQLGetData` `07009` screening is expected and
+  is not a gap. Follow-up `6-dm-harness-diagnostics` extends the same tier.
 
 ### 2026-12-02 — Power BI Import trace pins the Phase 4/5 gap as PENDING, not failure — open
 - Found by: coder, while implementing `tools/client-simulator`

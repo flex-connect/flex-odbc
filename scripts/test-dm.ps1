@@ -1,13 +1,13 @@
 # Opt-in 64-bit ODBC Driver Manager tier (not referenced by scripts/test.ps1
 # and not run in CI).
 #
-# Default: run the harness DM lifecycle through odbc32.dll (cargo builds the
-# harness when it is stale) against the DLLs staged by .\scripts\build-sdk.ps1
-# and an already-registered driver and test DSN. It skips (exit 0) with a provisioning hint when the
-# staged files or the HKCU user-scope keys are absent, and propagates the
-# harness exit code otherwise.
+# Default: run the harness DM lifecycle and query coverage through odbc32.dll
+# (cargo builds the harness when it is stale) against the DLLs staged by
+# .\scripts\build-sdk.ps1 and an already-registered driver and test DSN. It
+# skips (exit 0) with a provisioning hint when the staged files or the HKCU
+# user-scope keys are absent, and propagates the harness exit code otherwise.
 #
-#   .\scripts\test-dm.ps1                 # lifecycle against a provisioned setup
+#   .\scripts\test-dm.ps1                 # lifecycle + query coverage against a provisioned setup
 #   .\scripts\test-dm.ps1 -Provision      # create the missing HKCU keys first
 #   .\scripts\test-dm.ps1 -SetupSmoke     # interactive odbcad32 Test-button smoke
 #

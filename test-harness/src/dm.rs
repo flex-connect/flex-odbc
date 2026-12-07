@@ -1,12 +1,11 @@
-//! Opt-in Driver Manager lifecycle run through `odbc32.dll`.
+//! Opt-in Driver Manager run through `odbc32.dll`.
 //!
 //! This tier is not part of `scripts/test.ps1`; it needs a driver and DSN that
-//! are registered with the Windows Driver Manager. The wrapper is shared with
-//! the follow-up DM query and diagnostics tasks, which extend it with statement
-//! entrypoints; only environment and connection lifecycle calls are resolved
-//! here.
+//! are registered with the Windows Driver Manager. The run drives the connect
+//! lifecycle and then the query flow (execute, result metadata, binding,
+//! fetch, `SQLGetData`, NULL, and truncation) through the Driver Manager.
 
-/// The result of a Driver Manager lifecycle run.
+/// The result of a Driver Manager run.
 ///
 /// A skip is a successful exit: the host or the registration is unavailable,
 /// not the driver.
@@ -24,16 +23,19 @@ impl Outcome {
     }
 }
 
-/// Run the Driver Manager connect lifecycle against a registered DSN.
+/// Run the Driver Manager connect lifecycle and query coverage.
 ///
 /// The run prints `PASS` per step, `SKIP` when the host or the registration is
 /// unavailable, and `FAIL` with the first diagnostic record otherwise.
 #[cfg(windows)]
-pub use windows::{DiagnosticRecord, DriverManager, run_lifecycle};
+pub use windows::{DiagnosticRecord, DriverManager, run};
 
-/// Run the Driver Manager connect lifecycle against a registered DSN.
+#[cfg(windows)]
+mod query;
+
+/// Run the Driver Manager connect lifecycle and query coverage.
 #[cfg(not(windows))]
-pub fn run_lifecycle(_dsn: &str) -> Outcome {
+pub fn run(_dsn: &str) -> Outcome {
     skip("the Driver Manager tier requires Windows".to_owned())
 }
 
@@ -48,8 +50,8 @@ mod windows {
 
     use flex_odbc::odbc::{
         SQL_ATTR_ODBC_VERSION, SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_NTS, SQL_NULL_HANDLE,
-        SQL_OV_ODBC3, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLCHAR, SQLHANDLE, SQLINTEGER,
-        SQLRETURN, SQLSMALLINT,
+        SQL_OV_ODBC3, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLCHAR, SQLHANDLE, SQLHSTMT, SQLINTEGER,
+        SQLLEN, SQLPOINTER, SQLRETURN, SQLSMALLINT, SQLULEN, SQLUSMALLINT, SQLWCHAR,
     };
     use flex_odbc::platform::decode_ansi;
     use libloading::Library;
@@ -82,6 +84,60 @@ mod windows {
         SQLSMALLINT,
         *mut SQLSMALLINT,
     ) -> SQLRETURN;
+    type ExecDirectFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLCHAR, SQLINTEGER) -> SQLRETURN;
+    type ExecDirectWFn =
+        unsafe extern "system" fn(SQLHSTMT, *mut SQLWCHAR, SQLINTEGER) -> SQLRETURN;
+    type NumResultColsFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLSMALLINT) -> SQLRETURN;
+    type DescribeColFn = unsafe extern "system" fn(
+        SQLHSTMT,
+        SQLUSMALLINT,
+        *mut SQLCHAR,
+        SQLSMALLINT,
+        *mut SQLSMALLINT,
+        *mut SQLSMALLINT,
+        *mut SQLULEN,
+        *mut SQLSMALLINT,
+        *mut SQLSMALLINT,
+    ) -> SQLRETURN;
+    type DescribeColWFn = unsafe extern "system" fn(
+        SQLHSTMT,
+        SQLUSMALLINT,
+        *mut SQLWCHAR,
+        SQLSMALLINT,
+        *mut SQLSMALLINT,
+        *mut SQLSMALLINT,
+        *mut SQLULEN,
+        *mut SQLSMALLINT,
+        *mut SQLSMALLINT,
+    ) -> SQLRETURN;
+    type ColAttributeFn = unsafe extern "system" fn(
+        SQLHSTMT,
+        SQLUSMALLINT,
+        SQLUSMALLINT,
+        SQLPOINTER,
+        SQLSMALLINT,
+        *mut SQLSMALLINT,
+        *mut SQLLEN,
+    ) -> SQLRETURN;
+    type RowCountFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLLEN) -> SQLRETURN;
+    type BindColFn = unsafe extern "system" fn(
+        SQLHSTMT,
+        SQLUSMALLINT,
+        SQLSMALLINT,
+        SQLPOINTER,
+        SQLLEN,
+        *mut SQLLEN,
+    ) -> SQLRETURN;
+    type FetchFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
+    type GetDataFn = unsafe extern "system" fn(
+        SQLHSTMT,
+        SQLUSMALLINT,
+        SQLSMALLINT,
+        SQLPOINTER,
+        SQLLEN,
+        *mut SQLLEN,
+    ) -> SQLRETURN;
+    type CloseCursorFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
 
     /// Diagnostic message buffer size, matching the capture tool.
     const DIAG_MESSAGE_LENGTH: usize = 1024;
@@ -94,7 +150,7 @@ mod windows {
         pub message: String,
     }
 
-    /// The Driver Manager entrypoints used by the lifecycle run.
+    /// The Driver Manager entrypoints used by the lifecycle and query runs.
     pub struct DriverManager {
         _library: Library,
         alloc_handle: AllocHandleFn,
@@ -103,6 +159,18 @@ mod windows {
         disconnect: DisconnectFn,
         free_handle: FreeHandleFn,
         get_diag_rec: GetDiagRecFn,
+        exec_direct: ExecDirectFn,
+        exec_direct_w: ExecDirectWFn,
+        num_result_cols: NumResultColsFn,
+        describe_col: DescribeColFn,
+        describe_col_w: DescribeColWFn,
+        col_attribute: ColAttributeFn,
+        col_attribute_w: ColAttributeFn,
+        row_count: RowCountFn,
+        bind_col: BindColFn,
+        fetch: FetchFn,
+        get_data: GetDataFn,
+        close_cursor: CloseCursorFn,
     }
 
     impl DriverManager {
@@ -119,6 +187,18 @@ mod windows {
             let disconnect = symbol::<DisconnectFn>(&library, b"SQLDisconnect\0")?;
             let free_handle = symbol::<FreeHandleFn>(&library, b"SQLFreeHandle\0")?;
             let get_diag_rec = symbol::<GetDiagRecFn>(&library, b"SQLGetDiagRec\0")?;
+            let exec_direct = symbol::<ExecDirectFn>(&library, b"SQLExecDirect\0")?;
+            let exec_direct_w = symbol::<ExecDirectWFn>(&library, b"SQLExecDirectW\0")?;
+            let num_result_cols = symbol::<NumResultColsFn>(&library, b"SQLNumResultCols\0")?;
+            let describe_col = symbol::<DescribeColFn>(&library, b"SQLDescribeCol\0")?;
+            let describe_col_w = symbol::<DescribeColWFn>(&library, b"SQLDescribeColW\0")?;
+            let col_attribute = symbol::<ColAttributeFn>(&library, b"SQLColAttribute\0")?;
+            let col_attribute_w = symbol::<ColAttributeFn>(&library, b"SQLColAttributeW\0")?;
+            let row_count = symbol::<RowCountFn>(&library, b"SQLRowCount\0")?;
+            let bind_col = symbol::<BindColFn>(&library, b"SQLBindCol\0")?;
+            let fetch = symbol::<FetchFn>(&library, b"SQLFetch\0")?;
+            let get_data = symbol::<GetDataFn>(&library, b"SQLGetData\0")?;
+            let close_cursor = symbol::<CloseCursorFn>(&library, b"SQLCloseCursor\0")?;
 
             Ok(Self {
                 _library: library,
@@ -128,6 +208,18 @@ mod windows {
                 disconnect,
                 free_handle,
                 get_diag_rec,
+                exec_direct,
+                exec_direct_w,
+                num_result_cols,
+                describe_col,
+                describe_col_w,
+                col_attribute,
+                col_attribute_w,
+                row_count,
+                bind_col,
+                fetch,
+                get_data,
+                close_cursor,
             })
         }
 
@@ -232,6 +324,274 @@ mod windows {
             }
             records
         }
+
+        /// `SQLExecDirect` with a NUL-terminated ANSI statement.
+        pub fn exec_direct(&self, stmt: SQLHSTMT, text: &[u8]) -> SQLRETURN {
+            let mut text = text.to_vec();
+            text.push(0);
+            // SAFETY: `stmt` is live and `text` is NUL-terminated.
+            unsafe { (self.exec_direct)(stmt, text.as_mut_ptr(), SQL_NTS as SQLINTEGER) }
+        }
+
+        /// `SQLExecDirectW` with a NUL-terminated UTF-16 statement.
+        pub fn exec_direct_w(&self, stmt: SQLHSTMT, text: &str) -> SQLRETURN {
+            let mut text = wide(text);
+            // SAFETY: `stmt` is live and `text` is NUL-terminated UTF-16.
+            unsafe { (self.exec_direct_w)(stmt, text.as_mut_ptr(), SQL_NTS as SQLINTEGER) }
+        }
+
+        /// `SQLNumResultCols`, returning the return code and the column count.
+        pub fn num_result_cols(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT) {
+            let mut count: SQLSMALLINT = 0;
+            // SAFETY: `stmt` is live and `count` is writable.
+            let return_code = unsafe { (self.num_result_cols)(stmt, &mut count) };
+            (return_code, count)
+        }
+
+        /// `SQLDescribeCol` for one 1-based column.
+        pub fn describe_col(
+            &self,
+            stmt: SQLHSTMT,
+            column: SQLUSMALLINT,
+            buffer_length: SQLSMALLINT,
+        ) -> DescribedColumn {
+            let mut name = name_buffer(buffer_length);
+            let mut name_length: SQLSMALLINT = 0;
+            let mut data_type: SQLSMALLINT = 0;
+            let mut column_size: SQLULEN = 0;
+            let mut decimal_digits: SQLSMALLINT = 0;
+            let mut nullable: SQLSMALLINT = 0;
+            // SAFETY: `stmt` is live and every output buffer is writable for
+            // its stated length.
+            let return_code = unsafe {
+                (self.describe_col)(
+                    stmt,
+                    column,
+                    name.as_mut_ptr(),
+                    buffer_length,
+                    &mut name_length,
+                    &mut data_type,
+                    &mut column_size,
+                    &mut decimal_digits,
+                    &mut nullable,
+                )
+            };
+            DescribedColumn {
+                return_code,
+                name: passed(return_code).then(|| decode_ansi(nul_terminated(&name))),
+                name_length,
+                data_type,
+                column_size,
+                decimal_digits,
+                nullable,
+            }
+        }
+
+        /// `SQLDescribeColW` for one 1-based column.
+        pub fn describe_col_w(
+            &self,
+            stmt: SQLHSTMT,
+            column: SQLUSMALLINT,
+            buffer_length: SQLSMALLINT,
+        ) -> DescribedColumn {
+            let mut name = name_buffer_wide(buffer_length);
+            let mut name_length: SQLSMALLINT = 0;
+            let mut data_type: SQLSMALLINT = 0;
+            let mut column_size: SQLULEN = 0;
+            let mut decimal_digits: SQLSMALLINT = 0;
+            let mut nullable: SQLSMALLINT = 0;
+            // SAFETY: `stmt` is live and every output buffer is writable for
+            // its stated length in UTF-16 units.
+            let return_code = unsafe {
+                (self.describe_col_w)(
+                    stmt,
+                    column,
+                    name.as_mut_ptr(),
+                    buffer_length,
+                    &mut name_length,
+                    &mut data_type,
+                    &mut column_size,
+                    &mut decimal_digits,
+                    &mut nullable,
+                )
+            };
+            DescribedColumn {
+                return_code,
+                name: passed(return_code).then(|| wide_text(&name)),
+                name_length,
+                data_type,
+                column_size,
+                decimal_digits,
+                nullable,
+            }
+        }
+
+        /// `SQLColAttribute` for a numeric field.
+        pub fn col_attribute_numeric(
+            &self,
+            stmt: SQLHSTMT,
+            column: SQLUSMALLINT,
+            field: SQLUSMALLINT,
+        ) -> (SQLRETURN, SQLLEN) {
+            let mut value: SQLLEN = 0;
+            // SAFETY: `stmt` is live and the numeric output cell is writable.
+            let return_code = unsafe {
+                (self.col_attribute)(
+                    stmt,
+                    column,
+                    field,
+                    (&mut value as *mut SQLLEN).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            (return_code, value)
+        }
+
+        /// `SQLColAttribute` for a character field, in ANSI bytes.
+        pub fn col_attribute_character(
+            &self,
+            stmt: SQLHSTMT,
+            column: SQLUSMALLINT,
+            field: SQLUSMALLINT,
+            buffer_length: SQLSMALLINT,
+        ) -> (SQLRETURN, Option<String>, SQLSMALLINT) {
+            let mut buffer = name_buffer(buffer_length);
+            let mut length: SQLSMALLINT = 0;
+            // SAFETY: `stmt` is live and the text output buffer is writable for
+            // its stated byte length.
+            let return_code = unsafe {
+                (self.col_attribute)(
+                    stmt,
+                    column,
+                    field,
+                    buffer.as_mut_ptr().cast(),
+                    buffer_length,
+                    &mut length,
+                    std::ptr::null_mut(),
+                )
+            };
+            let text = passed(return_code).then(|| decode_ansi(nul_terminated(&buffer)));
+            (return_code, text, length)
+        }
+
+        /// `SQLColAttributeW` for a character field, in UTF-16 bytes.
+        pub fn col_attribute_character_w(
+            &self,
+            stmt: SQLHSTMT,
+            column: SQLUSMALLINT,
+            field: SQLUSMALLINT,
+            buffer_length: SQLSMALLINT,
+        ) -> (SQLRETURN, Option<String>, SQLSMALLINT) {
+            let units = usize::try_from(buffer_length).unwrap_or(0) / 2;
+            let mut buffer = name_buffer_wide(SQLSMALLINT::try_from(units).unwrap_or(0));
+            let mut length: SQLSMALLINT = 0;
+            // SAFETY: `stmt` is live and the text output buffer is writable for
+            // its stated byte length.
+            let return_code = unsafe {
+                (self.col_attribute_w)(
+                    stmt,
+                    column,
+                    field,
+                    buffer.as_mut_ptr().cast(),
+                    buffer_length,
+                    &mut length,
+                    std::ptr::null_mut(),
+                )
+            };
+            let text = passed(return_code).then(|| wide_text(&buffer));
+            (return_code, text, length)
+        }
+
+        /// `SQLRowCount`.
+        pub fn row_count(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLLEN) {
+            let mut count: SQLLEN = 0;
+            // SAFETY: `stmt` is live and the output cell is writable.
+            let return_code = unsafe { (self.row_count)(stmt, &mut count) };
+            (return_code, count)
+        }
+
+        /// `SQLBindCol` with a writable data buffer and indicator.
+        pub fn bind_col(
+            &self,
+            stmt: SQLHSTMT,
+            column: SQLUSMALLINT,
+            target_type: SQLSMALLINT,
+            target: &mut [u8],
+            buffer_length: SQLLEN,
+            indicator: &mut SQLLEN,
+        ) -> SQLRETURN {
+            // SAFETY: `stmt` is live and the data/indicator buffers outlive the
+            // binding because the caller keeps them in scope for the fetch.
+            unsafe {
+                (self.bind_col)(
+                    stmt,
+                    column,
+                    target_type,
+                    target.as_mut_ptr().cast(),
+                    buffer_length,
+                    indicator,
+                )
+            }
+        }
+
+        /// `SQLFetch`.
+        pub fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN {
+            // SAFETY: `stmt` is live.
+            unsafe { (self.fetch)(stmt) }
+        }
+
+        /// `SQLGetData` into a writable target buffer.
+        pub fn get_data(
+            &self,
+            stmt: SQLHSTMT,
+            column: SQLUSMALLINT,
+            target_type: SQLSMALLINT,
+            target: &mut [u8],
+            indicator: &mut SQLLEN,
+        ) -> SQLRETURN {
+            // SAFETY: `stmt` is live and the target buffer is writable for its
+            // whole length.
+            unsafe {
+                (self.get_data)(
+                    stmt,
+                    column,
+                    target_type,
+                    target.as_mut_ptr().cast(),
+                    target.len() as SQLLEN,
+                    indicator,
+                )
+            }
+        }
+
+        /// `SQLCloseCursor`.
+        pub fn close_cursor(&self, stmt: SQLHSTMT) -> SQLRETURN {
+            // SAFETY: `stmt` is live.
+            unsafe { (self.close_cursor)(stmt) }
+        }
+    }
+
+    /// The output of one `SQLDescribeCol` or `SQLDescribeColW` call.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DescribedColumn {
+        pub return_code: SQLRETURN,
+        pub name: Option<String>,
+        pub name_length: SQLSMALLINT,
+        pub data_type: SQLSMALLINT,
+        pub column_size: SQLULEN,
+        pub decimal_digits: SQLSMALLINT,
+        pub nullable: SQLSMALLINT,
+    }
+
+    /// A writable ANSI name buffer of at least one byte.
+    fn name_buffer(buffer_length: SQLSMALLINT) -> Vec<u8> {
+        vec![0u8; usize::try_from(buffer_length).unwrap_or(0).max(1)]
+    }
+
+    /// A writable UTF-16 name buffer of at least one unit.
+    fn name_buffer_wide(buffer_length: SQLSMALLINT) -> Vec<u16> {
+        vec![0u16; usize::try_from(buffer_length).unwrap_or(0).max(1)]
     }
 
     /// Resolve one ODBC entrypoint, naming it in the error when it is absent.
@@ -251,13 +611,14 @@ mod windows {
         }
     }
 
-    /// Run the environment -> connect -> disconnect -> free lifecycle.
+    /// Run the environment -> connect -> query coverage -> disconnect -> free
+    /// flow.
     ///
     /// `FLEX_ODBC_SAMPLE_DATA` is set to the harness data directory when it is
     /// unset, exactly as a sidecar spawn does. `FLEX_ODBC_CONFIG` is never
     /// touched: an explicit value keeps precedence, and otherwise the driver
     /// discovers its properties beside the registered DLL.
-    pub fn run_lifecycle(dsn: &str) -> Outcome {
+    pub fn run(dsn: &str) -> Outcome {
         if std::env::var_os(SAMPLE_DATA_ENV).is_none() {
             // SAFETY: the harness run is sequential and the driver's sidecar
             // inherits this variable.
@@ -326,6 +687,18 @@ mod windows {
         }
         cleanup.connected = true;
         println!("PASS  SQLConnectW");
+
+        let cases = match crate::query_baselines::query_cases() {
+            Ok(cases) => cases,
+            Err(error) => {
+                println!("FAIL query baselines: {error}");
+                return Outcome::Failure;
+            }
+        };
+        if let Err(failure) = super::query::run_coverage(&manager, dbc, &cases) {
+            println!("FAIL {}: {}", failure.step, failure.detail);
+            return Outcome::Failure;
+        }
 
         let return_code = manager.disconnect(dbc);
         if !passed(return_code) {
@@ -403,7 +776,7 @@ mod windows {
         return_code == SQL_ERROR && matches!(sql_state, Some("IM002" | "IM003"))
     }
 
-    fn passed(return_code: SQLRETURN) -> bool {
+    pub(super) fn passed(return_code: SQLRETURN) -> bool {
         return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO
     }
 
@@ -436,11 +809,24 @@ mod windows {
     }
 
     /// Slice up to the first NUL byte.
-    fn nul_terminated(bytes: &[u8]) -> &[u8] {
+    pub(super) fn nul_terminated(bytes: &[u8]) -> &[u8] {
         &bytes[..bytes
             .iter()
             .position(|byte| *byte == 0)
             .unwrap_or(bytes.len())]
+    }
+
+    /// Slice up to the first NUL code unit.
+    pub(super) fn nul_terminated_units(units: &[u16]) -> &[u16] {
+        &units[..units
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(units.len())]
+    }
+
+    /// Decode NUL-terminated UTF-16 text.
+    fn wide_text(units: &[u16]) -> String {
+        String::from_utf16_lossy(nul_terminated_units(units))
     }
 
     /// Decode a NUL-terminated SQLSTATE buffer.

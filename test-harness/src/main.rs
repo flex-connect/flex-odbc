@@ -80,7 +80,7 @@ fn run() -> Result<bool, String> {
         let Some(dsn) = dsn else {
             return Err(format!("--dm needs --dsn <name>\n\n{}", usage()));
         };
-        return Ok(dm::run_lifecycle(&dsn).succeeded());
+        return Ok(dm::run(&dsn).succeeded());
     }
 
     if dsn.is_some() {
@@ -240,9 +240,9 @@ non-ASCII, free) against each sidecar implementation. With --replay, runs the
 captured function-baseline scenarios (the flex/portable subset that is not in
 PENDING_REPLAY). With --queries, runs the execute/fetch/get-data query tier
 against the captured query baselines. Both flags may be combined. With --dm,
-runs the environment/connection lifecycle through the Windows Driver Manager
-against an already-registered driver and DSN; it is opt-in and not part of
-scripts/test.ps1.
+runs the environment/connection lifecycle and then the execute/fetch/get-data
+query coverage through the Windows Driver Manager against an already-registered
+driver and DSN; it is opt-in and not part of scripts/test.ps1.
 
   --library            Use the SDK library linked into this harness.
   --dll <path>         Load a built flex_odbc DLL (default: target/release/flex_odbc.dll
@@ -255,7 +255,9 @@ scripts/test.ps1.
                        FLEX_ODBC_CONFORMANCE_SIDECARS.
   --dm                 Run the Driver Manager lifecycle through odbc32.dll:
                        allocate the environment, set SQL_ATTR_ODBC_VERSION,
-                       allocate and connect the DBC with SQLConnectW,
+                       allocate and connect the DBC with SQLConnectW, then run
+                       the query cases (SQLExecDirect, result metadata,
+                       SQLBindCol/SQLFetch/SQLGetData, NULL, and truncation),
                        disconnect, and free. Prints PASS per step, SKIP when
                        the host or the registration is unavailable, and FAIL
                        otherwise. Cannot be combined with --library, --dll,
