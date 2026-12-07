@@ -529,6 +529,20 @@ driver behavior to resolve an item silently.
 
 ## Driver Manager compatibility (DM tier)
 
+### 2026-12-07 — No CI job runs the DM lifecycle on a provisioned runner — open
+- Found by: coder, while implementing `6-dm-harness-mode`
+- Observed: `flex-odbc-test-harness --dm --dsn <name>` and
+  `.\scripts\test-dm.ps1` are opt-in. `scripts/test.ps1` stays hermetic and
+  DM-free, so CI exercises only the CLI argument validation and the skip/fail
+  SQLSTATE classification; no CI job stages the DLLs, provisions a user-scope
+  driver and DSN, and requires the real `odbc32.dll` lifecycle to pass.
+- Expected: `docs/roadmap.md`'s required Driver Manager end-to-end tier.
+- Needed: add a Windows CI job that runs `.\scripts\build-sdk.ps1` and then
+  `.\scripts\test-dm.ps1 -Provision`, requiring exit 0 and the absence of
+  leftover HKCU keys. Keep `scripts/test.ps1` unchanged so the default gate
+  stays hermetic. Follow-ups `6-dm-harness-query` and
+  `6-dm-harness-diagnostics` extend the same tier.
+
 ### 2026-12-02 — Power BI Import trace pins the Phase 4/5 gap as PENDING, not failure — open
 - Found by: coder, while implementing `tools/client-simulator`
 - Observed: the captured Power BI Desktop Import sessions

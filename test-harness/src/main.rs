@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use flex_odbc_test_harness::{
-    DriverMode, SIDECAR_COMMANDS_ENV, SidecarConfig, configured_sidecar_commands,
+    DriverMode, SIDECAR_COMMANDS_ENV, SidecarConfig, configured_sidecar_commands, dm,
     function_baseline_replay, function_baselines, query_baseline_replay, query_baselines,
     run_commands, target_dir,
 };
@@ -21,6 +21,9 @@ fn main() -> ExitCode {
 fn run() -> Result<bool, String> {
     let mut mode: Option<DriverMode> = None;
     let mut commands = Vec::new();
+    let mut explicit_sidecar = false;
+    let mut dsn: Option<String> = None;
+    let mut do_dm = false;
     let mut do_replay = false;
     let mut do_queries = false;
     let mut args = std::env::args().skip(1);
@@ -35,7 +38,10 @@ fn run() -> Result<bool, String> {
             "--sidecar" => {
                 let command = args.next().ok_or("--sidecar needs a command line")?;
                 commands.push(command);
+                explicit_sidecar = true;
             }
+            "--dm" => do_dm = true,
+            "--dsn" => dsn = Some(args.next().ok_or("--dsn needs a name")?),
             "--replay" => do_replay = true,
             "--queries" => do_queries = true,
             "-h" | "--help" => {
@@ -44,6 +50,41 @@ fn run() -> Result<bool, String> {
             }
             other => return Err(format!("unknown argument '{other}'\n\n{}", usage())),
         }
+    }
+
+    if do_dm {
+        if mode.is_some() {
+            return Err(format!(
+                "--dm cannot be combined with --library or --dll\n\n{}",
+                usage()
+            ));
+        }
+        if explicit_sidecar {
+            return Err(format!(
+                "--dm cannot be combined with --sidecar; the driver discovers its own sidecar\n\n{}",
+                usage()
+            ));
+        }
+        if do_replay {
+            return Err(format!(
+                "--dm cannot be combined with --replay\n\n{}",
+                usage()
+            ));
+        }
+        if do_queries {
+            return Err(format!(
+                "--dm cannot be combined with --queries\n\n{}",
+                usage()
+            ));
+        }
+        let Some(dsn) = dsn else {
+            return Err(format!("--dm needs --dsn <name>\n\n{}", usage()));
+        };
+        return Ok(dm::run_lifecycle(&dsn).succeeded());
+    }
+
+    if dsn.is_some() {
+        return Err(format!("--dsn is only valid with --dm\n\n{}", usage()));
     }
 
     if commands.is_empty() {
@@ -192,12 +233,16 @@ fn newest_driver_dll() -> Option<PathBuf> {
 
 fn usage() -> &'static str {
     "Usage: flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries] [--sidecar <command>]...
+       flex-odbc-test-harness --dm --dsn <name>
 
 Runs the SDK conformance lifecycle (connect, reconnect, disconnect, SQLConnect,
 non-ASCII, free) against each sidecar implementation. With --replay, runs the
 captured function-baseline scenarios (the flex/portable subset that is not in
 PENDING_REPLAY). With --queries, runs the execute/fetch/get-data query tier
-against the captured query baselines. Both flags may be combined.
+against the captured query baselines. Both flags may be combined. With --dm,
+runs the environment/connection lifecycle through the Windows Driver Manager
+against an already-registered driver and DSN; it is opt-in and not part of
+scripts/test.ps1.
 
   --library            Use the SDK library linked into this harness.
   --dll <path>         Load a built flex_odbc DLL (default: target/release/flex_odbc.dll
@@ -208,9 +253,18 @@ against the captured query baselines. Both flags may be combined.
   --sidecar <command>  Sidecar command line; repeat for multiple implementations.
                        If omitted, reads newline-separated commands from
                        FLEX_ODBC_CONFORMANCE_SIDECARS.
+  --dm                 Run the Driver Manager lifecycle through odbc32.dll:
+                       allocate the environment, set SQL_ATTR_ODBC_VERSION,
+                       allocate and connect the DBC with SQLConnectW,
+                       disconnect, and free. Prints PASS per step, SKIP when
+                       the host or the registration is unavailable, and FAIL
+                       otherwise. Cannot be combined with --library, --dll,
+                       --replay, --queries, or --sidecar.
+  --dsn <name>         Registered data source name for --dm; required with it.
 
 Example:
-  flex-odbc-test-harness --dll target/release/flex_odbc.dll --sidecar \"my-sidecar --flag\""
+  flex-odbc-test-harness --dll target/release/flex_odbc.dll --sidecar \"my-sidecar --flag\"
+  flex-odbc-test-harness --dm --dsn \"flex-odbc Test\""
 }
 
 fn print_usage() {
