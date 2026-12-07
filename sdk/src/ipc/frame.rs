@@ -159,4 +159,96 @@ mod tests {
         };
         assert_eq!(read_frame(&mut reader).expect("read"), payload);
     }
+
+    const CONFORMANCE_VECTOR: &str =
+        include_str!("../../../test-data/frame-conformance-vector.json");
+
+    fn conformance_case(name: &str) -> serde_json::Value {
+        let vector: serde_json::Value =
+            serde_json::from_str(CONFORMANCE_VECTOR).expect("parse conformance vector");
+        assert_eq!(vector["format"], 1, "vector format");
+        vector["cases"]
+            .as_array()
+            .expect("vector cases")
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap_or_else(|| panic!("missing vector case {name}"))
+            .clone()
+    }
+
+    fn hex_bytes(case: &serde_json::Value, field: &str) -> Vec<u8> {
+        let text = case[field].as_str().unwrap_or_else(|| panic!("{field}"));
+        let digits = text.as_bytes();
+        assert!(
+            digits.chunks_exact(2).remainder().is_empty(),
+            "{field} has an even number of hex digits"
+        );
+        digits
+            .chunks_exact(2)
+            .map(|pair| {
+                let pair = std::str::from_utf8(pair).expect("hex is ascii");
+                u8::from_str_radix(pair, 16).expect("hex digit")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn conformance_vector_length_round_trips() {
+        let case = conformance_case("length");
+        assert_eq!(case["expect"].as_str(), Some("roundtrip"));
+        let payload = hex_bytes(&case, "payload_hex");
+        let wire = hex_bytes(&case, "wire_hex");
+
+        let mut buffer = Vec::new();
+        write_frame(&mut buffer, &payload).expect("write");
+        assert_eq!(buffer, wire);
+        assert_eq!(read_frame(&mut Cursor::new(wire)).expect("read"), payload);
+    }
+
+    #[test]
+    fn conformance_vector_endianness_round_trips() {
+        let case = conformance_case("endianness");
+        assert_eq!(case["expect"].as_str(), Some("roundtrip"));
+        let payload = hex_bytes(&case, "payload_hex");
+        let wire = hex_bytes(&case, "wire_hex");
+
+        assert_eq!(payload.len(), 256);
+        let prefix: [u8; 4] = wire[..4].try_into().expect("length prefix");
+        assert_eq!(u32::from_le_bytes(prefix) as usize, payload.len());
+
+        let mut buffer = Vec::new();
+        write_frame(&mut buffer, &payload).expect("write");
+        assert_eq!(buffer, wire);
+        assert_eq!(read_frame(&mut Cursor::new(wire)).expect("read"), payload);
+    }
+
+    #[test]
+    fn conformance_vector_empty_frame_is_rejected() {
+        let case = conformance_case("empty-frame");
+        assert_eq!(case["expect"].as_str(), Some("reject-empty"));
+        let wire = hex_bytes(&case, "wire_hex");
+
+        let result = read_frame(&mut Cursor::new(wire));
+        assert!(matches!(result, Err(FrameError::Empty)));
+    }
+
+    #[test]
+    fn conformance_vector_oversize_is_rejected() {
+        let case = conformance_case("64-mib-oversize");
+        assert_eq!(case["expect"].as_str(), Some("reject-too-large"));
+        let wire = hex_bytes(&case, "wire_hex");
+
+        let result = read_frame(&mut Cursor::new(wire));
+        assert!(matches!(result, Err(FrameError::TooLarge(_))));
+    }
+
+    #[test]
+    fn conformance_vector_truncated_frame_is_closed() {
+        let case = conformance_case("truncated-frame");
+        assert_eq!(case["expect"].as_str(), Some("reject-truncated"));
+        let wire = hex_bytes(&case, "wire_hex");
+
+        let result = read_frame(&mut Cursor::new(wire));
+        assert!(matches!(result, Err(FrameError::Closed)));
+    }
 }

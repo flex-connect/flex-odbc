@@ -117,6 +117,7 @@ version = "0.1.0"
 dependencies = [
  "flex-odbc-proto",
  "prost",
+ "serde_json",
 ]
 
 [[package]]
