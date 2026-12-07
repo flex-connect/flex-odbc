@@ -14,10 +14,12 @@ sdk/                       the driver crate -> flex_odbc.dll
   src/lib.rs               module tree and 64-bit guard
   src/odbc/ffi/            C ABI entrypoints and their helpers
   src/odbc/handles/        registry, environment, connection, statement
-  src/ipc/                 transport trait, framing, pipe implementation
+  src/ipc/                 transport trait, pipe framing, and the feature-gated gRPC client (`grpc.rs`)
   src/sidecar.rs           sidecar composition: request/response over a supervised process
   src/session.rs           transport-agnostic dispatch (waiters, slots, in-flight, deadline)
   src/supervisor.rs        process supervision: spawn, job, threads, transport abort
+  src/transport.rs         endpoint grammar, loopback classification, TLS/token client plan
+  src/secret.rs            redacted, zeroizing secret wrapper
   src/config.rs            driver configuration discovery (ODBCINST.INI + properties) and parsing
   src/setup/               setup engine: property schema, DSN registry, provider contract and process supervision, mode matrix, completion, host validation, provider retry, headless scripted dialog, and the shared dialog model with a thin Win32 adapter (`dialog.rs`)
   src/platform.rs          Windows helpers (module path, command line, registry access)
@@ -92,6 +94,19 @@ canonical completed string in `OutConnectionString` when a DSN resolves. With
 no usable DSN the raw input is echoed unchanged. `ConfigDSN` reads the
 user/system scope with `SQLGetConfigMode` from the ODBC Installer DLL
 (`odbccp32`), not `odbc32`.
+
+### Remote gRPC transport
+
+`transport.type=grpc` selects the TLS-only gRPC client behind the `flex-odbc`
+`grpc` feature (ADR 0007, ADR 0008). A `grpc` configuration sets
+`transport.endpoint=https://host[:port]` and `protocol.type=protobuf`, and must
+not set `implementation.cmd` or `ipc.mode`; the authentication keys are
+`transport.tls.ca`/`.cert`/`.key`/`.server_name` and
+`transport.token`/`.file`/`.env`. The host connects at environment allocation,
+authenticates before `hello`/`alloc_env`, maps local material defects to
+`IM001`, establish-time auth failures to `08001`, and mid-session failures to
+`08S01`. A default build stores `IM001` and never connects. The operator
+reference is [docs/grpc-deployment.md](docs/grpc-deployment.md).
 
 ### Naming conventions
 
@@ -719,10 +734,11 @@ response to exercise the mid-session `08001` paths.
 - Idle sidecar reuse/shutdown and a Windows Job Object
   ([issue #22](https://github.com/flex-connect/flex-odbc/issues/22),
   ADR 0001).
-- Remote/gRPC sidecars: the transport and `Sidecar` composition are
-  implemented behind the `flex-odbc` `grpc` feature, with a per-request
-  timeout/fate split; TLS/token authentication, endpoint scheme validation, and
-  the Rust server SDK are still queued (ADR 0007, ADR 0008).
+- Remote/gRPC deployment automation: the transport, TLS/mTLS/token client,
+  Rust/C#/Java server SDKs, end-to-end conformance, and the operator guide
+  ([docs/grpc-deployment.md](docs/grpc-deployment.md)) are landed. Endpoint
+  provisioning, certificate and token distribution/rotation, authorization
+  policy, and audit shipping remain queued (ADR 0007, ADR 0008).
 
 ## Formatting and lint
 

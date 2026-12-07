@@ -1,8 +1,9 @@
 # ADR 0008: gRPC authentication material and configuration shape
 
 - **Status:** Accepted (design). The host client is landed and the Rust, C#,
-  and Java gRPC server SDKs implement the server side; deployment is queued
-  and not implemented.
+  and Java gRPC server SDKs implement the server side; deployment automation
+  is queued and not implemented. The deployment and operator guide is
+  [docs/grpc-deployment.md](../grpc-deployment.md).
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `7-grpc-auth-adr`)
@@ -375,6 +376,20 @@ implement the host client:
   lifecycle and golden tiers. The ADR 0008 §6 five-second `ABORT_GRACE`
   channel-teardown backstop is not implemented in v1 (see
   `docs/deferred.md`).
-- **Queued:** `7-grpc-server-sdks-csharp-java` implements the same server
-  contract in the other languages. ADR 0007 remains the parent decision for
-  selector, framing, session fate, and the security model.
+- **Server side (C# and Java), landed (`7-grpc-server-sdks-csharp-java`).**
+  Each sample implements the same server contract over a TLS-only listener:
+  bearer-token and/or mutual-TLS authentication before dispatch, one session
+  per channel, cancel interception, the 64 MiB bound, a bounded idle close,
+  exactly-once cleanup, and stderr-only logging. The flag surface matches the
+  Rust sample (`--grpc --tls-cert --tls-key [--client-ca] [--token-file]
+  [--idle-timeout-ms]`).
+- **Deployment guide, documented (`7-grpc-deployment-docs`).**
+  [docs/grpc-deployment.md](../grpc-deployment.md) records the operator
+  surface: the feature build, key reference, loopback and remote examples,
+  endpoint/trust-root rules, provisioning, failure SQLSTATEs, and the
+  timeout/idle policy. ADR 0007 remains the parent decision for selector,
+  framing, session fate, and the security model.
+- **Queued:** deployment automation (endpoint provisioning, certificate and
+  token distribution, rotation), authorization policy, and audit shipping.
+  The ADR 0008 §6 `ABORT_GRACE` channel-teardown backstop remains deferred in
+  v1.

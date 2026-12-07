@@ -36,9 +36,11 @@ environment and serializes data requests over the pipe. Per-request deadlines an
 out-of-band `SQLCancel` are tracked in
 [#1](https://github.com/flex-connect/flex-odbc/issues/1) and ADR 0002;
 `transport.type` selects the transport: `pipe` (the default when absent) or
-`grpc`; only `pipe` is implemented today, and a remote/gRPC sidecar is future
-work with its own security model (ADR 0007). `ipc.mode=pipe` is the pipe
-transport's own setting, not a transport switch.
+`grpc`; a default build compiles the pipe only, and a build with the `grpc`
+feature connects a TLS-only remote sidecar with mTLS or bearer-token
+authentication (ADR 0007, ADR 0008; see
+[docs/grpc-deployment.md](docs/grpc-deployment.md)). `ipc.mode=pipe` is the
+pipe transport's own setting, not a transport switch.
 
 ---
 
