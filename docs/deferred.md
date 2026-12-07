@@ -1048,7 +1048,7 @@ driver behavior to resolve an item silently.
   behavior.
 - Needed: none.
 
-### 2026-12-02 — Array binding is not captured — open (row-wise binding resolved)
+### 2026-12-02 — Array binding is not captured — resolved (reference-derived)
 - Found by: tester, while capturing `SQLBindCol` (Phase 2)
 - Observed: the fixture covers column-wise, single-row binding only.
   The `SQLSetStmtAttr`/`SQLGetStmtAttr` exports exist but reject
@@ -1065,11 +1065,15 @@ driver behavior to resolve an item silently.
   offsets are reference-derived, not captured (the queue record mandates no SQL
   Server capture). `SQL_ATTR_ROW_BIND_TYPE` and `SQL_ATTR_ROW_BIND_OFFSET_PTR`
   store the ARD headers, and `SQLFetch` applies the offset to the data and
-  indicator addresses in row-wise mode only; `SQL_ATTR_ROW_ARRAY_SIZE` stays 1.
-  Spec: `docs/test-specs/phase-5/sql-row-wise-binding.md`.
-- Needed: capture array binding (`SQL_ATTR_ROW_ARRAY_SIZE` above 1), the
-  row-status/rows-fetched pointers, and the element-size term from SQL Server
-  before implementing them.
+  indicator addresses in row-wise mode only.
+- Resolved (2026-12-07, task `5-array-binding`): array binding is also
+  reference-derived, not captured. `SQL_ATTR_ROW_ARRAY_SIZE` stores the ARD
+  `SQL_DESC_ARRAY_SIZE` header, `SQL_ATTR_ROW_STATUS_PTR`/`SQL_ATTR_ROWS_FETCHED_PTR`
+  store the IRD pointer headers, and `SQLFetch` consumes up to the array size,
+  writes the status and rows-fetched buffers, and marks a partial rowset with
+  `SQL_ROW_NOROW`. `SQLGetData` is `HY109` while a block rowset is positioned.
+  Spec: `docs/test-specs/phase-5/sql-array-binding.md`.
+- Needed: none.
 
 ### 2026-12-02 — SQLBindCol deferred C targets are captured only at bind time — open
 - Found by: tester, while capturing `SQLBindCol` (Phase 2)

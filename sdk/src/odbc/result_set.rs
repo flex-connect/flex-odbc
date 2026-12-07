@@ -43,11 +43,18 @@ pub struct Cursor {
     pub exhausted: bool,
     /// The `SQL_ATTR_MAX_ROWS` limit; `None` means unlimited.
     pub limit: Option<usize>,
-    /// Rows returned for this result set, for `SQL_ATTR_ROW_NUMBER` and the
-    /// limit.
+    /// Rows returned for this result set, for the `SQL_ATTR_MAX_ROWS` limit and
+    /// the next rowset's start.
     pub delivered: usize,
     /// The partial `SQLGetData` read for the current row, if any.
     pub read_state: Option<ReadState>,
+    /// The current row's data. After a block fetch this is the first row of the
+    /// new rowset, which may have come from an earlier page than `page`.
+    current: Option<Row>,
+    /// The 1-based number of the current row, or 0 before the first row. It is
+    /// kept after the end so `advance`-level tests can read the last number;
+    /// [`Self::current_row`] is `None` once the cursor is past the end.
+    current_number: usize,
 }
 
 /// Outcome of advancing the cursor without a sidecar round-trip.
@@ -70,6 +77,8 @@ impl Cursor {
             limit: None,
             delivered: 0,
             read_state: None,
+            current: None,
+            current_number: 0,
         }
     }
 
@@ -80,16 +89,14 @@ impl Cursor {
 
     /// The 1-based number of the current row, or 0 before the first row.
     pub fn row_number(&self) -> usize {
-        self.delivered
+        self.current_number
     }
 
-    /// The row the cursor is positioned on, if `SQLFetch` has returned one and
-    /// the cursor has not run past the result set.
+    /// The row the cursor is positioned on, if a fetch has returned one and
+    /// the cursor has not run past the result set. After a block fetch this is
+    /// the first row of the new rowset.
     pub fn current_row(&self) -> Option<&Row> {
-        if self.exhausted || self.next_row == 0 {
-            return None;
-        }
-        self.page.rows.get(self.next_row - 1)
+        self.current.as_ref()
     }
 
     /// Forget the partial `SQLGetData` read for the previous row.
@@ -97,31 +104,50 @@ impl Cursor {
         self.read_state = None;
     }
 
-    /// Advance within the buffered page.
+    /// Make `row` the current row of a block rowset. The partial `SQLGetData`
+    /// read was reset when the rows were consumed.
+    pub fn install_rowset_current(&mut self, row: Row, number: usize) {
+        self.current = Some(row);
+        self.current_number = number;
+        self.reset_read_position();
+    }
+
+    /// Mark the cursor past the end of the result set. The last delivered row
+    /// number is kept for the cursor-level tests; no current row is positioned.
+    fn finish(&mut self) {
+        self.exhausted = true;
+        self.current = None;
+    }
+
+    /// Advance within the buffered page, making the consumed row current.
     pub fn advance(&mut self) -> CursorStep {
         if self.exhausted {
             return CursorStep::NoData;
         }
         if self.limit.is_some_and(|limit| self.delivered >= limit) {
-            self.exhausted = true;
+            self.finish();
             return CursorStep::NoData;
         }
         if self.next_row < self.page.rows.len() {
+            let row = self.page.rows[self.next_row].clone();
             self.next_row += 1;
             self.delivered += 1;
+            self.current = Some(row);
+            self.current_number = self.delivered;
             self.reset_read_position();
             return CursorStep::Row;
         }
         if self.page.has_more {
             return CursorStep::More;
         }
-        self.exhausted = true;
+        self.finish();
         CursorStep::NoData
     }
 
-    /// Replace the buffered page with one returned by the sidecar and consume
-    /// its first row. An empty reply means no rows are left.
-    pub fn replace_page(&mut self, mut page: Page) -> CursorStep {
+    /// Replace the buffered page with one returned by the sidecar without
+    /// consuming a row; a block fetch consumes rows itself. Returns whether the
+    /// new page has a row.
+    pub fn load_page(&mut self, mut page: Page) -> bool {
         if let Some(limit) = self.limit {
             let remaining = limit.saturating_sub(self.delivered);
             if page.rows.len() > remaining {
@@ -133,8 +159,22 @@ impl Cursor {
         self.next_row = 0;
         self.exhausted = false;
         self.reset_read_position();
-        if self.page.rows.is_empty() {
+        let has_rows = !self.page.rows.is_empty();
+        if !has_rows {
+            // An empty page ends the result set (even when `has_more` is set,
+            // which a malformed sidecar could report): no row stays current,
+            // and later fetches answer `SQL_NO_DATA` without another request.
             self.exhausted = true;
+            self.current = None;
+        }
+        has_rows
+    }
+
+    /// Replace the buffered page with one returned by the sidecar and consume
+    /// its first row. An empty reply means no rows are left.
+    pub fn replace_page(&mut self, page: Page) -> CursorStep {
+        if !self.load_page(page) {
+            self.finish();
             return CursorStep::NoData;
         }
         self.advance()
@@ -358,71 +398,83 @@ impl ResultSet {
         }
     }
 
-    /// Write the current row into the application's bound column buffers,
-    /// matching the `SQLGetData` conversion matrix.
+    /// Whether `SQLGetData` is blocked by a positioned block rowset.
     ///
-    /// Every binding is written in ascending column order. A NULL cell sets
-    /// the indicator to `SQL_NULL_DATA` and leaves the data buffer untouched; a
-    /// NULL cell with no indicator is `SQL_ERROR`/`22002`. Fixed targets write
-    /// the C type's size regardless of `BufferLength`; character targets write
-    /// at most `BufferLength - 1` bytes/units plus the terminator and report the
-    /// full converted length in the indicator. Character truncation makes the
-    /// fetch `SQL_SUCCESS_WITH_INFO`/`01004`; conversion errors are `SQL_ERROR`
-    /// with the SQLGetData matrix's SQLSTATE.
+    /// The host does not advertise `SQL_GD_BLOCK`, so reading a column while
+    /// `SQL_ATTR_ROW_ARRAY_SIZE` is greater than 1 and a row is positioned is
+    /// `HY109`. With no positioned row the existing `24000` check applies.
+    pub fn getdata_blocked(&self, rowset_size: usize) -> bool {
+        rowset_size > 1 && self.cursor.current_row().is_some()
+    }
+
+    /// Write one row into the application's bound column buffers, matching the
+    /// `SQLGetData` conversion matrix.
+    ///
+    /// Every binding is written in ascending column order at that row's buffer
+    /// addresses. A NULL cell sets the indicator to `SQL_NULL_DATA` and leaves
+    /// the data buffer untouched; a NULL cell with no indicator is the row's
+    /// `22002` error. Fixed targets write the C type's size regardless of
+    /// `BufferLength`; character targets write at most `BufferLength - 1`
+    /// bytes/units plus the terminator and report the full converted length in
+    /// the indicator.
+    ///
+    /// A conversion warning (`01004` or `01S07`) makes the row
+    /// [`RowOutcome::SuccessWithInfo`]; a row-level conversion error (including
+    /// `22002`) makes it [`RowOutcome::Error`] and stops that row's columns. A
+    /// bound column or malformed sidecar value is a whole-function error, which
+    /// the caller reports as `SQL_ERROR`.
     ///
     /// # Safety
     ///
     /// Each binding's target buffer must be writable for the C type's size
     /// (fixed targets) or `BufferLength` bytes (character targets), and a
     /// non-zero indicator address must be writable for an `SQLLEN`.
-    pub(crate) unsafe fn write_bound_columns(
+    pub(crate) unsafe fn write_bound_row(
         &self,
         diags: &DiagSink,
+        row: &Row,
         bindings: &[(usize, ColumnBinding)],
         bind_type: SQLLEN,
         offset: isize,
-    ) -> SQLRETURN {
-        let Some(row) = self.cursor.current_row() else {
-            diags.set(
-                "HY010",
-                0,
-                "Function sequence error: SQLFetch has not positioned the cursor on a row",
-            );
-            return SQL_ERROR;
-        };
-
-        let mut return_code = SQL_SUCCESS;
+        row_index: usize,
+    ) -> BoundRow {
+        let mut outcome = RowOutcome::Success;
         for (column_number, binding) in bindings {
             let column_number = *column_number;
             if column_number == 0 || column_number > self.result.columns.len() {
                 diags.set("07009", 0, "Invalid descriptor index");
-                return SQL_ERROR;
+                return BoundRow::FunctionError;
             }
 
             let column = &self.result.columns[column_number - 1];
             let Some(cell) = row.cells.get(column_number - 1) else {
                 diags.set("HY000", 0, "The sidecar returned a row with too few cells");
-                return SQL_ERROR;
+                return BoundRow::FunctionError;
             };
             let value = match value_from_cell(column, cell) {
                 Ok(value) => value,
                 Err(error) => {
                     diags.set(error.sql_state, 0, error.message);
-                    return SQL_ERROR;
+                    return BoundRow::FunctionError;
                 }
             };
 
-            // The reference's buffer address is the bound address plus the
-            // row-wise binding offset; a single-row fetch contributes no
-            // element-size term. A missing indicator stays 0 so the 22002 rule
-            // below still fires.
-            let target_value = bound_address(binding.target_value, offset, bind_type, 0);
-            let indicator = bound_address(binding.indicator, offset, bind_type, 0);
+            // The reference's buffer address adds the binding offset and the
+            // 0-based row index times the element size. Row-wise binding uses
+            // the bind type for both buffers; column-wise binding uses the
+            // target's stride and the native indicator size. A missing
+            // indicator stays 0 so the 22002 rule below still fires.
+            let data_element =
+                binding_element_size(bind_type, binding.target_type, binding.buffer_length, false);
+            let indicator_element =
+                binding_element_size(bind_type, binding.target_type, binding.buffer_length, true);
+            let target_value = bound_address(binding.target_value, offset, data_element, row_index);
+            let indicator = bound_address(binding.indicator, offset, indicator_element, row_index);
 
             if value == SqlValue::Null {
                 if indicator == 0 {
-                    diags.set("22002", 0, "Indicator variable required but not supplied");
-                    return SQL_ERROR;
+                    diags.push("22002", 0, "Indicator variable required but not supplied");
+                    return BoundRow::Row(RowOutcome::Error);
                 }
                 // SAFETY: the binding stores a non-zero indicator address the
                 // application supplied for a writable SQLLEN.
@@ -434,8 +486,8 @@ impl ResultSet {
                 match convert(&value, column, binding.target_type, binding.buffer_length) {
                     Ok(conversion) => conversion,
                     Err(error) => {
-                        diags.set(error.sql_state, 0, error.message);
-                        return SQL_ERROR;
+                        diags.push(error.sql_state, 0, error.message);
+                        return BoundRow::Row(RowOutcome::Error);
                     }
                 };
 
@@ -461,7 +513,7 @@ impl ResultSet {
                             "Conversion warning"
                         };
                         diags.push(warning, 0, message);
-                        return_code = SQL_SUCCESS_WITH_INFO;
+                        outcome = RowOutcome::SuccessWithInfo;
                     }
                 }
                 TargetData::Char(text) => {
@@ -482,7 +534,7 @@ impl ResultSet {
                             0,
                             "String data, right truncated",
                         );
-                        return_code = SQL_SUCCESS_WITH_INFO;
+                        outcome = RowOutcome::SuccessWithInfo;
                     }
                 }
                 TargetData::Wchar(text) => {
@@ -506,23 +558,80 @@ impl ResultSet {
                             0,
                             "String data, right truncated",
                         );
-                        return_code = SQL_SUCCESS_WITH_INFO;
+                        outcome = RowOutcome::SuccessWithInfo;
                     }
                 }
             }
         }
-        return_code
+        BoundRow::Row(outcome)
     }
+}
+
+/// The per-row result of writing one row's bound columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowOutcome {
+    Success,
+    SuccessWithInfo,
+    Error,
+}
+
+/// The outcome of one row's bound-column write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoundRow {
+    /// The row converted, with or without a warning.
+    Row(RowOutcome),
+    /// A bound column or malformed sidecar value failed the whole call; the
+    /// diagnostic is already recorded.
+    FunctionError,
+}
+
+/// The status array for one fetched rowset.
+///
+/// One element per real row, then `SQL_ROW_NOROW` for the elements past the
+/// end of the result set. The rows-fetched count is the number of real rows,
+/// which includes error rows.
+pub(crate) fn rowset_statuses(outcomes: &[RowOutcome], rowset_size: usize) -> Vec<SQLUSMALLINT> {
+    let mut statuses: Vec<SQLUSMALLINT> = outcomes
+        .iter()
+        .map(|outcome| match outcome {
+            RowOutcome::Success => SQL_ROW_SUCCESS,
+            RowOutcome::SuccessWithInfo => SQL_ROW_SUCCESS_WITH_INFO,
+            RowOutcome::Error => SQL_ROW_ERROR,
+        })
+        .collect();
+    statuses.resize(rowset_size, SQL_ROW_NOROW);
+    statuses
+}
+
+/// The return code for a fetched rowset.
+///
+/// A rowset whose every real row errored is `SQL_ERROR` (which preserves the
+/// single-row case); any other warning or error is `SQL_SUCCESS_WITH_INFO`; an
+/// all-success rowset is `SQL_SUCCESS`. An empty rowset is the caller's
+/// `SQL_NO_DATA` case.
+pub(crate) fn rowset_return_code(outcomes: &[RowOutcome]) -> SQLRETURN {
+    if outcomes.is_empty() {
+        return SQL_NO_DATA;
+    }
+    if outcomes.iter().all(|outcome| *outcome == RowOutcome::Error) {
+        return SQL_ERROR;
+    }
+    if outcomes
+        .iter()
+        .any(|outcome| *outcome != RowOutcome::Success)
+    {
+        return SQL_SUCCESS_WITH_INFO;
+    }
+    SQL_SUCCESS
 }
 
 /// The address a bound buffer is written at on the current row, from the
 /// reference formula `Bound Address + Binding Offset + ((Row Number - 1) x
 /// Element Size)`.
 ///
-/// A single-row fetch passes the 0-based row index 0, so the element-size term
-/// is always 0: the row bind type does not itself shift a single-row fetch. A
-/// bound address of 0 (no indicator pointer) stays 0 so the missing-indicator
-/// rule still fires.
+/// The host passes the 0-based row index, so the element-size term is
+/// `row_index x element_size`. A bound address of 0 (no indicator pointer)
+/// stays 0 so the missing-indicator rule still fires.
 pub(crate) fn bound_address(
     base: usize,
     offset: isize,
@@ -534,6 +643,44 @@ pub(crate) fn bound_address(
     }
     let row_term = (row_index as isize).wrapping_mul(element_size);
     (base as isize).wrapping_add(offset).wrapping_add(row_term) as usize
+}
+
+/// The row-wise stride of one bound buffer.
+///
+/// Row-wise binding (`bind_type > 0`) uses the bind type for both the data and
+/// indicator buffers. Column-wise binding (`SQL_BIND_BY_COLUMN`) uses
+/// `BufferLength` for a variable-length data target and the C type's size for a
+/// fixed one; the indicator stride is the host's `sizeof(SQLLEN)` (8). The
+/// reference words the column-wise indicator size as `sizeof(SQLINTEGER)`; this
+/// host stores and reads an `SQLLEN`, matching `SQLBindCol`'s pointer type.
+pub(crate) fn binding_element_size(
+    bind_type: SQLLEN,
+    target_type: SQLSMALLINT,
+    buffer_length: SQLLEN,
+    indicator: bool,
+) -> SQLLEN {
+    if bind_type > 0 {
+        return bind_type;
+    }
+    if indicator {
+        return std::mem::size_of::<SQLLEN>() as SQLLEN;
+    }
+    if is_variable_c_type(target_type) {
+        buffer_length
+    } else {
+        c_type_size(target_type).unwrap_or(0) as SQLLEN
+    }
+}
+
+/// Whether a C target is variable length, so column-wise binding uses
+/// `BufferLength` as its element stride.
+fn is_variable_c_type(target_type: SQLSMALLINT) -> bool {
+    matches!(
+        target_type,
+        crate::odbc::convert::types::SQL_C_CHAR
+            | crate::odbc::convert::types::SQL_C_WCHAR
+            | crate::odbc::convert::types::SQL_C_BINARY
+    )
 }
 
 /// The row-wise binding offset `SQLFetch` applies: the value stored at
@@ -701,13 +848,18 @@ unsafe fn write_character(
 mod tests {
     use flex_odbc_proto::{Cell, Column, Page, Result as ResultMeta, Row, Value, value};
 
-    use super::{CursorStep, ReadState, ResultSet, bind_offset, bound_address};
-    use crate::odbc::convert::types::{SQL_C_CHAR, SQL_C_SLONG, SQL_C_WCHAR};
+    use super::{
+        BoundRow, CursorStep, ReadState, ResultSet, RowOutcome, bind_offset, binding_element_size,
+        bound_address, rowset_return_code, rowset_statuses,
+    };
+    use crate::odbc::convert::types::{
+        SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
+    };
     use crate::odbc::descriptor::ColumnBinding;
     use crate::odbc::diag::DiagSink;
     use crate::odbc::{
         SQL_ERROR, SQL_NO_DATA, SQL_NULL_DATA, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLLEN,
-        SQLPOINTER,
+        SQLPOINTER, SQLRETURN,
     };
 
     fn result() -> ResultMeta {
@@ -822,6 +974,21 @@ mod tests {
         assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
     }
 
+    #[test]
+    fn loading_an_empty_page_with_more_stops_the_page_loop() {
+        let mut result_set = ResultSet::new(result(), page(1, true));
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert!(result_set.cursor.current_row().is_some());
+        assert_eq!(result_set.cursor.advance(), CursorStep::More);
+        // An empty page reports no rows even when `has_more` is set, so the
+        // fetch loop stops rather than asking again without bound. It also
+        // ends the result set and clears the prior current row.
+        assert!(!result_set.cursor.load_page(page(0, true)));
+        assert!(result_set.cursor.exhausted);
+        assert!(result_set.cursor.current_row().is_none());
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+    }
+
     fn read_state() -> ReadState {
         ReadState {
             column: 0,
@@ -892,6 +1059,28 @@ mod tests {
         }
     }
 
+    /// Write the positioned row through the per-row API and map its outcome to
+    /// the single-row return code these tests assert.
+    fn write_current(
+        result_set: &ResultSet,
+        diags: &DiagSink,
+        bindings: &[(usize, ColumnBinding)],
+        bind_type: SQLLEN,
+        offset: isize,
+    ) -> SQLRETURN {
+        let row = result_set
+            .cursor
+            .current_row()
+            .expect("a positioned row")
+            .clone();
+        // SAFETY: each test sizes its buffers for its bindings.
+        match unsafe { result_set.write_bound_row(diags, &row, bindings, bind_type, offset, 0) } {
+            BoundRow::Row(RowOutcome::Success) => SQL_SUCCESS,
+            BoundRow::Row(RowOutcome::SuccessWithInfo) => SQL_SUCCESS_WITH_INFO,
+            BoundRow::Row(RowOutcome::Error) | BoundRow::FunctionError => SQL_ERROR,
+        }
+    }
+
     #[test]
     fn bound_character_columns_write_text_and_the_converted_length() {
         let diags = DiagSink::new();
@@ -911,7 +1100,7 @@ mod tests {
         )];
 
         // SAFETY: the buffers are sized for the binding above.
-        let return_code = unsafe { result_set.write_bound_columns(&diags, &bindings, 0, 0) };
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
 
         assert_eq!(return_code, SQL_SUCCESS);
         assert_eq!(indicator, 5);
@@ -937,7 +1126,7 @@ mod tests {
         )];
 
         // SAFETY: the buffers are sized for the binding above.
-        let return_code = unsafe { result_set.write_bound_columns(&diags, &bindings, 0, 0) };
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
 
         assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
         assert_eq!(indicator, 5);
@@ -962,7 +1151,7 @@ mod tests {
         )];
 
         // SAFETY: the buffers are sized for the binding above.
-        let return_code = unsafe { result_set.write_bound_columns(&diags, &bindings, 0, 0) };
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
 
         assert_eq!(return_code, SQL_SUCCESS);
         assert_eq!(indicator, 4);
@@ -997,7 +1186,7 @@ mod tests {
             },
         )];
         // SAFETY: the buffers are sized for the binding above.
-        let return_code = unsafe { result_set.write_bound_columns(&diags, &with_indicator, 0, 0) };
+        let return_code = write_current(&result_set, &diags, &with_indicator, 0, 0);
         assert_eq!(return_code, SQL_SUCCESS);
         assert_eq!(indicator, SQL_NULL_DATA);
         assert_eq!(data, [0xAA; 4], "a NULL cell leaves the data buffer alone");
@@ -1011,8 +1200,7 @@ mod tests {
         )];
         // SAFETY: the target buffer is sized for the fixed target; the missing
         // indicator is the condition under test.
-        let return_code =
-            unsafe { result_set.write_bound_columns(&diags, &without_indicator, 0, 0) };
+        let return_code = write_current(&result_set, &diags, &without_indicator, 0, 0);
         assert_eq!(return_code, SQL_ERROR);
         assert_eq!(diags.records()[0].state_str(), "22002");
     }
@@ -1043,7 +1231,7 @@ mod tests {
 
         // A row-wise bind type of 32 with an offset of 8 writes at data + 16
         // and indicator + 8; the row-1 element-size term contributes nothing.
-        let return_code = unsafe { result_set.write_bound_columns(&diags, &bindings, 32, 8) };
+        let return_code = write_current(&result_set, &diags, &bindings, 32, 8);
 
         assert_eq!(return_code, SQL_SUCCESS);
         assert_eq!(
@@ -1083,7 +1271,7 @@ mod tests {
             ),
         )];
 
-        let return_code = unsafe { result_set.write_bound_columns(&diags, &bindings, 0, 0) };
+        let return_code = write_current(&result_set, &diags, &bindings, 0, 0);
 
         assert_eq!(return_code, SQL_SUCCESS);
         assert_eq!(&data[..6], b"Alice\0");
@@ -1095,6 +1283,118 @@ mod tests {
         // The reference formula's element-size term is (Row Number - 1), which
         // is 0 for a single-row fetch whatever the row-wise bind type.
         assert_eq!(bound_address(0x1000, 0, 32, 0), 0x1000);
+    }
+
+    #[test]
+    fn bound_address_applies_the_row_index() {
+        // The host passes a 0-based row index: the element-size term is
+        // index x element size, and a zero bound address stays zero.
+        assert_eq!(bound_address(0x1000, 0, 32, 0), 0x1000);
+        assert_eq!(bound_address(0x1000, 0, 32, 2), 0x1040);
+        assert_eq!(bound_address(0, 8, 32, 2), 0);
+    }
+
+    #[test]
+    fn bind_offset_applies_to_every_row() {
+        // The row-wise offset is added once per row, including row index 0.
+        let offset = 8;
+        let element = 16;
+        assert_eq!(bound_address(0x1000, offset, element, 0), 0x1008);
+        assert_eq!(bound_address(0x1000, offset, element, 1), 0x1018);
+        assert_eq!(bound_address(0x1000, offset, element, 2), 0x1028);
+    }
+
+    #[test]
+    fn column_wise_element_sizes() {
+        // Variable-length data uses BufferLength; fixed data uses the C type's
+        // size; the indicator uses the native SQLLEN size (8).
+        assert_eq!(binding_element_size(0, SQL_C_CHAR, 64, false), 64);
+        assert_eq!(binding_element_size(0, SQL_C_WCHAR, 64, false), 64);
+        assert_eq!(binding_element_size(0, SQL_C_SLONG, 0, false), 4);
+        assert_eq!(binding_element_size(0, SQL_C_DOUBLE, 0, false), 8);
+        assert_eq!(binding_element_size(0, SQL_C_TYPE_TIMESTAMP, 0, false), 16);
+        assert_eq!(binding_element_size(0, SQL_C_CHAR, 64, true), 8);
+        // Row-wise binding uses the bind type for both buffers.
+        assert_eq!(binding_element_size(32, SQL_C_CHAR, 64, false), 32);
+        assert_eq!(binding_element_size(32, SQL_C_CHAR, 64, true), 32);
+    }
+
+    fn collect_rowset(result_set: &mut ResultSet, rowset_size: usize) -> Vec<Row> {
+        let mut rows = Vec::new();
+        while rows.len() < rowset_size {
+            match result_set.cursor.advance() {
+                CursorStep::Row => rows.push(
+                    result_set
+                        .cursor
+                        .current_row()
+                        .expect("a consumed row")
+                        .clone(),
+                ),
+                CursorStep::More | CursorStep::NoData => break,
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn rowset_stops_at_end_and_marks_norow() {
+        let mut result_set = ResultSet::new(result(), page(2, false));
+        let rows = collect_rowset(&mut result_set, 3);
+        assert_eq!(rows.len(), 2);
+        let statuses = rowset_statuses(&[RowOutcome::Success, RowOutcome::Success], 3);
+        assert_eq!(statuses, [0, 0, 3]);
+
+        // A fetch that starts past the last row is NoData.
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+        assert!(result_set.cursor.current_row().is_none());
+    }
+
+    #[test]
+    fn rowset_counts_rows_fetched() {
+        // Error rows are counted; SQL_ROW_NOROW is not.
+        let outcomes = [RowOutcome::Error, RowOutcome::Success, RowOutcome::Error];
+        let statuses = rowset_statuses(&outcomes, 5);
+        assert_eq!(statuses, [5, 0, 5, 3, 3]);
+        assert_eq!(outcomes.len(), 3);
+    }
+
+    #[test]
+    fn max_rows_caps_a_rowset() {
+        let mut result_set = ResultSet::with_limit(result(), page(6, false), 2);
+        let rows = collect_rowset(&mut result_set, 3);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(result_set.cursor.row_number(), 2);
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+    }
+
+    #[test]
+    fn rowset_return_codes_distinguish_all_errors() {
+        assert_eq!(rowset_return_code(&[]), SQL_NO_DATA);
+        assert_eq!(
+            rowset_return_code(&[RowOutcome::Success, RowOutcome::Success]),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            rowset_return_code(&[RowOutcome::Success, RowOutcome::SuccessWithInfo]),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(
+            rowset_return_code(&[RowOutcome::Error, RowOutcome::Success]),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(
+            rowset_return_code(&[RowOutcome::Error, RowOutcome::Error]),
+            SQL_ERROR
+        );
+    }
+
+    #[test]
+    fn getdata_is_blocked_while_a_rowset_is_positioned() {
+        let mut result_set = ResultSet::new(result(), page(1, false));
+        assert!(!result_set.getdata_blocked(3), "no row is positioned yet");
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert!(result_set.getdata_blocked(3));
+        assert!(!result_set.getdata_blocked(1), "the size is back to 1");
     }
 
     #[test]
@@ -1143,7 +1443,7 @@ mod tests {
             },
         )];
         // SAFETY: the shifted data buffer and indicator are in bounds.
-        let return_code = unsafe { null_result.write_bound_columns(&diags, &null_bindings, 32, 8) };
+        let return_code = write_current(&null_result, &diags, &null_bindings, 32, 8);
         assert_eq!(return_code, SQL_SUCCESS);
         assert_eq!(indicators[2], SQL_NULL_DATA);
         assert_eq!(data, [0xAAu8; 128], "a NULL cell leaves the data alone");
@@ -1161,8 +1461,7 @@ mod tests {
             ),
         )];
         // SAFETY: the shifted character buffer and indicator are in bounds.
-        let return_code =
-            unsafe { truncating.write_bound_columns(&diags, &truncation_bindings, 32, 8) };
+        let return_code = write_current(&truncating, &diags, &truncation_bindings, 32, 8);
         assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
         assert_eq!(&data[16..19], b"Al\0");
         assert_eq!(indicators[2], 5);

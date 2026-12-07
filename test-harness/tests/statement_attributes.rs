@@ -277,13 +277,58 @@ fn statement_attributes() {
 
     assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 0), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "zero row array size");
-    // Values the driver cannot honor are substituted, not rejected.
+    // Every value at or above 1 is honored, not substituted.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 2), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_ARRAY_SIZE), (SQL_SUCCESS, 2));
     assert_eq!(
-        set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 2),
-        SQL_SUCCESS_WITH_INFO
+        set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 1000),
+        SQL_SUCCESS
     );
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S02", "block cursor");
-    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_ARRAY_SIZE), (SQL_SUCCESS, 1));
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_ARRAY_SIZE), (SQL_SUCCESS, 1000));
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, -1), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "negative row array size");
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_ARRAY_SIZE), (SQL_SUCCESS, 1000));
+
+    // The row-status and rows-fetched pointers default to null, round-trip an
+    // address, and clear.
+    assert_eq!(
+        get_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR),
+        (SQL_SUCCESS, std::ptr::null_mut())
+    );
+    assert_eq!(
+        get_pointer(stmt, SQL_ATTR_ROWS_FETCHED_PTR),
+        (SQL_SUCCESS, std::ptr::null_mut())
+    );
+    let mut status_cell = [0u16; 3];
+    let status_pointer = status_cell.as_mut_ptr().cast::<std::ffi::c_void>();
+    let mut fetched_cell: SQLULEN = 0;
+    let fetched_pointer = std::ptr::addr_of_mut!(fetched_cell).cast::<std::ffi::c_void>();
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, status_pointer),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR),
+        (SQL_SUCCESS, status_pointer)
+    );
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROWS_FETCHED_PTR, fetched_pointer),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_pointer(stmt, SQL_ATTR_ROWS_FETCHED_PTR),
+        (SQL_SUCCESS, fetched_pointer)
+    );
+    for attribute in [SQL_ATTR_ROW_STATUS_PTR, SQL_ATTR_ROWS_FETCHED_PTR] {
+        assert_eq!(
+            set_pointer(stmt, attribute, std::ptr::null_mut()),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_pointer(stmt, attribute),
+            (SQL_SUCCESS, std::ptr::null_mut())
+        );
+    }
 
     assert_eq!(
         set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
@@ -345,11 +390,30 @@ fn statement_attributes() {
         set_pointer(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, offset_pointer),
         SQL_SUCCESS
     );
+    // The rowset attributes likewise have no prepared or open-cursor gate.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 4), SQL_SUCCESS);
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, status_pointer),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROWS_FETCHED_PTR, fetched_pointer),
+        SQL_SUCCESS
+    );
     assert_eq!(execute(stmt), SQL_SUCCESS);
     assert_eq!(fetch(stmt), SQL_SUCCESS);
     assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_BIND_TYPE, 32), SQL_SUCCESS);
     assert_eq!(
         set_pointer(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, std::ptr::null_mut()),
+        SQL_SUCCESS
+    );
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 5), SQL_SUCCESS);
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, std::ptr::null_mut()),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROWS_FETCHED_PTR, std::ptr::null_mut()),
         SQL_SUCCESS
     );
 
@@ -585,6 +649,22 @@ fn statement_row_number() {
         SQL_SUCCESS
     );
     expect_no_row("row number after a non-query execute");
+
+    // A block rowset reports its first row as the current row.
+    let mut block_query = b"select customer_id from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(block_query.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS
+    );
+    // SAFETY: the statement is live and the array size is passed by value.
+    assert_eq!(
+        unsafe { SQLSetStmtAttr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 3usize as SQLPOINTER, 0) },
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER), (SQL_SUCCESS, 1));
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER), (SQL_SUCCESS, 4));
 
     assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
     assert_eq!(disconnect(dbc), SQL_SUCCESS);

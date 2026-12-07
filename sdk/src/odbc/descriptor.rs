@@ -770,6 +770,39 @@ impl Descriptor {
         lock(&self.header).bind_offset_ptr = pointer;
     }
 
+    /// `SQL_DESC_ARRAY_SIZE`: the number of rows in one fetch rowset. The ARD
+    /// header defaults to 1 and the statement attribute and `SQLSetDescField`
+    /// share this store.
+    pub fn array_size(&self) -> SQLLEN {
+        lock(&self.header).array_size
+    }
+
+    /// Store `SQL_DESC_ARRAY_SIZE` directly. The statement attribute validates
+    /// the value before calling this.
+    pub fn set_array_size(&self, value: SQLLEN) {
+        lock(&self.header).array_size = value;
+    }
+
+    /// `SQL_DESC_ARRAY_STATUS_PTR`: the application's row-status array.
+    pub fn array_status_ptr(&self) -> usize {
+        lock(&self.header).array_status_ptr
+    }
+
+    /// Store `SQL_DESC_ARRAY_STATUS_PTR` directly; 0 clears it.
+    pub fn set_array_status_ptr(&self, pointer: usize) {
+        lock(&self.header).array_status_ptr = pointer;
+    }
+
+    /// `SQL_DESC_ROWS_PROCESSED_PTR`: the application's rows-fetched buffer.
+    pub fn rows_processed_ptr(&self) -> usize {
+        lock(&self.header).rows_processed_ptr.unwrap_or(0)
+    }
+
+    /// Store `SQL_DESC_ROWS_PROCESSED_PTR` directly; 0 clears it.
+    pub fn set_rows_processed_ptr(&self, pointer: usize) {
+        lock(&self.header).rows_processed_ptr = Some(pointer);
+    }
+
     /// Whether this descriptor takes the application binding headers: the ARD,
     /// the APD, and an explicit descriptor whose role is not yet assigned.
     fn supports_bind_fields(&self) -> bool {
@@ -1977,6 +2010,74 @@ mod tests {
         .expect("descriptor bind offset");
         assert_eq!(ard.bind_type(), 16);
         assert_eq!(ard.bind_offset_ptr(), 0x3000);
+    }
+
+    #[test]
+    fn array_size_header_defaults_and_round_trips() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        assert_eq!(ard.array_size(), 1);
+        assert_eq!(ard.header_numeric(SQL_DESC_ARRAY_SIZE), Some(1));
+        ard.set_array_size(4);
+        assert_eq!(ard.array_size(), 4);
+        assert_eq!(ard.header_numeric(SQL_DESC_ARRAY_SIZE), Some(4));
+    }
+
+    #[test]
+    fn ird_pointer_headers_default_to_null_and_round_trip() {
+        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        assert_eq!(ird.array_status_ptr(), 0);
+        assert_eq!(ird.rows_processed_ptr(), 0);
+        assert_eq!(ird.header_pointer(SQL_DESC_ARRAY_STATUS_PTR), Some(0));
+        assert_eq!(ird.header_pointer(SQL_DESC_ROWS_PROCESSED_PTR), Some(0));
+        ird.set_array_status_ptr(0x1000);
+        ird.set_rows_processed_ptr(0x2000);
+        assert_eq!(ird.array_status_ptr(), 0x1000);
+        assert_eq!(ird.rows_processed_ptr(), 0x2000);
+        assert_eq!(ird.header_pointer(SQL_DESC_ARRAY_STATUS_PTR), Some(0x1000));
+        assert_eq!(
+            ird.header_pointer(SQL_DESC_ROWS_PROCESSED_PTR),
+            Some(0x2000)
+        );
+        ird.set_array_status_ptr(0);
+        ird.set_rows_processed_ptr(0);
+        assert_eq!(ird.array_status_ptr(), 0);
+        assert_eq!(ird.rows_processed_ptr(), 0);
+    }
+
+    #[test]
+    fn set_stmt_attr_and_desc_field_share_the_block_headers() {
+        // The statement attributes and `SQLSetDescField`/`SQLGetDescField` use
+        // one ARD array-size header and the IRD's two pointer headers.
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+
+        crate::odbc::attributes::set_row_array_size(&ard, 4).expect("row array size");
+        crate::odbc::attributes::set_row_status_ptr(&ird, 0x1000);
+        crate::odbc::attributes::set_rows_fetched_ptr(&ird, 0x2000);
+        assert_eq!(ard.header_numeric(SQL_DESC_ARRAY_SIZE), Some(4));
+        assert_eq!(ird.header_pointer(SQL_DESC_ARRAY_STATUS_PTR), Some(0x1000));
+        assert_eq!(
+            ird.header_pointer(SQL_DESC_ROWS_PROCESSED_PTR),
+            Some(0x2000)
+        );
+
+        ard.set_field(0, SQL_DESC_ARRAY_SIZE, DescriptorFieldValue::Integer(8))
+            .expect("descriptor array size");
+        ird.set_field(
+            0,
+            SQL_DESC_ARRAY_STATUS_PTR,
+            DescriptorFieldValue::Pointer(0x3000),
+        )
+        .expect("descriptor array status");
+        ird.set_field(
+            0,
+            SQL_DESC_ROWS_PROCESSED_PTR,
+            DescriptorFieldValue::Pointer(0x4000),
+        )
+        .expect("descriptor rows processed");
+        assert_eq!(ard.array_size(), 8);
+        assert_eq!(ird.array_status_ptr(), 0x3000);
+        assert_eq!(ird.rows_processed_ptr(), 0x4000);
     }
 
     #[test]

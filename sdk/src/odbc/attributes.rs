@@ -7,8 +7,9 @@
 //! The tables below are the whole policy:
 //!
 //! - an attribute whose behavior the host honors is stored and read back;
-//!   `SQL_ATTR_MAX_ROWS` caps the cursor, and the row bind type and bind
-//!   offset pointer are stored in the statement's ARD header;
+//!   `SQL_ATTR_MAX_ROWS` caps the cursor, and the row bind type, bind offset
+//!   pointer, row array size, row status pointer, and rows-fetched pointer are
+//!   stored in the statement's implicit descriptors;
 //! - an attribute with a fixed value the host already provides reads back that
 //!   value and rejects any other with `HYC00`;
 //! - an attribute that is defined but whose behavior is not implemented is
@@ -16,8 +17,9 @@
 //! - a read-only attribute rejects a set and reads back its live value;
 //! - anything else is not an attribute this driver defines (`HY092`).
 //!
-//! `SQL_ATTR_MAX_ROWS` is the one stored attribute with behavior: the cursor
-//! returns at most that many rows per result set.
+//! `SQL_ATTR_MAX_ROWS` and `SQL_ATTR_ROW_ARRAY_SIZE` are the stored attributes
+//! with behavior: the cursor returns at most the row limit per result set and
+//! each fetch consumes up to the array size rows.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
@@ -108,7 +110,10 @@ pub fn value_width(attribute: SQLINTEGER) -> usize {
         | SQL_ATTR_APP_PARAM_DESC
         | SQL_ATTR_IMP_ROW_DESC
         | SQL_ATTR_IMP_PARAM_DESC => std::mem::size_of::<SQLULEN>(),
-        SQL_ATTR_QUIET_MODE | SQL_ATTR_ROW_BIND_OFFSET_PTR => std::mem::size_of::<SQLPOINTER>(),
+        SQL_ATTR_QUIET_MODE
+        | SQL_ATTR_ROW_BIND_OFFSET_PTR
+        | SQL_ATTR_ROW_STATUS_PTR
+        | SQL_ATTR_ROWS_FETCHED_PTR => std::mem::size_of::<SQLPOINTER>(),
         _ => std::mem::size_of::<SQLUINTEGER>(),
     }
 }
@@ -136,6 +141,37 @@ pub(crate) fn set_row_bind_type(
 /// `SQL_DESC_BIND_OFFSET_PTR`; a null pointer clears it.
 pub(crate) fn set_row_bind_offset_ptr(ard: &Descriptor, pointer: usize) {
     ard.set_bind_offset_ptr(pointer);
+}
+
+/// Validate and store `SQL_ATTR_ROW_ARRAY_SIZE` in the statement's ARD header
+/// `SQL_DESC_ARRAY_SIZE`.
+///
+/// Every native value at or above 1 is honored; 0 (including a null
+/// `ValuePtr`) and a negative value are `HY024` and leave the stored header
+/// unchanged.
+pub(crate) fn set_row_array_size(
+    ard: &Descriptor,
+    value: isize,
+) -> Result<AttributeSet, AttributeError> {
+    if value < 1 {
+        return Err(AttributeError::InvalidValue(
+            "SQL_ATTR_ROW_ARRAY_SIZE must be at least 1".to_owned(),
+        ));
+    }
+    ard.set_array_size(value as SQLLEN);
+    Ok(AttributeSet::Applied)
+}
+
+/// Store `SQL_ATTR_ROW_STATUS_PTR` in the statement's IRD header
+/// `SQL_DESC_ARRAY_STATUS_PTR`; any address, including null, is accepted.
+pub(crate) fn set_row_status_ptr(ird: &Descriptor, pointer: usize) {
+    ird.set_array_status_ptr(pointer);
+}
+
+/// Store `SQL_ATTR_ROWS_FETCHED_PTR` in the statement's IRD header
+/// `SQL_DESC_ROWS_PROCESSED_PTR`; any address, including null, is accepted.
+pub(crate) fn set_rows_fetched_ptr(ird: &Descriptor, pointer: usize) {
+    ird.set_rows_processed_ptr(pointer);
 }
 
 /// The statement attributes the host can honor or report.
@@ -197,15 +233,6 @@ impl StatementAttributes {
                 0 => Ok(AttributeSet::Applied),
                 _ => Err(AttributeError::Unsupported(
                     "query timeouts are not implemented",
-                )),
-            },
-            SQL_ATTR_ROW_ARRAY_SIZE => match value {
-                1 => Ok(AttributeSet::Applied),
-                value if value > 1 => Ok(AttributeSet::Substituted(
-                    "block cursors are not implemented; the array size stays 1",
-                )),
-                _ => Err(AttributeError::InvalidValue(
-                    "SQL_ATTR_ROW_ARRAY_SIZE must be at least 1".to_owned(),
                 )),
             },
             SQL_ATTR_USE_BOOKMARKS => match value {
@@ -292,10 +319,8 @@ impl StatementAttributes {
             | SQL_ATTR_PARAM_STATUS_PTR
             | SQL_ATTR_PARAMS_PROCESSED_PTR
             | SQL_ATTR_PARAMSET_SIZE
-            | SQL_ATTR_ROW_OPERATION_PTR
-            | SQL_ATTR_ROW_STATUS_PTR
-            | SQL_ATTR_ROWS_FETCHED_PTR => Err(AttributeError::Unsupported(
-                "parameter arrays, block cursors, and bookmarks are not implemented",
+            | SQL_ATTR_ROW_OPERATION_PTR => Err(AttributeError::Unsupported(
+                "parameter arrays and bookmarks are not implemented",
             )),
             SQL_ATTR_APP_ROW_DESC
             | SQL_ATTR_APP_PARAM_DESC
@@ -316,7 +341,6 @@ impl StatementAttributes {
             SQL_ATTR_NOSCAN => integer(self.noscan.load(Ordering::Acquire)),
             SQL_ATTR_RETRIEVE_DATA => integer(self.retrieve_data.load(Ordering::Acquire)),
             SQL_ATTR_QUERY_TIMEOUT => integer(0),
-            SQL_ATTR_ROW_ARRAY_SIZE => integer(1),
             SQL_ATTR_USE_BOOKMARKS => integer(SQL_UB_OFF),
             SQL_ATTR_ASYNC_ENABLE => integer(SQL_ASYNC_ENABLE_OFF),
             SQL_ATTR_CURSOR_TYPE => integer(SQL_CURSOR_FORWARD_ONLY),
@@ -340,10 +364,8 @@ impl StatementAttributes {
             | SQL_ATTR_PARAM_STATUS_PTR
             | SQL_ATTR_PARAMS_PROCESSED_PTR
             | SQL_ATTR_PARAMSET_SIZE
-            | SQL_ATTR_ROW_OPERATION_PTR
-            | SQL_ATTR_ROW_STATUS_PTR
-            | SQL_ATTR_ROWS_FETCHED_PTR => Err(AttributeError::Unsupported(
-                "parameter arrays, block cursors, and bookmarks are not implemented",
+            | SQL_ATTR_ROW_OPERATION_PTR => Err(AttributeError::Unsupported(
+                "parameter arrays and bookmarks are not implemented",
             )),
             SQL_ATTR_APP_ROW_DESC
             | SQL_ATTR_APP_PARAM_DESC
@@ -602,12 +624,6 @@ mod tests {
     fn statement_unimplemented_attributes_are_rejected() {
         let attributes = StatementAttributes::new();
         assert_eq!(
-            attributes.set(SQL_ATTR_ROW_ARRAY_SIZE, 0),
-            Err(AttributeError::InvalidValue(
-                "SQL_ATTR_ROW_ARRAY_SIZE must be at least 1".to_owned()
-            ))
-        );
-        assert_eq!(
             attributes.set(SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON),
             Err(AttributeError::Unsupported("bookmarks are not implemented"))
         );
@@ -632,16 +648,6 @@ mod tests {
     #[test]
     fn statement_unhonored_values_are_substituted() {
         let attributes = StatementAttributes::new();
-        assert_eq!(
-            attributes.set(SQL_ATTR_ROW_ARRAY_SIZE, 2),
-            Ok(AttributeSet::Substituted(
-                "block cursors are not implemented; the array size stays 1"
-            ))
-        );
-        assert_eq!(
-            attributes.get(SQL_ATTR_ROW_ARRAY_SIZE),
-            Ok(AttributeValue::Integer(1))
-        );
         for cursor_type in [
             SQL_CURSOR_KEYSET_DRIVEN,
             SQL_CURSOR_DYNAMIC,
@@ -820,6 +826,45 @@ mod tests {
     }
 
     #[test]
+    fn row_array_size_rejects_zero_and_negatives() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        for value in [1, 4, 1000] {
+            assert_eq!(set_row_array_size(&ard, value), Ok(AttributeSet::Applied));
+            assert_eq!(ard.array_size(), value as SQLLEN);
+        }
+        for invalid in [0, -1] {
+            assert!(matches!(
+                set_row_array_size(&ard, invalid),
+                Err(AttributeError::InvalidValue(_))
+            ));
+            assert_eq!(ard.array_size(), 1000);
+        }
+    }
+
+    #[test]
+    fn row_status_and_rows_fetched_ptr_are_pointer_attributes() {
+        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        assert_eq!(ird.array_status_ptr(), 0);
+        assert_eq!(ird.rows_processed_ptr(), 0);
+        set_row_status_ptr(&ird, 0x2000);
+        assert_eq!(ird.array_status_ptr(), 0x2000);
+        set_row_status_ptr(&ird, 0);
+        assert_eq!(ird.array_status_ptr(), 0);
+        set_rows_fetched_ptr(&ird, 0x3000);
+        assert_eq!(ird.rows_processed_ptr(), 0x3000);
+        set_rows_fetched_ptr(&ird, 0);
+        assert_eq!(ird.rows_processed_ptr(), 0);
+        assert_eq!(
+            value_width(SQL_ATTR_ROW_STATUS_PTR),
+            std::mem::size_of::<SQLPOINTER>()
+        );
+        assert_eq!(
+            value_width(SQL_ATTR_ROWS_FETCHED_PTR),
+            std::mem::size_of::<SQLPOINTER>()
+        );
+    }
+
+    #[test]
     fn value_widths_match_the_reference() {
         assert_eq!(
             value_width(SQL_ATTR_MAX_ROWS),
@@ -839,6 +884,14 @@ mod tests {
         );
         assert_eq!(
             value_width(SQL_ATTR_ROW_BIND_OFFSET_PTR),
+            std::mem::size_of::<SQLPOINTER>()
+        );
+        assert_eq!(
+            value_width(SQL_ATTR_ROW_STATUS_PTR),
+            std::mem::size_of::<SQLPOINTER>()
+        );
+        assert_eq!(
+            value_width(SQL_ATTR_ROWS_FETCHED_PTR),
             std::mem::size_of::<SQLPOINTER>()
         );
         assert_eq!(
