@@ -86,9 +86,13 @@ impl AuthToken {
         Ok(Self(token.to_owned()))
     }
 
-    /// The exact `authorization` metadata value this token authorizes.
-    pub(crate) fn authorization(&self) -> String {
-        format!("Bearer {}", self.0)
+    /// Whether an `authorization` metadata value presents this bearer token.
+    ///
+    /// Compared in place so no second copy of the secret is allocated.
+    pub(crate) fn authorizes(&self, presented: &str) -> bool {
+        presented
+            .strip_prefix("Bearer ")
+            .is_some_and(|token| token == self.0)
     }
 }
 

@@ -32,12 +32,11 @@ impl SidecarService {
         let Some(expected) = &self.token else {
             return Ok(());
         };
-        let expected = expected.authorization();
         match metadata
             .get("authorization")
             .and_then(|value| value.to_str().ok())
         {
-            Some(presented) if presented == expected => Ok(()),
+            Some(presented) if expected.authorizes(presented) => Ok(()),
             _ => Err(Status::unauthenticated(
                 "missing or invalid authorization token",
             )),

@@ -2319,7 +2319,10 @@ driver behavior to resolve an item silently.
   dispatch, one session per channel, cancel interception with `HY008`, the
   64 MiB bound, an idle close, and exactly-once cleanup, and the Rust sample
   serves its pipe backend through `--grpc`. The C#/Java server SDKs, the
-  end-to-end conformance path, and deployment are still queued. The transport imposes an
+  end-to-end conformance path, and deployment are still queued. The
+  feature-gated server/sample tests run through the branch's explicit
+  `--features grpc` commands; the default `scripts/test.ps1` and CI job do not
+  yet enable the feature (`7-grpc-conformance` adds that path). The transport imposes an
   internal 1 s connect timeout so an unreachable endpoint fails fast; the
   eventual timeout and auth policy may revisit the value. A default build has
   no gRPC transport: `transport.type=grpc` is parsed and validated but
