@@ -571,7 +571,8 @@ struct HeaderFields {
     array_status_ptr: usize,
     bind_offset_ptr: usize,
     /// `None` until an implementation descriptor's rows-processed pointer is
-    /// set; the application descriptors default to a null pointer.
+    /// set; the read path reports the null pointer (0) either way, and the
+    /// application descriptors default to `Some(0)`.
     rows_processed_ptr: Option<usize>,
 }
 
@@ -725,23 +726,17 @@ impl Descriptor {
 
     /// A pointer descriptor header field, or `None` when the field is undefined
     /// for this descriptor type. The application descriptors own the
-    /// binding-pointer headers. The implementation descriptors define
-    /// `SQL_DESC_ROWS_PROCESSED_PTR` only after the application sets it, so an
-    /// unset IPD/IRD still reports `HY091` from `SQLGetDescField`.
+    /// binding-pointer headers. `SQL_DESC_ROWS_PROCESSED_PTR` is `SQLULEN *`
+    /// with a null-pointer default on the IRD and IPD, so an unset
+    /// implementation descriptor reads back as the null pointer (0), just like
+    /// an unset application descriptor.
     pub fn header_pointer(&self, field: SQLUSMALLINT) -> Option<usize> {
         match field {
             SQL_DESC_ARRAY_STATUS_PTR => Some(lock(&self.header).array_status_ptr),
             SQL_DESC_BIND_OFFSET_PTR if self.supports_bind_fields() => {
                 Some(lock(&self.header).bind_offset_ptr)
             }
-            SQL_DESC_ROWS_PROCESSED_PTR => {
-                let rows = lock(&self.header).rows_processed_ptr;
-                if self.supports_bind_fields() {
-                    Some(rows.unwrap_or(0))
-                } else {
-                    rows
-                }
-            }
+            SQL_DESC_ROWS_PROCESSED_PTR => Some(lock(&self.header).rows_processed_ptr.unwrap_or(0)),
             _ => None,
         }
     }
@@ -1838,6 +1833,20 @@ mod tests {
         descriptor.materialize(&[integer()]);
         assert_eq!(descriptor.record_count(), 1);
         assert_eq!(descriptor.record(1).expect("column 1").binding, None);
+    }
+
+    #[test]
+    fn rows_processed_pointer_defaults_to_null_for_implementation_descriptors() {
+        // The reference types SQL_DESC_ROWS_PROCESSED_PTR as SQLULEN * with a
+        // null-pointer default on both the IRD and IPD, so an unset header
+        // reads back as the null pointer rather than an undefined field.
+        for kind in [DescriptorKind::Ird, DescriptorKind::Ipd] {
+            let descriptor = Descriptor::implicit(kind, 1);
+            assert_eq!(
+                descriptor.header_pointer(SQL_DESC_ROWS_PROCESSED_PTR),
+                Some(0)
+            );
+        }
     }
 
     #[test]

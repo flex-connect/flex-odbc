@@ -65,12 +65,16 @@ read here. SQL_DESC_ALLOC_TYPE is read-only on every descriptor; SQL_DESC_COUNT
 is read-only on the IRD; SQL_DESC_ROWS_PROCESSED_PTR is unused on the application
 descriptors and is a header field (not an IPD record field). "The *RecNumber*
 argument is ignored for header fields."
+SQLSetDescField field table, verbatim: `SQL_DESC_ROWS_PROCESSED_PTR` =
+`SQLULEN *`, `IRD: R/W IPD: R/W`, `IRD: Null ptr IPD: Null ptr` (ARD/APD:
+Unused). An unset IRD/IPD header therefore reads as a null pointer with
+SQL_SUCCESS.
 
 ## Scenarios
 - `get_desc_field_w_ird_names_after_execute` - wide character IRD reads after SQLExecDirectW; an alias with a BMP accent and an astral code point round-trips in UTF-16LE and reports a byte length.
 - `get_desc_field_w_ird_metadata_after_execute` - numeric IRD record parity through SQLGetDescFieldW; integer fields ignore BufferLength.
 - `get_desc_field_w_ard_binding_after_bind_col` - numeric and pointer ARD record parity after SQLBindCol.
-- `get_desc_field_w_header_defaults` - application/IPD header defaults through the wide form, including the IPD SQL_DESC_ROWS_PROCESSED_PTR rejection.
+- `get_desc_field_w_header_defaults` - application/IPD header defaults through the wide form; the unset IPD SQL_DESC_ROWS_PROCESSED_PTR is SQL_SUCCESS with a null pointer (reference; the capture's HY091 is a documented deviation). The unset IRD ROWS_PROCESSED_PTR default is the same host rule but is uncaptured.
 - `get_desc_field_w_header_with_rec_number` - the captured out-of-range-before-header rule: a header read past the record count is SQL_NO_DATA.
 - `get_desc_field_w_ird_before_prepare` - an IRD record read before prepare is SQL_NO_DATA with HY007.
 - `get_desc_field_w_ird_after_close_cursor` - after SQLExecDirect and SQLCloseCursor an IRD record read is SQL_NO_DATA with HY007.
@@ -95,7 +99,7 @@ argument is ignored for header fields."
 | `get_desc_field_w_header_defaults`: ARD/APD COUNT, ARRAY_SIZE, BIND_TYPE | SQL_SUCCESS | - | return, result; COUNT 0, ARRAY_SIZE 1, BIND_TYPE 0 (x2) |
 | `get_desc_field_w_header_defaults`: ARD/APD ARRAY_STATUS_PTR, BIND_OFFSET_PTR; IPD ARRAY_STATUS_PTR | SQL_SUCCESS | - | return, result; set false (x5) |
 | `get_desc_field_w_header_defaults`: IPD COUNT | SQL_SUCCESS | - | return, result; value 0 |
-| `get_desc_field_w_header_defaults`: IPD ROWS_PROCESSED_PTR | SQL_ERROR | HY091 | return, sql_state |
+| `get_desc_field_w_header_defaults`: IPD ROWS_PROCESSED_PTR | SQL_SUCCESS | - | return, result; set false (host rule per the reference; capture says SQL_ERROR/HY091, pending) |
 | `get_desc_field_w_header_with_rec_number`: ARD RecNumber 7 COUNT | SQL_NO_DATA | - | return (only) |
 | `get_desc_field_w_ird_before_prepare`: IRD rec 1 CONCISE_TYPE | SQL_NO_DATA | HY007 | return, sql_state |
 | `get_desc_field_w_ird_after_close_cursor`: IRD rec 1 CONCISE_TYPE | SQL_NO_DATA | HY007 | return, sql_state |
@@ -136,20 +140,21 @@ SQLExecDirectW because the ANSI code page cannot encode U+1F600.
   `replayable_scenarios_are_the_expected_set`. Run
   `cargo test -p flex-odbc-test-harness -- --test-threads=1`.
 - Golden vs `PENDING_REPLAY` split:
-  - Auto-pending today (all 15): the calls are in `KNOWN_CALLS` but not
-    `SUPPORTED_CALLS`, so no `PENDING_REPLAY` entry and no golden change yet.
-  - Green target once the methods land (15): every scenario. Add all 15 sorted
-    names to the golden array at that time.
-  - No explicit `PENDING_REPLAY` entries: both truncation scenarios follow the
-    capture (see conflicts 1 and 2).
+  - Green, in the golden array (14): every scenario except
+    `get_desc_field_w_header_defaults`.
+  - Explicit `PENDING_REPLAY` (1): `get_desc_field_w_header_defaults` - the
+    reference types `SQL_DESC_ROWS_PROCESSED_PTR` as `SQLULEN *` with IRD/IPD
+    R/W and a null default; SQLSRV32 returns HY091 on the IPD; the host follows
+    the reference (`docs/deferred.md`). Its name is removed from the golden
+    array.
+  - Both truncation scenarios follow the capture (see conflicts 1 and 2).
 - Assertions: `step_matches` (exact `result` JSON, exact return code, exact
   SQLSTATE when matched); never drop a `match` field to make a deviation pass.
 - Per-scenario outcome:
-  - auto-pending now, green target (15):
+  - green, in the golden array (14):
     `get_desc_field_w_ird_names_after_execute`,
     `get_desc_field_w_ird_metadata_after_execute`,
     `get_desc_field_w_ard_binding_after_bind_col`,
-    `get_desc_field_w_header_defaults`,
     `get_desc_field_w_header_with_rec_number`,
     `get_desc_field_w_ird_before_prepare`,
     `get_desc_field_w_ird_after_close_cursor`,
@@ -161,6 +166,9 @@ SQLExecDirectW because the ANSI code page cannot encode U+1F600.
     `get_desc_field_w_character_null_value_ptr`,
     `get_desc_field_w_character_truncation`,
     `get_desc_field_w_truncation_across_surrogate`.
+  - explicit `PENDING_REPLAY` (1, stays red until resolved):
+    `get_desc_field_w_header_defaults` (reference-first; the capture's IPD
+    HY091 is the deviation).
 
 ## Conflicts / pending
 1. Truncation across a surrogate pair - **resolved, follow the capture.** SQLSRV32
@@ -187,3 +195,12 @@ SQLExecDirectW because the ANSI code page cannot encode U+1F600.
    `SQL_HANDLE_DESC` on the descriptor handle; the wide scenarios capture the
    same origin. The two negative-argument SQLSTATEs carry Driver Manager
    message text but stay flex/portable to prove the direct-FFI path.
+5. IPD/IRD SQL_DESC_ROWS_PROCESSED_PTR - **resolved in the reference's favor;
+   the capture is a documented deviation (PENDING_REPLAY).** The reference's
+   field table types `SQL_DESC_ROWS_PROCESSED_PTR` as `SQLULEN *` with IRD/IPD
+   R/W and a null default, so the host returns SQL_SUCCESS with a null pointer
+   for an unset IRD and IPD header. SQLSRV32 returns SQL_ERROR/HY091 on the IPD
+   (captured in `get_desc_field_w_header_defaults`); that capture stays frozen
+   in the baseline. The IRD default is uncaptured and is covered by the host
+   unit test, not the replay; the reference classifies it R/W too. Recorded in
+   `docs/deferred.md`.

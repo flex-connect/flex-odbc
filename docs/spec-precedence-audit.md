@@ -2,8 +2,10 @@
 
 - **Status:** inventory complete; three follow-up fixes are queued as
   `7-spec-fix-*`, two more are proposed below, and the ambiguous items are
-  tracked for a later decision. This document changes no implementation,
-  capture, ADR history, or existing deferred decision.
+  tracked for a later decision. A1
+  (`7-spec-fix-desc-rows-processed-ipd`) landed 2026-12-06. This document
+  changes no implementation, capture, ADR history, or existing deferred
+  decision.
 - **Date:** 2026-12-06
 - **Governing rule:** the ODBC 3.5 reference decides behavior and SQLSTATEs; a
   checked-in SQL Server capture is the oracle only where the reference is
@@ -93,7 +95,7 @@ host behavior (no `PENDING_REPLAY` entry); the fixes create those entries.
 
 | Task | Class | Scope |
 |---|---|---|
-| `7-spec-fix-desc-rows-processed-ipd` | (a) A1 | Accept the IPD **and IRD** `SQL_DESC_ROWS_PROCESSED_PTR` default null on read; `PENDING_REPLAY` for `get_desc_field_header_defaults` and `get_desc_field_w_header_defaults`; unit tests; ADR 0006 note. |
+| `7-spec-fix-desc-rows-processed-ipd` | (a) A1 | Accept the IPD **and IRD** `SQL_DESC_ROWS_PROCESSED_PTR` default null on read; `PENDING_REPLAY` for `get_desc_field_header_defaults` and `get_desc_field_w_header_defaults`; unit tests; ADR 0006 note. Landed 2026-12-06. |
 | `7-spec-fix-desc-header-recnum` | (a) A2 | Ignore `RecNumber` for all header fields; `PENDING_REPLAY` for `get_desc_field_header_with_rec_number` and `get_desc_field_w_header_with_rec_number`; unit tests. |
 | `7-spec-fix-desc-diagnostics-handle` | (a) A3 | Post/read on `SQL_HANDLE_STMT` for associated descriptors; document the standalone explicit-descriptor choice; update ABI/replay/spec/deferred. |
 | New (`7-spec-fix-bit-num-prec-radix`) | (a) A4 | Return radix 0 for `SQL_BIT`; `PENDING_REPLAY` for `col_attribute_core_bit`; unit test; spec/deferred. |
