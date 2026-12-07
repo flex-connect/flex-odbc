@@ -37,7 +37,7 @@ SQL_NO_DATA is returned if *RecNumber* is greater than the current number of des
 SQL_NO_DATA is returned if *DescriptorHandle* is an IRD handle and the statement is in the prepared or executed state but there was no open cursor associated with it.
 
 ### SQLSTATE
-When **SQLGetDescField** returns SQL_ERROR or SQL_SUCCESS_WITH_INFO, an associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a *HandleType* of SQL_HANDLE_STMT and a *Handle* of *StatementHandle*. The notation "(DM)" precedes the descriptions of SQLSTATEs returned by the Driver Manager. The return code associated with each SQLSTATE value is SQL_ERROR, unless noted otherwise.
+When **SQLGetDescField** returns SQL_ERROR or SQL_SUCCESS_WITH_INFO, an associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a *HandleType* of SQL_HANDLE_STMT and a *Handle* of *StatementHandle*. The following table lists the SQLSTATE values commonly returned by **SQLGetDescField** and explains each one in the context of this function; the notation "(DM)" precedes the descriptions of SQLSTATEs returned by the Driver Manager. The return code associated with each SQLSTATE value is SQL_ERROR, unless noted otherwise.
 
 | SQLSTATE | Error | Description |
 | --- | --- | --- |
@@ -131,7 +131,7 @@ SQLExecDirectW because the ANSI code page cannot encode U+1F600.
   Implement each on both `DriverApi` impls (library and DLL).
 - Replay runner mapping in `test-harness/src/function_baseline_replay.rs`:
   - `SQLGetDescFieldW` and `SQLExecDirectW` are already in `KNOWN_CALLS`; add both to `SUPPORTED_CALLS` when the methods land.
-  - `SQLGetDescFieldW` arm: same field-width/kind dispatch as `SQLGetDescField`, but the character arm decodes UTF-16LE and treats `bufferLength`/`stringLength` as bytes; diagnostics from `SQL_HANDLE_DESC`.
+  - `SQLGetDescFieldW` arm: same field-width/kind dispatch as `SQLGetDescField`, but the character arm decodes UTF-16LE and treats `bufferLength`/`stringLength` as bytes. Read SQLSTATE from `SQL_HANDLE_STMT` on the owning statement for the implicit descriptor names (`ard`/`apd`/`ird`/`ipd`/`ipd2`, parent `stmt`/`stmt2`) and from `SQL_HANDLE_DESC` only for an explicit descriptor (`desc`/`src`/`dst`).
   - `SQLExecDirectW` arm: UTF-16LE encode `args.sql`, pass SQL_NTS; diagnostics from `SQL_HANDLE_STMT`.
 - Replay test location and scenario filter:
   `test-harness/tests/function_baseline_replay.rs::function_baselines_replay_against_the_mock`
@@ -174,6 +174,10 @@ SQLExecDirectW because the ANSI code page cannot encode U+1F600.
     `get_desc_field_w_header_defaults` (reference-first; the capture's IPD
     HY091 is the deviation) and `get_desc_field_w_header_with_rec_number`
     (reference-first; the capture's SQL_NO_DATA is the deviation).
+  - diagnostics handle (conflict 4): every SQLSTATE-matched wide scenario reads
+    `SQL_HANDLE_STMT` on the owning statement; the golden/`PENDING_REPLAY` split
+    above is unchanged, no entry is added or removed, and the capture is
+    unchanged.
 
 ## Conflicts / pending
 1. Truncation across a surrogate pair - **resolved, follow the capture.** SQLSRV32
@@ -196,10 +200,7 @@ SQLExecDirectW because the ANSI code page cannot encode U+1F600.
    not. No `PENDING_REPLAY` entry; `docs/deferred.md` records the decision.
 3. Units - **resolved, follow the reference and capture.** Byte counts, not
    SQLWCHAR units. See the replay plan.
-4. Descriptor diagnostics - **resolved (ANSI precedent).** Read from
-   `SQL_HANDLE_DESC` on the descriptor handle; the wide scenarios capture the
-   same origin. The two negative-argument SQLSTATEs carry Driver Manager
-   message text but stay flex/portable to prove the direct-FFI path.
+4. Descriptor diagnostics - **resolved in the reference's favor; the capture is a documented deviation (no `PENDING_REPLAY` change), per the ANSI spec's conflict 8.** The SQLSTATE paragraph states, verbatim: "an associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a *HandleType* of SQL_HANDLE_STMT and a *Handle* of *StatementHandle*." The host therefore clears and posts `SQLGetDescFieldW` diagnostics on the parent statement's diagnostic sink (`SQL_HANDLE_STMT`) for a descriptor associated with a statement — all four implicit descriptors (ARD/APD/IRD/IPD) — and the replay runner reads `SQL_HANDLE_STMT` on the owning statement for `ard`/`apd`/`ird`/`ipd`. An explicitly allocated descriptor that is not bound to any statement has no statement handle, so the host keeps posting on `SQL_HANDLE_DESC` there; that is the documented driver choice where the reference is ambiguous. SQLSRV32/odbc32 posted the captured SQLSTATEs on `SQL_HANDLE_DESC`; that capture stays frozen in the baseline as a documented deviation, never the host expectation. The two negative-argument SQLSTATEs carry Driver Manager message text but stay flex/portable to prove the direct-FFI path. The affected golden scenarios are `get_desc_field_w_ird_before_prepare`, `get_desc_field_w_ird_after_close_cursor`, `get_desc_field_w_negative_rec_number`, `get_desc_field_w_bookmark_rec_number_ird`, `get_desc_field_w_unknown_field_identifier`, `get_desc_field_w_negative_buffer_length`, `get_desc_field_w_odd_buffer_length`, `get_desc_field_w_character_truncation`, and `get_desc_field_w_truncation_across_surrogate` (implicit descriptors, SQLSTATE matched); they stay green once the host and the replay runner post/read `SQL_HANDLE_STMT`, and the capture JSON is unchanged because it records only the SQLSTATE value.
 5. IPD/IRD SQL_DESC_ROWS_PROCESSED_PTR - **resolved in the reference's favor;
    the capture is a documented deviation (PENDING_REPLAY).** The reference's
    field table types `SQL_DESC_ROWS_PROCESSED_PTR` as `SQLULEN *` with IRD/IPD
