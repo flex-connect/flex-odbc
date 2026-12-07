@@ -5,6 +5,8 @@
 - **Deciders:** project owner
 - **Related:** #1 (timeouts and cancellation), #22 (sidecar reuse and idle shutdown), #4 (Linux/unixODBC)
 - **Amends:** 0001 (serialization rationale in section 1, dispatch ordering in section 3)
+- **Amended by:** 0007 (remote/gRPC transport: sections 2 and 7 for a
+  transport with native deadlines; the pipe behavior here is unchanged)
 
 ## Context
 
@@ -237,6 +239,12 @@ gRPC or a socket transport changes the trust boundary:
 A gRPC transport would be a separate ADR and a separate sidecar SDK surface. The
 message-level transport seam (`SessionTransport` in `sdk/src/ipc/`) is the seam,
 but the wire protocol and error model differ.
+
+ADR 0007 supersedes the last sentence for a remote transport: the
+`Request`/`Response` envelope is the protocol contract, the length-prefix
+framing stays private to the pipe, and the timeout/error model is preserved
+while the session-fate action changes from kill to cancel. This section still
+governs the pipe transport, which remains the only implemented one.
 
 ### 8. Asynchronous execution is out of scope
 
