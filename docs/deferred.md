@@ -244,6 +244,16 @@ driver behavior to resolve an item silently.
 - Needed: apply both edits when writes under `.claude/` are permitted; the
   harness's sensitive-file guard denies architect writes. No code change.
 
+### 2026-12-07 — The git-ignored code map's ADR index omits 0007 — open
+- Found by: reviewer, while reviewing the gRPC transport ADR (`7-grpc-adr`)
+- Observed: `docs/architecture/code-map.md` links `docs/adr/0001`...`0006` at
+  the top and repeats that range in its docs section. The file is git-ignored,
+  so the ADR 0007 link cannot be committed with the ADR even though the
+  reviewer's cross-check used the map.
+- Expected: the next code-cartographer refresh links ADR 0007 and updates the
+  range to `0001`...`0007`.
+- Needed: regenerate the map under the ignored path; no tracked change.
+
 ### 2026-12-06 — Agent files do not carry the lane and checkpoint rules — open
 - Found by: coder, while adding two-lane queue runs (`5-runner-queue-lanes`)
 - Observed: `.claude/agents/queue-planner.md` has no lane policy, and its

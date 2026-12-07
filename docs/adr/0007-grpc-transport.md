@@ -36,7 +36,8 @@ The message-level seam has landed:
   `spawn`, the per-environment Job Object, child reaping, the writer and
   reader threads, and the `SessionAbort` that kills the child.
 - `sdk/src/sidecar.rs` composes `Session` with `ProcessSupervisor`; the public
-  surface is `Sidecar::spawn`, `request`, `cancel`, `shutdown`, `Drop`.
+  surface is `Sidecar::spawn`, `set_supports_cancel`, `request`, `cancel`,
+  `shutdown`, `Drop`.
 
 The configuration surface does not fit a remote transport today. In
 `sdk/src/config.rs`, `implementation.cmd`, `protocol.type`, and `ipc.mode` are
@@ -208,8 +209,9 @@ is not. The security model is part of the transport, not an optional layer:
   `transport.endpoint` at `SQLAllocHandle(ENV)`.
 - **No anonymous mode.** Every connection is authenticated before the `hello`
   or `alloc_env` request is sent. A failed authentication is a transport
-  failure: no handle, and the failure is recorded on the environment in the
-  same way as a failed spawn or handshake.
+  failure: the environment is returned without a session and records the
+  failure for the connect entrypoints, as an unusable configuration does
+  today.
 - **Local (same-host) endpoints.** A loopback listener is reachable by any
   local process, including other users unless the platform restricts it.
   Local deployments use mTLS, or a per-spawn bearer token delivered to the
