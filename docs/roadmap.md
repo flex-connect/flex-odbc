@@ -303,7 +303,10 @@ a host-only environment reporting `IM001`. A socket/gRPC/remote sidecar changes
 the trust boundary and needs a separate ADR covering localhost exposure,
 per-spawn tokens, TLS/mTLS for remote, and authorization (ADR 0002). ADR 0007
 records that decision — selector, framing, session fate, and security model —
-without implementing the transport.
+and its design prerequisites (the transport seam, deadline/abort, the session
+and process supervisors, the config selector, and the pipe frame conformance
+vector) have landed; the gRPC transport, sidecar SDKs, and authentication
+remain unimplemented and queued.
 
 **D13 — cancellation is same-pipe, single-slot control.** The first
 implementation adds `CancelRequest`/`CancelResponse` and a worker-side cancel
@@ -464,8 +467,9 @@ Tracked separately, not in this plan: read timeouts and out-of-band cancellation
 (#1; ADR 0002), sidecar reuse and idle shutdown (#22), ODBCINST.INI configuration
 (#3), Linux/unixODBC (#4), ODBC asynchronous execution
 (`SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`, `SQLCompleteAsync`), and
-remote/gRPC sidecars (ADR 0007; not scheduled). The setup dialog and connect
-prompting are implemented per ADR 0005 and `docs/setup-dialog-plan.md`.
+remote/gRPC sidecars (ADR 0007; design prerequisites landed, transport queued).
+The setup dialog and connect prompting are implemented per ADR 0005 and
+`docs/setup-dialog-plan.md`.
 
 | Follow-up | Tracking |
 |---|---|
@@ -473,7 +477,7 @@ prompting are implemented per ADR 0005 and `docs/setup-dialog-plan.md`.
 | Sidecar reuse and idle shutdown | #22 (closed as option C: Job Object only) |
 | Windows Job Object (landed) / Unix reaping (open) | #22, ADR 0001, #4 |
 | ODBC async execution | future ADR; out of scope in #1 |
-| Remote/gRPC transport | ADR 0007; not an `ipc.mode` |
+| Remote/gRPC transport | ADR 0007; not an `ipc.mode`; design prerequisites landed, transport queued (Phase 7) |
 | Pull/unary fetch | Phase 2; ADR 0002 |
 | Driver Manager end-to-end conformance (Windows DM now, unixODBC in #4) | "Driver Manager end-to-end testing"; CI provisioning; Phases 4–5 |
 | Setup dialog and `SQLDriverConnect` prompting | ADR 0005; `docs/setup-dialog-plan.md` |
