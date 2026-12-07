@@ -240,9 +240,10 @@ non-ASCII, free) against each sidecar implementation. With --replay, runs the
 captured function-baseline scenarios (the flex/portable subset that is not in
 PENDING_REPLAY). With --queries, runs the execute/fetch/get-data query tier
 against the captured query baselines. Both flags may be combined. With --dm,
-runs the environment/connection lifecycle and then the execute/fetch/get-data
-query coverage through the Windows Driver Manager against an already-registered
-driver and DSN; it is opt-in and not part of scripts/test.ps1.
+runs the environment/connection lifecycle, the execute/fetch/get-data query
+coverage, and the diagnostics and disconnect/cleanup coverage through the
+Windows Driver Manager against an already-registered driver and DSN; it is
+opt-in and not part of scripts/test.ps1.
 
   --library            Use the SDK library linked into this harness.
   --dll <path>         Load a built flex_odbc DLL (default: target/release/flex_odbc.dll
@@ -258,10 +259,15 @@ driver and DSN; it is opt-in and not part of scripts/test.ps1.
                        allocate and connect the DBC with SQLConnectW, then run
                        the query cases (SQLExecDirect, result metadata,
                        SQLBindCol/SQLFetch/SQLGetData, NULL, and truncation),
-                       disconnect, and free. Prints PASS per step, SKIP when
-                       the host or the registration is unavailable, and FAIL
-                       otherwise. Cannot be combined with --library, --dll,
-                       --replay, --queries, or --sidecar.
+                       diagnostics (SQLGetDiagRec/SQLGetDiagField record
+                       walking, header and record fields, ANSI and wide, and
+                       truncation), the disconnect/cleanup sequence (free ENV
+                       with a live DBC, free DBC while connected, a second
+                       disconnect), disconnect, and free. Prints PASS per
+                       step, SKIP when the host or the registration is
+                       unavailable, and FAIL otherwise. Cannot be combined
+                       with --library, --dll, --replay, --queries, or
+                       --sidecar.
   --dsn <name>         Registered data source name for --dm; required with it.
 
 Example:

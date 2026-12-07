@@ -31,6 +31,8 @@ impl Outcome {
 pub use windows::{DiagnosticRecord, DriverManager, run};
 
 #[cfg(windows)]
+mod diagnostics;
+#[cfg(windows)]
 mod query;
 
 /// Run the Driver Manager connect lifecycle and query coverage.
@@ -81,6 +83,25 @@ mod windows {
         *mut SQLCHAR,
         *mut SQLINTEGER,
         *mut SQLCHAR,
+        SQLSMALLINT,
+        *mut SQLSMALLINT,
+    ) -> SQLRETURN;
+    type GetDiagRecWFn = unsafe extern "system" fn(
+        SQLSMALLINT,
+        SQLHANDLE,
+        SQLSMALLINT,
+        *mut SQLWCHAR,
+        *mut SQLINTEGER,
+        *mut SQLWCHAR,
+        SQLSMALLINT,
+        *mut SQLSMALLINT,
+    ) -> SQLRETURN;
+    type GetDiagFieldFn = unsafe extern "system" fn(
+        SQLSMALLINT,
+        SQLHANDLE,
+        SQLSMALLINT,
+        SQLSMALLINT,
+        SQLPOINTER,
         SQLSMALLINT,
         *mut SQLSMALLINT,
     ) -> SQLRETURN;
@@ -142,12 +163,25 @@ mod windows {
     /// Diagnostic message buffer size, matching the capture tool.
     const DIAG_MESSAGE_LENGTH: usize = 1024;
 
+    /// `SQLGetDiagField`'s `SQL_DIAG_RETURNCODE` header identifier.
+    const SQL_DIAG_RETURNCODE: SQLSMALLINT = 1;
+
     /// One diagnostic record returned by `SQLGetDiagRec`.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct DiagnosticRecord {
         pub sql_state: String,
         pub native_error: SQLINTEGER,
         pub message: String,
+    }
+
+    /// One diagnostic record returned by `SQLGetDiagRecW`.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct WideDiagnosticRecord {
+        pub sql_state: String,
+        pub native_error: SQLINTEGER,
+        pub message: String,
+        /// `TextLengthPtr`, in UTF-16 units.
+        pub text_length: SQLSMALLINT,
     }
 
     /// The Driver Manager entrypoints used by the lifecycle and query runs.
@@ -159,6 +193,9 @@ mod windows {
         disconnect: DisconnectFn,
         free_handle: FreeHandleFn,
         get_diag_rec: GetDiagRecFn,
+        get_diag_rec_w: GetDiagRecWFn,
+        get_diag_field: GetDiagFieldFn,
+        get_diag_field_w: GetDiagFieldFn,
         exec_direct: ExecDirectFn,
         exec_direct_w: ExecDirectWFn,
         num_result_cols: NumResultColsFn,
@@ -187,6 +224,9 @@ mod windows {
             let disconnect = symbol::<DisconnectFn>(&library, b"SQLDisconnect\0")?;
             let free_handle = symbol::<FreeHandleFn>(&library, b"SQLFreeHandle\0")?;
             let get_diag_rec = symbol::<GetDiagRecFn>(&library, b"SQLGetDiagRec\0")?;
+            let get_diag_rec_w = symbol::<GetDiagRecWFn>(&library, b"SQLGetDiagRecW\0")?;
+            let get_diag_field = symbol::<GetDiagFieldFn>(&library, b"SQLGetDiagField\0")?;
+            let get_diag_field_w = symbol::<GetDiagFieldFn>(&library, b"SQLGetDiagFieldW\0")?;
             let exec_direct = symbol::<ExecDirectFn>(&library, b"SQLExecDirect\0")?;
             let exec_direct_w = symbol::<ExecDirectWFn>(&library, b"SQLExecDirectW\0")?;
             let num_result_cols = symbol::<NumResultColsFn>(&library, b"SQLNumResultCols\0")?;
@@ -208,6 +248,9 @@ mod windows {
                 disconnect,
                 free_handle,
                 get_diag_rec,
+                get_diag_rec_w,
+                get_diag_field,
+                get_diag_field_w,
                 exec_direct,
                 exec_direct_w,
                 num_result_cols,
@@ -291,38 +334,201 @@ mod windows {
 
             let mut number: SQLSMALLINT = 1;
             loop {
-                let mut state = [0; 6];
-                let mut native_error: SQLINTEGER = 0;
-                let mut message = vec![0; DIAG_MESSAGE_LENGTH];
-                let mut text_length: SQLSMALLINT = 0;
-                // SAFETY: the handle is live, the buffers are writable for
-                // their stated lengths, and `number` starts at 1.
-                let return_code = unsafe {
-                    (self.get_diag_rec)(
-                        handle_type,
-                        handle,
-                        number,
-                        state.as_mut_ptr(),
-                        &mut native_error,
-                        message.as_mut_ptr(),
-                        message.len() as SQLSMALLINT,
-                        &mut text_length,
-                    )
-                };
-                if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
+                let (return_code, record, _) = self.get_diag_rec(
+                    handle_type,
+                    handle,
+                    number,
+                    DIAG_MESSAGE_LENGTH as SQLSMALLINT,
+                );
+                let Some(record) = record.filter(|_| passed(return_code)) else {
                     break;
-                }
-
-                let length = usize::try_from(text_length).unwrap_or(0).min(message.len());
-                let message = nul_terminated(&message[..length]);
-                records.push(DiagnosticRecord {
-                    sql_state: ascii(&state),
-                    native_error,
-                    message: decode_ansi(message),
-                });
+                };
+                records.push(record);
                 number += 1;
             }
             records
+        }
+
+        /// `SQLGetDiagRec` for one record with an explicit message buffer
+        /// length in ANSI bytes. Returns the return code, the record when the
+        /// call passed, and `TextLengthPtr`.
+        pub fn get_diag_rec(
+            &self,
+            handle_type: SQLSMALLINT,
+            handle: SQLHANDLE,
+            rec_number: SQLSMALLINT,
+            message_length: SQLSMALLINT,
+        ) -> (SQLRETURN, Option<DiagnosticRecord>, SQLSMALLINT) {
+            let mut state = [0u8; 6];
+            let mut native_error: SQLINTEGER = 0;
+            let mut message = vec![0u8; usize::try_from(message_length).unwrap_or(0).max(1)];
+            let mut text_length: SQLSMALLINT = 0;
+            // SAFETY: the handle is live, the buffers are writable for their
+            // stated lengths, and the message buffer is at least one byte.
+            let return_code = unsafe {
+                (self.get_diag_rec)(
+                    handle_type,
+                    handle,
+                    rec_number,
+                    state.as_mut_ptr(),
+                    &mut native_error,
+                    message.as_mut_ptr(),
+                    message_length,
+                    &mut text_length,
+                )
+            };
+            let record = passed(return_code).then(|| DiagnosticRecord {
+                sql_state: ascii(&state),
+                native_error,
+                message: decode_ansi(nul_terminated(&message)),
+            });
+            (return_code, record, text_length)
+        }
+
+        /// `SQLGetDiagRecW` for one record with an explicit message buffer
+        /// length in `SQLWCHAR` units.
+        pub fn get_diag_rec_w(
+            &self,
+            handle_type: SQLSMALLINT,
+            handle: SQLHANDLE,
+            rec_number: SQLSMALLINT,
+            message_length: SQLSMALLINT,
+        ) -> (SQLRETURN, Option<WideDiagnosticRecord>) {
+            let mut state = [0u16; 6];
+            let mut native_error: SQLINTEGER = 0;
+            let mut message = vec![0u16; usize::try_from(message_length).unwrap_or(0).max(1)];
+            let mut text_length: SQLSMALLINT = 0;
+            // SAFETY: the handle is live, the buffers are writable for their
+            // stated lengths in UTF-16 units, and the message buffer is at
+            // least one unit.
+            let return_code = unsafe {
+                (self.get_diag_rec_w)(
+                    handle_type,
+                    handle,
+                    rec_number,
+                    state.as_mut_ptr(),
+                    &mut native_error,
+                    message.as_mut_ptr(),
+                    message_length,
+                    &mut text_length,
+                )
+            };
+            let record = passed(return_code).then(|| WideDiagnosticRecord {
+                sql_state: wide_text(&state),
+                native_error,
+                message: wide_text(&message),
+                text_length,
+            });
+            (return_code, record)
+        }
+
+        /// `SQLGetDiagField` for an integer field (`SQL_DIAG_NUMBER` or
+        /// `SQL_DIAG_NATIVE`); `BufferLength` is ignored for integer types.
+        pub fn get_diag_field_count(
+            &self,
+            handle_type: SQLSMALLINT,
+            handle: SQLHANDLE,
+            rec_number: SQLSMALLINT,
+            identifier: SQLSMALLINT,
+        ) -> (SQLRETURN, SQLINTEGER) {
+            let mut value: SQLINTEGER = 0;
+            // SAFETY: the handle is live and the integer output cell is
+            // writable; integer fields ignore `BufferLength`.
+            let return_code = unsafe {
+                (self.get_diag_field)(
+                    handle_type,
+                    handle,
+                    rec_number,
+                    identifier,
+                    (&mut value as *mut SQLINTEGER).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            (return_code, value)
+        }
+
+        /// `SQLGetDiagField` for `SQL_DIAG_RETURNCODE`, which is a
+        /// `SQLRETURN`.
+        pub fn get_diag_field_return_code(
+            &self,
+            handle_type: SQLSMALLINT,
+            handle: SQLHANDLE,
+            rec_number: SQLSMALLINT,
+        ) -> (SQLRETURN, SQLRETURN) {
+            let mut value: SQLRETURN = 0;
+            // SAFETY: the handle is live and the `SQLRETURN` output cell is
+            // writable; `RecNumber` is ignored for this header field.
+            let return_code = unsafe {
+                (self.get_diag_field)(
+                    handle_type,
+                    handle,
+                    rec_number,
+                    SQL_DIAG_RETURNCODE,
+                    (&mut value as *mut SQLRETURN).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            (return_code, value)
+        }
+
+        /// `SQLGetDiagField` for a character field, in ANSI bytes. A negative
+        /// `buffer_length` is passed through so the call can reject it.
+        pub fn get_diag_field_character(
+            &self,
+            handle_type: SQLSMALLINT,
+            handle: SQLHANDLE,
+            rec_number: SQLSMALLINT,
+            identifier: SQLSMALLINT,
+            buffer_length: SQLSMALLINT,
+        ) -> (SQLRETURN, Vec<u8>, SQLSMALLINT) {
+            let mut buffer = vec![0u8; usize::try_from(buffer_length).unwrap_or(0).max(1)];
+            let mut length: SQLSMALLINT = 0;
+            // SAFETY: the handle is live and the text buffer is writable for
+            // at least one byte; `buffer_length` is the caller's stated length.
+            let return_code = unsafe {
+                (self.get_diag_field)(
+                    handle_type,
+                    handle,
+                    rec_number,
+                    identifier,
+                    buffer.as_mut_ptr().cast(),
+                    buffer_length,
+                    &mut length,
+                )
+            };
+            (return_code, buffer, length)
+        }
+
+        /// `SQLGetDiagFieldW` for a character field, with a byte
+        /// `buffer_length`; the buffer is sized in UTF-16 units.
+        pub fn get_diag_field_character_w(
+            &self,
+            handle_type: SQLSMALLINT,
+            handle: SQLHANDLE,
+            rec_number: SQLSMALLINT,
+            identifier: SQLSMALLINT,
+            buffer_length: SQLSMALLINT,
+        ) -> (SQLRETURN, Vec<u16>, SQLSMALLINT) {
+            let units = (usize::try_from(buffer_length).unwrap_or(0) / 2).max(1);
+            let mut buffer = vec![0u16; units];
+            let mut length: SQLSMALLINT = 0;
+            // SAFETY: the handle is live and the text buffer is writable for
+            // `units` UTF-16 units; `buffer_length` is the caller's stated
+            // byte length.
+            let return_code = unsafe {
+                (self.get_diag_field_w)(
+                    handle_type,
+                    handle,
+                    rec_number,
+                    identifier,
+                    buffer.as_mut_ptr().cast(),
+                    buffer_length,
+                    &mut length,
+                )
+            };
+            (return_code, buffer, length)
         }
 
         /// `SQLExecDirect` with a NUL-terminated ANSI statement.
@@ -702,12 +908,27 @@ mod windows {
             return Outcome::Failure;
         }
 
+        if let Err(failure) = super::diagnostics::run_diagnostics(&manager, dbc, &cases) {
+            println!("FAIL {}: {}", failure.step, failure.detail);
+            return Outcome::Failure;
+        }
+
+        if let Err(failure) = super::diagnostics::run_cleanup(&manager, dbc, env) {
+            println!("FAIL {}: {}", failure.step, failure.detail);
+            return Outcome::Failure;
+        }
+
         let return_code = manager.disconnect(dbc);
         if !passed(return_code) {
             return report_failure(&manager, SQL_HANDLE_DBC, dbc, "SQLDisconnect", return_code);
         }
         cleanup.connected = false;
         println!("PASS  SQLDisconnect");
+
+        if let Err(failure) = super::diagnostics::run_second_disconnect(&manager, dbc) {
+            println!("FAIL {}: {}", failure.step, failure.detail);
+            return Outcome::Failure;
+        }
 
         let return_code = manager.free_handle(SQL_HANDLE_DBC, dbc);
         if !passed(return_code) {
