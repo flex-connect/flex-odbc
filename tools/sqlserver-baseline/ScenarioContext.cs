@@ -936,17 +936,20 @@ internal sealed class ScenarioContext
         bool nullPointer = false,
         int? textLength = null,
         string role = "assert",
-        string[]? match = null)
+        string[]? match = null,
+        string handle = "stmt")
     {
         byte[]? text = nullPointer ? null : Ansi(sql ?? string.Empty);
         int length = textLength ?? Odbc.SQL_NTS;
         // Record the distinguishing inputs so the replay runner can reproduce
         // the call: the full text, the explicit TextLength, and the prefix the
-        // length covers. Existing NTS calls keep the two-key args shape.
+        // length covers. Existing NTS calls keep the two-key args shape. The
+        // handle name defaults to "stmt" so callers that pass a second
+        // statement can record "stmt2" for the replay runner to resolve.
         Dictionary<string, object?> args = textLength is null
-            ? Args(("handle", "stmt"), ("sql", nullPointer ? null : sql))
+            ? Args(("handle", handle), ("sql", nullPointer ? null : sql))
             : Args(
-                ("handle", "stmt"),
+                ("handle", handle),
                 ("sql", sql),
                 ("textLength", textLength.Value),
                 ("executedText", sql is null

@@ -370,6 +370,10 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "set_desc_rec_implicit_apd_rec_zero",
         "known capture/host deviation: SQLSRV32 returns 07006 for record 0 on an implicitly allocated APD; the host follows the ODBC 3.5 reference and returns 07009 (docs/deferred.md)",
     ),
+    (
+        "concurrency_limit_second_statement_busy",
+        "D17 busy state not enforced by the mock or CSV backends (F3/G10); remove when implemented",
+    ),
 ];
 
 /// Whether the replay policy admits a scenario.

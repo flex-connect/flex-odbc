@@ -202,6 +202,7 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "get_cursor_name_w_after_free",
     "get_cursor_name_w_negative_buffer_length",
     "get_cursor_name_w_sql_nts_buffer_length",
+    "concurrency_limit_second_statement_busy",
     "describe_col_timestamp",
     "describe_col_bit",
     "describe_col_double",
