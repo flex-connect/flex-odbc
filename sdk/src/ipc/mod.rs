@@ -12,10 +12,16 @@
 //! writer and reader threads never share a lock. For the pipe, `ipc::frame` is
 //! a private codec: the framing bytes never cross this seam.
 //!
-//! Dropping a half closes that end of the session. Aborting the process stays
-//! the supervisor's action: `Sidecar::terminate` kills the child, which closes
-//! the pipe and unblocks the threads. Per-message deadlines and a session
-//! supervisor are separate, dependent slices.
+//! Dropping a half closes that end of the session. A transport also exposes a
+//! [`SessionAbort`], the action a missed deadline requires: the pipe kills and
+//! reaps the child, which closes the pipe and unblocks the threads, while a
+//! remote transport cancels the RPC or trips its cancellation token.
+//!
+//! The per-request deadline stays enforced by the sidecar's waiter
+//! (`ipc.timeout.ms`), not by [`SessionReceiver::recv`]. The pipe cannot
+//! interrupt a synchronous read except by closing it, so the deadline is not a
+//! `recv` parameter; [`SessionAbort`] is the seam's cancellation token, and the
+//! supervisor applies the deadline and calls it.
 //!
 //! ## Message dispatch
 //!
@@ -66,9 +72,16 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// The pipe implementation frames each message with `ipc::frame`; that codec
 /// is private to the pipe. A future transport may encode differently.
 pub trait SessionTransport: Send + 'static {
-    /// Split into independently owned send and receive halves so the sidecar's
-    /// writer and reader threads never share a lock.
-    fn into_split(self: Box<Self>) -> (Box<dyn SessionSender>, Box<dyn SessionReceiver>);
+    /// Split into independently owned send and receive halves plus the abort
+    /// action, so the sidecar's writer and reader threads never share a lock.
+    fn into_split(self: Box<Self>) -> SessionParts;
+}
+
+/// The owned halves and abort action produced by splitting a session.
+pub struct SessionParts {
+    pub sender: Box<dyn SessionSender>,
+    pub receiver: Box<dyn SessionReceiver>,
+    pub abort: Box<dyn SessionAbort>,
 }
 
 /// The send half of a session.
@@ -79,4 +92,14 @@ pub trait SessionSender: Send + 'static {
 /// The receive half of a session.
 pub trait SessionReceiver: Send + 'static {
     fn recv(&mut self) -> Result<Response, IpcError>;
+}
+
+/// The transport's response to a missed deadline.
+///
+/// It MUST unblock an in-progress [`SessionReceiver::recv`], so a caller waiting
+/// on a response fails instead of hanging. The pipe kills and reaps the child,
+/// which closes the pipe; a remote transport cancels the RPC or trips its
+/// cancellation token. Idempotent and safe to call concurrently.
+pub trait SessionAbort: Send + Sync + 'static {
+    fn abort(&self);
 }
