@@ -34,6 +34,33 @@ function Find-Dumpbin {
     return $null
 }
 
+function Get-DumpbinExports {
+    # Actual export names from `dumpbin /exports`, parsed from the table's
+    # ordinal/hint/RVA/name rows. Stdout only: see the note at the top.
+    param([string]$Dumpbin, [string]$Dll)
+    $names = @()
+    foreach ($line in (& $Dumpbin /nologo /exports $Dll)) {
+        if ($line -match '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)') {
+            $names += $Matches[1]
+        }
+    }
+    return $names
+}
+
+function Read-ExportList {
+    # First whitespace-delimited token of each non-blank, non-`#` line.
+    param([string]$Path)
+    $names = @()
+    foreach ($line in Get-Content $Path) {
+        $trimmed = $line.Trim()
+        if ($trimmed -eq '' -or $trimmed.StartsWith('#')) {
+            continue
+        }
+        $names += ($trimmed -split '\s+')[0]
+    }
+    return $names
+}
+
 function Restore-QuietEnv {
     param([hashtable]$Saved)
     foreach ($name in @($Saved.Keys)) {
@@ -47,6 +74,7 @@ function Restore-QuietEnv {
 }
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+
 
 $savedEnv = @{
     CARGO_TERM_COLOR = [Environment]::GetEnvironmentVariable("CARGO_TERM_COLOR")
@@ -104,78 +132,17 @@ try {
         if (-not $Dumpbin) {
             Write-Warning "dumpbin.exe not found; skipping the export-table check."
         } else {
-            $expected = @(
-                'SQLAllocHandle', 'SQLFreeHandle',
-                'SQLAllocEnv', 'SQLFreeEnv',
-                'SQLAllocConnect', 'SQLFreeConnect',
-                'SQLSetEnvAttr',
-                'SQLConnect', 'SQLConnectW', 'SQLDriverConnect', 'SQLDriverConnectW', 'SQLDisconnect',
-                'SQLPrepare', 'SQLPrepareW',
-                'SQLExecDirect', 'SQLExecDirectW',
-                'SQLExecute',
-                'SQLFreeStmt',
-                'SQLCloseCursor',
-                'SQLCopyDesc',
-                'SQLSetCursorName',
-                'SQLSetCursorNameW',
-                'SQLGetCursorName',
-                'SQLGetCursorNameW',
-                'SQLNativeSql',
-                'SQLNativeSqlW',
-                'SQLCancel', 'SQLCancelHandle',
-                'SQLFetch',
-                'SQLBindCol',
-                'SQLBindParameter',
-                'SQLGetData',
-                'SQLGetDescField',
-                'SQLGetDescFieldW',
-                'SQLGetDescRec',
-                'SQLGetDescRecW',
-                'SQLSetDescField',
-                'SQLSetDescFieldW',
-                'SQLSetDescRec',
-                'SQLNumParams',
-                'SQLDescribeParam',
-                'SQLNumResultCols',
-                'SQLDescribeCol',
-                'SQLDescribeColW',
-                'SQLColAttribute',
-                'SQLColAttributeW',
-                'SQLRowCount',
-                'SQLGetInfo',
-                'SQLGetInfoW',
-                'SQLGetFunctions',
-                'SQLGetTypeInfo',
-                'SQLGetTypeInfoW',
-                'SQLTables',
-                'SQLTablesW',
-                'SQLColumns',
-                'SQLColumnsW',
-                'SQLColumnPrivileges',
-                'SQLColumnPrivilegesW',
-                'SQLPrimaryKeys',
-                'SQLPrimaryKeysW',
-                'SQLForeignKeys',
-                'SQLForeignKeysW',
-                'SQLStatistics',
-                'SQLStatisticsW',
-                'SQLProcedureColumns',
-                'SQLProcedureColumnsW',
-                'SQLProcedures',
-                'SQLProceduresW',
-                'SQLTablePrivileges',
-                'SQLTablePrivilegesW',
-                'SQLGetDiagRec', 'SQLGetDiagRecW', 'SQLGetDiagField', 'SQLGetDiagFieldW',
-                'SQLSetStmtAttr', 'SQLSetStmtAttrW', 'SQLGetStmtAttr', 'SQLGetStmtAttrW',
-                'SQLSetConnectAttr', 'SQLSetConnectAttrW', 'SQLGetConnectAttr', 'SQLGetConnectAttrW'
-            )
-            # Stdout only. Do not add 2>&1: see the note at the top of this file.
-            $exports = (& $Dumpbin /nologo /exports $Dll) -join "`n"
-            $missing = @($expected | Where-Object { $exports -notmatch "\b$_\b" })
+            $expected = @(Read-ExportList (Join-Path $RepoRoot "sdk\abi-tests\exported-symbols.txt"))
+            $actual = @(Get-DumpbinExports $Dumpbin $Dll | Where-Object { $_ -like 'SQL*' })
+            $missing = @($expected | Where-Object { $actual -notcontains $_ })
+            $unexpected = @($actual | Where-Object { $expected -notcontains $_ })
             if ($missing.Count -gt 0) {
                 throw "Missing exports: $($missing -join ', ')"
             }
-            Write-Host "All $($expected.Count) ODBC exports are present in $Dll." -ForegroundColor Green
+            if ($unexpected.Count -gt 0) {
+                throw "Unexpected exports: $($unexpected -join ', ')"
+            }
+            Write-Host "All $($expected.Count) ODBC exports match $Dll." -ForegroundColor Green
 
             $SetupDll = Join-Path $RepoRoot "target\release\flex_odbc_setup.dll"
             if (-not (Test-Path $SetupDll)) {
@@ -187,12 +154,16 @@ try {
                 throw "flex_odbc_setup.dll was not produced by the build."
             }
             $setupExpected = @('ConfigDSN', 'ConfigDSNW')
-            $setupExports = (& $Dumpbin /nologo /exports $SetupDll) -join "`n"
-            $setupMissing = @($setupExpected | Where-Object { $setupExports -notmatch "\b$_\b" })
+            $setupActual = @(Get-DumpbinExports $Dumpbin $SetupDll | Where-Object { $_ -like 'ConfigDSN*' })
+            $setupMissing = @($setupExpected | Where-Object { $setupActual -notcontains $_ })
+            $setupUnexpected = @($setupActual | Where-Object { $setupExpected -notcontains $_ })
             if ($setupMissing.Count -gt 0) {
                 throw "Missing setup exports: $($setupMissing -join ', ')"
             }
-            Write-Host "ConfigDSN and ConfigDSNW are present in $SetupDll." -ForegroundColor Green
+            if ($setupUnexpected.Count -gt 0) {
+                throw "Unexpected setup exports: $($setupUnexpected -join ', ')"
+            }
+            Write-Host "ConfigDSN and ConfigDSNW match $SetupDll." -ForegroundColor Green
         }
 
         # The sample is compiled first and driven as an external process: the

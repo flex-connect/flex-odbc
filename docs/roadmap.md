@@ -221,7 +221,7 @@ they are scoped to their connection in every message.
 
 **D2 — one PR per function, one commit pair per function.** Shared files
 (`proto/*.proto`, the dispatch `match`, `ffi/`, the export list
-`sdk/abi-tests/exported-symbols.txt` (mirrored in `sdk/abi-tests/tests/exports.rs`
+`sdk/abi-tests/exported-symbols.txt` (read by `sdk/abi-tests/tests/exports.rs`
 and `scripts/test.ps1`), `tools/sqlserver-baseline/`, and the three sample
 dispatchers) change once per PR instead of colliding across functions. Within
 the function PR: the tester's fixture commit (scenarios, captured JSON,
@@ -346,7 +346,8 @@ returns `SQL_ERROR`/`08003` unless the connection is open (D1).
 2. Proto messages, `Request`/`Response` oneof entries, and Rust dispatch.
 3. Mock sidecar handler plus failure modes.
 4. Rust, C#, and Java sample dispatchers (all three implement protocol v1).
-5. `sdk/abi-tests` `EXPORTED` and behavior tests; `scripts/test.ps1` expected list.
+5. One line in `sdk/abi-tests/exported-symbols.txt` and the ABI behavior tests;
+   `scripts/test.ps1` reads the same list.
 6. Conformance tests for success and error paths.
 7. Docs: README capability list, `DEVELOPMENT.md`, and the CLAUDE.md
    follow-up list where relevant.
