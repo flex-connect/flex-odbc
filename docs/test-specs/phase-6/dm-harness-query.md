@@ -102,9 +102,10 @@ Through the DM, for each query case:
   row. Each fixed binding's indicator is the C type's size, and the bound
   values match the baseline cells (ids and bits exactly, the double within the
   baseline comparison tolerance).
-- `SQLGetData` on a bound column is `SQL_ERROR` with `07009`: the Driver
-  Manager screens bound columns on behalf of the application. Record the
-  observed behavior in `docs/deferred.md` if it differs from this.
+- `SQLGetData` on a bound column: the ODBC 2.x Driver Manager screens it with
+  `SQL_ERROR`/`07009`; the ODBC 3.x DM reaches the driver, which reads the cell
+  (the direct-ABI rule). Accept either, and print a `NOTE` for the 3.x path.
+  Record the observed behavior in `docs/deferred.md`.
 - NULL: `select cast(null as int) as nullable_value` with no binding returns
   one row; `SQLFetch` is `SQL_SUCCESS`, `SQLGetData(SQL_C_CHAR)` is
   `SQL_SUCCESS` with indicator `SQL_NULL_DATA`, and the next read of that
@@ -135,7 +136,8 @@ Through the DM, for each query case:
   genuine coverage failures, and record the observation in `docs/deferred.md`
   with the call, the observed return code/SQLSTATE, and the direct-ABI rule it
   differs from. Do not hide a gap by relaxing an expectation.
-- The known bound-column `SQLGetData` `07009` is expected and is not a failure.
+- The known 2.x-DM bound-column `SQLGetData` `07009` is expected; the 3.x DM
+  path returns the direct-ABI success instead, with a `NOTE`.
 
 ## Acceptance
 

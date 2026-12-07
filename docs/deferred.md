@@ -596,8 +596,9 @@ driver behavior to resolve an item silently.
   gate stays hermetic. The same invocation now covers the query flow
   (`SQLExecDirect`, result metadata, mixed `SQLBindCol`/`SQLFetch`/`SQLGetData`,
   NULL, and truncation) through the Driver Manager on the lifecycle's
-  connection; the bound-column `SQLGetData` `07009` screening is expected and
-  is not a gap. That screen, and the mixed-binding reads of unbound columns
+  connection; the 2.x DM's bound-column `SQLGetData` `07009` screening is
+  expected and is not a gap; the 3.x DM reads the cell (the direct-ABI rule)
+  and the tier accepts either with a `NOTE`. That screen, and the mixed-binding reads of unbound columns
   below a higher bound column, rely on the Driver Manager honoring the
   driver's `SQL_GETDATA_EXTENSIONS` of `SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER`
   (no `SQL_GD_BOUND`); a DM build that relaxes the screen takes the harness's
@@ -1009,6 +1010,11 @@ driver behavior to resolve an item silently.
   is also bound. The captured `07009` is a Driver-Manager/SQL Server
   restriction, so `bind_col_get_data_after_fetch` stays `flex`/`dm` and
   reference-only; the host adds no bound-column check.
+- 3.x DM note (2026-12-07): once the pre-connect `SQLGetInfo` relaxation makes
+  the DM classify flex-odbc as ODBC 3.x, the DM no longer screens the bound
+  column; the driver reads the cell (the direct-ABI rule) and the DM tier
+  accepts either with a `NOTE`. The `07009` capture remains the 2.x-DM
+  behavior.
 - Needed: none.
 
 ### 2026-12-02 — Row-wise and array binding are not captured — open

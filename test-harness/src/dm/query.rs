@@ -614,18 +614,20 @@ fn check_mixed_binding(
             let mut buffer = vec![0u8; VALUE_BUFFER_LENGTH];
             let mut indicator: SQLLEN = 0;
             let return_code = manager.get_data(handle, 1, SQL_C_CHAR, &mut buffer, &mut indicator);
-            if return_code != SQL_ERROR || first_state(manager, handle).as_deref() != Some("07009")
-            {
+            let state = first_state(manager, handle);
+            if return_code == SQL_ERROR && state.as_deref() == Some("07009") {
+                // The ODBC 2.x DM screens bound columns with 07009.
+            } else if matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO) {
+                // The ODBC 3.x DM reaches the driver, which reads the cell (the
+                // direct-ABI rule). This is a DM-version difference, not a
+                // coverage failure.
                 println!(
-                    "NOTE {step}: the Driver Manager did not screen the bound column ({return_code} {:?}); the direct-ABI rule is SQLGetData reads the cell",
-                    first_state(manager, handle)
+                    "NOTE {step}: the Driver Manager did not screen the bound column ({return_code}); the direct-ABI rule is SQLGetData reads the cell"
                 );
+            } else {
                 return Err(Failure::mismatch(
                     step,
-                    format!(
-                        "expected SQL_ERROR/07009, got {return_code} {:?}",
-                        first_state(manager, handle)
-                    ),
+                    format!("expected SQL_ERROR/07009 or success, got {return_code} {state:?}"),
                 ));
             }
         }
