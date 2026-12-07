@@ -284,9 +284,11 @@ an elevated Administrator. `SetupSchema` names the property JSON and
 `scripts\cleanup-local.ps1` removes leftover local state from the primary
 checkout: the `.worktrees\configdsn-add` and `.worktrees\build-register`
 worktrees, `target\local-setup`, `target\arch-review-snapshot`, superseded queue
-task files, and any `target\register-*` artifacts. It re-points registration at
-the primary `target\release` first, because the installed driver entry can name
-a worktree that the cleanup removes.
+task files, and any `target\register-*` artifacts. Only `-Register` and
+`-RegisterOnly` re-point registration at the primary `target\release`: a plain
+cleanup refuses (`-Force` warns instead) while the installed `Setup` or
+`SetupSchema` still points into a worktree it would remove, so pass `-Register`
+to re-point first.
 
 ```powershell
 .\scripts\cleanup-local.ps1 -WhatIf        # preview; no build, registry, removal, or branch delete

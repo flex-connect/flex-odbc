@@ -295,8 +295,10 @@ $FeatBranches = @(& git -C $Primary for-each-ref --format='%(refname:short)' 're
 
 Write-Host "Primary worktree: $Primary"
 Write-Host 'Plan:'
-foreach ($target in $WorktreeTargets) { Write-Host "  remove worktree $target" }
-foreach ($target in $PathTargets) { Write-Host "  remove path     $target" }
+if (-not $RegisterOnly) {
+    foreach ($target in $WorktreeTargets) { Write-Host "  remove worktree $target" }
+    foreach ($target in $PathTargets) { Write-Host "  remove path     $target" }
+}
 if ($Register -or $RegisterOnly) { Write-Host "  register        scripts\build-sdk.ps1 -Register from $Primary" }
 if ($PruneBranch.Count) { Write-Host "  prune branches  $($PruneBranch -join ', ')" }
 Write-Host 'Keep list:'
@@ -313,6 +315,27 @@ if ($dirty.Count -gt 0) {
 }
 foreach ($live in @(Get-LiveLaneState)) {
     $refusals.Add($live)
+}
+$driverKey = 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc'
+if ((Test-Path $driverKey) -and -not ($Register -or $RegisterOnly)) {
+    $registered = $null
+    try {
+        $registered = Get-ItemProperty -Path $driverKey
+    } catch {
+        Write-Warning "Could not read $driverKey`: $_"
+    }
+    if ($registered) {
+        foreach ($name in 'Setup', 'SetupSchema') {
+            $value = $registered.$name
+            if (-not $value) { continue }
+            foreach ($target in @($WorktreeTargets) + @($PathTargets)) {
+                if (Test-Under $value $target) {
+                    $refusals.Add("registered $name points into removal target $target; pass -Register (or -RegisterOnly) to re-point registration at the primary target\release first")
+                    break
+                }
+            }
+        }
+    }
 }
 if ($refusals.Count -gt 0) {
     $message = "Cleanup refused: $($refusals -join '; '). " +
