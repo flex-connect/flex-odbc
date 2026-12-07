@@ -392,13 +392,12 @@ These are not phases and have no implementation or capture today:
 - **Multiple result sets** — `SQLMoreResults` and multiple-result batches.
 - **Bookmarks** — `SQL_ATTR_USE_BOOKMARKS`, `SQL_C_BOOKMARK`/
   `SQL_C_VARBOOKMARK`, and binding column 0 (currently `07006`).
-- **`SQLDriverConnect` prompting** — designed in ADR 0005 and
-  `docs/setup-dialog-plan.md`. The setup engine and the setup DLL
-  `ConfigDSN`/`ConfigDSNW` headless and generic-dialog paths (phase 2) are
-  implemented, and phase 3a resolves `DSN=` at connect and completes
-  `OutConnectionString`. The driver still ignores `SQL_DRIVER_PROMPT`/
-  `COMPLETE`/`COMPLETE_REQUIRED` and the `HWND` and behaves as no-prompt; it
-  echoes the input when no DSN resolves.
+- **Setup dialog and connect prompting** — designed in ADR 0005 and
+  `docs/setup-dialog-plan.md`, and implemented in phases 1–4: the setup
+  engine, `ConfigDSN`/`ConfigDSNW` (headless and generic dialog), all four
+  `SQLDriverConnect` completion modes, the dialog Test button, and the opt-in
+  `scripts/test-dm.ps1` smoke. Database/schema enumeration and `ConfigDriver`
+  remain deferred (`docs/deferred.md`).
 
 ### Driver Manager end-to-end testing (required)
 
@@ -455,7 +454,7 @@ Tracked separately, not in this plan: read timeouts and out-of-band cancellation
 (#3), Linux/unixODBC (#4), ODBC asynchronous execution
 (`SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`, `SQLCompleteAsync`), and
 remote/gRPC sidecars (future ADR). The setup dialog and connect prompting are
-planned in ADR 0005 and `docs/setup-dialog-plan.md`.
+implemented per ADR 0005 and `docs/setup-dialog-plan.md`.
 
 | Follow-up | Tracking |
 |---|---|
@@ -750,7 +749,7 @@ not change the ledger.
 | 3 | done (bind, marker counting, sidecar-backed describe, parameter execution against the mock, and marker parsing plus substitution in the samples) | `main` | `docs/deferred.md` (no capture, HY009 deviation, output parameters, conversion subset, cross-implementation parameter scenario) |
 | 4 | done | `main` (all six catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, and `SQLPrimaryKeys`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 5 | in progress | `main` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, `SQLGetDescFieldW`, `SQLSetDescFieldW`, `SQLStatisticsW`, `SQLProceduresW`, `SQLGetDescRecW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW`, and `SQLColumnPrivilegesW` landed; the ANSI `SQLForeignKeys` catalog function landed; the ANSI `SQLSetCursorName`, `SQLGetCursorName`, and `SQLNativeSql` host-local functions landed (`SQLNativeSql` as a passthrough) and the wide `SQLNativeSqlW` passthrough landed; the ANSI `SQLSetDescField` descriptor write landed host-local (sharing the `SQLGetDescField` model); the ANSI `SQLCopyDesc` descriptor copy landed host-local; the ANSI `SQLGetDescRec` descriptor record read landed host-local and the wide `SQLGetDescRecW` landed; the ANSI `SQLSetDescRec` descriptor record write landed host-local; the ANSI `SQLStatistics` catalog function landed; the ANSI `SQLProcedures` catalog function landed; the ANSI `SQLProcedureColumns` catalog function landed; the ANSI `SQLTablePrivileges` catalog function landed; the ANSI `SQLColumnPrivileges` catalog function landed; the ADR 0002 slice 2a cancellation protocol, capability negotiation, in-flight record, and `SQLCancel`/`SQLCancelHandle` exports landed, with sidecar interruption (slice 2b) still pending; the reference W-list is complete, and the descriptor record form `SQLSetDescRec` has no wide form because the reference defines only the ANSI function and `odbc32.dll` exports no `SQLSetDescRecW`) | `docs/deferred.md` (row-wise/array binding, descriptor field API) |
-| 6 | in progress (ADR 0005) | `main` (setup engine: schema/DSN, ODBC.INI registry, provider contract, mode matrix; setup DLL `ConfigDSN`/`ConfigDSNW` headless path; generic Win32 dialog with tabs, scrolling, masked secrets, provider precedence, and overwrite/remove confirmations; connect-time DSN resolution and `OutConnectionString` completion; handle-bearing `IM002`/`IM001` diagnostics for a bad driver entry, reported by the four connect entrypoints on a host-only DBC). `SQLDriverConnect` prompting, the Test button, and the DM smoke remain | `docs/deferred.md` (Add-name read-only reference conflict, explicit DRIVER with DSN, prompting, Test button, DM smoke, DM observation of the config-failure record) |
+| 6 | in progress (ADR 0005; setup dialog and prompting done, DM tier pending) | `main` (setup engine: schema/DSN, ODBC.INI registry, provider contract, mode matrix; setup DLL `ConfigDSN`/`ConfigDSNW` headless path; generic Win32 dialog with tabs, scrolling, masked secrets, provider precedence, and overwrite/remove confirmations; connect-time DSN resolution and `OutConnectionString` completion; handle-bearing `IM002`/`IM001` diagnostics for a bad driver entry, reported by the four connect entrypoints on a host-only DBC). `SQLDriverConnect` prompting, the dialog Test button, and the opt-in DM smoke are implemented | `docs/deferred.md` (Add-name read-only reference conflict, explicit DRIVER with DSN, database/schema enumeration, DM observation of the config-failure record) |
 
 The Phase 3 entry keeps its three functions in one branch and PR. That is a
 delivery-boundary exception to D18: `SQLBindParameter`, `SQLNumParams`, and

@@ -1,8 +1,8 @@
 # ADR 0005: Setup dialog and SQLDriverConnect prompting
 
 - **Status:** Accepted; the setup engine and the `ConfigDSN` headless and
-  dialog paths (phases 1–2) are implemented; `SQLDriverConnect` prompting
-  remains.
+  dialog paths (phases 1–2), `SQLDriverConnect` prompting (phase 3), and the
+  dialog Test button plus the opt-in DM smoke (phase 4) are implemented.
 - **Date:** 2026-12-05
 - **Deciders:** project owner
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (IPC
