@@ -295,3 +295,33 @@ Source Administrator loads it for Add, Configure, and Remove. System DSNs need
 an elevated Administrator. `SetupSchema` names the property JSON and
 `SetupProvider` optionally replaces the generic dialog. Tests still load
 `flex_odbc.dll` directly; `scripts/test.ps1` stays hermetic and DM-free.
+
+## Local cleanup
+
+`scripts\cleanup-local.ps1` removes leftover local state from the primary
+checkout: the `.worktrees\configdsn-add` and `.worktrees\build-register`
+worktrees, `target\local-setup`, `target\arch-review-snapshot`, superseded queue
+task files, and any `target\register-*` artifacts. Only `-Register` and
+`-RegisterOnly` re-point registration at the primary `target\release`: a plain
+cleanup refuses (`-Force` warns instead) while the installed `Setup` or
+`SetupSchema` still points into a worktree it would remove, so pass `-Register`
+to re-point first.
+
+```powershell
+.\scripts\cleanup-local.ps1 -WhatIf        # preview even when the gate would refuse; warnings state what a real run needs
+.\scripts\cleanup-local.ps1 -Register      # re-register from the primary root, then clean up
+.\scripts\cleanup-local.ps1 -RegisterOnly  # re-register only
+.\scripts\cleanup-local.ps1 -PruneBranch feat/name  # also delete that merged, unchecked-out branch
+```
+
+The script resolves the primary worktree from `git worktree list` and refuses to
+act unless it is on `main` with a clean `git status`, and unless no queue runner
+or live claimed task is active; `-Force` downgrades a refusal to a warning. A
+hard-coded keep list always protects the active lane worktree,
+`target\queue\tasks.json` and its lock, the queue logs, and the architect
+checkpoints. Branches are never deleted by default: `-PruneBranch` names them,
+and a branch is deleted with `git branch -D` only after `gh` confirms a merged PR
+(or, without `gh`, `origin/main` ancestry) and no worktree has it checked out.
+Finally the script reports `Get-OdbcDriver`, `Get-OdbcDsn`, and the installed
+`Setup`/`SetupSchema` values, flagging any that do not point under the primary
+`target\release`.

@@ -609,12 +609,23 @@ dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj    # C# sample
 mvn -B -f samples\java-sample\pom.xml test                     # Java sample
 .\scripts\test.ps1                                             # Rust, all samples, replay, queries, exports
 .\scripts\build-sdk.ps1 -Register                              # build and register the 64-bit driver locally (elevated)
+.\scripts\cleanup-local.ps1 -WhatIf                            # preview leftover worktree/target cleanup; no destructive action
+.\scripts\cleanup-local.ps1 -Register                          # re-register from the primary main checkout, then clean up
 .\scripts\test-dm.ps1                                          # DM lifecycle + query coverage against an already-provisioned DSN
 .\scripts\test-dm.ps1 -Provision                               # create the missing HKLM driver and HKCU DSN (elevated), run, clean up
 .\scripts\build-sdk.ps1; .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup   # the CI dm-tier job sequence
 .\scripts\test-dm.ps1 -SetupSmoke                              # interactive odbcad32 Test-button smoke (local only)
 dotnet run --project tools\sqlserver-baseline -c Release -- all   # re-capture both baselines
 ```
+
+`scripts/cleanup-local.ps1` acts on the primary worktree resolved from
+`git worktree list`, never on the worktree it is run from. It refuses unless the
+primary is on `main` and clean and no queue runner or live claimed task is
+active (`-Force` downgrades a refusal to a warning), and it always keeps the
+active lane worktree and `target/queue` state. `feat/*` branches are deleted
+only when named with `-PruneBranch`, confirmed merged, and checked out nowhere;
+`-WhatIf` previews every removal and branch delete and runs no build or registry
+write.
 
 Cross-implementation conformance needs the sidecar artifacts built and their
 commands configured:
