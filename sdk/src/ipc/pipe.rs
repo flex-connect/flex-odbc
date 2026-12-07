@@ -249,7 +249,13 @@ mod tests {
     }
 
     #[test]
-    fn pipe_abort_kills_and_reaps_the_child_once() {
+    fn pipe_abort_takes_and_kills_the_child_once() {
+        // This proves the slot is taken and the child killed. Reaping (the
+        // `wait` after `kill`) cannot be observed through `std` once the
+        // `Child` moves into the slot; the kill-and-reap integration guarantee
+        // is covered by
+        // `test-harness/tests/ipc_deadline.rs::blocked_frame_write_is_bounded_by_the_deadline`
+        // (`process_exited`).
         let mut child = Command::new("cmd")
             .args(["/c", "ping -n 30 127.0.0.1"])
             .stdin(Stdio::piped())
@@ -273,7 +279,7 @@ mod tests {
 
         assert!(
             child_slot.lock().expect("child lock").is_none(),
-            "abort takes and reaps the child promptly"
+            "abort takes the child out of the slot promptly"
         );
         // A second abort has nothing left to take and returns.
         abort.abort();

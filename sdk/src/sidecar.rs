@@ -756,13 +756,19 @@ mod tests {
         }
     }
 
-    /// A `Sidecar` with no threads, a live writer channel, and a recording
-    /// abort, so policy can be tested without spawning a process.
+    /// A `Sidecar` with finished thread handles, a live writer channel, and a
+    /// recording abort, so policy can be tested without spawning a process.
+    ///
+    /// The handles make `abort_session` (which leaves them for `terminate` or
+    /// `Drop` to join) distinguishable from `terminate` (which joins and takes
+    /// them) without blocking.
     fn test_sidecar(
         timeout: Option<Duration>,
         aborts: Arc<AtomicUsize>,
     ) -> (Sidecar, Receiver<Request>) {
         let (writer, requests) = mpsc::channel::<Request>();
+        let reader = std::thread::spawn(|| {});
+        let writer_thread = std::thread::spawn(|| {});
         let sidecar = Sidecar {
             abort: Box::new(RecordingAbort(aborts)),
             writer: Mutex::new(Some(writer)),
@@ -772,8 +778,8 @@ mod tests {
             in_flight: Arc::new(Mutex::new(None)),
             cancel_slot: Mutex::new(()),
             supports_cancel: AtomicBool::new(false),
-            reader: Mutex::new(None),
-            writer_thread: Mutex::new(None),
+            reader: Mutex::new(Some(reader)),
+            writer_thread: Mutex::new(Some(writer_thread)),
             timeout,
         };
         (sidecar, requests)
@@ -1017,6 +1023,14 @@ mod tests {
             1,
             "the deadline aborts exactly once through the seam"
         );
+        assert!(
+            lock(&sidecar.writer_thread).is_some(),
+            "the deadline aborts through the seam without joining the writer thread"
+        );
+        assert!(
+            lock(&sidecar.reader).is_some(),
+            "the deadline aborts through the seam without joining the reader thread"
+        );
         assert!(lock(&sidecar.pending).is_empty());
         assert!(lock(&sidecar.in_flight).is_none());
     }
@@ -1038,6 +1052,14 @@ mod tests {
             aborts.load(Ordering::SeqCst),
             1,
             "the missed acknowledgement aborts exactly once through the seam"
+        );
+        assert!(
+            lock(&sidecar.writer_thread).is_some(),
+            "the missed acknowledgement aborts through the seam without joining the writer thread"
+        );
+        assert!(
+            lock(&sidecar.reader).is_some(),
+            "the missed acknowledgement aborts through the seam without joining the reader thread"
         );
     }
 }
