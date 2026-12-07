@@ -7,7 +7,7 @@ use flex_odbc_proto::{
     PrepareRequest, request, response,
 };
 
-use crate::odbc::attributes::{AttributeSet, AttributeValue};
+use crate::odbc::attributes::{self, AttributeSet, AttributeValue};
 use crate::odbc::convert::parameter;
 use crate::odbc::convert::types::{is_known_c_type, is_known_sql_type};
 use crate::odbc::descriptor::{
@@ -17,7 +17,7 @@ use crate::odbc::descriptor::{
 };
 use crate::odbc::handles;
 use crate::odbc::parameters;
-use crate::odbc::result_set::{CursorStep, ResultSet};
+use crate::odbc::result_set::{self, CursorStep, ResultSet};
 use crate::odbc::*;
 use crate::platform::encode_ansi;
 
@@ -1090,6 +1090,18 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
         // positions on. They are host-local state, so the snapshot needs no
         // sidecar request and stays valid across the page replacement below.
         let bindings = stmt.ard.bound_columns();
+        let bind_type = stmt.ard.bind_type();
+        // The row-wise bind offset is read once per fetch and never held under
+        // a lock. A column-wise binding (0) or no binding at all contributes no
+        // offset and does not dereference the pointer.
+        let bind_offset = if bindings.is_empty() {
+            0
+        } else {
+            // SAFETY: in row-wise mode the application owns the offset cell and
+            // the reference makes the resulting buffer addresses its
+            // responsibility.
+            unsafe { result_set::bind_offset(bind_type, stmt.ard.bind_offset_ptr()) }
+        };
 
         {
             let mut result_set = handles::lock(&stmt.result);
@@ -1106,7 +1118,14 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
                     // SAFETY: the application guarantees every bound target is
                     // writable for the size its C type selects; the binding was
                     // validated by SQLBindCol.
-                    return unsafe { result_set.write_bound_columns(&stmt.diags, &bindings) };
+                    return unsafe {
+                        result_set.write_bound_columns(
+                            &stmt.diags,
+                            &bindings,
+                            bind_type,
+                            bind_offset,
+                        )
+                    };
                 }
                 CursorStep::NoData => {
                     stmt.diags.record_return(SQL_NO_DATA);
@@ -1163,7 +1182,7 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
             Some(result_set) => match result_set.cursor.replace_page(page) {
                 // SAFETY: as above, for the row the new page positions on.
                 CursorStep::Row => unsafe {
-                    result_set.write_bound_columns(&stmt.diags, &bindings)
+                    result_set.write_bound_columns(&stmt.diags, &bindings, bind_type, bind_offset)
                 },
                 // An empty page, or one that cannot carry another row.
                 CursorStep::More | CursorStep::NoData => {
@@ -4440,6 +4459,27 @@ unsafe fn set_stmt_attr(
         }
     }
 
+    // The row binding orientation and its offset live in the statement's ARD
+    // header, so `SQLSetStmtAttr` and `SQLSetDescField` share one store. Both
+    // take effect on the next fetch and have no cursor/prepared gate.
+    match attribute {
+        SQL_ATTR_ROW_BIND_TYPE => {
+            return match attributes::set_row_bind_type(&stmt.ard, value_pointer as isize) {
+                Ok(AttributeSet::Applied) => SQL_SUCCESS,
+                Ok(AttributeSet::Substituted(message)) => {
+                    stmt.diags.push("01S02", 0, message);
+                    SQL_SUCCESS_WITH_INFO
+                }
+                Err(error) => set_attribute_error(&stmt.diags, error),
+            };
+        }
+        SQL_ATTR_ROW_BIND_OFFSET_PTR => {
+            attributes::set_row_bind_offset_ptr(&stmt.ard, value_pointer as usize);
+            return SQL_SUCCESS;
+        }
+        _ => {}
+    }
+
     // Every statement attribute this host accepts is an integer (or a
     // pointer) passed by value in ValuePtr.
     let cursor_open = attribute == SQL_ATTR_MAX_ROWS && handles::lock(&stmt.result).is_some();
@@ -4541,7 +4581,13 @@ unsafe fn get_stmt_attr(
     }
     stmt.diags.clear();
 
-    let value = if let Some(handle) = stmt.descriptor_handle(attribute) {
+    let value = if attribute == SQL_ATTR_ROW_BIND_TYPE {
+        // The statement getter writes SQLUINTEGER (4 bytes), so a stored value
+        // above SQLUINTEGER::MAX reads back its low 32 bits.
+        AttributeValue::Integer(stmt.ard.bind_type())
+    } else if attribute == SQL_ATTR_ROW_BIND_OFFSET_PTR {
+        AttributeValue::Integer(stmt.ard.bind_offset_ptr() as isize)
+    } else if let Some(handle) = stmt.descriptor_handle(attribute) {
         // The four implicit descriptors are reachable through a stable token,
         // written at SQLULEN width.
         AttributeValue::Integer(handle as isize)

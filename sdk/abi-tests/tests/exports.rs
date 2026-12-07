@@ -368,6 +368,8 @@ const SQL_ATTR_METADATA_ID: i32 = 10014;
 const SQL_ATTR_QUERY_TIMEOUT: i32 = 0;
 const SQL_ATTR_CURSOR_TYPE: i32 = 6;
 const SQL_ATTR_CONCURRENCY: i32 = 7;
+const SQL_ATTR_ROW_BIND_TYPE: i32 = 5;
+const SQL_ATTR_ROW_BIND_OFFSET_PTR: i32 = 23;
 const SQL_ATTR_ROW_ARRAY_SIZE: i32 = 27;
 const SQL_ATTR_APP_ROW_DESC: i32 = 10010;
 const SQL_ATTR_APP_PARAM_DESC: i32 = 10011;
@@ -688,6 +690,42 @@ fn library() -> Library {
     // ABI below.
     unsafe { Library::new(&path) }
         .unwrap_or_else(|error| panic!("could not load {}: {error}", path.display()))
+}
+
+/// Read a `SQLUINTEGER`-width statement attribute through the real DLL.
+fn get_stmt_uinteger(get: GetAttrFn, stmt: SqlHandle, attribute: i32) -> (SqlReturn, u32) {
+    let mut value: u32 = 0;
+    let mut length: i32 = 0;
+    // SAFETY: the caller passes a live statement handle and the output buffer
+    // is a SQLUINTEGER.
+    let return_code = unsafe {
+        get(
+            stmt,
+            attribute,
+            std::ptr::addr_of_mut!(value).cast(),
+            4,
+            &mut length,
+        )
+    };
+    (return_code, value)
+}
+
+/// Read a `SQLPOINTER`-width statement attribute through the real DLL.
+fn get_stmt_pointer(get: GetAttrFn, stmt: SqlHandle, attribute: i32) -> (SqlReturn, SqlHandle) {
+    let mut value: SqlHandle = std::ptr::null_mut();
+    let mut length: i32 = 0;
+    // SAFETY: the caller passes a live statement handle and the output buffer
+    // is a SQLPOINTER.
+    let return_code = unsafe {
+        get(
+            stmt,
+            attribute,
+            std::ptr::addr_of_mut!(value).cast(),
+            std::mem::size_of::<SqlHandle>() as i32,
+            &mut length,
+        )
+    };
+    (return_code, value)
 }
 
 #[test]
@@ -19718,6 +19756,845 @@ fn attributes_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
+}
+
+/// `SQL_ATTR_ROW_BIND_TYPE` is stored in the ARD header and read back at
+/// `SQLUINTEGER` width. A positive row size selects row-wise binding; negative
+/// is `HY024`; a stored value above `SQLUINTEGER::MAX` reads back its low 32
+/// bits. There is no prepared or open-cursor gate.
+#[test]
+fn set_stmt_attr_row_bind_type_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let prepare: Symbol<'_, PrepareFn> =
+        unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+    let get_stmt_attr: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetStmtAttr\0") }.expect("SQLGetStmtAttr");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut length: i32 = 0;
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        // A fresh statement reads the column-wise default.
+        assert_eq!(
+            get_stmt_uinteger(*get_stmt_attr, stmt, SQL_ATTR_ROW_BIND_TYPE),
+            (SQL_SUCCESS, 0)
+        );
+
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_TYPE, 8usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_stmt_uinteger(*get_stmt_attr, stmt, SQL_ATTR_ROW_BIND_TYPE),
+            (SQL_SUCCESS, 8)
+        );
+
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_TYPE, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_stmt_uinteger(*get_stmt_attr, stmt, SQL_ATTR_ROW_BIND_TYPE),
+            (SQL_SUCCESS, 0)
+        );
+
+        // SQLUINTEGER::MAX round-trips unchanged.
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_ROW_BIND_TYPE,
+                u32::MAX as usize as *mut c_void,
+                0
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_stmt_uinteger(*get_stmt_attr, stmt, SQL_ATTR_ROW_BIND_TYPE),
+            (SQL_SUCCESS, u32::MAX)
+        );
+
+        // One above SQLUINTEGER::MAX is stored, and the get writes only the low
+        // 32 bits.
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_ROW_BIND_TYPE,
+                (u32::MAX as usize + 1) as *mut c_void,
+                0
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_stmt_uinteger(*get_stmt_attr, stmt, SQL_ATTR_ROW_BIND_TYPE),
+            (SQL_SUCCESS, 0)
+        );
+
+        // A negative value is HY024 and leaves the stored header unchanged.
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_TYPE, (-1isize) as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY024"
+        );
+        assert_eq!(
+            get_stmt_uinteger(*get_stmt_attr, stmt, SQL_ATTR_ROW_BIND_TYPE),
+            (SQL_SUCCESS, 0)
+        );
+
+        // Prepared and open-cursor sets both succeed.
+        let mut query = b"select customer_id from customers order by customer_id\0".to_vec();
+        assert_eq!(prepare(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_TYPE, 16usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(exec_direct(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_TYPE, 32usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+
+        // A null output pointer writes nothing and succeeds.
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_ROW_BIND_TYPE,
+                std::ptr::null_mut(),
+                0,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+
+        // Null, freed, and disconnected handles are SQL_INVALID_HANDLE.
+        assert_eq!(
+            set_stmt_attr(
+                std::ptr::null_mut(),
+                SQL_ATTR_ROW_BIND_TYPE,
+                8usize as *mut c_void,
+                0
+            ),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            get_stmt_uinteger(*get_stmt_attr, std::ptr::null_mut(), SQL_ATTR_ROW_BIND_TYPE).0,
+            SQL_INVALID_HANDLE
+        );
+
+        let mut freed: SqlHandle = std::ptr::null_mut();
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut freed), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_STMT, freed), SQL_SUCCESS);
+        assert_eq!(
+            set_stmt_attr(freed, SQL_ATTR_ROW_BIND_TYPE, 8usize as *mut c_void, 0),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            get_stmt_uinteger(*get_stmt_attr, freed, SQL_ATTR_ROW_BIND_TYPE).0,
+            SQL_INVALID_HANDLE
+        );
+
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_TYPE, 8usize as *mut c_void, 0),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            get_stmt_uinteger(*get_stmt_attr, stmt, SQL_ATTR_ROW_BIND_TYPE).0,
+            SQL_INVALID_HANDLE
+        );
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    env_guard.remove("FLEX_ODBC_CONFIG");
+}
+
+/// `SQL_ATTR_ROW_BIND_OFFSET_PTR` is stored in the ARD header as a pointer,
+/// clears on a null set, and reads back at `SQLPOINTER` width. There is no
+/// prepared or open-cursor gate.
+#[test]
+fn set_stmt_attr_row_bind_offset_ptr_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let prepare: Symbol<'_, PrepareFn> =
+        unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+    let get_stmt_attr: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetStmtAttr\0") }.expect("SQLGetStmtAttr");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut length: i32 = 0;
+    let mut offset: isize = 8;
+    let offset_pointer = std::ptr::addr_of_mut!(offset).cast::<c_void>();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        // The default is the null pointer.
+        assert_eq!(
+            get_stmt_pointer(*get_stmt_attr, stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR),
+            (SQL_SUCCESS, std::ptr::null_mut())
+        );
+
+        // The address round-trips, and a null set clears it.
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, offset_pointer, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_stmt_pointer(*get_stmt_attr, stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR),
+            (SQL_SUCCESS, offset_pointer)
+        );
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_stmt_pointer(*get_stmt_attr, stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR),
+            (SQL_SUCCESS, std::ptr::null_mut())
+        );
+
+        // Prepared and open-cursor sets succeed.
+        let mut query = b"select customer_id from customers order by customer_id\0".to_vec();
+        assert_eq!(prepare(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, offset_pointer, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(exec_direct(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
+        );
+
+        // A null output pointer writes nothing and succeeds.
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_ROW_BIND_OFFSET_PTR,
+                std::ptr::null_mut(),
+                0,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+
+        // Null, freed, and disconnected handles are SQL_INVALID_HANDLE.
+        assert_eq!(
+            set_stmt_attr(
+                std::ptr::null_mut(),
+                SQL_ATTR_ROW_BIND_OFFSET_PTR,
+                offset_pointer,
+                0
+            ),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            get_stmt_pointer(
+                *get_stmt_attr,
+                std::ptr::null_mut(),
+                SQL_ATTR_ROW_BIND_OFFSET_PTR
+            )
+            .0,
+            SQL_INVALID_HANDLE
+        );
+
+        let mut freed: SqlHandle = std::ptr::null_mut();
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut freed), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_STMT, freed), SQL_SUCCESS);
+        assert_eq!(
+            set_stmt_attr(freed, SQL_ATTR_ROW_BIND_OFFSET_PTR, offset_pointer, 0),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            get_stmt_pointer(*get_stmt_attr, freed, SQL_ATTR_ROW_BIND_OFFSET_PTR).0,
+            SQL_INVALID_HANDLE
+        );
+
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, offset_pointer, 0),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            get_stmt_pointer(*get_stmt_attr, stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR).0,
+            SQL_INVALID_HANDLE
+        );
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    env_guard.remove("FLEX_ODBC_CONFIG");
+}
+
+/// `SQLFetch` applies the row-wise bind offset to every bound data and
+/// indicator address, reads the offset fresh on each call, and ignores it for
+/// column-wise binding or when nothing is bound.
+#[test]
+fn fetch_applies_bind_offset_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+    let bind_col: Symbol<'_, BindColFn> =
+        unsafe { library.get(b"SQLBindCol\0") }.expect("SQLBindCol");
+    let close_cursor: Symbol<'_, CloseCursorFn> =
+        unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        let mut text = b"select name from customers order by customer_id\0".to_vec();
+        let mut offset: isize = 8;
+        let offset_pointer = std::ptr::addr_of_mut!(offset).cast::<c_void>();
+
+        // Column-wise: the offset pointer is stored but neither applied nor
+        // dereferenced.
+        assert_eq!(exec_direct(stmt, text.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, offset_pointer, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_TYPE, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
+        );
+        let mut buf = [0xAAu8; 128];
+        let mut ind = [7isize; 3];
+        assert_eq!(
+            bind_col(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                buf.as_mut_ptr().add(8).cast(),
+                48,
+                ind.as_mut_ptr().add(1),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(&buf[8..14], b"Alice\0");
+        assert_eq!(ind[1], 5);
+        assert_eq!(&buf[..8], &[0xAA; 8]);
+        assert_eq!(ind[0], 7);
+
+        // Row-wise: row 1 has no element-size term, so only the offset shifts
+        // the data and indicator addresses.
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(exec_direct(stmt, text.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_TYPE, 32usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        buf = [0xAAu8; 128];
+        ind = [7isize; 3];
+        assert_eq!(
+            bind_col(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                buf.as_mut_ptr().add(8).cast(),
+                48,
+                ind.as_mut_ptr().add(1),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(&buf[16..22], b"Alice\0");
+        assert_eq!(ind[2], 5);
+        assert_eq!(&buf[8..16], &[0xAA; 8]);
+        assert_eq!(ind[1], 7);
+
+        // The offset cell is read fresh: zero before the next fetch uses the
+        // bound addresses (Bob).
+        offset = 0;
+        assert_eq!(offset, 0);
+        buf = [0xAAu8; 128];
+        ind = [7isize; 3];
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(&buf[8..12], b"Bob\0");
+        assert_eq!(ind[1], 3);
+
+        // A new offset cell is dereferenced on the next fetch (Carol).
+        let mut second: isize = 8;
+        let second_pointer = std::ptr::addr_of_mut!(second).cast::<c_void>();
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, second_pointer, 0),
+            SQL_SUCCESS
+        );
+        buf = [0xAAu8; 128];
+        ind = [7isize; 3];
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(&buf[16..22], b"Carol\0");
+        assert_eq!(ind[2], 5);
+
+        // Clearing the pointer restores the bound addresses (Dan).
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
+        );
+        buf = [0xAAu8; 128];
+        ind = [7isize; 3];
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(&buf[8..12], b"Dan\0");
+        assert_eq!(ind[1], 3);
+
+        // A NULL cell with offset 8 writes SQL_NULL_DATA at indicator + 8 and
+        // leaves the data buffer untouched.
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        let mut null_query = b"select cast(null as int) as nullable_value\0".to_vec();
+        assert_eq!(exec_direct(stmt, null_query.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(
+            bind_col(
+                stmt,
+                1,
+                SQL_C_SLONG,
+                buf.as_mut_ptr().add(8).cast(),
+                0,
+                ind.as_mut_ptr().add(1),
+            ),
+            SQL_SUCCESS
+        );
+        let mut null_offset: isize = 8;
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_ROW_BIND_OFFSET_PTR,
+                std::ptr::addr_of_mut!(null_offset).cast(),
+                0
+            ),
+            SQL_SUCCESS
+        );
+        buf = [0xAAu8; 128];
+        ind = [7isize; 3];
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(ind[2], SQL_NULL_DATA);
+        assert_eq!(buf, [0xAAu8; 128]);
+
+        // A truncated character value with offset 8 writes at data + 8 and
+        // still returns 01004.
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(exec_direct(stmt, text.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(
+            bind_col(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                buf.as_mut_ptr().add(8).cast(),
+                3,
+                ind.as_mut_ptr().add(1),
+            ),
+            SQL_SUCCESS
+        );
+        let mut truncation_offset: isize = 8;
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_ROW_BIND_OFFSET_PTR,
+                std::ptr::addr_of_mut!(truncation_offset).cast(),
+                0
+            ),
+            SQL_SUCCESS
+        );
+        buf = [0xAAu8; 128];
+        ind = [7isize; 3];
+        assert_eq!(fetch(stmt), SQL_SUCCESS_WITH_INFO);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"01004"
+        );
+        assert_eq!(&buf[16..19], b"Al\0");
+        assert_eq!(ind[2], 5);
+
+        // A non-null offset with nothing bound is not dereferenced: the pointer
+        // is deliberately invalid.
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(exec_direct(stmt, text.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(
+            bind_col(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_ROW_BIND_OFFSET_PTR,
+                std::ptr::dangling_mut::<c_void>(),
+                0
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    env_guard.remove("FLEX_ODBC_CONFIG");
+}
+
+/// The wide statement-attribute forms store the same row bind type and bind
+/// offset pointer as ANSI, including the `HY024` negative case.
+#[test]
+fn wide_stmt_attr_bind_attributes_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let set_stmt_attr_w: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttrW\0") }.expect("SQLSetStmtAttrW");
+    let get_stmt_attr_w: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetStmtAttrW\0") }.expect("SQLGetStmtAttrW");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut offset: isize = 8;
+    let offset_pointer = std::ptr::addr_of_mut!(offset).cast::<c_void>();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        assert_eq!(
+            get_stmt_uinteger(*get_stmt_attr_w, stmt, SQL_ATTR_ROW_BIND_TYPE),
+            (SQL_SUCCESS, 0)
+        );
+        assert_eq!(
+            set_stmt_attr_w(stmt, SQL_ATTR_ROW_BIND_TYPE, 8usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_stmt_uinteger(*get_stmt_attr_w, stmt, SQL_ATTR_ROW_BIND_TYPE),
+            (SQL_SUCCESS, 8)
+        );
+
+        assert_eq!(
+            set_stmt_attr_w(stmt, SQL_ATTR_ROW_BIND_TYPE, (-1isize) as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY024"
+        );
+        assert_eq!(
+            get_stmt_uinteger(*get_stmt_attr_w, stmt, SQL_ATTR_ROW_BIND_TYPE),
+            (SQL_SUCCESS, 8)
+        );
+
+        assert_eq!(
+            get_stmt_pointer(*get_stmt_attr_w, stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR),
+            (SQL_SUCCESS, std::ptr::null_mut())
+        );
+        assert_eq!(
+            set_stmt_attr_w(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, offset_pointer, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_stmt_pointer(*get_stmt_attr_w, stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR),
+            (SQL_SUCCESS, offset_pointer)
+        );
+        assert_eq!(
+            set_stmt_attr_w(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_stmt_pointer(*get_stmt_attr_w, stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR),
+            (SQL_SUCCESS, std::ptr::null_mut())
+        );
+
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// The four wide attribute forms through the real DLL.

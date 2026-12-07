@@ -47,6 +47,29 @@ fn get_uinteger(stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLUINTEGE
     (return_code, value)
 }
 
+fn get_pointer(stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLPOINTER) {
+    let mut value: SQLPOINTER = std::ptr::null_mut();
+    let mut length: SQLINTEGER = 0;
+    // SAFETY: the statement handle is live and the output buffer is a
+    // SQLPOINTER, the documented width for the bind offset attribute.
+    let return_code = unsafe {
+        SQLGetStmtAttr(
+            stmt,
+            attribute,
+            std::ptr::addr_of_mut!(value).cast(),
+            std::mem::size_of::<SQLPOINTER>() as SQLINTEGER,
+            &mut length,
+        )
+    };
+    (return_code, value)
+}
+
+fn set_pointer(stmt: SQLHSTMT, attribute: SQLINTEGER, value: SQLPOINTER) -> SQLRETURN {
+    // SAFETY: the statement handle is live and pointer attributes pass the
+    // address by value in ValuePtr.
+    unsafe { SQLSetStmtAttr(stmt, attribute, value, 0) }
+}
+
 #[test]
 fn statement_attributes() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(
@@ -91,6 +114,10 @@ fn statement_attributes() {
         (SQL_SUCCESS, SQL_CONCUR_READ_ONLY as SQLUINTEGER)
     );
     assert_eq!(get_uinteger(stmt, SQL_ATTR_ROW_BIND_TYPE), (SQL_SUCCESS, 0));
+    assert_eq!(
+        get_pointer(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR),
+        (SQL_SUCCESS, std::ptr::null_mut())
+    );
     assert_eq!(get_uinteger(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 0));
 
     // A null output pointer is guarded and still succeeds.
@@ -215,8 +242,38 @@ fn statement_attributes() {
     assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_ROWS, -1), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "negative MAX_ROWS");
 
-    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_BIND_TYPE, 8), SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "row-wise binding");
+    // --- Row-wise binding and the bind offset pointer ---
+    // Both live in the ARD header, so a positive row size is stored, reads
+    // back, and does not need an open cursor.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_BIND_TYPE, 8), SQL_SUCCESS);
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_ROW_BIND_TYPE), (SQL_SUCCESS, 8));
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_BIND_TYPE, 0), SQL_SUCCESS);
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_ROW_BIND_TYPE), (SQL_SUCCESS, 0));
+
+    let mut offset: SQLLEN = 0;
+    let offset_pointer = std::ptr::addr_of_mut!(offset).cast::<std::ffi::c_void>();
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, offset_pointer),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_pointer(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR),
+        (SQL_SUCCESS, offset_pointer)
+    );
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, std::ptr::null_mut()),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_pointer(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR),
+        (SQL_SUCCESS, std::ptr::null_mut())
+    );
+
+    // A negative row size is an illegal value and leaves the stored header.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_BIND_TYPE, 8), SQL_SUCCESS);
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_BIND_TYPE, -1), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "negative row bind type");
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_ROW_BIND_TYPE), (SQL_SUCCESS, 8));
 
     assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 0), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "zero row array size");
@@ -270,7 +327,7 @@ fn statement_attributes() {
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY092", "read-only row number");
 
     // A prepared statement rejects the cursor-shaping attributes with HY011.
-    let mut query = b"select customer_id from customers\0".to_vec();
+    let mut query = b"select customer_id from customers order by customer_id\0".to_vec();
     assert_eq!(
         prepare(stmt, Some(query.as_mut_slice()), SQL_NTS.into()),
         SQL_SUCCESS
@@ -281,10 +338,126 @@ fn statement_attributes() {
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY011", "prepared statement");
 
+    // The bind attributes have no prepared or open-cursor gate; both take
+    // effect on the next fetch.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_BIND_TYPE, 16), SQL_SUCCESS);
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, offset_pointer),
+        SQL_SUCCESS
+    );
+    assert_eq!(execute(stmt), SQL_SUCCESS);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_BIND_TYPE, 32), SQL_SUCCESS);
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, std::ptr::null_mut()),
+        SQL_SUCCESS
+    );
+
+    // A null output pointer writes nothing and succeeds for both.
+    let mut length: SQLINTEGER = 0;
+    // SAFETY: the statement handle is live; a null output pointer writes
+    // nothing.
+    assert_eq!(
+        unsafe {
+            SQLGetStmtAttr(
+                stmt,
+                SQL_ATTR_ROW_BIND_TYPE,
+                std::ptr::null_mut(),
+                0,
+                &mut length,
+            )
+        },
+        SQL_SUCCESS
+    );
+    // SAFETY: as above, for the pointer attribute.
+    assert_eq!(
+        unsafe {
+            SQLGetStmtAttr(
+                stmt,
+                SQL_ATTR_ROW_BIND_OFFSET_PTR,
+                std::ptr::null_mut(),
+                0,
+                &mut length,
+            )
+        },
+        SQL_SUCCESS
+    );
+
     // --- Invalid handles ---
     // SAFETY: the null handle is not a token the registry knows.
     assert_eq!(
         unsafe { SQLSetStmtAttr(std::ptr::null_mut(), SQL_ATTR_MAX_ROWS, 1 as SQLPOINTER, 0) },
+        SQL_INVALID_HANDLE
+    );
+    // SAFETY: the null handle is not a token the registry knows.
+    assert_eq!(
+        unsafe {
+            SQLSetStmtAttr(
+                std::ptr::null_mut(),
+                SQL_ATTR_ROW_BIND_TYPE,
+                8 as SQLPOINTER,
+                0,
+            )
+        },
+        SQL_INVALID_HANDLE
+    );
+    // SAFETY: as above, for the pointer attribute.
+    assert_eq!(
+        unsafe {
+            SQLSetStmtAttr(
+                std::ptr::null_mut(),
+                SQL_ATTR_ROW_BIND_OFFSET_PTR,
+                std::ptr::null_mut(),
+                0,
+            )
+        },
+        SQL_INVALID_HANDLE
+    );
+    // SAFETY: as above, for the get.
+    assert_eq!(
+        unsafe {
+            SQLGetStmtAttr(
+                std::ptr::null_mut(),
+                SQL_ATTR_ROW_BIND_TYPE,
+                std::ptr::null_mut(),
+                0,
+                &mut length,
+            )
+        },
+        SQL_INVALID_HANDLE
+    );
+    // SAFETY: as above, for the get.
+    assert_eq!(
+        unsafe {
+            SQLGetStmtAttr(
+                std::ptr::null_mut(),
+                SQL_ATTR_ROW_BIND_OFFSET_PTR,
+                std::ptr::null_mut(),
+                0,
+                &mut length,
+            )
+        },
+        SQL_INVALID_HANDLE
+    );
+
+    // A freed statement handle is invalid for both attributes.
+    let (freed_return, freed) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(freed_return, SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_STMT, freed), SQL_SUCCESS);
+    assert_eq!(
+        set_attribute(freed, SQL_ATTR_ROW_BIND_TYPE, 8),
+        SQL_INVALID_HANDLE
+    );
+    assert_eq!(
+        set_pointer(freed, SQL_ATTR_ROW_BIND_OFFSET_PTR, std::ptr::null_mut()),
+        SQL_INVALID_HANDLE
+    );
+    assert_eq!(
+        get_uinteger(freed, SQL_ATTR_ROW_BIND_TYPE).0,
+        SQL_INVALID_HANDLE
+    );
+    assert_eq!(
+        get_pointer(freed, SQL_ATTR_ROW_BIND_OFFSET_PTR).0,
         SQL_INVALID_HANDLE
     );
 
@@ -295,6 +468,22 @@ fn statement_attributes() {
         SQL_INVALID_HANDLE
     );
     assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS).0, SQL_INVALID_HANDLE);
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_ROW_BIND_TYPE, 8),
+        SQL_INVALID_HANDLE
+    );
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, std::ptr::null_mut()),
+        SQL_INVALID_HANDLE
+    );
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_ROW_BIND_TYPE).0,
+        SQL_INVALID_HANDLE
+    );
+    assert_eq!(
+        get_pointer(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR).0,
+        SQL_INVALID_HANDLE
+    );
 
     assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_INVALID_HANDLE);
     assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
