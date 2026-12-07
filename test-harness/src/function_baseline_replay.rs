@@ -1185,7 +1185,8 @@ fn execute_step(
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLGetDescField" => {
-            let handle = state.handle(arg_str(step, "handle")?)?;
+            let handle_name = arg_str(step, "handle")?;
+            let handle = state.handle(handle_name)?;
             let rec = arg_i64(step, "recNumber")?;
             let rec = SQLSMALLINT::try_from(rec).map_err(|_| {
                 format!("step '{}': recNumber {rec} is outside SQLSMALLINT", step.id)
@@ -1211,7 +1212,14 @@ fn execute_step(
                 (return_code, result)
             };
             let sql_state = if return_code != SQL_SUCCESS {
-                resolve_sql_state(driver, SQL_HANDLE_DESC, handle, pick)
+                // An implicit descriptor's diagnostics live on its owning
+                // statement; a standalone explicit descriptor keeps its own.
+                let (handle_type, diag_handle) = match handle_name {
+                    "ard" | "apd" | "ird" | "ipd" => (SQL_HANDLE_STMT, state.stmt),
+                    "ipd2" => (SQL_HANDLE_STMT, state.stmt2),
+                    _ => (SQL_HANDLE_DESC, handle),
+                };
+                resolve_sql_state(driver, handle_type, diag_handle, pick)
             } else {
                 None
             };
@@ -1224,7 +1232,8 @@ fn execute_step(
             })
         }
         "SQLGetDescFieldW" => {
-            let handle = state.handle(arg_str(step, "handle")?)?;
+            let handle_name = arg_str(step, "handle")?;
+            let handle = state.handle(handle_name)?;
             let rec = arg_i64(step, "recNumber")?;
             let rec = SQLSMALLINT::try_from(rec).map_err(|_| {
                 format!("step '{}': recNumber {rec} is outside SQLSMALLINT", step.id)
@@ -1261,7 +1270,14 @@ fn execute_step(
                 (return_code, result)
             };
             let sql_state = if return_code != SQL_SUCCESS {
-                resolve_sql_state(driver, SQL_HANDLE_DESC, handle, pick)
+                // An implicit descriptor's diagnostics live on its owning
+                // statement; a standalone explicit descriptor keeps its own.
+                let (handle_type, diag_handle) = match handle_name {
+                    "ard" | "apd" | "ird" | "ipd" => (SQL_HANDLE_STMT, state.stmt),
+                    "ipd2" => (SQL_HANDLE_STMT, state.stmt2),
+                    _ => (SQL_HANDLE_DESC, handle),
+                };
+                resolve_sql_state(driver, handle_type, diag_handle, pick)
             } else {
                 None
             };

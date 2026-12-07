@@ -4577,8 +4577,9 @@ unsafe fn get_stmt_attr(
 /// header field's `RecNumber` is ignored, so any non-negative value reads the
 /// header value; a negative `RecNumber` is still `07009`. Record fields are
 /// addressed by a 1-based `RecNumber`; 0 is the bookmark record, which this
-/// driver rejects on the IRD and IPD. Diagnostics are posted on the descriptor
-/// handle.
+/// driver rejects on the IRD and IPD. Diagnostics post on the parent statement
+/// handle for an implicit descriptor and on the descriptor handle for a
+/// standalone explicit descriptor.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLGetDescField(
     descriptor_handle: SQLHDESC,
@@ -4612,7 +4613,8 @@ pub unsafe extern "system" fn SQLGetDescField(
 /// byte count and a trailing lone high surrogate is kept, per the capture), and
 /// a null `ValuePtr` writes no text but still reports the untruncated byte
 /// count. Numeric and pointer fields ignore `BufferLength`. Diagnostics post on
-/// the descriptor handle.
+/// the parent statement handle for an implicit descriptor and on the descriptor
+/// handle for a standalone explicit descriptor.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLGetDescFieldW(
     descriptor_handle: SQLHDESC,
@@ -4670,14 +4672,23 @@ unsafe fn get_desc_field(
     let Some(desc) = handles::get_desc(desc_id) else {
         return SQL_INVALID_HANDLE;
     };
-    desc.diags.clear();
+    // A descriptor associated with a statement (the four implicit descriptors)
+    // posts its diagnostics on the parent statement, where the reference says
+    // SQLGetDiagRec reads them. A standalone explicit descriptor has no
+    // statement handle, so it keeps its own sink.
+    let statement = desc.kind().and_then(|_| handles::get_stmt(desc.parent()));
+    let diags = match &statement {
+        Some(stmt) => &stmt.diags,
+        None => &desc.diags,
+    };
+    diags.clear();
 
     let field = field_identifier as SQLUSMALLINT;
     let record_number = i32::from(rec_number);
 
     if is_header_field(field) {
         if record_number < 0 {
-            desc.diags.set("07009", 0, "Invalid descriptor index");
+            diags.set("07009", 0, "Invalid descriptor index");
             return SQL_ERROR;
         }
         // The reference says a header field ignores RecNumber, so a header
@@ -4691,18 +4702,17 @@ unsafe fn get_desc_field(
             // SAFETY: forwarded from the caller.
             return unsafe { write_descriptor_pointer(value_pointer, pointer) };
         }
-        desc.diags
-            .set("HY091", 0, "Invalid descriptor field identifier");
+        diags.set("HY091", 0, "Invalid descriptor field identifier");
         return SQL_ERROR;
     }
 
     if record_number < 0 {
-        desc.diags.set("07009", 0, "Invalid descriptor index");
+        diags.set("07009", 0, "Invalid descriptor index");
         return SQL_ERROR;
     }
     // Record 0 is the bookmark record; bookmarks are off for the IRD and IPD.
     if record_number == 0 {
-        desc.diags.set("07009", 0, "Invalid descriptor index");
+        diags.set("07009", 0, "Invalid descriptor index");
         return SQL_ERROR;
     }
     // An IRD read needs a prepared or executed statement. A directly executed
@@ -4713,8 +4723,7 @@ unsafe fn get_desc_field(
         let prepared_or_executed = handles::get_stmt(desc.parent())
             .is_some_and(|stmt| stmt.is_prepared() || stmt.row_count().is_some());
         if !prepared_or_executed {
-            desc.diags
-                .set("HY007", 0, "Associated statement is not prepared");
+            diags.set("HY007", 0, "Associated statement is not prepared");
             return SQL_NO_DATA;
         }
     }
@@ -4736,8 +4745,7 @@ unsafe fn get_desc_field(
     }
     if let Some(text) = record.character_attribute(field) {
         if buffer_length < 0 {
-            desc.diags
-                .set("HY090", 0, "Invalid string or buffer length");
+            diags.set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
         // SAFETY: forwarded from the caller.
@@ -4760,13 +4768,12 @@ unsafe fn get_desc_field(
             },
         };
         if return_code == SQL_SUCCESS_WITH_INFO {
-            desc.diags.set("01004", 0, "String data, right truncated");
+            diags.set("01004", 0, "String data, right truncated");
         }
         return return_code;
     }
 
-    desc.diags
-        .set("HY091", 0, "Invalid descriptor field identifier");
+    diags.set("HY091", 0, "Invalid descriptor field identifier");
     SQL_ERROR
 }
 
