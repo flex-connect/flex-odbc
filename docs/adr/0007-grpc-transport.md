@@ -1,7 +1,8 @@
 # ADR 0007: gRPC/remote transport — selection, framing contract, and session fate
 
-- **Status:** Accepted (design). No gRPC implementation is scheduled; the
-  prerequisites are landed and the config/frame follow-ups are queued.
+- **Status:** Accepted (design). The design prerequisites and the config/frame
+  follow-ups are landed; the gRPC transport, sidecar SDKs, and authentication
+  work are queued and not implemented.
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `7-grpc-adr`)
@@ -39,13 +40,14 @@ The message-level seam has landed:
   surface is `Sidecar::spawn`, `set_supports_cancel`, `request`, `cancel`,
   `shutdown`, `Drop`.
 
-The configuration surface does not fit a remote transport today. In
-`sdk/src/config.rs`, `implementation.cmd`, `protocol.type`, and `ipc.mode` are
-required keys; in `sdk/src/odbc/ffi/env.rs::alloc_env`, `ipc.mode` must be
-`pipe` and `implementation.cmd` is always parsed as a `CommandSpec` and
-spawned at `SQLAllocHandle(ENV)`. A remote deployment has no executable and no
-process to spawn, so environment allocation fails before a transport can be
-chosen. This is design-review finding G4.
+The configuration surface did not fit a remote transport when this ADR was
+written. In `sdk/src/config.rs`, `implementation.cmd`, `protocol.type`, and
+`ipc.mode` were required keys; in `sdk/src/odbc/ffi/env.rs::alloc_env`,
+`ipc.mode` had to be `pipe` and `implementation.cmd` was always parsed as a
+`CommandSpec` and spawned at `SQLAllocHandle(ENV)`. A remote deployment has no
+executable and no process to spawn, so environment allocation failed before a
+transport could be chosen. This was design-review finding G4;
+`7-transport-config` (#176) landed Decision 1.
 
 The transport contract is also unrecorded. The host's seam is message-level,
 but each sidecar implementation owns its own copy of the length-prefix codec,
@@ -53,10 +55,10 @@ and nothing states whether the framed stream is the protocol contract or a
 pipe detail. This is finding G5.
 
 The timeout policy is a pipe property presented as a protocol rule. ADR 0002
-§2 says a missed request deadline kills and reaps the sidecar. That works
-because a blocking pipe read cannot be interrupted any other way. A remote
-transport has a native deadline and a cancellable call, and no child to kill.
-This is finding G2.
+§2's pipe rule is that a missed request deadline kills and reaps the sidecar.
+That works because a blocking pipe read cannot be interrupted any other way. A
+remote transport has a native deadline and a cancellable call, and no child to
+kill. This is finding G2.
 
 ## Decisions
 
@@ -93,10 +95,10 @@ protocol.type = protobuf
 - `ipc.mode` is required only for `transport.type=pipe`. `ipc.timeout.ms`
   applies to both: it is the per-request deadline in either transport.
 
-The shape of the new keys is decided here; parsing, validation, docs, and the
-`implementation.cmd`/spawn conditionality are the follow-up task
-`7-transport-config` (G4). Until that task lands, the host keeps rejecting any
-non-`pipe` mode and requiring a command.
+The shape of the new keys is decided here. Parsing, validation, and the
+`implementation.cmd`/spawn conditionality landed in `7-transport-config`
+(#176): a `grpc` configuration now validates and allocates a host-only
+environment that stores `IM001` and never spawns a process.
 
 Rejected alternative: `ipc.mode=grpc`. It contradicts ADR 0002 §7 and D12 and
 conflates two different things, the channel type and the pipe's read/write
@@ -151,12 +153,11 @@ cancelling the data RPC is an implementation detail, not a protocol change.
   `Response`. The pipe framing codec is not part of that surface, which is
   the point of G5: a new transport must not fork the codec.
 
-The shared frame conformance vector remains valuable, but only for the pipe
-codec it describes: the same length, endianness, empty-frame, 64 MiB oversize,
-and truncated-frame cases in the host and all three samples
-(`7-frame-conformance-vector` and its C#/Java part). It does not become the
-gRPC conformance contract; the gRPC contract is the envelope and its dispatch
-semantics.
+The shared frame conformance vector is landed and describes only the pipe
+codec: the same length, endianness, empty-frame, 64 MiB oversize, and
+truncated-frame cases in the host and all three samples. It does not become
+the gRPC conformance contract; the gRPC contract is the envelope and its
+dispatch semantics.
 
 ### 3. Session fate on timeout: cancel the request, keep the session
 
@@ -294,11 +295,12 @@ For gRPC:
 
 ## Consequences and risks
 
-- A new config selector and conditional `implementation.cmd` are needed before
-  any remote transport can allocate an environment (`7-transport-config`).
+- A new config selector and conditional `implementation.cmd` landed in
+  `7-transport-config` (#176); a `grpc` configuration now parses, validates,
+  and allocates a host-only environment reporting `IM001`.
 - A gRPC sidecar SDK surface (server, authentication, session scope) is larger
   than the pipe surface; each language that wants a remote sidecar implements
-  it. The pipe samples keep their framing codec and gain a shared conformance
+  it. The pipe samples keep their framing codec and share a frame conformance
   vector instead.
 - TLS and certificate deployment become operational requirements for a
   remote endpoint.
@@ -318,9 +320,13 @@ For gRPC:
   (#170, deadline/abort through the seam), `7-session-supervisor` (#172,
   transport-agnostic `Session`), and `7-process-supervisor` (#173,
   `ProcessSupervisor` composed under `Sidecar`).
-- **Follow-ups, queued:** `7-transport-config` (G4: `transport.type`,
-  conditional `implementation.cmd`, docs) and `7-frame-conformance-vector`
-  (G5 part 1, host and Rust sample) with its C#/Java part.
-- **Not scheduled:** the gRPC `SessionTransport` implementation, the gRPC
-  sidecar SDK, and the authentication material. This ADR records the decisions
-  they must follow; it does not implement them.
+- **Config and framing, landed:** `7-transport-config` (#176, G4:
+  `transport.type`, conditional `implementation.cmd`, docs) and
+  `7-frame-conformance-vector` (G5 part 1, host and Rust sample, #178) with its
+  C#/Java part `7-frame-vector-csharp-java` (G5 part 2, #179).
+- **Not implemented:** the gRPC `SessionTransport`, the service definition and
+  sidecar SDKs, the authentication material, and deployment. The Phase 7 queue
+  carries them as separate tasks (runtime spike, ADR 0008, service definition,
+  transport client, session composition, client auth, Rust/C#/Java server
+  SDKs, conformance, and deployment docs). This ADR records the decisions they
+  must follow; it does not implement them.

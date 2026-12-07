@@ -232,6 +232,19 @@ driver behavior to resolve an item silently.
 
 ## Task queue (tooling)
 
+### 2026-12-07 — `.claude/rules/wire-protocol.md` treats deadline kill/reap as transport-neutral — open
+- Found by: architect, while refreshing the gRPC status surface
+  (`7-grpc-status-refresh`)
+- Observed: the deadline bullet says a missed per-request deadline makes the
+  host "kill and reap the sidecar", which is the pipe's abort action. ADR 0007
+  §3 gives a remote transport a per-request cancel that keeps the session
+  alive, and `sdk/src/ipc/mod.rs` scopes its kill/reap wording to the pipe.
+- Expected: the rule should say the pipe kills and reaps the child on a missed
+  deadline, while a future remote transport cancels the request and keeps the
+  session (ADR 0007).
+- Needed: apply when writes under `.claude/` are permitted; the harness's
+  sensitive-file guard denies architect writes. No code change.
+
 ### 2026-12-06 — `-Checkpoint` has no `-Notes` option for the architect's gate result — open
 - Found by: architect, while finishing `5-runner-coder-stages`
 - Observed: the task-architect role says to record the gate result in the task
@@ -2224,8 +2237,11 @@ driver behavior to resolve an item silently.
   The host serializes data requests per environment by choice; the Driver Manager
   permits out-of-band `SQLCancel` and does not require the host mutex. The first
   cancellation design is same-pipe and single-slot (ADR 0002, #1).
-- **Remote/gRPC sidecars are future work.** `transport.type=grpc` is parsed
-  and validated but not implemented: environment allocation stores `IM001`.
+- **Remote/gRPC sidecars are future work.** The design prerequisites landed:
+  the message-level seam, deadline/abort, the transport-agnostic `Session` and
+  `ProcessSupervisor`, the `transport.type` selector (#176, ADR 0007), and the
+  pipe frame conformance vector. `transport.type=grpc` is parsed and validated
+  but not implemented: environment allocation stores `IM001` and never spawns.
   `ipc.mode=pipe` remains the pipe transport's own setting, not a transport
   switch. A socket or gRPC transport exposes a local endpoint, needs a
   per-spawn token and TLS/mTLS for remote use, and changes process/lifecycle
