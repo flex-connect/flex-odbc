@@ -254,6 +254,19 @@ driver behavior to resolve an item silently.
   range to `0001`...`0007`.
 - Needed: regenerate the map under the ignored path; no tracked change.
 
+### 2026-12-07 — The git-ignored code map predates the transport selector — open
+- Found by: reviewer, while reviewing `7-transport-config`
+- Observed: `docs/architecture/code-map.md` still lists `implementation.cmd`,
+  `protocol.type`, and `ipc.mode` as unconditionally required (`:93`), describes
+  `alloc_env` as always requiring `ipc.mode=pipe` and parsing/spawning the
+  command (`:262`, `:597`), and omits `InvalidTransportType` /
+  `InapplicableTransportProperty` (`:101-102`). The file is git-ignored, so the
+  refresh cannot be committed with this change.
+- Expected: the next code-cartographer refresh records `transport.type` (default
+  `pipe`), the conditional pipe/grpc keys, the grpc host-only `IM001` branch,
+  and the two new config error variants.
+- Needed: regenerate the map under the ignored path; no tracked change.
+
 ### 2026-12-06 — Agent files do not carry the lane and checkpoint rules — open
 - Found by: coder, while adding two-lane queue runs (`5-runner-queue-lanes`)
 - Observed: `.claude/agents/queue-planner.md` has no lane policy, and its
@@ -2091,10 +2104,12 @@ driver behavior to resolve an item silently.
   The host serializes data requests per environment by choice; the Driver Manager
   permits out-of-band `SQLCancel` and does not require the host mutex. The first
   cancellation design is same-pipe and single-slot (ADR 0002, #1).
-- **Remote/gRPC sidecars are future work.** `ipc.mode=pipe` is the only accepted
-  transport. A socket or gRPC transport is not a mode switch: it exposes a local
-  endpoint, needs a per-spawn token and TLS/mTLS for remote use, and changes
-  process/lifecycle semantics (ADR 0002).
+- **Remote/gRPC sidecars are future work.** `transport.type=grpc` is parsed
+  and validated but not implemented: environment allocation stores `IM001`.
+  `ipc.mode=pipe` remains the pipe transport's own setting, not a transport
+  switch. A socket or gRPC transport exposes a local endpoint, needs a
+  per-spawn token and TLS/mTLS for remote use, and changes process/lifecycle
+  semantics (ADR 0002, ADR 0007).
 - **ODBC asynchronous execution is out of scope.** `SQL_ATTR_ASYNC_ENABLE`,
   `SQL_STILL_EXECUTING`, `SQLCompleteAsync`, and polling are not implemented; the
   Driver Manager's per-handle rules are recorded in ADR 0002.
