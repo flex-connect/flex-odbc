@@ -19,6 +19,7 @@ SQLConnectW
 SQLDriverConnect direct
 SQLDriverConnectW direct
 SQLDisconnect direct
+SQLEndTran
 SQLPrepare
 SQLPrepareW
 SQLExecDirect direct

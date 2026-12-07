@@ -29,7 +29,7 @@ pub use cancel::{SQLCancel, SQLCancelHandle};
 pub use connection::HostConnectionTester;
 pub use connection::{
     SQLAllocConnect, SQLConnect, SQLConnectW, SQLDisconnect, SQLDriverConnect, SQLDriverConnectW,
-    SQLFreeConnect, SQLGetConnectAttr, SQLGetConnectAttrW, SQLGetFunctions, SQLGetInfo,
+    SQLEndTran, SQLFreeConnect, SQLGetConnectAttr, SQLGetConnectAttrW, SQLGetFunctions, SQLGetInfo,
     SQLGetInfoW, SQLNativeSql, SQLNativeSqlW, SQLSetConnectAttr, SQLSetConnectAttrW,
 };
 pub use diagnostics::{SQLGetDiagField, SQLGetDiagFieldW, SQLGetDiagRec, SQLGetDiagRecW};

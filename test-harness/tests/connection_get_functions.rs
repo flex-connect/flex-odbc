@@ -62,6 +62,7 @@ fn connection_get_functions() {
         SQL_API_SQLDESCRIBECOL,
         SQL_API_SQLDISCONNECT,
         SQL_API_SQLDRIVERCONNECT,
+        SQL_API_SQLENDTRAN,
         SQL_API_SQLEXECDIRECT,
         SQL_API_SQLEXECUTE,
         SQL_API_SQLFETCH,
@@ -140,6 +141,7 @@ fn connection_get_functions() {
         SQL_API_SQLSETDESCREC,
         SQL_API_SQLTABLEPRIVILEGES,
         SQL_API_SQLCOLUMNPRIVILEGES,
+        SQL_API_SQLENDTRAN,
     ] {
         assert!(
             sql_func_exists(&bitmap, supported),
@@ -152,13 +154,13 @@ fn connection_get_functions() {
             "SQL_FUNC_EXISTS unexpectedly set for {unsupported}"
         );
     }
-    // The whole bitmap pins the host surface: 82 exported symbols over 53
+    // The whole bitmap pins the host surface: 83 exported symbols over 54
     // supported ids (the twenty-nine W symbols share ids 6, 7, 8, 11, 17, 19,
     // 21, 40, 41, 45, 47, 53, 54, 56, 60, 62, 65, 66, 67, 70, 1007, 1008, 1009,
     // 1010, 1011, 1014, 1016, 1017, and 1020), plus the two Driver Manager
     // functions SQLDataSources and SQLDrivers.
     let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
-    assert_eq!(set_bits, 55, "the supported-function surface drifted");
+    assert_eq!(set_bits, 56, "the supported-function surface drifted");
     // SQL_API_SQLCANCELHANDLE (1550) is word 96, bit 14, which must be set.
     assert_eq!(bitmap[96] & (1 << 14), 1 << 14);
 

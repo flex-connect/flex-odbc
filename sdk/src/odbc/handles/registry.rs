@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use crate::odbc::descriptor::Descriptor;
+use crate::odbc::diag::DiagSink;
 use crate::odbc::{
     SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
     SQL_INVALID_HANDLE, SQL_SUCCESS, SQLHANDLE, SQLRETURN,
@@ -21,6 +22,18 @@ pub enum HandleObject {
     Dbc(Arc<Connection>),
     Stmt(Arc<Statement>),
     Desc(Arc<Descriptor>),
+}
+
+impl HandleObject {
+    /// The diagnostics of the object this token resolves to.
+    pub fn diags(&self) -> &DiagSink {
+        match self {
+            HandleObject::Env(env) => &env.diags,
+            HandleObject::Dbc(dbc) => &dbc.diags,
+            HandleObject::Stmt(stmt) => &stmt.diags,
+            HandleObject::Desc(desc) => &desc.diags,
+        }
+    }
 }
 
 static REGISTRY: OnceLock<Mutex<HashMap<usize, HandleObject>>> = OnceLock::new();

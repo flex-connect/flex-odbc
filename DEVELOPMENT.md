@@ -206,7 +206,7 @@ The test tiers are:
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 432 | One module, including private items |
 | Unit | `setup/src/**` (crate `flex-odbc-setup`) | 9 | Attribute grammar, scope resolution |
 | Unit | `samples/rust-sample/src/**` | 95 | CSV backend, data parsing, envelope handling, parameter substitution |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 59 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 60 | The built `flex_odbc.dll`, resolved via `libloading` |
 | Integration / ABI | `sdk/abi-tests/tests/setup_exports.rs` | 3 | The built `flex_odbc_setup.dll` exports, the request-error post, and the high-code `GENERAL_ERR` fallback |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
@@ -244,7 +244,7 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 88 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 83 | Envelope routing, `CsvBackend`, and parameter substitution |
 
-`docs/conformance-matrix.md` maps each of the 82 exports to the SQLSTATEs and
+`docs/conformance-matrix.md` maps each of the 83 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
 The setup tiers are added by ADR 0005: unit tests under `sdk/src/setup/**`
