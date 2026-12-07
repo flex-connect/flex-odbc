@@ -2161,19 +2161,31 @@ driver behavior to resolve an item silently.
   writes under `.claude/` are permitted. The harness's sensitive-file guard
   denies architect writes to `.claude/`. No code change.
 
-### 2026-12-03 — SQLGetStmtAttr SQL_ATTR_ROW_NUMBER returns 0 where the reference returns 24000 — open
+### 2026-12-03 — SQLGetStmtAttr SQL_ATTR_ROW_NUMBER returns 0 where the reference returns 24000 — resolved (reference-derived)
 - Found by: reviewer, while reviewing the docs refresh (#86)
-- Observed: `SQLGetStmtAttr(SQL_ATTR_ROW_NUMBER)` returns `SQL_SUCCESS` with 0
+- Observed: `SQLGetStmtAttr(SQL_ATTR_ROW_NUMBER)` returned `SQL_SUCCESS` with 0
   when no row is positioned (no cursor open, or the cursor is before the start
-  or past the end of the result set); `test-harness/tests/statement_attributes.rs`
-  asserts it, and there is no capture for the state.
-- Expected: the
-  [SQLGetStmtAttr reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetstmtattr-function?view=sql-server-ver17)
-  returns `SQL_ERROR`/`24000` for `SQL_ATTR_ROW_NUMBER` when the cursor is not
-  open or is positioned before the start or after the end of the result set.
-- Needed: confirm against a SQL Server capture, then return `24000` in those
-  states and keep `SQL_SUCCESS` with the row number only while a row is
-  positioned. No behavior change until the capture or a decision.
+  or past the end of the result set).
+- Resolved (task `5-row-number-24000`): the reference is explicit, so no SQL
+  Server capture was needed. `Statement::row_number` now reports the positioned
+  row only, and the shared ANSI/wide get body returns `SQL_ERROR`/`24000` when
+  no row is positioned. Spec:
+  `docs/test-specs/phase-5/sql-get-stmt-attr.md`; the SDK and ABI conformance
+  tests cover the seven states.
+- Residual: `.claude/rules/odbc-behavior.md` still says
+  `SQL_ATTR_ROW_NUMBER` "reports the current row or 0 before a row is
+  positioned"; the sensitive-file guard denies that documentation write (see
+  the entry below). No code change.
+
+### 2026-12-07 — `.claude/rules/odbc-behavior.md` still describes 0 for SQL_ATTR_ROW_NUMBER — open
+- Found by: reviewer, while landing `5-row-number-24000`
+- Observed: the rule file says `SQL_ATTR_ROW_NUMBER` "reports the current row
+  or 0 before a row is positioned"; the host now returns `SQL_ERROR`/`24000`
+  when no cursor is open or the cursor is before the first row or past the end.
+- Needed: replace that sentence with the positioned-row `SQL_SUCCESS` and
+  `SQL_ERROR`/`24000` rule when writes under `.claude/` are permitted. The
+  harness's sensitive-file guard denied the coder's and the architect's writes
+  to `.claude/`. No code change.
 
 ## Function baselines (Phase 0a)
 
