@@ -1362,3 +1362,352 @@ fn driver_connect_prompt_w_pair_safe_truncation() {
     free_dbc(dbc_short);
     free_env(env);
 }
+
+// -------------------------------------------------------------------------
+// Explicit DRIVER suppresses the DSN lookup
+// -------------------------------------------------------------------------
+
+fn connect_sql(dbc: SQLHDBC, server: &str, user: &str, auth: &str) -> SQLRETURN {
+    let mut server = server.as_bytes().to_vec();
+    server.push(0);
+    let mut user = user.as_bytes().to_vec();
+    user.push(0);
+    let mut auth = auth.as_bytes().to_vec();
+    auth.push(0);
+    // SAFETY: the buffers are NUL-terminated and the handle is live.
+    unsafe {
+        SQLConnect(
+            dbc,
+            server.as_mut_ptr(),
+            SQL_NTS_LEN,
+            user.as_mut_ptr(),
+            SQL_NTS_LEN,
+            auth.as_mut_ptr(),
+            SQL_NTS_LEN,
+        )
+    }
+}
+
+fn connect_sql_wide(dbc: SQLHDBC, server: &str, user: &str, auth: &str) -> SQLRETURN {
+    let mut server: Vec<SQLWCHAR> = server.encode_utf16().chain(Some(0)).collect();
+    let mut user: Vec<SQLWCHAR> = user.encode_utf16().chain(Some(0)).collect();
+    let mut auth: Vec<SQLWCHAR> = auth.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: the buffers are NUL-terminated and the handle is live.
+    unsafe {
+        SQLConnectW(
+            dbc,
+            server.as_mut_ptr(),
+            SQL_NTS_LEN,
+            user.as_mut_ptr(),
+            SQL_NTS_LEN,
+            auth.as_mut_ptr(),
+            SQL_NTS_LEN,
+        )
+    }
+}
+
+#[test]
+fn driver_connect_noprompt_explicit_driver_forwards_raw_and_echoes_raw() {
+    let fixture = Fixture::new(SchemaSpec::None, None);
+    seed(
+        &fixture.ini(),
+        "Sales",
+        &[("Server", "dsn-server"), ("Database", "dsn-db")],
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let raw = "DSN=Sales;DRIVER=App Driver;Server=explicit;PWD={a;b};";
+    let mut out = [0u8; 256];
+
+    let (return_code, length) = connect_ansi(
+        dbc,
+        std::ptr::null_mut(),
+        raw,
+        &mut out,
+        SQL_DRIVER_NOPROMPT,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(text(&out), raw);
+    assert_eq!(length, raw.len() as SQLSMALLINT);
+    let report = fixture.report();
+    assert!(
+        report.lines().any(|line| line == raw),
+        "the raw input was not forwarded: {report}"
+    );
+    assert!(!report.contains("dsn-server"), "a DSN value was forwarded");
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_w_explicit_driver_suppresses_lookup() {
+    let fixture = Fixture::new(SchemaSpec::None, None);
+    seed(
+        &fixture.ini(),
+        "Sales",
+        &[("Server", "dsn-server"), ("Database", "dsn-db")],
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let raw = "DSN=Sales;DRIVER=App Driver;Server=h\u{00e9}llo;";
+    let mut out = [0u16; 256];
+
+    let (return_code, length) = connect_wide(
+        dbc,
+        std::ptr::null_mut(),
+        raw,
+        &mut out,
+        SQL_DRIVER_NOPROMPT,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(wide_text(&out), raw);
+    let expected: Vec<SQLWCHAR> = raw.encode_utf16().collect();
+    assert_eq!(&out[..expected.len()], expected.as_slice());
+    assert_eq!(length, expected.len() as SQLSMALLINT);
+    let report = fixture.report();
+    assert!(
+        report.lines().any(|line| line == raw),
+        "the raw input was not forwarded: {report}"
+    );
+    assert!(!report.contains("dsn-server"), "a DSN value was forwarded");
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_explicit_driver_prefill_omits_dsn_values() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    seed(
+        &fixture.ini(),
+        "Sales",
+        &[
+            ("Server", "dsn-server"),
+            ("Port", "1111"),
+            ("Region", "west"),
+        ],
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[("Server", "db")])]);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "DSN=Sales;DRIVER=Custom Driver;",
+        &mut out,
+        SQL_DRIVER_PROMPT,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let dialog = take_dialog();
+    let plan = &dialog.observed()[0];
+    assert_eq!(plan.driver, "Custom Driver");
+    assert_eq!(plan.dsn, None);
+    assert_eq!(plan.values.get("Server"), None, "a DSN value prefilled");
+    assert_eq!(plan.values.get("Port").map(String::as_str), Some("1433"));
+    assert_eq!(plan.values.get("Region"), None, "a DSN value prefilled");
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_explicit_driver_completed_string_omits_dsn_values() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    seed(
+        &fixture.ini(),
+        "Sales",
+        &[
+            ("Server", "dsn-server"),
+            ("Port", "1111"),
+            ("Region", "west"),
+        ],
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[("Server", "db")])]);
+    let mut out = [0u8; 512];
+
+    let (return_code, length) = connect_ansi(
+        dbc,
+        window(1234),
+        "DSN=Sales;DRIVER=Custom Driver;",
+        &mut out,
+        SQL_DRIVER_PROMPT,
+    );
+
+    let expected = "DSN=Sales;DRIVER=Custom Driver;Server=db;Port=1433;Encrypt=true;Timeout=30;";
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(text(&out), expected);
+    assert_eq!(length, expected.len() as SQLSMALLINT);
+    assert!(!text(&out).contains("dsn-server"), "a DSN value completed");
+    assert!(!text(&out).contains("1111"), "a DSN value completed");
+    assert!(!text(&out).contains("Region"), "a DSN value completed");
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_explicit_driver_echoes_raw_when_complete() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    seed(
+        &fixture.ini(),
+        "Sales",
+        &[("Server", "dsn-server"), ("Port", "1111")],
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let raw = "DSN=Sales;DRIVER=Custom Driver;Server=db;";
+    let mut out = [0u8; 256];
+
+    let (return_code, length) = connect_ansi(dbc, window(1234), raw, &mut out, SQL_DRIVER_COMPLETE);
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(text(&out), raw);
+    assert_eq!(length, raw.len() as SQLSMALLINT);
+    assert!(take_dialog().observed().is_empty(), "a prompt was shown");
+    let report = fixture.report();
+    assert!(
+        report.lines().any(|line| line == raw),
+        "the raw input was not forwarded: {report}"
+    );
+    assert!(!report.contains("dsn-server"), "a DSN value was forwarded");
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_explicit_driver_prompts_when_dsn_only_required_missing() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    seed(
+        &fixture.ini(),
+        "Sales",
+        &[("Server", "dsn-server"), ("Port", "1111")],
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[("Server", "db")])]);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "DSN=Sales;DRIVER=Custom Driver;",
+        &mut out,
+        SQL_DRIVER_COMPLETE,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let dialog = take_dialog();
+    assert_eq!(dialog.observed().len(), 1);
+    let plan = &dialog.observed()[0];
+    assert_eq!(plan.driver, "Custom Driver");
+    assert_eq!(plan.values.get("Server"), None, "a DSN value prefilled");
+    assert!(!text(&out).contains("dsn-server"), "a DSN value completed");
+    assert!(text(&out).contains("Server=db;"), "{}", text(&out));
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_noprompt_explicit_driver_dsn_only_required_08001() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    seed(&fixture.ini(), "Sales", &[("Server", "dsn-server")]);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0xAAu8; 128];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        std::ptr::null_mut(),
+        "DSN=Sales;DRIVER=Custom Driver;",
+        &mut out,
+        SQL_DRIVER_NOPROMPT,
+    );
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "08001");
+    let message = diagnostics(SQL_HANDLE_DBC, dbc);
+    assert!(message.contains("Server"), "{message}");
+    assert!(!fixture.sent_connect(), "a connect request was sent");
+    assert!(
+        out.iter().all(|byte| *byte == 0xAA),
+        "the output was written"
+    );
+    free_pair(env, dbc);
+}
+
+#[test]
+fn connect_resolution_unchanged_by_driver_suppression() {
+    let fixture = Fixture::new(SchemaSpec::None, None);
+    seed(&fixture.ini(), "Sales", &[("Server", "stored")]);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    let return_code = connect_sql(dbc, "Sales", "u", "p");
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let expected = "DSN=Sales;DRIVER=flex-odbc;UID=u;PWD=p;Server=stored;";
+    let report = fixture.report();
+    assert!(
+        report.lines().any(|line| line == expected),
+        "the DSN was not merged: {report}"
+    );
+    free_pair(env, dbc);
+}
+
+#[test]
+fn connect_w_resolution_unchanged_by_driver_suppression() {
+    let fixture = Fixture::new(SchemaSpec::None, None);
+    seed(&fixture.ini(), "Sales", &[("Server", "stored")]);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    let return_code = connect_sql_wide(dbc, "Sales", "u", "p");
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let expected = "DSN=Sales;DRIVER=flex-odbc;UID=u;PWD=p;Server=stored;";
+    let report = fixture.report();
+    assert!(
+        report.lines().any(|line| line == expected),
+        "the DSN was not merged: {report}"
+    );
+    free_pair(env, dbc);
+}
