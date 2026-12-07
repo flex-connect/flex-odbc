@@ -11,7 +11,7 @@
 //! round trip (ADR 0002 decision 3).
 
 use std::collections::HashMap;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,8 +21,10 @@ use std::time::Duration;
 use flex_odbc_proto::{CancelRequest, Request, Response, request, response};
 
 use crate::error::{IpcError, SidecarError};
-use crate::ipc::pipe::PipeTransport;
-use crate::ipc::{PROTOCOL_VERSION, SessionReceiver, SessionSender, SessionTransport};
+use crate::ipc::pipe::{PipeAbort, PipeTransport};
+use crate::ipc::{
+    PROTOCOL_VERSION, SessionAbort, SessionParts, SessionReceiver, SessionSender, SessionTransport,
+};
 use crate::platform::CommandSpec;
 
 /// Which channel a pending response belongs to.
@@ -213,11 +215,9 @@ fn plan_cancel(
 }
 
 pub struct Sidecar {
-    child: Mutex<Option<Child>>,
-    /// Kills the whole sidecar tree on termination. `None` when the job could
-    /// not be created or the child could not be assigned; `terminate` then
-    /// falls back to killing the direct child, and logs the reason at spawn.
-    job: Mutex<Option<crate::platform::Job>>,
+    /// The transport action a missed deadline requires. It owns the child and
+    /// its job after spawn.
+    abort: Box<dyn SessionAbort>,
     /// Requests queued for the writer thread. Only this thread touches the
     /// session, so messages stay atomic and FIFO.
     writer: Mutex<Option<Sender<Request>>>,
@@ -287,8 +287,19 @@ impl Sidecar {
             return Err(SidecarError::MissingStdio);
         };
 
-        let transport: Box<dyn SessionTransport> = Box::new(PipeTransport::new(stdin, stdout));
-        let (session_sender, session_receiver) = transport.into_split();
+        // The abort action owns the child and job; error paths below and the
+        // sidecar's termination both go through it.
+        let child = Arc::new(Mutex::new(Some(child)));
+        let job = Arc::new(Mutex::new(job));
+        let abort = Box::new(PipeAbort::new(Arc::clone(&child), Arc::clone(&job)));
+
+        let transport: Box<dyn SessionTransport> =
+            Box::new(PipeTransport::new(stdin, stdout, abort));
+        let SessionParts {
+            sender: session_sender,
+            receiver: session_receiver,
+            abort,
+        } = transport.into_split();
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let dead = Arc::new(AtomicBool::new(false));
         let in_flight: Arc<Mutex<Option<InFlight>>> = Arc::new(Mutex::new(None));
@@ -311,8 +322,7 @@ impl Sidecar {
             }) {
             Ok(handle) => handle,
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                abort.abort();
                 return Err(SidecarError::Spawn(error));
             }
         };
@@ -333,18 +343,16 @@ impl Sidecar {
             Ok(handle) => handle,
             Err(error) => {
                 // The child is already running; dropping the sender ends the
-                // writer thread and reaping the child unblocks it.
+                // writer thread and aborting the session unblocks it.
                 drop(request_sender);
-                let _ = child.kill();
-                let _ = child.wait();
+                abort.abort();
                 let _ = writer_thread.join();
                 return Err(SidecarError::Spawn(error));
             }
         };
 
         Ok(Self {
-            child: Mutex::new(Some(child)),
-            job: Mutex::new(job),
+            abort,
             writer: Mutex::new(Some(request_sender)),
             pending,
             dead,
@@ -418,9 +426,9 @@ impl Sidecar {
                 lock(&self.pending).remove(&request_id);
                 self.clear_in_flight(request_id);
                 if matches!(error, IpcError::Timeout { .. }) {
-                    // A missed deadline loses the session: kill and reap now
-                    // so later calls fail fast (ADR 0002 decision 2).
-                    self.terminate();
+                    // A missed deadline loses the session: abort through the
+                    // seam now so later calls fail fast (ADR 0002 decision 2).
+                    self.abort_session();
                 }
                 return Err(error);
             }
@@ -513,7 +521,7 @@ impl Sidecar {
             if matches!(result, Err(IpcError::Timeout { .. } | IpcError::Closed)) {
                 // A missed acknowledgement loses the session, like any other
                 // deadline (ADR 0002 decision 2).
-                self.terminate();
+                self.abort_session();
             }
         }
         cancel_outcome(result, request_id, target_request_id)
@@ -533,26 +541,24 @@ impl Sidecar {
         self.terminate();
     }
 
-    fn terminate(&self) {
+    fn abort_session(&self) {
         self.dead.store(true, Ordering::SeqCst);
         // Stop queueing first. The sender sits behind a short mutex and the
         // channel is unbounded, so this cannot wait behind a writer that is
         // blocked on a full pipe.
         let _ = lock(&self.writer).take();
-        // Kill the tree before joining. Terminating the job (or, when no job
-        // was assigned, the direct child) closes the pipe, which unblocks both
-        // a writer stuck in `write_all` and the reader blocked on stdout.
-        if let Some(job) = lock(&self.job).take() {
-            job.terminate();
-        }
-        if let Some(mut child) = lock(&self.child).take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        // Kill the tree before joining. Aborting the transport closes the pipe,
+        // which unblocks both a writer stuck in `write_all` and the reader
+        // blocked on stdout.
+        self.abort.abort();
         // Wake every waiter with `Disconnected` rather than a deadline.
         lock(&self.pending).clear();
         *lock(&self.in_flight) = None;
-        // Join the writer first: the kill above unblocks a blocked write.
+    }
+
+    fn terminate(&self) {
+        self.abort_session();
+        // Join the writer first: the abort above unblocks a blocked write.
         if let Some(handle) = lock(&self.writer_thread).take() {
             let _ = handle.join();
         }
@@ -738,7 +744,40 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flex_odbc_proto::CancelResponse;
+    use flex_odbc_proto::{CancelResponse, ConnectRequest};
+    use std::sync::atomic::AtomicUsize;
+
+    /// Records how often the seam's abort action ran.
+    struct RecordingAbort(Arc<AtomicUsize>);
+
+    impl SessionAbort for RecordingAbort {
+        fn abort(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A `Sidecar` with no threads, a live writer channel, and a recording
+    /// abort, so policy can be tested without spawning a process.
+    fn test_sidecar(
+        timeout: Option<Duration>,
+        aborts: Arc<AtomicUsize>,
+    ) -> (Sidecar, Receiver<Request>) {
+        let (writer, requests) = mpsc::channel::<Request>();
+        let sidecar = Sidecar {
+            abort: Box::new(RecordingAbort(aborts)),
+            writer: Mutex::new(Some(writer)),
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            dead: Arc::new(AtomicBool::new(false)),
+            slot: Mutex::new(()),
+            in_flight: Arc::new(Mutex::new(None)),
+            cancel_slot: Mutex::new(()),
+            supports_cancel: AtomicBool::new(false),
+            reader: Mutex::new(None),
+            writer_thread: Mutex::new(None),
+            timeout,
+        };
+        (sidecar, requests)
+    }
 
     fn in_flight(request_id: u64, connection_id: u64, statement_id: Option<u64>) -> InFlight {
         InFlight {
@@ -954,6 +993,51 @@ mod tests {
         assert_eq!(
             cancel_outcome(Ok(cancel_response(3, 1, true)), 2, 1),
             malformed_cancel()
+        );
+    }
+
+    #[test]
+    fn a_request_deadline_aborts_through_the_seam() {
+        let aborts = Arc::new(AtomicUsize::new(0));
+        let (sidecar, _requests) =
+            test_sidecar(Some(Duration::from_millis(20)), Arc::clone(&aborts));
+
+        let body = request::Body::Connect(ConnectRequest {
+            connection_string: String::new(),
+            connection_id: 7,
+        });
+        let error = match sidecar.request(1, body) {
+            Ok(_) => panic!("an unanswered request must time out"),
+            Err(error) => error,
+        };
+
+        assert!(matches!(error, IpcError::Timeout { .. }));
+        assert_eq!(
+            aborts.load(Ordering::SeqCst),
+            1,
+            "the deadline aborts exactly once through the seam"
+        );
+        assert!(lock(&sidecar.pending).is_empty());
+        assert!(lock(&sidecar.in_flight).is_none());
+    }
+
+    #[test]
+    fn a_cancel_ack_deadline_aborts_through_the_seam() {
+        let aborts = Arc::new(AtomicUsize::new(0));
+        let (sidecar, _requests) =
+            test_sidecar(Some(Duration::from_millis(20)), Arc::clone(&aborts));
+        sidecar.set_supports_cancel(true);
+        *lock(&sidecar.in_flight) = Some(in_flight(1, 7, None));
+
+        let outcome = sidecar.cancel(2, CancelTarget::Connection(7));
+
+        assert_eq!(outcome, CancelOutcome::Transport);
+        assert_eq!(outcome.sql_state(), Some("08001"));
+        assert!(lock(&sidecar.pending).is_empty());
+        assert_eq!(
+            aborts.load(Ordering::SeqCst),
+            1,
+            "the missed acknowledgement aborts exactly once through the seam"
         );
     }
 }

@@ -1,26 +1,68 @@
 //! Pipe transport over a child process's stdin/stdout.
 
 use std::io::{BufReader, Read, Write};
+use std::process::Child;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use flex_odbc_proto::{Request, Response};
 use prost::Message;
 
 use crate::error::IpcError;
 use crate::ipc::frame::{read_frame, write_frame};
-use crate::ipc::{SessionReceiver, SessionSender, SessionTransport};
+use crate::ipc::{SessionAbort, SessionParts, SessionReceiver, SessionSender, SessionTransport};
 
 pub struct PipeTransport<W: Write, R: Read> {
     writer: W,
     reader: BufReader<R>,
+    abort: Box<dyn SessionAbort>,
 }
 
 impl<W: Write, R: Read> PipeTransport<W, R> {
-    pub fn new(writer: W, reader: R) -> Self {
+    pub fn new(writer: W, reader: R, abort: Box<dyn SessionAbort>) -> Self {
         Self {
             writer,
             reader: BufReader::new(reader),
+            abort,
         }
     }
+}
+
+/// The pipe's abort action: kill and reap the sidecar tree.
+///
+/// The spawned child and its job live here after `Sidecar::spawn` splits the
+/// transport; spawn error paths call this action too. `abort` takes both, so a
+/// second call is a no-op.
+pub struct PipeAbort {
+    child: Arc<Mutex<Option<Child>>>,
+    job: Arc<Mutex<Option<crate::platform::Job>>>,
+}
+
+impl PipeAbort {
+    pub fn new(
+        child: Arc<Mutex<Option<Child>>>,
+        job: Arc<Mutex<Option<crate::platform::Job>>>,
+    ) -> Self {
+        Self { child, job }
+    }
+}
+
+impl SessionAbort for PipeAbort {
+    fn abort(&self) {
+        // Terminate the tree first so a wrapper's grandchild releases stdout.
+        if let Some(job) = lock(&self.job).take() {
+            job.terminate();
+        }
+        if let Some(mut child) = lock(&self.child).take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// The write half of a pipe transport.
@@ -48,12 +90,17 @@ impl<R: Read> PipeReader<R> {
 }
 
 impl<W: Write + Send + 'static, R: Read + Send + 'static> SessionTransport for PipeTransport<W, R> {
-    fn into_split(self: Box<Self>) -> (Box<dyn SessionSender>, Box<dyn SessionReceiver>) {
-        let Self { writer, reader } = *self;
-        (
-            Box::new(PipeWriter { writer }),
-            Box::new(PipeReader { reader }),
-        )
+    fn into_split(self: Box<Self>) -> SessionParts {
+        let Self {
+            writer,
+            reader,
+            abort,
+        } = *self;
+        SessionParts {
+            sender: Box::new(PipeWriter { writer }),
+            receiver: Box::new(PipeReader { reader }),
+            abort,
+        }
     }
 }
 
@@ -72,12 +119,19 @@ impl<R: Read + Send + 'static> SessionReceiver for PipeReader<R> {
 #[cfg(test)]
 mod tests {
     use std::io::{Cursor, Read, Write};
+    use std::process::{Command, Stdio};
     use std::sync::{Arc, Mutex};
 
     use flex_odbc_proto::{CancelRequest, CancelResponse, request, response};
 
     use super::*;
     use crate::ipc::PROTOCOL_VERSION;
+
+    struct NoopAbort;
+
+    impl SessionAbort for NoopAbort {
+        fn abort(&self) {}
+    }
 
     /// A `Write` half that appends into a shared in-test wire buffer.
     struct WireSink(Arc<Mutex<Vec<u8>>>);
@@ -172,9 +226,11 @@ mod tests {
                 bytes: Arc::clone(&response_wire),
                 position: 0,
             },
+            Box::new(NoopAbort),
         ));
-        let (mut sender, mut receiver): (Box<dyn SessionSender>, Box<dyn SessionReceiver>) =
-            transport.into_split();
+        let parts = transport.into_split();
+        let mut sender = parts.sender;
+        let mut receiver = parts.receiver;
 
         sender.send(&request).expect("send request");
 
@@ -190,5 +246,37 @@ mod tests {
         .expect("write response frame");
 
         assert_eq!(receiver.recv().expect("recv response"), response);
+    }
+
+    #[test]
+    fn pipe_abort_kills_and_reaps_the_child_once() {
+        let mut child = Command::new("cmd")
+            .args(["/c", "ping -n 30 127.0.0.1"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn a long-running child");
+        assert!(
+            child.try_wait().expect("query child").is_none(),
+            "the child starts alive"
+        );
+
+        let job = crate::platform::Job::create().ok();
+        if let Some(job) = &job {
+            let _ = job.assign(&child);
+        }
+        let child_slot = Arc::new(Mutex::new(Some(child)));
+        let job_slot = Arc::new(Mutex::new(job));
+        let abort = PipeAbort::new(Arc::clone(&child_slot), Arc::clone(&job_slot));
+
+        abort.abort();
+
+        assert!(
+            child_slot.lock().expect("child lock").is_none(),
+            "abort takes and reaps the child promptly"
+        );
+        // A second abort has nothing left to take and returns.
+        abort.abort();
+        assert!(child_slot.lock().expect("child lock").is_none());
     }
 }
