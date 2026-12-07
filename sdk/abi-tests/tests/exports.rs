@@ -23697,6 +23697,28 @@ fn diagnostic_state(get_diag_rec: GetDiagRecFn, handle_type: i16, handle: SqlHan
     sql_state
 }
 
+/// The return code of `SQLGetDiagRec` for record 1, used to assert an empty
+/// diagnostic sink.
+fn diagnostic_return(get_diag_rec: GetDiagRecFn, handle_type: i16, handle: SqlHandle) -> SqlReturn {
+    let mut state = [0u8; 6];
+    let mut native_error: i32 = 0;
+    let mut message = [0u8; 64];
+    let mut length: i16 = 0;
+    // SAFETY: buffers are sized for the call.
+    unsafe {
+        get_diag_rec(
+            handle_type,
+            handle,
+            1,
+            state.as_mut_ptr(),
+            &mut native_error,
+            message.as_mut_ptr(),
+            message.len() as i16,
+            &mut length,
+        )
+    }
+}
+
 /// An integer descriptor field's value travels in `ValuePtr` itself, not in
 /// the memory it points at.
 fn descriptor_integer(value: isize) -> *mut c_void {
@@ -23771,6 +23793,8 @@ fn get_desc_field_through_the_dll() {
         unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
     let get_desc_field: Symbol<'_, GetDescFieldFn> =
         unsafe { library.get(b"SQLGetDescField\0") }.expect("SQLGetDescField");
+    let set_desc_field: Symbol<'_, SetDescFieldFn> =
+        unsafe { library.get(b"SQLSetDescField\0") }.expect("SQLSetDescField");
 
     let mut env: SqlHandle = std::ptr::null_mut();
     let mut dbc: SqlHandle = std::ptr::null_mut();
@@ -23920,6 +23944,28 @@ fn get_desc_field_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!(explicit_count, 0);
+        // A standalone explicit descriptor keeps its diagnostics on the
+        // descriptor handle: grow it to one record, then read an unknown
+        // record field.
+        assert_eq!(
+            set_desc_field(explicit, 0, SQL_DESC_COUNT, descriptor_integer(1), 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_desc_field(
+                explicit,
+                1,
+                9999,
+                (&mut small as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, explicit),
+            b"HY091"
+        );
         assert_eq!(free(SQL_HANDLE_DESC, explicit), SQL_SUCCESS);
 
         // An unset IPD or IRD rows-processed header is SQL_SUCCESS with the
@@ -23999,7 +24045,7 @@ fn get_desc_field_through_the_dll() {
             SQL_ERROR
         );
         assert_eq!(
-            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ard),
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
             b"07009"
         );
 
@@ -24016,7 +24062,7 @@ fn get_desc_field_through_the_dll() {
             SQL_ERROR
         );
         assert_eq!(
-            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ird),
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
             b"07009"
         );
         assert_eq!(
@@ -24031,8 +24077,13 @@ fn get_desc_field_through_the_dll() {
             SQL_NO_DATA
         );
         assert_eq!(
-            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ird),
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
             b"HY007"
+        );
+        // The implicit descriptor's own sink no longer holds the diagnostic.
+        assert_eq!(
+            diagnostic_return(*get_diag_rec, SQL_HANDLE_DESC, ird),
+            SQL_NO_DATA
         );
 
         // Bind channel 1 before executing, then read the ARD binding fields.
@@ -24099,7 +24150,7 @@ fn get_desc_field_through_the_dll() {
             SQL_ERROR
         );
         assert_eq!(
-            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ard),
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
             b"HY091"
         );
 
@@ -24148,7 +24199,7 @@ fn get_desc_field_through_the_dll() {
             SQL_ERROR
         );
         assert_eq!(
-            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ird),
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
             b"HY090"
         );
 
@@ -25818,7 +25869,7 @@ fn get_desc_field_w_through_the_dll() {
             SQL_ERROR
         );
         assert_eq!(
-            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ird),
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
             b"HY090"
         );
 
