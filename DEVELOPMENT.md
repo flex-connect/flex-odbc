@@ -234,7 +234,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake, malformed framing, request-id/body faults, and mid-session transport failures |
 | SDK conformance | `test-harness/tests/function_baseline_replay.rs` | 2 | Captured function baselines replayed against the mock |
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
-| SDK conformance | `test-harness/tests/setup_provider.rs` | 10 | Provider discovery, spawn/deadline/oversize, and response classification against the stub provider |
+| SDK conformance | `test-harness/tests/setup_provider.rs` | 12 | Provider discovery, spawn/deadline/oversize, per-invocation tree reaping, and response classification against the stub provider |
 | SDK conformance | `test-harness/tests/setup_engine.rs` | 10 | Mode matrix, completion/validation, provider retry, add-only rename, and registry persistence through the engine |
 | SDK conformance | `test-harness/tests/setup_config_dsn.rs` | 35 | `ConfigDSN` add/configure/remove, scope, request precedence, provider modes, secrets, `flags.test`, and the non-null-`HWND` dialog with scripted overwrite/remove confirmations |
 | SDK conformance | `test-harness/tests/setup_connection_tester.rs` | 5 | The dialog's `HostConnectionTester` against the mock: one spawn per Test, reaping on success/failure, inline discovery/spawn failures, and the no-write guarantee |

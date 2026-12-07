@@ -3,7 +3,8 @@
 //! One provider process is spawned per invocation with JSON on stdin/stdout
 //! and inherited stderr. The command comes only from
 //! [`DriverConfig::setup_provider`]; values and secrets travel on stdin and
-//! never in argv.
+//! never in argv. A per-invocation Job Object supervises the provider tree, so
+//! a helper that inherited stdout is terminated with the provider.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::DriverConfig;
 use crate::error::PlatformError;
-use crate::platform::{self, CommandSpec};
+use crate::platform::{self, CommandSpec, Job};
 
 /// The provider request/response contract id.
 pub const SETUP_CONTRACT: &str = "flex-odbc-setup/1";
@@ -242,6 +243,24 @@ impl SetupProvider {
         if let Err(error) = platform::keep_child_on_host_exit(&child) {
             eprintln!("flex-odbc: could not bind the setup provider to the host job: {error}");
         }
+        // A per-invocation job supervises this call's provider tree, so a helper
+        // that inherited stdout dies with the provider instead of keeping the
+        // pipe open. The host-exit job above stays the outer safety net. On
+        // failure the call still reaps the direct child and detaches any thread
+        // blocked on a surviving pipe, so the deadline holds.
+        let job = match Job::create() {
+            Ok(job) => match job.assign(&child) {
+                Ok(()) => Some(job),
+                Err(error) => {
+                    eprintln!("flex-odbc: could not assign the setup provider to its job: {error}");
+                    None
+                }
+            },
+            Err(error) => {
+                eprintln!("flex-odbc: could not create the setup provider job: {error}");
+                None
+            }
+        };
 
         let Some(stdin) = child.stdin.take() else {
             reap(&mut child);
@@ -255,11 +274,11 @@ impl SetupProvider {
         // Each pipe gets its own thread and result channel so the deadline
         // covers the write as well as the read, and neither is joined blindly.
         let (write_tx, write_rx) = mpsc::channel();
-        let _writer = thread::spawn(move || {
+        let writer = thread::spawn(move || {
             let _ = write_tx.send(write_request(stdin, &payload));
         });
         let (read_tx, read_rx) = mpsc::channel();
-        let _reader = thread::spawn(move || {
+        let reader = thread::spawn(move || {
             let _ = read_tx.send(read_bounded(stdout));
         });
 
@@ -318,24 +337,30 @@ impl SetupProvider {
             thread::sleep(POLL_INTERVAL);
         };
 
-        // Reap the direct child on failure, but never join a thread still
-        // blocked on a pipe a helper may have inherited; let it detach.
+        // On failure terminate the provider tree (closing a helper's inherited
+        // pipe), reap the direct child, and join both pipe threads. Without the
+        // per-invocation job a helper may still hold a pipe open, so the threads
+        // are detached to keep the deadline bounded.
         match outcome {
             Outcome::TimedOut => {
-                reap(&mut child);
+                stop_provider(&mut child, job.as_ref(), writer, reader);
                 return Err(ProviderError::Timeout);
             }
             Outcome::TooLarge => {
-                reap(&mut child);
+                stop_provider(&mut child, job.as_ref(), writer, reader);
                 return Err(ProviderError::ResponseTooLarge {
                     limit: MAX_PROVIDER_RESPONSE_BYTES,
                 });
             }
             Outcome::WaitFailed(error) => {
-                reap(&mut child);
+                stop_provider(&mut child, job.as_ref(), writer, reader);
                 return Err(ProviderError::Read(error));
             }
-            Outcome::Complete => {}
+            Outcome::Complete => {
+                // Both pipes reached EOF, so both threads have finished.
+                let _ = writer.join();
+                let _ = reader.join();
+            }
         }
 
         // The child exited and both pipes reached EOF. First match wins:
@@ -374,6 +399,26 @@ impl SetupProvider {
 fn reap(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// End a failed invocation. With the per-invocation job, terminate the whole
+/// provider tree so an inherited pipe closes, then reap the direct child and
+/// join both pipe threads. Without a job, reap the direct child and let a
+/// thread that may still be blocked on a surviving pipe detach.
+fn stop_provider(
+    child: &mut Child,
+    job: Option<&Job>,
+    writer: thread::JoinHandle<()>,
+    reader: thread::JoinHandle<()>,
+) {
+    let Some(job) = job else {
+        reap(child);
+        return;
+    };
+    job.terminate();
+    reap(child);
+    let _ = writer.join();
+    let _ = reader.join();
 }
 
 fn write_request(mut stdin: std::process::ChildStdin, payload: &[u8]) -> std::io::Result<()> {
