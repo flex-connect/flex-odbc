@@ -196,7 +196,7 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 373 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 432 | One module, including private items |
 | Unit | `setup/src/**` (crate `flex-odbc-setup`) | 9 | Attribute grammar, scope resolution |
 | Unit | `samples/rust-sample/src/**` | 95 | CSV backend, data parsing, envelope handling, parameter substitution |
 | Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 59 | The built `flex_odbc.dll`, resolved via `libloading` |
@@ -229,7 +229,8 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
 | SDK conformance | `test-harness/tests/setup_provider.rs` | 10 | Provider discovery, spawn/deadline/oversize, and response classification against the stub provider |
 | SDK conformance | `test-harness/tests/setup_engine.rs` | 10 | Mode matrix, completion/validation, provider retry, add-only rename, and registry persistence through the engine |
-| SDK conformance | `test-harness/tests/setup_config_dsn.rs` | 34 | `ConfigDSN` add/configure/remove, scope, request precedence, provider modes, secrets, and the non-null-`HWND` dialog with scripted overwrite/remove confirmations |
+| SDK conformance | `test-harness/tests/setup_config_dsn.rs` | 35 | `ConfigDSN` add/configure/remove, scope, request precedence, provider modes, secrets, `flags.test`, and the non-null-`HWND` dialog with scripted overwrite/remove confirmations |
+| SDK conformance | `test-harness/tests/setup_connection_tester.rs` | 5 | The dialog's `HostConnectionTester` against the mock: one spawn per Test, reaping on success/failure, inline discovery/spawn failures, and the no-write guarantee |
 | Client simulator | `tools/client-simulator/src/**` | 26 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
 | C# sample | `samples/csharp-sample/test` | 88 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
@@ -240,25 +241,47 @@ argument rules the host enforces and to the test of record that asserts them.
 
 The setup tiers are added by ADR 0005: unit tests under `sdk/src/setup/**`
 (schema, DSN registry, merge/normalize, provider contract, the engine's mode
-matrix/completion/validation/retry, and the headless dialog model),
+matrix/completion/validation/retry, and the headless dialog model with its Test
+seam),
 `test-harness/tests/setup_engine.rs` (the engine driven by the stub provider),
 `test-harness/tests/setup_config_dsn.rs` (ConfigDSN add/configure/remove with a
 stub provider and an injected `ODBC.INI` root, plus the non-null-`HWND` dialog
-and confirmations through the `config_dsn_with` seam), and
+and confirmations through the `config_dsn_with` seam),
 `test-harness/tests/connection_driver_connect_prompt.rs` (the four
 `DriverCompletion` modes, `IM008`, `SQL_NO_DATA`, `01004`, and the unchanged
-no-DSN `NOPROMPT` echo). Setup tests set `FLEX_ODBC_ODBCINI_ROOT` so they never
-touch real DSNs. The stub provider's `--expect-hwnd <decimal>` flag asserts the
-`hwnd` request field end to end. There is no UI automation and no sidecar spawn
-when a dialog opens; the `ScriptedDialog`/`ScriptedConfirm` seam exercises the
-dialog and confirmation policy headlessly, and a manual 64-bit `odbcad32.exe`
-smoke is documented and opt-in: build with `.\scripts\build-sdk.ps1`, register
-the setup DLL and a driver/DSN, then Add (tabs, scrolling, masked secrets),
+no-DSN `NOPROMPT` echo), and
+`test-harness/tests/setup_connection_tester.rs` (the production
+environment -> connect (`NOPROMPT`) -> free tester against the mock sidecar).
+Setup tests set `FLEX_ODBC_ODBCINI_ROOT` so they never touch real DSNs. The stub
+provider's `--expect-hwnd <decimal>` flag asserts the `hwnd` request field end
+to end, and `SetupEngine::provider_request` sets `flags.test` for every
+add/configure/connect-prompt request so a custom provider owns the live test.
+There is no UI automation and no sidecar spawn when a dialog opens; the
+`ScriptedDialog`/`ScriptedConfirm` seam exercises the dialog and confirmation
+policy headlessly.
+
+The dialog's Test button is visible in add, configure, and connect-prompt
+modes. A click syncs the controls, validates them with the same rules the
+engine persists, and only then calls the `ConnectionTester` seam exactly once;
+invalid values spawn nothing and show their problems inline. The production
+tester allocates one environment -> DBC -> connects with
+`SQL_DRIVER_NOPROMPT` -> frees the DBC and then the ENV on every path (success,
+connect failure, or discovery/spawn failure), so the sidecar is reaped and a
+configuration failure is inline rather than a panic. The headless
+`ScriptedConnectionTester` covers the model without a window.
+
+A manual 64-bit `odbcad32.exe` smoke is documented and opt-in: build with
+`.\scripts\build-sdk.ps1`, register the setup DLL and a driver/DSN, then Add
+(tabs, scrolling, masked secrets), click **Test** and see the inline success,
 Save over the existing name and confirm the overwrite, reopen to Configure, and
-Remove with confirmation.
+Remove with confirmation. `.\scripts\test-dm.ps1` is the opt-in runner: it skips
+cleanly when the staged DLLs or registry driver key are absent, accepts
+`-Provision` to create HKCU user-scope driver keys only, rejects the 32-bit
+SysWOW64 `odbcad32.exe`, and verifies/cleans only what it provisioned. It is
+never referenced by `scripts/test.ps1` or CI.
 
 Unit tests by file: `config.rs` (29), `ipc/frame.rs` (8), `odbc/convert/` (60),
-`setup/` (91: dsn 24, dialog 14, registry 14, schema 12, provider 5, engine 22),
+`setup/` (118: dsn 32, dialog 24, registry 22, schema 12, provider 6, engine 22),
 `odbc/attributes.rs` (9), `odbc/descriptor.rs` (16), `odbc/diag.rs` (3),
 `odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/parameters.rs` (6),
 `odbc/type_info.rs` (6), `odbc/ffi/` (32: common 2, diagnostics 2, env 2,

@@ -529,6 +529,9 @@ impl SetupEngine {
         request.hwnd = hwnd.map(str::to_owned);
         request.values = values.clone();
         request.secret_keys = self.secret_keys();
+        // The provider owns the live test in its own UI; the flag tells it the
+        // host would offer Test in the generic dialog.
+        request.flags.test = true;
         request.flags.required_only = required_only;
         request.retry = retry;
         Some(request)
@@ -1399,7 +1402,13 @@ mod tests {
         assert_eq!(request.schema, *engine.schema_json());
         assert_eq!(request.values, values(&[("Server", "db")]));
         assert_eq!(request.secret_keys, engine.secret_keys());
-        assert_eq!(request.flags, provider::SetupFlags::default());
+        assert_eq!(
+            request.flags,
+            provider::SetupFlags {
+                test: true,
+                required_only: false,
+            }
+        );
         assert_eq!(request.retry, Some(retry));
 
         assert!(

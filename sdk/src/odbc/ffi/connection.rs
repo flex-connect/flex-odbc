@@ -2,7 +2,10 @@
 
 use std::sync::atomic::Ordering;
 
-use flex_odbc_proto::{ConnectRequest, DisconnectRequest, FreeConnectRequest, request, response};
+use flex_odbc_proto::{
+    AllocConnectRequest, ConnectRequest, DisconnectRequest, FreeConnectRequest, FreeEnvRequest,
+    request, response,
+};
 
 use crate::odbc::attributes::AttributeValue;
 use crate::odbc::handles::{self, Connection};
@@ -23,7 +26,7 @@ use std::collections::BTreeMap;
 #[cfg(windows)]
 use crate::config::{DriverConfig, select_driver_identifier};
 #[cfg(windows)]
-use crate::setup::dialog::Win32Dialog;
+use crate::setup::dialog::{ConnectionTester, TestOutcome, TestRequest, Win32Dialog};
 #[cfg(windows)]
 use crate::setup::dsn::{self, ConnectionString};
 #[cfg(windows)]
@@ -1094,6 +1097,193 @@ pub(super) fn release_connection(dbc: &Connection) {
     let _ = env.request(request::Body::FreeConnect(FreeConnectRequest {
         connection_id: dbc.connection_id,
     }));
+}
+
+// -------------------------------------------------------------------------
+// Setup dialog Test
+// -------------------------------------------------------------------------
+
+/// The production [`ConnectionTester`]: one in-process environment ->
+/// connect (`SQL_DRIVER_NOPROMPT`) -> free.
+///
+/// It uses the host's own allocation and connect helpers, imports no
+/// `odbc32`, adds no export, and never invokes the setup provider. The DBC is
+/// freed before the ENV on every path, including a discovery, spawn, or connect
+/// failure, so the sidecar is always reaped.
+#[cfg(windows)]
+pub struct HostConnectionTester;
+
+#[cfg(windows)]
+impl HostConnectionTester {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+#[cfg(windows)]
+impl Default for HostConnectionTester {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(windows)]
+impl ConnectionTester for HostConnectionTester {
+    fn test(&mut self, request: &TestRequest) -> TestOutcome {
+        let connection_string = test_connection_string(request);
+        let env_id = handles::alloc_env();
+        let Some(env) = handles::get_env(env_id) else {
+            return test_failed(None, "could not allocate the test environment");
+        };
+        if let Err(error) = super::env::alloc_env(&env) {
+            free_test_environment(env_id);
+            return test_failed(None, error);
+        }
+
+        match allocate_test_connection(env_id, &env) {
+            Ok(dbc_id) => {
+                let outcome = connect_test_connection(dbc_id, &connection_string);
+                free_test_connection(dbc_id, env_id);
+                outcome
+            }
+            Err(outcome) => {
+                free_test_environment(env_id);
+                outcome
+            }
+        }
+    }
+}
+
+/// Render the Test request as a connection string with the canonical quoting
+/// rule; secrets are included because the test never persists the string.
+#[cfg(windows)]
+fn test_connection_string(request: &TestRequest) -> String {
+    let mut connection_string = String::new();
+    if let Some(dsn) = &request.dsn {
+        connection_string.push_str("DSN=");
+        connection_string.push_str(&quote_value(dsn));
+        connection_string.push(';');
+    }
+    for (key, value) in &request.values {
+        connection_string.push_str(key);
+        connection_string.push('=');
+        connection_string.push_str(&quote_value(value));
+        connection_string.push(';');
+    }
+    connection_string
+}
+
+/// Allocate the test connection, mirroring `SQLAllocHandle(SQL_HANDLE_DBC)`.
+///
+/// A configuration-failed environment is host-only and allocates a DBC with a
+/// zero connection id; the connect path reports the stored failure.
+#[cfg(windows)]
+fn allocate_test_connection(
+    env_id: usize,
+    env: &handles::Environment,
+) -> Result<usize, TestOutcome> {
+    let unavailable = || test_failed(None, "could not allocate the test connection");
+    if env.config_failure().is_some() {
+        return handles::alloc_dbc(env_id, 0).ok_or_else(unavailable);
+    }
+    match env.request(request::Body::AllocConnect(AllocConnectRequest {})) {
+        Ok(response::Body::Operation(operation))
+            if operation.success && operation.connection_id != 0 =>
+        {
+            handles::alloc_dbc(env_id, operation.connection_id).ok_or_else(unavailable)
+        }
+        Ok(response::Body::Operation(operation)) => {
+            let sql_state = operation.sql_state.as_str();
+            let sql_state = (!sql_state.is_empty()).then_some(sql_state);
+            Err(test_failed(
+                sql_state,
+                if operation.error_message.is_empty() {
+                    "the sidecar rejected alloc_connect".to_owned()
+                } else {
+                    operation.error_message
+                },
+            ))
+        }
+        Ok(_) => Err(test_failed(
+            Some("08001"),
+            "The sidecar returned an unexpected response to alloc_connect",
+        )),
+        Err(error) => {
+            env.shutdown();
+            Err(test_failed(
+                Some("08001"),
+                format!("Sidecar communication failed: {error}"),
+            ))
+        }
+    }
+}
+
+#[cfg(windows)]
+fn connect_test_connection(dbc_id: usize, connection_string: &str) -> TestOutcome {
+    let Some(dbc) = handles::get_dbc(dbc_id) else {
+        return test_failed(None, "the test connection handle is not available");
+    };
+    // Never prompt: the dialog already validated the current values, so a
+    // NOPROMPT completion check distinguishes a schema failure from the live
+    // connection result.
+    let forwarded = match plan_connect(
+        &dbc,
+        connection_string,
+        SQL_DRIVER_NOPROMPT,
+        std::ptr::null_mut(),
+    ) {
+        Ok(ConnectPlan::Raw) => connection_string.to_owned(),
+        Ok(ConnectPlan::Completed(completed)) => completed,
+        Ok(ConnectPlan::Cancel) => {
+            return test_failed(None, "the connection test was canceled");
+        }
+        Err(_) => return test_outcome_from_diagnostics(&dbc),
+    };
+    let (return_code, _) = connect(&dbc, &forwarded);
+    if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
+        return TestOutcome::Success;
+    }
+    test_outcome_from_diagnostics(&dbc)
+}
+
+#[cfg(windows)]
+fn test_outcome_from_diagnostics(dbc: &Connection) -> TestOutcome {
+    match dbc.diags.records().into_iter().next() {
+        Some(record) => TestOutcome::Failed {
+            sql_state: Some(record.state_str().to_owned()),
+            message: record.message,
+        },
+        None => test_failed(None, "the connection test failed"),
+    }
+}
+
+/// Free the DBC (which releases its sidecar session) then the ENV, which
+/// reaps the sidecar. The DBC must go first because a live child blocks the ENV
+/// free.
+#[cfg(windows)]
+fn free_test_connection(dbc_id: usize, env_id: usize) {
+    if let Some(dbc) = handles::get_dbc(dbc_id) {
+        release_connection(&dbc);
+    }
+    let _ = handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id));
+    free_test_environment(env_id);
+}
+
+#[cfg(windows)]
+fn free_test_environment(env_id: usize) {
+    if let Some(env) = handles::get_env(env_id) {
+        let _ = env.request(request::Body::FreeEnv(FreeEnvRequest {}));
+        env.shutdown();
+    }
+    let _ = handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id));
+}
+
+#[cfg(windows)]
+fn test_failed(sql_state: Option<&str>, message: impl Into<String>) -> TestOutcome {
+    TestOutcome::Failed {
+        sql_state: sql_state.map(str::to_owned),
+        message: message.into(),
+    }
 }
 
 // -------------------------------------------------------------------------

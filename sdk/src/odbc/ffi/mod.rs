@@ -25,6 +25,8 @@ mod strings;
 
 pub use allocation::{SQLAllocHandle, SQLFreeHandle};
 pub use cancel::{SQLCancel, SQLCancelHandle};
+#[cfg(windows)]
+pub use connection::HostConnectionTester;
 pub use connection::{
     SQLAllocConnect, SQLConnect, SQLConnectW, SQLDisconnect, SQLDriverConnect, SQLDriverConnectW,
     SQLFreeConnect, SQLGetConnectAttr, SQLGetConnectAttrW, SQLGetFunctions, SQLGetInfo,

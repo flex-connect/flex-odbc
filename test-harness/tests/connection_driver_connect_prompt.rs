@@ -610,6 +610,41 @@ fn driver_connect_prompt_always_prompts_even_when_complete() {
 }
 
 #[test]
+fn driver_connect_prompt_terminal_connect_still_spawns_and_connects() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[("Server", "db")])]);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "DSN=Absent;",
+        &mut out,
+        SQL_DRIVER_PROMPT,
+    );
+
+    assert_eq!(return_code, SQL_SUCCESS);
+    free_pair(env, dbc);
+    let report = fixture.report();
+    assert!(
+        report.lines().any(|line| line == "request connect"),
+        "the terminal Connect did not reach the sidecar: {report}"
+    );
+    assert_eq!(
+        report
+            .lines()
+            .filter(|line| *line == "request alloc_env")
+            .count(),
+        1,
+        "the prompt spawned more than one sidecar: {report}"
+    );
+    assert!(report.lines().any(|line| line == "request free_connect"));
+    assert!(report.lines().any(|line| line == "request free_env"));
+}
+
+#[test]
 fn driver_connect_prompt_unknown_dsn_uses_driver_identity() {
     let _fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
     let env = alloc_env();

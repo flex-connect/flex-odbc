@@ -83,6 +83,21 @@ driver behavior to resolve an item silently.
 - Needed: none. The scenario is dropped and the reference governs; no driver
   behavior change. Cite task `6-setup-prompt-modes`.
 
+### 2026-12-07 — Setup dialog Test button and the opt-in DM smoke are implemented — resolved
+- Found by: architect, while implementing `6-setup-test-button`
+- Observed: the generic dialog now has an inline Test (one environment ->
+  connect `NOPROMPT` -> free, freeing the DBC then the ENV on success, a
+  connect failure, and a discovery/spawn failure), every provider request the
+  host sends carries `flags.test = true`, and `scripts/test-dm.ps1` is the
+  opt-in 64-bit `odbcad32.exe` smoke.
+- Expected: ADR 0005 §4 and `docs/setup-dialog-plan.md` phase 4; Test spawns
+  and reaps exactly one child, an invalid value spawns nothing, and opening
+  the dialog spawns no sidecar.
+- Needed: none for the contract. The `test-dm.ps1` human add/Test/remove smoke
+  was not run in this task because it opens an interactive window; run it on a
+  provisioned 64-bit machine. Database/schema enumeration stays open
+  (2026-12-05).
+
 ### 2026-12-06 — Direct-FFI and conformance connect tests read the real ODBC.INI — open
 - Found by: coder, while implementing `6-setup-dsn-resolution`
 - Observed: `sdk/abi-tests/tests/exports.rs` and the mock-conformance tests
@@ -287,7 +302,7 @@ driver behavior to resolve an item silently.
 
 ### 2026-12-05 — Database/schema enumeration needs a wire probe — open
 - Found by: architect, while designing the setup dialog
-- Observed: the dialog can offer a Test button now, but listing databases or
+- Observed: the dialog offers a Test button, but listing databases or
   schemas needs a live sidecar query, and the protocol has no probe or
   property-discovery message.
 - Expected: enumeration is an optional setup aid; it must not be required to
