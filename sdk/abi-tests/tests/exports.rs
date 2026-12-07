@@ -26813,6 +26813,217 @@ fn set_desc_field_w_through_the_dll() {
     env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
+/// The ANSI IPD `SQL_DESC_NAME` identifier-length rule through the real DLL:
+/// the declared `SQL_MAX_IDENTIFIER_LEN` is 128 bytes, an explicit
+/// `BufferLength` above it is `22001` before the text is read, `SQL_NTS` is
+/// exempt, and field validity (`HY091`, `HY016`, `07009`) outranks the rule.
+#[test]
+fn set_desc_field_identifier_length_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let get_stmt_attr: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetStmtAttr\0") }.expect("SQLGetStmtAttr");
+    let get_desc_field: Symbol<'_, GetDescFieldFn> =
+        unsafe { library.get(b"SQLGetDescField\0") }.expect("SQLGetDescField");
+    let set_desc_field: Symbol<'_, SetDescFieldFn> =
+        unsafe { library.get(b"SQLSetDescField\0") }.expect("SQLSetDescField");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates; every handle is freed
+    // below (the statement before the connection).
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        let mut ard: SqlHandle = std::ptr::null_mut();
+        let mut apd: SqlHandle = std::ptr::null_mut();
+        let mut ird: SqlHandle = std::ptr::null_mut();
+        let mut ipd: SqlHandle = std::ptr::null_mut();
+        for (attribute, slot) in [
+            (SQL_ATTR_APP_ROW_DESC, &mut ard as *mut SqlHandle),
+            (SQL_ATTR_APP_PARAM_DESC, &mut apd as *mut SqlHandle),
+            (SQL_ATTR_IMP_ROW_DESC, &mut ird as *mut SqlHandle),
+            (SQL_ATTR_IMP_PARAM_DESC, &mut ipd as *mut SqlHandle),
+        ] {
+            assert_eq!(
+                get_stmt_attr(stmt, attribute, slot.cast(), 0, std::ptr::null_mut()),
+                SQL_SUCCESS
+            );
+            assert!(!(*slot).is_null(), "attribute {attribute} handle");
+        }
+
+        let read_name = |handle: SqlHandle, buffer: &mut [u8]| {
+            let mut length: i32 = 0;
+            // SAFETY: the descriptor handle is live and the buffer is writable
+            // for its byte length.
+            let return_code = get_desc_field(
+                handle,
+                1,
+                SQL_DESC_NAME,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as i32,
+                &mut length,
+            );
+            (return_code, length)
+        };
+
+        // 127 characters plus the terminator is `BufferLength` 128: accepted,
+        // and the terminator is not stored.
+        let mut name = vec![b'a'; 127];
+        name.push(0);
+        assert_eq!(
+            set_desc_field(ipd, 1, SQL_DESC_NAME, name.as_mut_ptr().cast(), 128),
+            SQL_SUCCESS
+        );
+        let mut name_out = [0u8; 256];
+        assert_eq!(read_name(ipd, &mut name_out), (SQL_SUCCESS, 127));
+        assert_eq!(&name_out[..127], vec![b'a'; 127].as_slice());
+
+        // 128 characters plus the terminator is `BufferLength` 129: over the
+        // declared limit, `22001` before the text is read.
+        let mut over = vec![b'b'; 128];
+        over.push(0);
+        assert_eq!(
+            set_desc_field(ipd, 1, SQL_DESC_NAME, over.as_mut_ptr().cast(), 129),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ipd),
+            *b"22001"
+        );
+
+        // `SQL_NTS` is exempt: a 200-byte name NUL-terminates and is accepted.
+        let mut long = vec![b'c'; 200];
+        long.push(0);
+        assert_eq!(
+            set_desc_field(
+                ipd,
+                1,
+                SQL_DESC_NAME,
+                long.as_mut_ptr().cast(),
+                -3 // SQL_NTS
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(read_name(ipd, &mut name_out), (SQL_SUCCESS, 200));
+
+        // A negative explicit length other than SQL_NTS is HY090.
+        assert_eq!(
+            set_desc_field(ipd, 1, SQL_DESC_NAME, name.as_mut_ptr().cast(), -1),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ipd),
+            *b"HY090"
+        );
+
+        // Field validity outranks the length rule.
+        for handle in [ard, apd] {
+            assert_eq!(
+                set_desc_field(handle, 1, SQL_DESC_NAME, over.as_mut_ptr().cast(), 129),
+                SQL_ERROR
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, handle),
+                *b"HY091"
+            );
+        }
+        assert_eq!(
+            set_desc_field(ird, 1, SQL_DESC_NAME, over.as_mut_ptr().cast(), 129),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ird),
+            *b"HY016"
+        );
+        assert_eq!(
+            set_desc_field(ipd, 0, SQL_DESC_NAME, over.as_mut_ptr().cast(), 129),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ipd),
+            *b"07009"
+        );
+        assert_eq!(
+            set_desc_field(ipd, -1, SQL_DESC_NAME, name.as_mut_ptr().cast(), 128),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ipd),
+            *b"07009"
+        );
+
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    env_guard.remove("FLEX_ODBC_CONFIG");
+}
+
 /// C target types through the real DLL: the conversion matrix, fixed
 /// `BufferLength` being ignored, NULL, truncation, range errors, and invalid
 /// targets.

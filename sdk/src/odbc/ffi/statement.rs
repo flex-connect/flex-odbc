@@ -5271,6 +5271,15 @@ unsafe fn set_desc_field(
                     .set("HY090", 0, "Invalid string or buffer length");
                 return SQL_ERROR;
             }
+            // The ANSI identifier-length rule is checked before the text is
+            // read, and field validity outranks it. `SQLSetDescFieldW` keeps
+            // its own (wide) rules, so the gate is ANSI-only.
+            if matches!(text_width, DescriptorTextWidth::Ansi) {
+                if let Err(error) = desc.check_name_field(i32::from(rec_number), buffer_length) {
+                    set_descriptor_set_error(&desc.diags, error);
+                    return SQL_ERROR;
+                }
+            }
             let text = match text_width {
                 // SAFETY: forwarded from the caller; `read_string` validates the
                 // length and bounds a `SQL_NTS` scan.
