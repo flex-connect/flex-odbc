@@ -11,6 +11,25 @@
 - **Wire impact:** none. Descriptors are host-local application/driver state;
   no protobuf message changes.
 
+## Superseding note (2026-12-06): specification precedence
+
+The 2026-12-06 project decision changes how a reference/capture conflict is
+resolved. It supersedes the "capture wins as the oracle" and "a conflict stops
+the task" wording in decisions 3 and 4 below without rewriting that history.
+
+- The Microsoft ODBC reference decides behavior and SQLSTATEs.
+- A capture is the oracle only where the reference is silent or explicitly
+  leaves the behavior driver-defined.
+- A capture that contradicts the reference stays in the baseline as a
+  documented deviation (`docs/deferred.md`) and may be an explicit
+  `PENDING_REPLAY` entry, never the host expectation.
+- The tester records the deviation and proceeds; it escalates only when the
+  reference is genuinely ambiguous. The architect does not block on a clean
+  conflict.
+
+Apply this wherever the text below calls a capture the oracle or lets a
+conflict stop the task.
+
 ## Context
 
 ADR 0003 introduced `Descriptor` objects, explicit connection-scoped

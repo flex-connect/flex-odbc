@@ -110,11 +110,16 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference
   the digest and the captures leave a question open, and says so. The reviewer
   fetches the page independently. Cite the URL, for example https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldriverconnect-function?view=sql-server-ver17
 - Use the reference to resolve disagreements and ambiguous docs.
-- Captures `test-data/expected/function-baselines.json` and
-  `query-baselines.json` are the oracle. Tests read the JSON, never the
-  generated `test-data/expected/*.csv` views.
-- If the reference and a capture conflict, do not change behavior or the
-  capture. Record it in `docs/deferred.md` and escalate first.
+- The reference decides behavior and SQLSTATEs. A capture
+  (`test-data/expected/function-baselines.json`, `query-baselines.json`) is
+  the oracle only where the reference is silent or explicitly leaves the
+  behavior driver-defined. Tests read the JSON, never the generated
+  `test-data/expected/*.csv` views.
+- A capture that contradicts the reference stays in the baseline as a
+  documented deviation and may be an explicit `PENDING_REPLAY` entry, never
+  the host expectation. Record it in `docs/deferred.md`; the tester records
+  the deviation and proceeds, escalating only when the reference is genuinely
+  ambiguous.
 - Tests come first. See `.claude/skills/odbc-test-author/SKILL.md`.
 
 Roles: scheduler (main session), `task-architect` (one queued task, launched
