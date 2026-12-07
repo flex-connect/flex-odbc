@@ -34,13 +34,18 @@ Use **tonic 0.14 + tokio 1.54** with a bridge owned by the transport:
   runs on the existing reader OS thread with no executor.
 - `abort` trips a `CancellationToken`. Each call future is `select!`ed against
   it, so dropping the future cancels the RPC, and a sentinel unblocks `recv`
-  even when no call is in flight.
+  even when no call is in flight. The spike's single session-scoped token is
+  session-fatal: it stays tripped, so it is evidence for unblocking `recv`,
+  not a transport design. The transport must cancel per request (a fresh token
+  or deadline per in-flight call) so `SessionAbort` cancels only the calls in
+  flight and the session survives (ADR 0007 §3).
 - Client and server both set `max_decoding_message_size` and
   `max_encoding_message_size` to 67,108,864 bytes.
 - TLS uses tonic's `tls-ring` (rustls) feature: `ServerTlsConfig` identity plus
   `ClientTlsConfig::ca_certificate` and `domain_name`.
 
-Reject `grpcio`: it is a native blocking client, but it wraps gRPC C-core
+Reject `grpcio`: its generated synchronous unary methods are blocking, but it
+wraps gRPC C-core
 (CMake + C++), its generated synchronous unary methods cannot be cancelled from
 another thread, and its message limits are channel-level. A cancellation-
 capable blocking seam still needs an async-to-blocking wrapper on top, so it
@@ -84,9 +89,9 @@ measured. This cost was low enough that the spike ran inside the queued stage.
 (gRPC C-core 1.56.2) and needs CMake and a C++ toolchain; that cost is
 unmeasured and is a risk for the decision, not evidence against it. Its API
 shape alone (`Environment`/`ChannelBuilder`/`Client`, blocking generated
-unary methods, `ClientUnaryCall::cancel`, channel-level
-`max_receive_message_len`/`max_send_message_len`) is a poorer fit for the
-seam than the tonic bridge.
+unary methods, `ClientUnaryCall::cancel`, channel-default
+`max_receive_message_len`/`max_send_message_len` overridable per call through
+`CallOption`) is a poorer fit for the seam than the tonic bridge.
 
 ## Constraints for the transport tasks
 
@@ -95,16 +100,20 @@ seam than the tonic bridge.
 - Tonic 0.14 split its codegen: use `tonic-prost` / `tonic-prost-build`; the
   TLS features are `tls-ring` or `tls-aws-lc`, not a plain `tls`. `tonic-build`
   has no `configure()` hook.
-- Keep the 64 MiB check in the framing layer, before allocation. A gRPC size
-  rejection is not a stable status code (see proof 3); map it explicitly.
+- Enforce the 64 MiB bound at the transport's encode/decode boundary
+  (`max_*_message_size`), before allocation. There is no 4-byte frame prefix
+  over gRPC (ADR 0007 §2). A gRPC size rejection is not a stable status code
+  (see proof 3); map it explicitly.
 - A long-lived task must not hold the runtime-owning `Arc` together with the
-  request sender, and a `Runtime` must not be dropped inside async code, or
-  the runtime and channel leak.
+  request sender, or dropping the bridge cannot tear the runtime down. Never
+  drop a `Runtime` inside async code: Tokio panics (`cannot block`). Keep the
+  last owner on an OS thread.
 - Define one abort sentinel, or drain duplicates: both the per-call cancel
   branch and the abort watcher can enqueue an abort result.
-- Prost holds an encoded copy, so peak memory is about 2× the payload; five
-  concurrent 64 MiB messages are roughly 640 MiB. The one-data-request slot
-  bounds this in practice.
+- Prost holds an encoded copy, so each in-flight request or response costs
+  about 2× its payload. With the one-data-request slot an environment peaks at
+  roughly 128 MiB for a pair of 64 MiB messages; five concurrent calls reach
+  about 640 MiB only if the slot is relaxed.
 - TLS was proved with a self-signed leaf used directly as the trust root.
   mTLS, trust-root configuration, and token authentication remain ADR 0008.
 - This spike did not exercise the `Session` dispatcher; responses are matched
