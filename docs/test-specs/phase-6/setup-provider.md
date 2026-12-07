@@ -282,13 +282,29 @@ does not accept a command from a DSN, HKCU, `argv`, or the environment.
    still killed at the deadline, so the read runs on its own thread (or
    equivalently under a deadline-aware wait), never as an unbounded blocking
    read on the caller.
-5. Wait for the child. On deadline expiry, kill and reap, then return
-   `Timeout`. On exceeding the cap, stop reading, kill and reap, then return
-   `ResponseTooLarge`. Every path reaps the child; no zombie survives. The
-   deadline covers the whole invocation, including the post-exit pipe reads:
-   a helper the provider leaves holding stdin or stdout open must not extend
-   the call past the deadline, and the host must not join a thread that is
-   still blocked on such a pipe.
+5. Create a per-invocation `platform::Job` with
+   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and assign the provider to it. This
+   job supervises the provider tree for this call; the process-wide host-exit
+   job from step 2 remains the outer safety net. If creating or assigning the
+   per-invocation job fails, write a one-line warning to stderr and fall back
+   to reaping the direct child and detaching any thread still blocked on the
+   pipe, so the deadline still holds.
+6. Wait for the child while the pipe threads report. On deadline expiry or
+   when the response exceeds `MAX_PROVIDER_RESPONSE_BYTES`: terminate the
+   per-invocation job, reap the direct child, then join the writer and reader
+   threads, and return `Timeout` / `ResponseTooLarge` per the precedence
+   below. The terminated tree closes the inherited stdout pipe, so the joins
+   return. Every path reaps the child; no zombie survives, no process in the
+   provider tree stays alive, and no pipe thread is leaked. The deadline
+   covers the whole invocation, including the post-exit pipe reads: a helper
+   the provider leaves holding stdin or stdout open must not extend the call
+   past the deadline, and the host must not join a thread that is still
+   blocked on such a pipe.
+
+On timeout or oversize the host terminates the per-invocation job (killing
+the provider and any inherited-stdout helper), then joins the writer and
+reader; no live child and no leaked reader remains. The host-exit job remains
+as the outer safety net for a provider that outlives a host crash.
 
 Failure precedence is fixed, first match wins:
 
@@ -335,6 +351,14 @@ mode it behaves as `ok`. Every mode reads stdin to EOF first. Modes:
 | `oversize` | Stream 64 KiB chunks of `x` indefinitely, flushing each, so the host must stop at the cap and kill the process; a reader that waited for EOF would never return. |
 | `empty` | Exit 0 with no stdout. |
 | `stderr` | Write one line to stderr, then a valid `ok` response to stdout, exit 0. |
+| `helper-hold` | After stdin EOF, spawn a helper (this binary in `--mode helper-sleep`) whose stdout is inherited, write the provider and helper pids to `--pid-file`, then sleep without writing a response. A direct-child kill leaves the helper holding the pipe open. |
+| `helper-oversize` | Same helper spawn and pid-file write, then stream past `MAX_PROVIDER_RESPONSE_BYTES`; the helper holds stdout open after the provider stops writing. |
+| `helper-sleep` | Internal helper mode: read stdin to EOF (null stdin), then sleep without writing stdout. Spawned only with inherited stdout by the helper-holding modes. |
+
+The helper-holding modes require `--pid-file <path>` and write the provider pid
+and the helper pid to it, one decimal per line, provider first. Other modes
+ignore `--pid-file`. The helper survives `TerminateProcess` on the provider; only
+terminating the per-invocation Job Object kills both.
 
 The binary never writes to stdout outside the response. The `ok` and `cancel`
 modes echo `dsn` and `values` so the test observes the round trip; they never
@@ -384,6 +408,21 @@ the test file needs no `EnvGuard`.
 9. `slow` with `.with_timeout(Duration::from_millis(200))` is `Timeout`, and
    the call returns without waiting 5 s.
 10. `stderr` succeeds: stderr is not parsed and does not corrupt stdout.
+11. `helper-hold` with a short deadline is `Timeout`. `invoke` runs on a
+    helper thread and must arrive over `recv_timeout`, so a regression fails
+    instead of hanging the suite. Both pids in `--pid-file` have exited
+    (`process_exited`) and the process's thread count returns to its
+    pre-invocation value, proving the per-invocation job killed the
+    inherited-stdout helper and the reader thread was not leaked.
+12. `helper-oversize` is `ResponseTooLarge { limit }` and passes the same
+    bounded-return, both-pids-exited, and thread-count checks.
+
+The reader-thread check counts this process's threads with the Windows
+Toolhelp snapshot (`CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD)` filtered by
+`GetCurrentProcessId`) before and after the invocation; it is an OS-level
+check, not a timing assertion. It needs no SDK test seam. Run these two tests
+with `--test-threads=1`, like the rest of the conformance suite, so another
+test's transient pipe threads cannot perturb the count.
 
 ## Out of scope
 

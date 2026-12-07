@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use flex_odbc::setup::provider::{SETUP_CONTRACT, SetupRequest};
@@ -74,6 +75,19 @@ fn main() {
             write_stdout(&plain_ok());
         }
         "oversize" => stream_oversize(),
+        "helper-hold" => {
+            let provider_pid = std::process::id();
+            let helper_pid = spawn_helper();
+            write_pids(&args, provider_pid, helper_pid);
+            hold_without_response();
+        }
+        "helper-oversize" => {
+            let provider_pid = std::process::id();
+            let helper_pid = spawn_helper();
+            write_pids(&args, provider_pid, helper_pid);
+            stream_oversize();
+        }
+        "helper-sleep" => hold_without_response(),
         "empty" => {}
         "stderr" => {
             eprintln!("flex-odbc-stub-provider: diagnostic line");
@@ -86,12 +100,14 @@ fn main() {
 struct Args {
     mode: String,
     expect_hwnd: Option<u64>,
+    pid_file: Option<PathBuf>,
 }
 
 fn parse_args() -> Args {
     let mut args = std::env::args().skip(1);
     let mut mode = "ok".to_owned();
     let mut expect_hwnd = None;
+    let mut pid_file = None;
     while let Some(argument) = args.next() {
         match argument.as_str() {
             "--mode" => {
@@ -108,10 +124,20 @@ fn parse_args() -> Args {
                     Err(_) => fail(&format!("--expect-hwnd is not decimal: {value:?}")),
                 }
             }
+            "--pid-file" => {
+                let Some(value) = args.next() else {
+                    fail("--pid-file needs a path");
+                };
+                pid_file = Some(PathBuf::from(value));
+            }
             _ => {}
         }
     }
-    Args { mode, expect_hwnd }
+    Args {
+        mode,
+        expect_hwnd,
+        pid_file,
+    }
 }
 
 fn parse_request(input: &[u8], expect_hwnd: Option<u64>) -> SetupRequest {
@@ -185,6 +211,44 @@ fn stream_oversize() -> ! {
             // The host kills the process once the response exceeds the cap.
             std::process::exit(0);
         }
+    }
+}
+
+/// Spawn a child that inherits this process's stdout and then sleeps forever,
+/// so the response pipe stays open after a direct-child kill. It survives
+/// `TerminateProcess` on this process; only a Job Object terminates both.
+fn spawn_helper() -> u32 {
+    let program = match std::env::current_exe() {
+        Ok(program) => program,
+        Err(error) => fail(&format!("failed to locate the stub binary: {error}")),
+    };
+    match std::process::Command::new(program)
+        .args(["--mode", "helper-sleep"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::inherit())
+        .stderr(std::process::Stdio::inherit())
+        .spawn()
+    {
+        Ok(child) => child.id(),
+        Err(error) => fail(&format!("failed to spawn the helper: {error}")),
+    }
+}
+
+/// Write the provider pid and the helper pid, one decimal per line, with the
+/// provider first. The test parses this to check the whole tree was killed.
+fn write_pids(args: &Args, provider_pid: u32, helper_pid: u32) {
+    let Some(path) = args.pid_file.as_ref() else {
+        fail("helper modes require --pid-file");
+    };
+    if let Err(error) = std::fs::write(path, format!("{provider_pid}\n{helper_pid}\n")) {
+        fail(&format!("failed to write {}: {error}", path.display()));
+    }
+}
+
+/// Stay alive without writing a response.
+fn hold_without_response() -> ! {
+    loop {
+        std::thread::sleep(Duration::from_secs(60));
     }
 }
 
