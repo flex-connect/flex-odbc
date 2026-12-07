@@ -631,6 +631,9 @@ result row. The next rowset starts at `D + 1` (1-based).
 - A row is `SQL_ROW_ERROR` when a bound column produced a conversion error (for
   example `22002` indicator required, `07006` restricted conversion, or `22003`
   numeric out of range). The fetch continues with the later rows of the rowset.
+- The numeric status values are the Windows SDK `sqlext.h` ODBC definitions
+  (`SQL_ROW_SUCCESS` 0, `SQL_ROW_SUCCESS_WITH_INFO` 6, `SQL_ROW_ERROR` 5,
+  `SQL_ROW_NOROW` 3); the reference page lists only the symbolic names.
 - The rows-fetched count is the number of elements whose status is not
   `SQL_ROW_NOROW`; error rows are counted.
 - If every real row in the rowset errored, the call returns `SQL_ERROR`; this
@@ -748,7 +751,7 @@ Each line names the planned test in parentheses.
 
 ### Row status, rows fetched, and current row
 
-- `fetch_row_status_values` — success 0, warning 1, error 2, `SQL_ROW_NOROW` 3 (`fetch_block_rowset_row_errors_through_the_dll`).
+- `fetch_row_status_values` — success 0, warning 6, error 5, `SQL_ROW_NOROW` 3 (`fetch_block_rowset_row_errors_through_the_dll`).
 - `fetch_rows_fetched_counts_error_rows` — error rows counted, `SQL_ROW_NOROW` not (`result_set.rs::rowset_counts_rows_fetched`; ABI same).
 - `fetch_null_status_and_rows_fetched_ptrs` — null pointers suppress the writes; the fetch still succeeds (`fetch_block_rowset_through_the_dll`).
 - `fetch_current_row_is_first_of_rowset` — the second rowset's current row is its first; `SQL_ATTR_ROW_NUMBER` reports it (`fetch_block_rowset_getdata_and_row_number_through_the_dll`).
