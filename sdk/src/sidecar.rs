@@ -40,7 +40,7 @@ impl Sidecar {
     /// Connect to a gRPC sidecar endpoint for an environment.
     #[cfg(feature = "grpc")]
     pub fn connect_grpc(endpoint: &str, timeout: Option<Duration>) -> Result<Self, SidecarError> {
-        let session = Arc::new(Session::new(timeout));
+        let session = Arc::new(Session::new_remote(timeout));
         let transport = SessionSupervisor::grpc(endpoint, Arc::clone(&session))?;
         Ok(Self { session, transport })
     }
