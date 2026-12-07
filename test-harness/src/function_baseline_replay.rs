@@ -727,17 +727,11 @@ fn execute_step(
             ))
         }
         "SQLExecDirect" => {
-            expect_arg(step, "handle", "stmt")?;
+            let handle = state.handle(arg_str(step, "handle")?)?;
             let mut text = statement_text(step)?;
             let length = statement_text_length(step)?;
-            let return_code = driver.exec_direct(state.stmt, text.as_deref_mut(), length);
-            Ok(outcome(
-                driver,
-                return_code,
-                SQL_HANDLE_STMT,
-                state.stmt,
-                pick,
-            ))
+            let return_code = driver.exec_direct(handle, text.as_deref_mut(), length);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLExecDirectW" => {
             expect_arg(step, "handle", "stmt")?;
@@ -3072,6 +3066,7 @@ mod tests {
                 "col_attribute_name_truncated",
                 "col_attribute_null_character_buffer",
                 "col_attribute_nullable",
+                "concurrency_limit_second_statement_busy",
                 "connect_reconnect",
                 "connect_truncated_output",
                 "copy_desc_ard_to_apd",

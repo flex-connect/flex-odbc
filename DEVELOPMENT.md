@@ -768,7 +768,10 @@ read these settings, and a contributor who does not use Claude Code can ignore
   enforces per-handle function-sequence rules (`HY010`) but explicitly permits
   out-of-band `SQLCancel`/`SQLCancelHandle`; different connection handles may run
   concurrently subject to the driver's thread-safety level. The per-environment
-  serialization here is deliberate (one data request, ADR 0002).
+  serialization here is deliberate (one data request, ADR 0002). Separately, the
+  sidecar enforces the advertised `SQL_MAX_CONCURRENT_ACTIVITIES = 1`: while one
+  statement on a connection has results pending, another statement's
+  cursor-opening operation returns the backend's busy SQLSTATE (D17).
 - Fetch is pull/unary: the host sends a fetch request only from `SQLFetch` when
   the buffered `Page` reports `has_more`, with no server streaming or prefetch.
   The cursor advances over the `Page` buffered by `SQLExecDirect`, keeping the

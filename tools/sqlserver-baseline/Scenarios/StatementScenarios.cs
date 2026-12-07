@@ -976,6 +976,19 @@ internal static partial class Scenarios
             context.SetCursorNameW(stmt, "read_back_name");
             context.GetCursorNameW(stmt, bufferLength: Odbc.SQL_NTS, match: ["return", "sql_state"]);
         }),
+        new("concurrency_limit_second_statement_busy", 5, "flex", "portable", context =>
+        {
+            // D17: SQL_MAX_CONCURRENT_ACTIVITIES is 1, so a second statement
+            // cannot execute while the first has results pending. Freeing the
+            // first statement sends free_stmt to the sidecar and releases the
+            // connection; SQLCloseCursor is host-local and cannot be captured.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            IntPtr stmt2 = context.AllocExtraStmt(dbc);
+            context.ExecDirect(stmt2, SelectCustomerIds, match: ["return", "sql_state"], handle: "stmt2");
+            context.FreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
+            context.ExecDirect(stmt2, SelectCustomerIds, handle: "stmt2");
+        }),
     ];
 
     /// <summary>

@@ -67,6 +67,12 @@ Fix them through the normal roles (`odbc-coder` for code, architect for docs).
 
 ### F3 — medium — advertised concurrency limit is not enforced (D17)
 
+- **Resolved:** `feat/concurrency-limit` — the mock and the three CSV backends
+  track one active statement per connection and return the captured
+  `SQL_ERROR`/`HY000` busy error from a second statement's cursor-opening
+  operation; `concurrency_limit_second_statement_busy` replays green against
+  the mock and all three samples. The sidecar cannot observe a host-local
+  cursor close (docs/deferred.md).
 - Evidence: `sdk/src/odbc/info.rs:72` returns 1; D17 (`docs/roadmap.md:316-326`)
   says the sidecar enforces one active statement and returns the busy SQLSTATE;
   Phase 2 is marked done (`:716`). The mock and all three CSV backends key

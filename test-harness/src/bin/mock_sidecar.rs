@@ -848,6 +848,10 @@ struct Session {
     catalog_cursors: HashMap<(u64, u64), CatalogCursor>,
     /// The SQL text a successful `prepare` stored, keyed by statement.
     prepared: HashMap<(u64, u64), String>,
+    /// The one statement on a connection that currently has results pending.
+    /// SQL_MAX_CONCURRENT_ACTIVITIES is 1, so a second statement's cursor
+    /// operation is busy until this one is freed.
+    active_statement: HashMap<u64, u64>,
 }
 
 /// One statement's filtered catalog rows and the index of the next page.
@@ -881,7 +885,34 @@ impl Session {
             pending_fetch: HashMap::new(),
             catalog_cursors: HashMap::new(),
             prepared: HashMap::new(),
+            active_statement: HashMap::new(),
         }
+    }
+
+    /// Whether another statement on the connection already has results
+    /// pending, so this one may not open a cursor.
+    fn is_busy(&self, connection_id: u64, statement_id: u64) -> bool {
+        matches!(
+            self.active_statement.get(&connection_id),
+            Some(active) if *active != statement_id
+        )
+    }
+
+    /// Record that this statement now has results pending.
+    fn activate(&mut self, connection_id: u64, statement_id: u64) {
+        self.active_statement.insert(connection_id, statement_id);
+    }
+
+    /// Release the slot when this statement is the one holding it.
+    fn deactivate(&mut self, connection_id: u64, statement_id: u64) {
+        if self.active_statement.get(&connection_id) == Some(&statement_id) {
+            self.active_statement.remove(&connection_id);
+        }
+    }
+
+    /// Drop the active statement on a connection (disconnect/free_connect).
+    fn clear_active_connection(&mut self, connection_id: u64) {
+        self.active_statement.remove(&connection_id);
     }
 
     /// Drop one statement's catalog cursor when a new statement operation
@@ -2048,6 +2079,19 @@ fn operation(
     )
 }
 
+/// A failed operation for a connection that already has results pending on
+/// another statement (the captured SQL Server busy error).
+fn busy_operation(request_id: u64, connection_id: u64) -> Response {
+    operation(
+        request_id,
+        false,
+        "HY000",
+        "Connection is busy with results for another hstmt",
+        connection_id,
+        None,
+    )
+}
+
 /// A successful operation that carries column metadata and its first page.
 fn result_operation(
     request_id: u64,
@@ -2143,46 +2187,55 @@ fn exec_direct_response(
         )
     } else if normalize_sql(query) == "set nocount on" {
         // A successful non-query has no result set and no page, so the host
-        // reports a column count of 0.
+        // reports a column count of 0. Its cursor is replaced by no result, so
+        // the statement releases the connection's slot.
         session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
+        session.deactivate(exec.connection_id, exec.statement_id);
         operation(request_id, true, "", "", exec.connection_id, None)
-    } else if mode == "exec-malformed-cell" {
-        session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
-        let mut page = demo_page(query);
-        // Replace the first cell with a value from the wrong type family; the
-        // fetch succeeds and the host rejects the read.
-        if let Some(cell) = page.rows.first_mut().and_then(|row| row.cells.first_mut()) {
-            *cell = text_cell("not-an-integer");
-        }
-        result_operation(request_id, exec.connection_id, demo_result(query), page)
-    } else if matches!(
-        mode,
-        "fetch-batches" | "fetch-wrong-body" | "fetch-success-no-page"
-    ) && !query.contains("where 1 = 0")
-    {
-        session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
-        let mut full = demo_page(query);
-        let first = if full.rows.is_empty() {
-            Page::default()
-        } else {
-            let first_row = full.rows.remove(0);
-            session
-                .pending_fetch
-                .insert((exec.connection_id, exec.statement_id), full);
-            Page {
-                rows: vec![first_row],
-                has_more: true,
-            }
-        };
-        result_operation(request_id, exec.connection_id, demo_result(query), first)
+    } else if session.is_busy(exec.connection_id, exec.statement_id) {
+        // SQL_MAX_CONCURRENT_ACTIVITIES is 1: another statement already has
+        // results pending. Leave every piece of state unchanged.
+        busy_operation(request_id, exec.connection_id)
     } else {
-        session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
-        result_operation(
-            request_id,
-            exec.connection_id,
-            demo_result(query),
-            demo_page(query),
-        )
+        session.activate(exec.connection_id, exec.statement_id);
+        if mode == "exec-malformed-cell" {
+            session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
+            let mut page = demo_page(query);
+            // Replace the first cell with a value from the wrong type family;
+            // the fetch succeeds and the host rejects the read.
+            if let Some(cell) = page.rows.first_mut().and_then(|row| row.cells.first_mut()) {
+                *cell = text_cell("not-an-integer");
+            }
+            result_operation(request_id, exec.connection_id, demo_result(query), page)
+        } else if matches!(
+            mode,
+            "fetch-batches" | "fetch-wrong-body" | "fetch-success-no-page"
+        ) && !query.contains("where 1 = 0")
+        {
+            session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
+            let mut full = demo_page(query);
+            let first = if full.rows.is_empty() {
+                Page::default()
+            } else {
+                let first_row = full.rows.remove(0);
+                session
+                    .pending_fetch
+                    .insert((exec.connection_id, exec.statement_id), full);
+                Page {
+                    rows: vec![first_row],
+                    has_more: true,
+                }
+            };
+            result_operation(request_id, exec.connection_id, demo_result(query), first)
+        } else {
+            session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
+            result_operation(
+                request_id,
+                exec.connection_id,
+                demo_result(query),
+                demo_page(query),
+            )
+        }
     }
 }
 
@@ -2365,12 +2418,29 @@ fn decimal_literal(decimal: &DecimalValue) -> String {
 /// An empty statement and a non-query succeed without a result or page; a
 /// modeled statement returns the same `Result` and first `Page` as
 /// `exec_direct`; anything else returns the deferred error.
-fn execute_prepared(request_id: u64, connection_id: u64, query: &str) -> Response {
+fn execute_prepared(
+    session: &mut Session,
+    request_id: u64,
+    connection_id: u64,
+    statement_id: u64,
+    query: &str,
+) -> Response {
     let normalized = normalize_sql(query);
-    if normalized.is_empty() || normalized == "set nocount on" {
+    let non_query = normalized.is_empty() || normalized == "set nocount on";
+    if !non_query && session.is_busy(connection_id, statement_id) {
+        // SQL_MAX_CONCURRENT_ACTIVITIES is 1: another statement already has
+        // results pending. Leave every piece of state unchanged.
+        return busy_operation(request_id, connection_id);
+    }
+    session.clear_catalog_cursor(connection_id, statement_id);
+    if non_query {
+        // A non-query replaces the statement's cursor with no result, so it
+        // releases the connection's slot.
+        session.deactivate(connection_id, statement_id);
         return operation(request_id, true, "", "", connection_id, None);
     }
     if modeled_query(query) {
+        session.activate(connection_id, statement_id);
         return result_operation(
             request_id,
             connection_id,
@@ -2745,6 +2815,7 @@ fn main() {
                             *connected = false;
                             session.clear_prepared_connection(disconnect.connection_id);
                             session.clear_catalog_cursors_connection(disconnect.connection_id);
+                            session.clear_active_connection(disconnect.connection_id);
                             operation(request_id, true, "", "", disconnect.connection_id, None)
                         }
                         None => operation(
@@ -2765,6 +2836,7 @@ fn main() {
                     .retain(|(connection_id, _), _| *connection_id != free.connection_id);
                 session.clear_prepared_connection(free.connection_id);
                 session.clear_catalog_cursors_connection(free.connection_id);
+                session.clear_active_connection(free.connection_id);
                 operation(request_id, true, "", "", free.connection_id, None)
             }
             request::Body::GetInfo(get_info) => {
@@ -2814,6 +2886,9 @@ fn main() {
                             None,
                         )
                     }
+                    Some(true) if session.is_busy(tables.connection_id, tables.statement_id) => {
+                        busy_operation(request_id, tables.connection_id)
+                    }
                     Some(true) => {
                         // A catalog call replaces the statement's query state.
                         let key = (tables.connection_id, tables.statement_id);
@@ -2828,6 +2903,7 @@ fn main() {
                         let mut cursor = CatalogCursor { rows, next: 0 };
                         let page = cursor.take_page(tables.max_rows);
                         session.catalog_cursors.insert(key, cursor);
+                        session.activate(tables.connection_id, tables.statement_id);
                         result_operation(request_id, tables.connection_id, tables_result(), page)
                     }
                 }
@@ -2864,6 +2940,9 @@ fn main() {
                             None,
                         )
                     }
+                    Some(true) if session.is_busy(columns.connection_id, columns.statement_id) => {
+                        busy_operation(request_id, columns.connection_id)
+                    }
                     Some(true) => {
                         // A catalog call replaces the statement's query and
                         // table-catalog state.
@@ -2884,6 +2963,7 @@ fn main() {
                         let mut cursor = CatalogCursor { rows, next: 0 };
                         let page = cursor.take_page(columns.max_rows);
                         session.catalog_cursors.insert(key, cursor);
+                        session.activate(columns.connection_id, columns.statement_id);
                         result_operation(request_id, columns.connection_id, columns_result(), page)
                     }
                 }
@@ -2920,6 +3000,12 @@ fn main() {
                             None,
                         )
                     }
+                    Some(true)
+                        if session
+                            .is_busy(primary_keys.connection_id, primary_keys.statement_id) =>
+                    {
+                        busy_operation(request_id, primary_keys.connection_id)
+                    }
                     Some(true) => {
                         // A catalog call replaces the statement's query state.
                         let key = (primary_keys.connection_id, primary_keys.statement_id);
@@ -2933,6 +3019,7 @@ fn main() {
                         let mut cursor = CatalogCursor { rows, next: 0 };
                         let page = cursor.take_page(primary_keys.max_rows);
                         session.catalog_cursors.insert(key, cursor);
+                        session.activate(primary_keys.connection_id, primary_keys.statement_id);
                         result_operation(
                             request_id,
                             primary_keys.connection_id,
@@ -2974,6 +3061,12 @@ fn main() {
                             None,
                         )
                     }
+                    Some(true)
+                        if session
+                            .is_busy(foreign_keys.connection_id, foreign_keys.statement_id) =>
+                    {
+                        busy_operation(request_id, foreign_keys.connection_id)
+                    }
                     Some(true) => {
                         // A catalog call replaces the statement's query state.
                         let key = (foreign_keys.connection_id, foreign_keys.statement_id);
@@ -2990,6 +3083,7 @@ fn main() {
                         let mut cursor = CatalogCursor { rows, next: 0 };
                         let page = cursor.take_page(foreign_keys.max_rows);
                         session.catalog_cursors.insert(key, cursor);
+                        session.activate(foreign_keys.connection_id, foreign_keys.statement_id);
                         result_operation(
                             request_id,
                             foreign_keys.connection_id,
@@ -3031,6 +3125,11 @@ fn main() {
                             None,
                         )
                     }
+                    Some(true)
+                        if session.is_busy(statistics.connection_id, statistics.statement_id) =>
+                    {
+                        busy_operation(request_id, statistics.connection_id)
+                    }
                     Some(true) => {
                         // A catalog call replaces the statement's query state.
                         let key = (statistics.connection_id, statistics.statement_id);
@@ -3045,6 +3144,7 @@ fn main() {
                         let mut cursor = CatalogCursor { rows, next: 0 };
                         let page = cursor.take_page(statistics.max_rows);
                         session.catalog_cursors.insert(key, cursor);
+                        session.activate(statistics.connection_id, statistics.statement_id);
                         result_operation(
                             request_id,
                             statistics.connection_id,
@@ -3086,6 +3186,11 @@ fn main() {
                             None,
                         )
                     }
+                    Some(true)
+                        if session.is_busy(procedures.connection_id, procedures.statement_id) =>
+                    {
+                        busy_operation(request_id, procedures.connection_id)
+                    }
                     Some(true) => {
                         // A catalog call replaces the statement's query state.
                         let key = (procedures.connection_id, procedures.statement_id);
@@ -3099,6 +3204,7 @@ fn main() {
                         let mut cursor = CatalogCursor { rows, next: 0 };
                         let page = cursor.take_page(procedures.max_rows);
                         session.catalog_cursors.insert(key, cursor);
+                        session.activate(procedures.connection_id, procedures.statement_id);
                         result_operation(
                             request_id,
                             procedures.connection_id,
@@ -3140,6 +3246,11 @@ fn main() {
                             None,
                         )
                     }
+                    Some(true)
+                        if session.is_busy(privileges.connection_id, privileges.statement_id) =>
+                    {
+                        busy_operation(request_id, privileges.connection_id)
+                    }
                     Some(true) => {
                         // A catalog call replaces the statement's query state.
                         let key = (privileges.connection_id, privileges.statement_id);
@@ -3153,6 +3264,7 @@ fn main() {
                         let mut cursor = CatalogCursor { rows, next: 0 };
                         let page = cursor.take_page(privileges.max_rows);
                         session.catalog_cursors.insert(key, cursor);
+                        session.activate(privileges.connection_id, privileges.statement_id);
                         result_operation(
                             request_id,
                             privileges.connection_id,
@@ -3194,6 +3306,11 @@ fn main() {
                             None,
                         )
                     }
+                    Some(true)
+                        if session.is_busy(privileges.connection_id, privileges.statement_id) =>
+                    {
+                        busy_operation(request_id, privileges.connection_id)
+                    }
                     Some(true) => {
                         // A catalog call replaces the statement's query state.
                         let key = (privileges.connection_id, privileges.statement_id);
@@ -3208,6 +3325,7 @@ fn main() {
                         let mut cursor = CatalogCursor { rows, next: 0 };
                         let page = cursor.take_page(privileges.max_rows);
                         session.catalog_cursors.insert(key, cursor);
+                        session.activate(privileges.connection_id, privileges.statement_id);
                         result_operation(
                             request_id,
                             privileges.connection_id,
@@ -3249,6 +3367,9 @@ fn main() {
                             None,
                         )
                     }
+                    Some(true) if session.is_busy(columns.connection_id, columns.statement_id) => {
+                        busy_operation(request_id, columns.connection_id)
+                    }
                     Some(true) => {
                         // A catalog call replaces the statement's query state.
                         let key = (columns.connection_id, columns.statement_id);
@@ -3263,6 +3384,7 @@ fn main() {
                         let mut cursor = CatalogCursor { rows, next: 0 };
                         let page = cursor.take_page(columns.max_rows);
                         session.catalog_cursors.insert(key, cursor);
+                        session.activate(columns.connection_id, columns.statement_id);
                         result_operation(
                             request_id,
                             columns.connection_id,
@@ -3391,13 +3513,13 @@ fn main() {
                                     execute.connection_id,
                                     None,
                                 ),
-                                Ok(query) => {
-                                    session.clear_catalog_cursor(
-                                        execute.connection_id,
-                                        execute.statement_id,
-                                    );
-                                    execute_prepared(request_id, execute.connection_id, &query)
-                                }
+                                Ok(query) => execute_prepared(
+                                    &mut session,
+                                    request_id,
+                                    execute.connection_id,
+                                    execute.statement_id,
+                                    &query,
+                                ),
                             },
                             None => operation(
                                 request_id,
@@ -3472,6 +3594,7 @@ fn main() {
                 session
                     .prepared
                     .remove(&(free.connection_id, free.statement_id));
+                session.deactivate(free.connection_id, free.statement_id);
                 if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
                     let _ = std::fs::OpenOptions::new()
                         .create(true)

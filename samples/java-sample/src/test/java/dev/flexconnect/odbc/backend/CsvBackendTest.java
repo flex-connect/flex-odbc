@@ -267,6 +267,8 @@ class CsvBackendTest {
             .getCells(4).getValue().getDecimalValue().getScale());
         assertTrue(customers.getPage().getRows(0).getCells(5).getValue().getBit());
 
+        // The connection allows one active statement at a time.
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 1).getSuccess());
         OperationResponse revenue = fixture.backend().execDirect(
             fixture.connectionId(),
             2,
@@ -537,6 +539,35 @@ class CsvBackendTest {
     }
 
     @Test
+    void oneStatementPerConnectionHasResultsPending() {
+        Connected fixture = connected();
+        String select = "select customer_id from customers order by customer_id";
+
+        assertTrue(fixture.backend().execDirect(
+            fixture.connectionId(), 1, select, 0).getSuccess());
+        // Re-executing the same statement replaces its own cursor.
+        assertTrue(fixture.backend().execDirect(
+            fixture.connectionId(), 1, select, 0).getSuccess());
+
+        // A second statement cannot open a cursor while the first holds the
+        // connection, and the failed call leaves the second statement idle.
+        OperationResponse busy = fixture.backend().execDirect(
+            fixture.connectionId(), 2, select, 0);
+        assertFalse(busy.getSuccess());
+        assertEquals("HY000", busy.getSqlState());
+        assertEquals(
+            "Connection is busy with results for another hstmt",
+            busy.getErrorMessage());
+        assertTrue(fixture.backend().fetch(fixture.connectionId(), 2, 0)
+            .getPage().getRowsList().isEmpty());
+
+        // Freeing the first statement releases the connection.
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 1).getSuccess());
+        assertTrue(fixture.backend().execDirect(
+            fixture.connectionId(), 2, select, 0).getSuccess());
+    }
+
+    @Test
     void getTablesReturnsTheSampleCatalog() {
         Connected fixture = connected();
 
@@ -572,20 +603,25 @@ class CsvBackendTest {
         assertEquals(1, exact.getPage().getRowsCount());
         assertEquals("customers",
             exact.getPage().getRows(0).getCells(2).getValue().getText());
+        // The connection allows one active statement at a time.
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 1).getSuccess());
 
         OperationResponse wildcard = fixture.backend().getTables(
             fixture.connectionId(), 2, null, null, "c%", null, 0);
         assertEquals(1, wildcard.getPage().getRowsCount());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 2).getSuccess());
 
         OperationResponse noMatch = fixture.backend().getTables(
             fixture.connectionId(), 3, null, null, "no_such_table_xyz", null, 0);
         assertTrue(noMatch.getSuccess());
         assertTrue(noMatch.getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 3).getSuccess());
 
         // An empty TableType applies no restriction in the sample backend.
         OperationResponse emptyType = fixture.backend().getTables(
             fixture.connectionId(), 4, null, null, null, "", 0);
         assertEquals(2, emptyType.getPage().getRowsCount());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 4).getSuccess());
 
         OperationResponse view = fixture.backend().getTables(
             fixture.connectionId(), 5, null, null, null, "'VIEW'", 0);
@@ -866,6 +902,8 @@ class CsvBackendTest {
         assertEquals("INSERT", rows.get(0).getCells(6).getValue().getText());
         assertEquals("YES", rows.get(0).getCells(7).getValue().getText());
 
+        // The connection allows one active statement at a time.
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 1).getSuccess());
         // Rows are ordered by TABLE_CAT, TABLE_SCHEM, TABLE_NAME, COLUMN_NAME,
         // PRIVILEGE: active/INSERT first, rating/UPDATE last.
         List<Row> all = collectColumns(
@@ -886,16 +924,21 @@ class CsvBackendTest {
         assertTrue(fixture.backend().getColumnPrivileges(
             fixture.connectionId(), 1, "fl%", null, "customers", null, 0)
             .getPage().getRowsList().isEmpty());
+        // The connection allows one active statement at a time.
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 1).getSuccess());
         assertTrue(fixture.backend().getColumnPrivileges(
             fixture.connectionId(), 2, null, "d%", "customers", null, 0)
             .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 2).getSuccess());
         assertTrue(fixture.backend().getColumnPrivileges(
             fixture.connectionId(), 3, null, null, "custom%", null, 0)
             .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 3).getSuccess());
         assertEquals(4, collectColumns(
             fixture.backend(), fixture.connectionId(), 4,
             fixture.backend().getColumnPrivileges(
                 fixture.connectionId(), 4, null, null, "customers", "cust%", 0)).size());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 4).getSuccess());
         assertTrue(fixture.backend().getColumnPrivileges(
             fixture.connectionId(), 5, null, null, "customers", "", 0)
             .getPage().getRowsList().isEmpty());
@@ -987,15 +1030,20 @@ class CsvBackendTest {
         assertEquals(1, fixture.backend().getForeignKeys(
             fixture.connectionId(), 1, null, null, null, null, null, "orders", 0)
             .getPage().getRowsCount());
+        // The connection allows one active statement at a time.
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 1).getSuccess());
         assertEquals(1, fixture.backend().getForeignKeys(
             fixture.connectionId(), 2, null, null, "customers", null, null, null, 0)
             .getPage().getRowsCount());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 2).getSuccess());
         assertTrue(fixture.backend().getForeignKeys(
             fixture.connectionId(), 3, null, null, "c%", null, null, null, 0)
             .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 3).getSuccess());
         assertTrue(fixture.backend().getForeignKeys(
             fixture.connectionId(), 4, null, null, null, null, "dbo", "orders", 0)
             .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 4).getSuccess());
         assertTrue(fixture.backend().getForeignKeys(
             fixture.connectionId(), 5, null, null, "orders", null, null, "customers", 0)
             .getPage().getRowsList().isEmpty());
@@ -1009,11 +1057,14 @@ class CsvBackendTest {
             fixture.connectionId(), 1, null, null, "customers", null, 0);
         assertEquals(7, collectColumns(
             fixture.backend(), fixture.connectionId(), 1, table).size());
+        // The connection allows one active statement at a time.
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 1).getSuccess());
 
         OperationResponse wildcard = fixture.backend().getColumns(
             fixture.connectionId(), 2, null, null, "c%", null, 0);
         assertEquals(7, collectColumns(
             fixture.backend(), fixture.connectionId(), 2, wildcard).size());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 2).getSuccess());
 
         OperationResponse column = fixture.backend().getColumns(
             fixture.connectionId(), 3, null, null, "customers", "name", 0);
@@ -1021,11 +1072,13 @@ class CsvBackendTest {
             fixture.backend(), fixture.connectionId(), 3, column);
         assertEquals(1, columnRows.size());
         assertEquals("name", columnRows.get(0).getCells(3).getValue().getText());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 3).getSuccess());
 
         OperationResponse infix = fixture.backend().getColumns(
             fixture.connectionId(), 4, null, null, "customers", "%e%", 0);
         assertEquals(5, collectColumns(
             fixture.backend(), fixture.connectionId(), 4, infix).size());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 4).getSuccess());
 
         OperationResponse noMatch = fixture.backend().getColumns(
             fixture.connectionId(), 5, null, null, "no_such_table_xyz", null, 0);

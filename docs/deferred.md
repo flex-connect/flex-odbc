@@ -2188,6 +2188,15 @@ driver behavior to resolve an item silently.
   the captured scenario matches only the return code (`SQL_SUCCESS`), not the
   `supported` value, so replay is unaffected. The tester should refresh the spec
   and scenario in a new fixture commit; do not hand-edit the baseline.
+- **The sidecar cannot observe a host-local cursor close (2026-12-07).**
+  `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` are host-local (D19) and send
+  nothing, so the mock and the three CSV backends keep a connection's
+  active-statement slot (D17, `SQL_MAX_CONCURRENT_ACTIVITIES = 1`) until
+  `SQLFreeHandle(SQL_HANDLE_STMT)` or disconnect. An exhausted cursor also stays
+  active, matching SQL Server's behavior; only `free_stmt` releases the slot. A
+  close notification would be a wire change and is deferred, so the conformance
+  scenario captures the busy rejection and a `SQLFreeHandle` release, not a
+  close-then-execute release.
 - **General multiplexing and per-connection parallelism are not implemented.**
   The host serializes data requests per environment by choice; the Driver Manager
   permits out-of-band `SQLCancel` and does not require the host mutex. The first

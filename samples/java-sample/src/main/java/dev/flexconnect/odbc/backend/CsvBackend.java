@@ -47,6 +47,9 @@ public final class CsvBackend implements SidecarBackend {
     private final Map<Long, Boolean> connections = new HashMap<>();
     private final Map<Key, RowCursor> cursors = new HashMap<>();
     private final Map<Key, String> prepared = new HashMap<>();
+    // The one statement on a connection with results pending
+    // (SQL_MAX_CONCURRENT_ACTIVITIES is 1).
+    private final Map<Long, Long> activeStatement = new HashMap<>();
     private long nextConnectionId = 1;
 
     private CsvBackend(SampleData data) {
@@ -73,6 +76,7 @@ public final class CsvBackend implements SidecarBackend {
         connections.clear();
         cursors.clear();
         prepared.clear();
+        activeStatement.clear();
         return ResponseFactory.success(0);
     }
 
@@ -118,6 +122,7 @@ public final class CsvBackend implements SidecarBackend {
             connections.put(connectionId, Boolean.FALSE);
             dropCursors(connectionId);
             dropPrepared(connectionId);
+            activeStatement.remove(connectionId);
             return ResponseFactory.success(connectionId);
         }
         return ResponseFactory.failure("08003", "connection not open");
@@ -128,6 +133,7 @@ public final class CsvBackend implements SidecarBackend {
         connections.remove(connectionId);
         dropCursors(connectionId);
         dropPrepared(connectionId);
+        activeStatement.remove(connectionId);
         return ResponseFactory.success(connectionId);
     }
 
@@ -135,6 +141,7 @@ public final class CsvBackend implements SidecarBackend {
     public OperationResponse freeStmt(long connectionId, long statementId) {
         cursors.remove(new Key(connectionId, statementId));
         prepared.remove(new Key(connectionId, statementId));
+        deactivate(connectionId, statementId);
         return ResponseFactory.success(connectionId);
     }
 
@@ -197,12 +204,19 @@ public final class CsvBackend implements SidecarBackend {
         if (selected == null) {
             return ResponseFactory.failure("HY000", "unknown query");
         }
-        // A direct execution replaces the statement's catalog cursor.
-        cursors.remove(new Key(connectionId, statementId));
-        // A non-query succeeds without a result set or page.
+        // A non-query succeeds without a result set or page; its cursor is
+        // replaced by no result, so it releases the connection's slot.
         if (selected.kind() == QueryCatalog.Kind.NON_QUERY) {
+            cursors.remove(new Key(connectionId, statementId));
+            deactivate(connectionId, statementId);
             return ResponseFactory.success(connectionId);
         }
+        if (isBusy(connectionId, statementId)) {
+            return busyFailure();
+        }
+        // A direct execution replaces the statement's catalog cursor.
+        cursors.remove(new Key(connectionId, statementId));
+        activate(connectionId, statementId);
         QuerySelection selection = evaluator.evaluate(selected);
         RowCursor cursor = new RowCursor(selection.rows());
         DataPage page = cursor.takePage(maxRows);
@@ -231,18 +245,25 @@ public final class CsvBackend implements SidecarBackend {
         }
         // Executing the prepared statement replaces the statement's catalog
         // cursor, including when the statement is a non-query.
-        cursors.remove(new Key(connectionId, statementId));
         QueryCatalog.Spec selected =
             QueryCatalog.lookup(QueryNormalizer.normalize(substituted));
         if (selected == null) {
+            cursors.remove(new Key(connectionId, statementId));
             return ResponseFactory.failure("HY000", "unknown query");
         }
         // A non-query and an empty statement succeed without a result or page;
         // the prepared query is kept for a later re-execution.
         if (selected.kind() == QueryCatalog.Kind.NON_QUERY
             || selected.kind() == QueryCatalog.Kind.EMPTY) {
+            cursors.remove(new Key(connectionId, statementId));
+            deactivate(connectionId, statementId);
             return ResponseFactory.success(connectionId);
         }
+        if (isBusy(connectionId, statementId)) {
+            return busyFailure();
+        }
+        cursors.remove(new Key(connectionId, statementId));
+        activate(connectionId, statementId);
         QuerySelection selection = evaluator.evaluate(selected);
         RowCursor cursor = new RowCursor(selection.rows());
         DataPage page = cursor.takePage(maxRows);
@@ -275,6 +296,10 @@ public final class CsvBackend implements SidecarBackend {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
+        if (isBusy(connectionId, statementId)) {
+            return busyFailure();
+        }
+        activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor = new RowCursor(
@@ -299,6 +324,10 @@ public final class CsvBackend implements SidecarBackend {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
+        if (isBusy(connectionId, statementId)) {
+            return busyFailure();
+        }
+        activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor = new RowCursor(
@@ -322,6 +351,10 @@ public final class CsvBackend implements SidecarBackend {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
+        if (isBusy(connectionId, statementId)) {
+            return busyFailure();
+        }
+        activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor = new RowCursor(
@@ -347,6 +380,10 @@ public final class CsvBackend implements SidecarBackend {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
+        if (isBusy(connectionId, statementId)) {
+            return busyFailure();
+        }
+        activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor = new RowCursor(
@@ -370,6 +407,10 @@ public final class CsvBackend implements SidecarBackend {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
+        if (isBusy(connectionId, statementId)) {
+            return busyFailure();
+        }
+        activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor =
@@ -393,6 +434,10 @@ public final class CsvBackend implements SidecarBackend {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
+        if (isBusy(connectionId, statementId)) {
+            return busyFailure();
+        }
+        activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor = new RowCursor(
@@ -417,6 +462,10 @@ public final class CsvBackend implements SidecarBackend {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
+        if (isBusy(connectionId, statementId)) {
+            return busyFailure();
+        }
+        activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor = new RowCursor(
@@ -442,6 +491,10 @@ public final class CsvBackend implements SidecarBackend {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
+        if (isBusy(connectionId, statementId)) {
+            return busyFailure();
+        }
+        activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor = new RowCursor(
@@ -469,6 +522,10 @@ public final class CsvBackend implements SidecarBackend {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
+        if (isBusy(connectionId, statementId)) {
+            return busyFailure();
+        }
+        activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor = new RowCursor(ForeignKeyCatalog.rows(
@@ -500,6 +557,31 @@ public final class CsvBackend implements SidecarBackend {
 
     private void dropCursors(long connectionId) {
         cursors.keySet().removeIf(key -> key.connection() == connectionId);
+    }
+
+    /** Whether another statement on the connection has results pending. */
+    private boolean isBusy(long connectionId, long statementId) {
+        Long active = activeStatement.get(connectionId);
+        return active != null && active != statementId;
+    }
+
+    /** Record that this statement now has results pending. */
+    private void activate(long connectionId, long statementId) {
+        activeStatement.put(connectionId, statementId);
+    }
+
+    /** Release the slot when this statement is the one holding it. */
+    private void deactivate(long connectionId, long statementId) {
+        Long active = activeStatement.get(connectionId);
+        if (active != null && active == statementId) {
+            activeStatement.remove(connectionId);
+        }
+    }
+
+    /** The captured SQL Server busy error. */
+    private static OperationResponse busyFailure() {
+        return ResponseFactory.failure(
+            "HY000", "Connection is busy with results for another hstmt");
     }
 
     private void dropPrepared(long connectionId) {

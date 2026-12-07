@@ -26,6 +26,9 @@ pub struct CsvBackend {
     evaluator: QueryEvaluator,
     cursors: HashMap<(u64, u64), RowCursor>,
     prepared: HashMap<(u64, u64), String>,
+    /// The one statement on a connection with results pending (the sample
+    /// reports SQL_MAX_CONCURRENT_ACTIVITIES 1).
+    active_statement: HashMap<u64, u64>,
 }
 
 impl CsvBackend {
@@ -46,7 +49,34 @@ impl CsvBackend {
             evaluator: QueryEvaluator::new(data),
             cursors: HashMap::new(),
             prepared: HashMap::new(),
+            active_statement: HashMap::new(),
         }
+    }
+
+    /// Whether another statement on the connection already has results
+    /// pending, so this one may not open a cursor.
+    fn is_busy(&self, connection_id: u64, statement_id: u64) -> bool {
+        matches!(
+            self.active_statement.get(&connection_id),
+            Some(active) if *active != statement_id
+        )
+    }
+
+    /// Record that this statement now has results pending.
+    fn activate(&mut self, connection_id: u64, statement_id: u64) {
+        self.active_statement.insert(connection_id, statement_id);
+    }
+
+    /// Release the slot when this statement is the one holding it.
+    fn deactivate(&mut self, connection_id: u64, statement_id: u64) {
+        if self.active_statement.get(&connection_id) == Some(&statement_id) {
+            self.active_statement.remove(&connection_id);
+        }
+    }
+
+    /// Drop the active statement on a connection (disconnect/free_connect).
+    fn clear_active_connection(&mut self, connection_id: u64) {
+        self.active_statement.remove(&connection_id);
     }
 
     /// The SQL text prepared on a statement, if any.
@@ -55,6 +85,12 @@ impl CsvBackend {
             .get(&(connection_id, statement_id))
             .map(String::as_str)
     }
+}
+
+/// The captured SQL Server busy error for a connection whose one active
+/// statement already has results pending.
+fn busy_failure() -> OperationResponse {
+    ResponseFactory::failure("HY000", "Connection is busy with results for another hstmt")
 }
 
 impl Backend for CsvBackend {
@@ -101,6 +137,7 @@ impl Backend for CsvBackend {
                     .retain(|(cursor_connection, _), _| *cursor_connection != connection_id);
                 self.prepared
                     .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
+                self.clear_active_connection(connection_id);
                 ResponseFactory::success(connection_id)
             }
             _ => ResponseFactory::failure("08003", "connection not open"),
@@ -113,6 +150,7 @@ impl Backend for CsvBackend {
             .retain(|(cursor_connection, _), _| *cursor_connection != connection_id);
         self.prepared
             .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
+        self.clear_active_connection(connection_id);
         ResponseFactory::success(connection_id)
     }
 
@@ -180,12 +218,19 @@ impl Backend for CsvBackend {
         let Some(spec) = QueryCatalog::lookup(&normalized) else {
             return ResponseFactory::failure("HY000", "unknown query");
         };
-        // A direct execution replaces the statement's catalog cursor.
-        self.cursors.remove(&(connection_id, statement_id));
-        // A non-query succeeds without a result set or page.
+        // A non-query succeeds without a result set or page; its cursor is
+        // replaced by no result, so it releases the connection's slot.
         if spec.kind == QueryKind::NonQuery {
+            self.cursors.remove(&(connection_id, statement_id));
+            self.deactivate(connection_id, statement_id);
             return ResponseFactory::success(connection_id);
         }
+        if self.is_busy(connection_id, statement_id) {
+            return busy_failure();
+        }
+        // A direct execution replaces the statement's catalog cursor.
+        self.cursors.remove(&(connection_id, statement_id));
+        self.activate(connection_id, statement_id);
         let selection = self.evaluator.evaluate(&spec);
         let mut cursor = RowCursor::new(selection.rows);
         let page = cursor.take_page(max_rows);
@@ -216,15 +261,23 @@ impl Backend for CsvBackend {
         };
         // Executing the prepared statement replaces the statement's catalog
         // cursor, including when the statement is a non-query.
-        self.cursors.remove(&(connection_id, statement_id));
         let normalized = QueryNormalizer::normalize(&query);
         let Some(spec) = QueryCatalog::lookup(&normalized) else {
+            self.cursors.remove(&(connection_id, statement_id));
             return ResponseFactory::failure("HY000", "unknown query");
         };
-        // A non-query and an empty statement succeed without a result or page.
+        // A non-query and an empty statement succeed without a result or page;
+        // the prepared query is kept for a later re-execution.
         if matches!(spec.kind, QueryKind::NonQuery | QueryKind::Empty) {
+            self.cursors.remove(&(connection_id, statement_id));
+            self.deactivate(connection_id, statement_id);
             return ResponseFactory::success(connection_id);
         }
+        if self.is_busy(connection_id, statement_id) {
+            return busy_failure();
+        }
+        self.cursors.remove(&(connection_id, statement_id));
+        self.activate(connection_id, statement_id);
         // The prepared query is kept, so a closed cursor can execute it again.
         let selection = self.evaluator.evaluate(&spec);
         let mut cursor = RowCursor::new(selection.rows);
@@ -259,6 +312,10 @@ impl Backend for CsvBackend {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::failure("08003", "connection not open");
         }
+        if self.is_busy(connection_id, statement_id) {
+            return busy_failure();
+        }
+        self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = TableCatalog::select(filters);
@@ -282,6 +339,10 @@ impl Backend for CsvBackend {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::failure("08003", "connection not open");
         }
+        if self.is_busy(connection_id, statement_id) {
+            return busy_failure();
+        }
+        self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = ColumnCatalog::select(filters);
@@ -305,6 +366,10 @@ impl Backend for CsvBackend {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::failure("08003", "connection not open");
         }
+        if self.is_busy(connection_id, statement_id) {
+            return busy_failure();
+        }
+        self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = PrimaryKeyCatalog::select(filters);
@@ -328,6 +393,10 @@ impl Backend for CsvBackend {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::failure("08003", "connection not open");
         }
+        if self.is_busy(connection_id, statement_id) {
+            return busy_failure();
+        }
+        self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = StatisticsCatalog::select(filters);
@@ -351,6 +420,10 @@ impl Backend for CsvBackend {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::failure("08003", "connection not open");
         }
+        if self.is_busy(connection_id, statement_id) {
+            return busy_failure();
+        }
+        self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = ProceduresCatalog::select(filters);
@@ -374,6 +447,10 @@ impl Backend for CsvBackend {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::failure("08003", "connection not open");
         }
+        if self.is_busy(connection_id, statement_id) {
+            return busy_failure();
+        }
+        self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = ProcedureColumnsCatalog::select(filters);
@@ -397,6 +474,10 @@ impl Backend for CsvBackend {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::failure("08003", "connection not open");
         }
+        if self.is_busy(connection_id, statement_id) {
+            return busy_failure();
+        }
+        self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = TablePrivilegesCatalog::select(filters);
@@ -420,6 +501,10 @@ impl Backend for CsvBackend {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::failure("08003", "connection not open");
         }
+        if self.is_busy(connection_id, statement_id) {
+            return busy_failure();
+        }
+        self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = ColumnPrivilegesCatalog::select(filters);
@@ -443,6 +528,10 @@ impl Backend for CsvBackend {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::failure("08003", "connection not open");
         }
+        if self.is_busy(connection_id, statement_id) {
+            return busy_failure();
+        }
+        self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = ForeignKeyCatalog::select(filters);
@@ -459,6 +548,7 @@ impl Backend for CsvBackend {
     fn free_stmt(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse {
         self.cursors.remove(&(connection_id, statement_id));
         self.prepared.remove(&(connection_id, statement_id));
+        self.deactivate(connection_id, statement_id);
         ResponseFactory::success(connection_id)
     }
 
@@ -757,6 +847,8 @@ mod tests {
         );
         assert_eq!(kind(&page.rows[0].cells[5]), value::Kind::Bit(true));
 
+        // The connection allows one active statement at a time.
+        assert!(backend.free_stmt(id, 1).success);
         let revenue = backend.exec_direct(
             id,
             2,
@@ -1074,6 +1166,31 @@ mod tests {
     }
 
     #[test]
+    fn one_statement_per_connection_has_results_pending() {
+        let (mut backend, id) = connected();
+        let select = "select customer_id from customers order by customer_id";
+
+        assert!(backend.exec_direct(id, 1, select, &[], 0).success);
+        // Re-executing the same statement replaces its own cursor.
+        assert!(backend.exec_direct(id, 1, select, &[], 0).success);
+
+        // A second statement cannot open a cursor while the first holds the
+        // connection, and the failed call leaves the second statement idle.
+        let busy = backend.exec_direct(id, 2, select, &[], 0);
+        assert!(!busy.success);
+        assert_eq!(busy.sql_state, "HY000");
+        assert_eq!(
+            busy.error_message,
+            "Connection is busy with results for another hstmt"
+        );
+        assert!(backend.fetch(id, 2, 0).page.expect("page").rows.is_empty());
+
+        // Freeing the first statement releases the connection.
+        assert!(backend.free_stmt(id, 1).success);
+        assert!(backend.exec_direct(id, 2, select, &[], 0).success);
+    }
+
+    #[test]
     fn get_tables_returns_the_sample_catalog() {
         let (mut backend, id) = connected();
         let response = backend.get_tables(id, 1, &TableFilters::default(), 0);
@@ -1126,6 +1243,8 @@ mod tests {
             kind(&page.rows[0].cells[2]),
             value::Kind::Text("customers".to_owned())
         );
+        // The connection allows one active statement at a time.
+        assert!(backend.free_stmt(id, 1).success);
 
         let wildcard = TableFilters {
             table: Some("c%".to_owned()),
@@ -1140,6 +1259,7 @@ mod tests {
                 .len(),
             1
         );
+        assert!(backend.free_stmt(id, 2).success);
 
         let no_match = TableFilters {
             table: Some("no_such_table_xyz".to_owned()),
@@ -1148,6 +1268,7 @@ mod tests {
         let response = backend.get_tables(id, 3, &no_match, 0);
         assert!(response.success);
         assert!(response.page.expect("page").rows.is_empty());
+        assert!(backend.free_stmt(id, 3).success);
 
         // An empty TableType applies no restriction in the sample backend.
         let empty_type = TableFilters {
@@ -1163,6 +1284,7 @@ mod tests {
                 .len(),
             2
         );
+        assert!(backend.free_stmt(id, 4).success);
 
         let view = TableFilters {
             table_type: Some("'VIEW'".to_owned()),
@@ -1194,6 +1316,8 @@ mod tests {
                 .rows
                 .is_empty()
         );
+        // The connection allows one active statement at a time.
+        assert!(backend.free_stmt(id, 1).success);
 
         // The sample has NULL catalog/schema, so any non-null filter is no
         // match.
@@ -1312,6 +1436,8 @@ mod tests {
             drain_columns(response.page.expect("page"), &mut backend, id, 1).len(),
             7
         );
+        // The connection allows one active statement at a time.
+        assert!(backend.free_stmt(id, 1).success);
 
         let wildcard = ColumnFilters {
             table: Some("c%".to_owned()),
@@ -1322,6 +1448,7 @@ mod tests {
             drain_columns(response.page.expect("page"), &mut backend, id, 2).len(),
             7
         );
+        assert!(backend.free_stmt(id, 2).success);
 
         let column = ColumnFilters {
             table: Some("customers".to_owned()),
@@ -1335,6 +1462,7 @@ mod tests {
             kind(&rows[0].cells[3]),
             value::Kind::Text("name".to_owned())
         );
+        assert!(backend.free_stmt(id, 3).success);
 
         let infix = ColumnFilters {
             table: Some("customers".to_owned()),
@@ -1346,6 +1474,7 @@ mod tests {
             drain_columns(response.page.expect("page"), &mut backend, id, 4).len(),
             5
         );
+        assert!(backend.free_stmt(id, 4).success);
 
         let no_match = ColumnFilters {
             table: Some("no_such_table_xyz".to_owned()),
