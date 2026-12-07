@@ -23807,22 +23807,24 @@ fn get_desc_field_through_the_dll() {
         assert_eq!(small, SQL_DESC_ALLOC_USER as i16);
         assert_eq!(free(SQL_HANDLE_DESC, explicit), SQL_SUCCESS);
 
-        // The IPD rejects the rows-processed header with HY091.
-        assert_eq!(
-            get_desc_field(
-                ipd,
-                0,
-                SQL_DESC_ROWS_PROCESSED_PTR,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null_mut(),
-            ),
-            SQL_ERROR
-        );
-        assert_eq!(
-            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ipd),
-            b"HY091"
-        );
+        // An unset IPD or IRD rows-processed header is SQL_SUCCESS with the
+        // null pointer. The reference types it SQLULEN * with an IRD/IPD null
+        // default; the capture's HY091 is a documented deviation.
+        for descriptor in [ipd, ird] {
+            let mut rows_processed: *mut c_void = std::ptr::dangling_mut::<c_void>();
+            assert_eq!(
+                get_desc_field(
+                    descriptor,
+                    0,
+                    SQL_DESC_ROWS_PROCESSED_PTR,
+                    (&mut rows_processed as *mut *mut c_void).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+            assert!(rows_processed.is_null(), "rows processed default");
+        }
 
         // The implicit descriptors cannot be freed directly.
         assert_eq!(free(SQL_HANDLE_DESC, ard), SQL_ERROR);
