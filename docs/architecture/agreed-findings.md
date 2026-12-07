@@ -107,7 +107,8 @@ Fix them through the normal roles (`odbc-coder` for code, architect for docs).
   direct sets from the checked-in `sdk/abi-tests/exported-symbols.txt`, the
   pending reasons report against that list, and the fixture's
   `knownMissingFunctions` drops the now-dispatched calls. Wiring the ABI test
-  and `scripts/test.ps1` to the shared list is `5-export-check-bidirectional`.
+  and `scripts/test.ps1` to the shared list landed in
+  `5-export-check-bidirectional`.
 - Evidence: `tools/client-simulator/src/direct.rs:21-46` omits landed ANSI
   exports; `replay.rs:181-191` reports them as "not exported"; the checked-in
   `test-data/power-bi/import/power-bi-import.json` still lists exported calls as

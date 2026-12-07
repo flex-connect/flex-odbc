@@ -164,10 +164,9 @@ replay dispatches only the four it normalizes to ANSI.
 ## Export list
 
 `tools/client-simulator/src/direct.rs` derives its export knowledge from the
-checked-in `sdk/abi-tests/exported-symbols.txt`, which mirrors the ABI export
-test's `EXPORTED` array and the list in `scripts/test.ps1`. One symbol per
-line, in `EXPORTED` order; an optional second token `direct` marks a call
-direct replay dispatches. Blank lines and `#` comment lines are ignored. The
+checked-in `sdk/abi-tests/exported-symbols.txt`, which the ABI export test and
+`scripts/test.ps1` also read. One symbol per line, in export-table order; an
+optional second token `direct` marks a call direct replay dispatches. Blank lines and `#` comment lines are ignored. The
 simulator derives:
 
 - ANSI exports — every symbol not ending in `W` (53 of 82).

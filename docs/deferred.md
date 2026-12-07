@@ -2410,3 +2410,29 @@ driver behavior to resolve an item silently.
   harness's sensitive-file guard denies architect writes to `.claude/`. No code
   change.
 
+## Export gate (Phase 5)
+
+### 2026-12-07 — `.claude/rules` still says to update the removed `EXPORTED` — open
+- Found by: architect, while landing `5-export-check-bidirectional` (F7)
+- Observed: `.claude/rules/odbc-behavior.md` ends its add-an-entrypoint
+  instruction with "update `sdk/abi-tests`'s `EXPORTED`, `scripts/test.ps1`,
+  and the docs". The private `EXPORTED` array was removed; an entrypoint now
+  adds one line to `sdk/abi-tests/exported-symbols.txt`, which the ABI test and
+  `scripts/test.ps1` both read. The rule file also carries the older
+  supported-id/export-count staleness.
+- Expected: the rule file names the shared list, not the removed array.
+- Needed: apply the update when writes under `.claude/` are permitted. No code
+  change.
+
+### 2026-12-07 — Phase 5 function specs still describe the removed `EXPORTED` — open
+- Found by: architect, while landing `5-export-check-bidirectional` (F7)
+- Observed: the phase-5 per-function specs (for example
+  `docs/test-specs/phase-5/wide-attributes.md` and the catalog specs) tell the
+  coder to grow `EXPORTED` to a new `[&str; N]`. That array no longer exists;
+  adding an entrypoint now adds one line to
+  `sdk/abi-tests/exported-symbols.txt`, and the gates compare the actual table
+  rather than a declared length.
+- Expected: future coder briefs and specs name the shared list.
+- Needed: update a spec when its function is next touched, or in a docs-only
+  sweep. No code change.
+
