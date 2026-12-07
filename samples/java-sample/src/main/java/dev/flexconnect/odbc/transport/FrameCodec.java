@@ -38,7 +38,11 @@ public final class FrameCodec {
 
     /** Write one frame. */
     public static void write(OutputStream output, Response response) throws IOException {
-        byte[] payload = response.toByteArray();
+        write(output, response.toByteArray());
+    }
+
+    /** Write one frame from a raw payload. */
+    static void write(OutputStream output, byte[] payload) throws IOException {
         int length = payload.length;
         byte[] prefix = new byte[] {
             (byte) length,
