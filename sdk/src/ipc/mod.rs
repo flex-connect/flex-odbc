@@ -1,7 +1,21 @@
 //! Inter-process transport abstraction.
 //!
-//! Only a pipe implementation exists today; a socket transport can be added
-//! behind the same [`Transport`] trait when `ipc.mode=socket` is implemented.
+//! `ipc.mode` selects the pipe transport only. A socket or gRPC transport is
+//! not an `ipc.mode`: it needs its own ADR and security model (ADR 0002 §7).
+//!
+//! ## The session seam
+//!
+//! [`SessionTransport`] is a bidirectional, message-level session over one
+//! sidecar connection. It sends and receives the
+//! [`flex_odbc_proto::Request`] / [`flex_odbc_proto::Response`] envelope and
+//! splits into independently owned send and receive halves, so the sidecar's
+//! writer and reader threads never share a lock. For the pipe, `ipc::frame` is
+//! a private codec: the framing bytes never cross this seam.
+//!
+//! Dropping a half closes that end of the session. Aborting the process stays
+//! the supervisor's action: `Sidecar::terminate` kills the child, which closes
+//! the pipe and unblocks the threads. Per-message deadlines and a session
+//! supervisor are separate, dependent slices.
 //!
 //! ## Message dispatch
 //!
@@ -40,12 +54,29 @@
 pub mod frame;
 pub mod pipe;
 
+use flex_odbc_proto::{Request, Response};
+
 use crate::error::IpcError;
 
 /// Version carried in every `Request`/`Response` envelope.
 pub const PROTOCOL_VERSION: u32 = 1;
 
-pub trait Transport {
-    fn send_frame(&mut self, payload: &[u8]) -> Result<(), IpcError>;
-    fn recv_frame(&mut self) -> Result<Vec<u8>, IpcError>;
+/// A bidirectional, message-level session over one sidecar connection.
+///
+/// The pipe implementation frames each message with `ipc::frame`; that codec
+/// is private to the pipe. A future transport may encode differently.
+pub trait SessionTransport: Send + 'static {
+    /// Split into independently owned send and receive halves so the sidecar's
+    /// writer and reader threads never share a lock.
+    fn into_split(self: Box<Self>) -> (Box<dyn SessionSender>, Box<dyn SessionReceiver>);
+}
+
+/// The send half of a session.
+pub trait SessionSender: Send + 'static {
+    fn send(&mut self, request: &Request) -> Result<(), IpcError>;
+}
+
+/// The receive half of a session.
+pub trait SessionReceiver: Send + 'static {
+    fn recv(&mut self) -> Result<Response, IpcError>;
 }
