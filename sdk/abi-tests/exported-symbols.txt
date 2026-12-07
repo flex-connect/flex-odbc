@@ -1,0 +1,92 @@
+# The flex-odbc export surface, in the same order as `EXPORTED` in
+# sdk/abi-tests/tests/exports.rs and the list in scripts/test.ps1.
+#
+# One exported symbol per line. An optional second whitespace-delimited token
+# `direct` marks a call that client-simulator direct replay dispatches. Blank
+# lines and `#` comment lines are ignored.
+#
+# This file is the single source for the export surface. client-simulator reads
+# it; sdk/abi-tests/tests/exports.rs and scripts/test.ps1 keep the same list in
+# the same order. Add a symbol here when an entrypoint lands.
+SQLAllocHandle direct
+SQLFreeHandle direct
+SQLAllocEnv
+SQLFreeEnv
+SQLAllocConnect
+SQLFreeConnect
+SQLSetEnvAttr direct
+SQLConnect
+SQLConnectW
+SQLDriverConnect direct
+SQLDriverConnectW direct
+SQLDisconnect direct
+SQLPrepare
+SQLPrepareW
+SQLExecDirect direct
+SQLExecDirectW direct
+SQLExecute
+SQLFreeStmt
+SQLCloseCursor
+SQLCopyDesc
+SQLSetCursorName
+SQLSetCursorNameW
+SQLGetCursorName
+SQLGetCursorNameW
+SQLNativeSql
+SQLNativeSqlW
+SQLCancel
+SQLCancelHandle
+SQLFetch direct
+SQLBindCol
+SQLBindParameter
+SQLGetData direct
+SQLGetDescField
+SQLGetDescFieldW
+SQLGetDescRec
+SQLGetDescRecW
+SQLSetDescField
+SQLSetDescFieldW
+SQLSetDescRec
+SQLNumParams
+SQLDescribeParam
+SQLNumResultCols direct
+SQLDescribeCol
+SQLDescribeColW
+SQLColAttribute direct
+SQLColAttributeW direct
+SQLRowCount
+SQLGetInfo direct
+SQLGetInfoW direct
+SQLGetFunctions direct
+SQLGetTypeInfo
+SQLGetTypeInfoW
+SQLTables
+SQLTablesW
+SQLColumns
+SQLColumnsW
+SQLColumnPrivileges
+SQLColumnPrivilegesW
+SQLPrimaryKeys
+SQLPrimaryKeysW
+SQLForeignKeys
+SQLForeignKeysW
+SQLStatistics
+SQLStatisticsW
+SQLProcedureColumns
+SQLProcedureColumnsW
+SQLProcedures
+SQLProceduresW
+SQLTablePrivileges
+SQLTablePrivilegesW
+SQLGetDiagRec
+SQLGetDiagRecW
+SQLGetDiagField
+SQLGetDiagFieldW
+SQLSetStmtAttr
+SQLSetStmtAttrW
+SQLGetStmtAttr
+SQLGetStmtAttrW
+SQLSetConnectAttr
+SQLSetConnectAttrW
+SQLGetConnectAttr
+SQLGetConnectAttrW

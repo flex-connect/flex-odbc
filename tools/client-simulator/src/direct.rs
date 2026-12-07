@@ -8,6 +8,7 @@
 //! them.
 
 use std::path::Path;
+use std::sync::LazyLock;
 
 use flex_odbc_test_harness::{
     DriverApi, DriverMode, SQL_NTS_LEN, SQLINTEGER, SQLLEN, SQLRETURN, SQLSMALLINT,
@@ -15,61 +16,60 @@ use flex_odbc_test_harness::{
 
 use crate::backend::{Backend, DiagnosticRecord, Handle};
 
-/// The ANSI entrypoints the driver exports today. Used to explain why a wide
-/// call is pending: a missing ANSI export is a driver gap, while an existing
-/// ANSI export with no wide form is the Phase 5 thunk gap.
-pub const ANSI_EXPORTS: &[&str] = &[
-    "SQLAllocHandle",
-    "SQLFreeHandle",
-    "SQLAllocEnv",
-    "SQLFreeEnv",
-    "SQLAllocConnect",
-    "SQLFreeConnect",
-    "SQLSetEnvAttr",
-    "SQLConnect",
-    "SQLDriverConnect",
-    "SQLDisconnect",
-    "SQLExecDirect",
-    "SQLFreeStmt",
-    "SQLCloseCursor",
-    "SQLFetch",
-    "SQLBindCol",
-    "SQLGetData",
-    "SQLNumResultCols",
-    "SQLDescribeCol",
-    "SQLColAttribute",
-    "SQLRowCount",
-    "SQLGetInfo",
-    "SQLGetFunctions",
-    "SQLGetDiagRec",
-    "SQLGetDiagField",
-];
+/// The checked-in export surface shared with the ABI tests: one symbol per
+/// line, with an optional `direct` token for calls direct replay dispatches.
+const EXPORTED_SYMBOLS: &str = include_str!("../../../sdk/abi-tests/exported-symbols.txt");
 
-/// The calls direct replay can execute: the captured name, including wide
-/// forms that are normalized to ANSI.
-const DISPATCH_CALLS: &[&str] = &[
-    "SQLAllocHandle",
-    "SQLFreeHandle",
-    "SQLSetEnvAttr",
-    "SQLDriverConnect",
-    "SQLDriverConnectW",
-    "SQLDisconnect",
-    "SQLExecDirect",
-    "SQLExecDirectW",
-    "SQLNumResultCols",
-    "SQLColAttribute",
-    "SQLColAttributeW",
-    "SQLFetch",
-    "SQLGetData",
-    "SQLGetInfo",
-    "SQLGetInfoW",
-    "SQLGetFunctions",
-];
+struct Exports {
+    /// Every symbol in the checked-in export list.
+    all: Vec<&'static str>,
+    /// The ANSI exports: every symbol that is not a `SQL...W` entrypoint.
+    ansi: Vec<&'static str>,
+    /// The calls direct replay dispatches, including wide forms normalized to
+    /// their ANSI export.
+    direct: Vec<&'static str>,
+}
+
+static EXPORTS: LazyLock<Exports> = LazyLock::new(parse_exports);
+
+fn parse_exports() -> Exports {
+    let mut exports = Exports {
+        all: Vec::new(),
+        ansi: Vec::new(),
+        direct: Vec::new(),
+    };
+    for line in EXPORTED_SYMBOLS.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split_whitespace();
+        let symbol = fields.next().expect("an export line names a symbol");
+        exports.all.push(symbol);
+        if !symbol.ends_with('W') {
+            exports.ansi.push(symbol);
+        }
+        if fields.next() == Some("direct") {
+            exports.direct.push(symbol);
+        }
+    }
+    exports
+}
+
+/// The ANSI entrypoints in the checked-in export list.
+pub fn ansi_exports() -> &'static [&'static str] {
+    &EXPORTS.ansi
+}
+
+/// Whether the checked-in export list contains `name`.
+pub fn is_exported(name: &str) -> bool {
+    EXPORTS.all.contains(&name)
+}
 
 /// Whether direct replay implements a captured call. Wide calls count as
-/// supported only when their ANSI export is implemented.
+/// supported only when they are in the list marked `direct`.
 pub fn supports_call(call: &str) -> bool {
-    DISPATCH_CALLS.contains(&call)
+    EXPORTS.direct.contains(&call)
 }
 
 /// The ANSI entrypoint a wide call normalizes to.
@@ -324,5 +324,61 @@ mod tests {
         assert!(crate::backend::success(1));
         assert!(!crate::backend::success(-1));
         assert!(!crate::backend::success(100));
+    }
+
+    #[test]
+    fn export_list_has_the_documented_counts() {
+        assert_eq!(EXPORTS.all.len(), 82);
+        assert_eq!(ansi_exports().len(), 53);
+        assert_eq!(EXPORTS.direct.len(), 16);
+    }
+
+    #[test]
+    fn export_list_has_no_duplicates() {
+        let unique: std::collections::HashSet<&str> = EXPORTS.all.iter().copied().collect();
+        assert_eq!(unique.len(), EXPORTS.all.len());
+    }
+
+    #[test]
+    fn ansi_exports_do_not_end_in_w() {
+        assert!(ansi_exports().iter().all(|name| !name.ends_with('W')));
+    }
+
+    #[test]
+    fn every_direct_call_is_exported() {
+        for call in &EXPORTS.direct {
+            assert!(is_exported(call), "{call} is dispatched but not exported");
+        }
+    }
+
+    #[test]
+    fn dispatched_wide_calls_have_an_exported_ansi_base() {
+        for call in &EXPORTS.direct {
+            if !call.ends_with('W') {
+                continue;
+            }
+            let ansi = ansi_name(call);
+            assert!(is_exported(ansi), "{call}: {ansi} is not exported");
+            assert!(supports_call(ansi), "{call}: {ansi} is not dispatched");
+        }
+    }
+
+    #[test]
+    fn derived_lists_cover_the_landed_surface() {
+        for call in [
+            "SQLPrepare",
+            "SQLExecute",
+            "SQLCopyDesc",
+            "SQLCancel",
+            "SQLBindParameter",
+        ] {
+            assert!(is_exported(call), "{call} is not exported");
+            assert!(!supports_call(call), "{call} should not be dispatched");
+        }
+        for call in ["SQLSetConnectAttrW", "SQLTablesW"] {
+            assert!(is_exported(call), "{call} is not exported");
+            assert!(!supports_call(call), "{call} should not be dispatched");
+        }
+        assert!(!is_exported("SQLMoreResults"));
     }
 }

@@ -180,14 +180,17 @@ fn direct_executes_dm_only(step: &Step, backend: &mut dyn Backend) -> bool {
 
 fn pending_reason(call: &str) -> String {
     let wide = direct::ansi_name(call) != call;
-    if wide && direct::ANSI_EXPORTS.contains(&direct::ansi_name(call)) {
-        "W entrypoint not dispatched by direct replay (the ANSI export exists; Phase 5 lands the wide form)".to_owned()
-    } else if wide {
-        format!("not exported by flex-odbc (W entrypoint deferred to Phase 5): {call}")
-    } else if direct::ANSI_EXPORTS.contains(&call) {
-        format!("exported by flex-odbc but not dispatched by the simulator: {call}")
+    if direct::is_exported(call) {
+        format!(
+            "in the checked-in flex-odbc export list but not dispatched by direct replay: {call}"
+        )
+    } else if wide && direct::is_exported(direct::ansi_name(call)) {
+        let ansi = direct::ansi_name(call);
+        format!(
+            "W entrypoint not in the checked-in flex-odbc export list (its ANSI base {ansi} is exported): {call}"
+        )
     } else {
-        format!("not exported by flex-odbc: {call}")
+        format!("not in the checked-in flex-odbc export list: {call}")
     }
 }
 
@@ -887,8 +890,15 @@ mod tests {
 
     #[test]
     fn pending_reasons_distinguish_missing_exports_from_wide_thunks() {
-        assert!(pending_reason("SQLGetInfoW").contains("Phase 5"));
-        assert!(pending_reason("SQLGetDiagRecW").contains("Phase 5"));
-        assert!(pending_reason("SQLMoreResults").contains("not exported"));
+        // Exported but direct replay does not dispatch it, ANSI or wide.
+        assert!(pending_reason("SQLCopyDesc").contains("not dispatched"));
+        assert!(pending_reason("SQLSetConnectAttrW").contains("not dispatched"));
+        assert!(pending_reason("SQLTablesW").contains("SQLTablesW"));
+        // The W form is absent but its ANSI base is exported.
+        let wide = pending_reason("SQLRowCountW");
+        assert!(wide.contains("not in the checked-in"));
+        assert!(wide.contains("SQLRowCount"));
+        // Neither form is in the checked-in export list.
+        assert!(pending_reason("SQLMoreResults").contains("not in the checked-in"));
     }
 }

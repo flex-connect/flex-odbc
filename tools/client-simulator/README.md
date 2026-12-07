@@ -78,7 +78,7 @@ runs once per command and fails if any run does.
     "driverVersion": "10.00.26100",
     "dbms": "Microsoft SQL Server 16.00.4245"
   },
-  "knownMissingFunctions": ["SQLGetInfoW", "SQLTablesW"],
+  "knownMissingFunctions": ["SQLMoreResults", "SQLTablesW"],
   "sessions": [
     {
       "name": "orders",
@@ -144,17 +144,37 @@ the real driver path.
 
 The capture is Unicode-first: `SQLDriverConnectW`, `SQLExecDirectW`,
 `SQLColAttributeW`, `SQLGetInfoW`, `SQLSetConnectAttrW`, `SQLSetStmtAttrW`, and
-catalog `...W` calls. flex-odbc does not export wide entrypoints yet (Phase 5).
+catalog `...W` calls. flex-odbc exports the wide forms of those calls; direct
+replay dispatches only the four it normalizes to ANSI.
 
-- Direct replay normalizes a wide call to its ANSI export when that export is
-  implemented and records the thunk in the pending note/report.
-- A wide call whose ANSI export does not exist (`SQLSetConnectAttrW`,
-  `SQLSetStmtAttrW`, the catalog functions) is PENDING with the reason "not
-  exported by flex-odbc (W entrypoint deferred to Phase 5)".
-- `SQLGetInfoW` normalizes to the ANSI `SQLGetInfo` export (Phase 4). It is
-  dispatched like the other wide calls and reports the W→ANSI thunk.
+- Direct replay normalizes a wide call to its ANSI export when the call is
+  marked `direct` in the export list and records the thunk in the report.
+- A call in the checked-in export list that is not marked `direct` is PENDING
+  with the reason "in the checked-in flex-odbc export list but not dispatched
+  by direct replay", including exported wide forms such as
+  `SQLSetConnectAttrW` and `SQLTablesW`.
+- A wide call whose W form is absent from the export list but whose ANSI base
+  is present is PENDING with the reason "W entrypoint not in the checked-in
+  flex-odbc export list".
+- `SQLGetInfoW` is marked `direct`, normalizes to `SQLGetInfo`, and reports the
+  W→ANSI thunk.
 - `SQLGetData` is not a wide entrypoint, but the fixture exercises
   `SQL_C_WCHAR` as a C target; that target is implemented.
+
+## Export list
+
+`tools/client-simulator/src/direct.rs` derives its export knowledge from the
+checked-in `sdk/abi-tests/exported-symbols.txt`, which mirrors the ABI export
+test's `EXPORTED` array and the list in `scripts/test.ps1`. One symbol per
+line, in `EXPORTED` order; an optional second token `direct` marks a call
+direct replay dispatches. Blank lines and `#` comment lines are ignored. The
+simulator derives:
+
+- ANSI exports — every symbol not ending in `W` (53 of 82).
+- Dispatch calls — every symbol marked `direct` (16).
+
+PENDING reasons are reported against this checked-in list, not a runtime DLL
+probe.
 
 ## Classification
 
@@ -165,8 +185,8 @@ catalog `...W` calls. flex-odbc does not export wide entrypoints yet (Phase 5).
   subtotal.
 - **DIFF** — supported but the return code, SQLSTATE, or compared value
   differs. `--strict` turns DIFF into a process failure.
-- **PENDING** — not exported by flex-odbc, a wide entrypoint that direct replay
-  cannot dispatch, or a Driver-Manager-owned call in direct mode (for example
+- **PENDING** — not in the checked-in export list, exported but not dispatched
+  by direct replay, or a Driver-Manager-owned call in direct mode (for example
   `SQLSetEnvAttr(SQL_ATTR_CONNECTION_POOLING)`). A DM-implemented call the
   driver also exports (such as `SQLGetFunctions`) is executed directly.
 - **FAIL** — a call could not be dispatched (a fixture/symbolization defect),
@@ -214,8 +234,8 @@ Known limits:
   execute but are not asserted, and the summary prints
   `PASS 220 (53 unasserted: captured EXIT lost)`.
 - DLL mode uses the harness's fixed symbol table, so a DLL missing an expected
-  export fails at load rather than reporting that call PENDING. All 26 current
-  exports are present.
+  export fails at load rather than reporting that call PENDING. All 51 symbols
+  the harness's `DllDriver` resolves are present.
 - Row-value comparison is opt-in (`--check-data`) and only covers the values
   the trace prints; fixed-target values are reported as bytes/described values.
 - Catalog functions are not replayed (no fixture includes them yet); they are
