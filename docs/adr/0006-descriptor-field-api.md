@@ -41,6 +41,19 @@ captured IPD `HY091` stays in the baseline as a documented deviation
 `PENDING_REPLAY`). The ARD/APD "Unused" behavior (success with a null pointer)
 is unchanged. Landed in `7-spec-fix-desc-rows-processed-ipd`.
 
+## Superseding note (2026-12-06): header-field `RecNumber`
+
+Decision 4 recorded the captured SQLSRV32 `SQL_NO_DATA` for an
+application-descriptor header read whose `RecNumber` exceeds the record count.
+Under the precedence note above, the reference decides: "If the
+*FieldIdentifier* argument indicates a header field, *RecNumber* is ignored."
+The Returns out-of-range rule applies to record fields only; a negative
+*RecNumber* stays `07009` per the SQLSTATE table. The captures
+(`get_desc_field_header_with_rec_number` and
+`get_desc_field_w_header_with_rec_number`) stay in the baseline as documented
+deviations, both `PENDING_REPLAY`. Landed in
+`7-spec-fix-desc-header-recnum`.
+
 ## Context
 
 ADR 0003 introduced `Descriptor` objects, explicit connection-scoped
@@ -151,11 +164,11 @@ capture pinning what SQL Server actually does:
 - `HY091` for an undefined field identifier.
 - `07009` for a negative `RecNumber`, for `RecNumber` 0 on an IRD record field
   with bookmarks off, and for `RecNumber` 0 on an IPD record field.
-- `SQL_NO_DATA` when `RecNumber` exceeds the current record count, including a
-  header-field read whose `RecNumber` is out of range (the capture answers
-  `SQL_NO_DATA` even though the reference says header fields ignore
-  `RecNumber`), and for an IRD read while the statement is executed without an
-  open cursor (a directly executed statement after `SQLCloseCursor`).
+- `SQL_NO_DATA` when `RecNumber` exceeds the current record count for a record
+  field, and for an IRD read while the statement is executed without an open
+  cursor (a directly executed statement after `SQLCloseCursor`). Header fields
+  ignore `RecNumber` (see the superseding note); the captured `SQL_NO_DATA` for
+  a header read at `RecNumber` 7 is a documented deviation.
 - `HY007` for an IRD whose associated statement was never prepared or
   executed, which includes the post-close direct-execute state. The captured
   answer is `SQL_NO_DATA` with `HY007`.

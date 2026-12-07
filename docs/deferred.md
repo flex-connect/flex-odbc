@@ -1553,10 +1553,9 @@ driver behavior to resolve an item silently.
   `SQL_SUCCESS` with the header value. The Returns out-of-range rule applies to
   record fields only. The negative-`RecNumber` 07009 check is explicit and
   stays. The SQLSRV32 `SQL_NO_DATA` capture stays frozen in the baseline as a
-  documented deviation; both scenarios are `PENDING_REPLAY` until the host is
-  flipped.
-- Needed: `sdk` read path, ABI test, and the two `PENDING_REPLAY` entries;
-  task `7-spec-fix-desc-header-recnum`.
+  documented deviation; both scenarios are `PENDING_REPLAY`.
+- Needed: none; landed 2026-12-06 by `7-spec-fix-desc-header-recnum` (host
+  read path, host unit test and ABI test; the capture stays frozen).
 
 ### 2026-12-05 — IRD reads before prepare or after close return SQL_NO_DATA with HY007 — resolved
 - Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)
