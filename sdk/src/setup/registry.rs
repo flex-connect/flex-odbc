@@ -2,7 +2,9 @@
 //!
 //! The layer mirrors `SQLWriteDSNToIni`/`SQLRemoveDSNFromIni`: a data source is
 //! a section named after the DSN with a `Driver` value and its schema
-//! properties, plus an entry in the `[ODBC Data Sources]` section. User scope
+//! properties, plus an entry in the `[ODBC Data Sources]` section. The
+//! `Default` data source is the exception: its section is written but it is
+//! not listed. User scope
 //! lives in `HKCU\SOFTWARE\ODBC\ODBC.INI`, system scope in the `HKLM`
 //! counterpart, both in the 64-bit registry view.
 //!
@@ -221,6 +223,10 @@ impl OdbcIni {
     /// Write `name` like `SQLWriteDSNToIni`: replace the whole section, set
     /// `Driver`, write `values`, and register the name in
     /// `[ODBC Data Sources]`. Other data sources are preserved.
+    ///
+    /// The `Default` data source (matched ASCII case-insensitively) is written
+    /// as a section but is not listed in `[ODBC Data Sources]`: any stale
+    /// listing is removed and the key is left absent when it does not exist.
     pub fn write_dsn(
         &self,
         scope: Scope,
@@ -270,19 +276,33 @@ impl OdbcIni {
 
         let data_sources_path = location.section(DATA_SOURCES);
         let data_sources_display = location.section_display(DATA_SOURCES);
-        let data_sources = registry::create(location.root, &data_sources_path).map_err(|code| {
-            RegistryError::Open {
-                key: data_sources_display.clone(),
-                code,
-            }
-        })?;
-        registry::write_string(&data_sources, name, driver).map_err(|code| {
-            RegistryError::Write {
-                key: data_sources_display,
-                value: name.to_owned(),
-                code,
-            }
-        })?;
+        if is_default_dsn(name) {
+            // The Default data source is a specification subkey that is not
+            // listed under `ODBC Data Sources`. Remove a stale listing, but do
+            // not create the key when it is absent.
+            registry::delete_value(location.root, &data_sources_path, name).map_err(|code| {
+                RegistryError::DeleteValue {
+                    key: data_sources_display,
+                    value: name.to_owned(),
+                    code,
+                }
+            })?;
+        } else {
+            let data_sources =
+                registry::create(location.root, &data_sources_path).map_err(|code| {
+                    RegistryError::Open {
+                        key: data_sources_display.clone(),
+                        code,
+                    }
+                })?;
+            registry::write_string(&data_sources, name, driver).map_err(|code| {
+                RegistryError::Write {
+                    key: data_sources_display,
+                    value: name.to_owned(),
+                    code,
+                }
+            })?;
+        }
         Ok(())
     }
 
@@ -318,6 +338,12 @@ impl OdbcIni {
             .map_err(|code| RegistryError::DeleteKey { key: display, code })?;
         Ok(true)
     }
+}
+
+/// Whether `name` is the reserved `Default` data source. Registry key and
+/// value names are case-insensitive, so the match is ASCII case-insensitive.
+fn is_default_dsn(name: &str) -> bool {
+    name.eq_ignore_ascii_case("Default")
 }
 
 fn read_string(
@@ -568,6 +594,166 @@ mod tests {
         let sources = ini.data_sources(Scope::User).expect("sources");
         assert_eq!(sources.get("First").map(String::as_str), Some("Driver A2"));
         assert_eq!(sources.get("Second").map(String::as_str), Some("Driver B"));
+    }
+
+    #[test]
+    fn write_default_dsn_creates_the_section_and_driver() {
+        let (ini, _root, _env) = fixture();
+        ini.write_dsn(
+            Scope::User,
+            "Default",
+            "Sample Driver",
+            &values(&[("Server", "localhost")]),
+        )
+        .expect("write");
+
+        let entry = ini
+            .read_dsn_in(Scope::User, "Default")
+            .expect("read")
+            .expect("present");
+        assert_eq!(entry.driver(), Some("Sample Driver"));
+        assert_eq!(entry.get("Server"), Some("localhost"));
+    }
+
+    #[test]
+    fn write_default_dsn_is_not_listed_in_data_sources() {
+        let (ini, _root, _env) = fixture();
+        ini.write_dsn(Scope::User, "Default", "Sample Driver", &BTreeMap::new())
+            .expect("write");
+
+        assert!(ini.data_sources(Scope::User).expect("sources").is_empty());
+        let path = format!(r"{}\{}", ini.user.path, DATA_SOURCES);
+        assert!(
+            registry::open(Root::CurrentUser, &path)
+                .expect("open")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn write_default_dsn_matches_case_insensitively() {
+        let (ini, _root, _env) = fixture();
+        for name in ["Default", "DEFAULT", "default"] {
+            ini.write_dsn(Scope::User, name, "Sample Driver", &BTreeMap::new())
+                .expect("write");
+            assert!(ini.data_sources(Scope::User).expect("sources").is_empty());
+            for read in ["Default", "DEFAULT", "default"] {
+                assert_eq!(
+                    ini.read_dsn_in(Scope::User, read)
+                        .expect("read")
+                        .expect("present")
+                        .driver(),
+                    Some("Sample Driver")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn write_default_dsn_removes_a_stale_data_sources_entry() {
+        let (ini, _root, _env) = fixture();
+        let path = format!(r"{}\{}", ini.user.path, DATA_SOURCES);
+        let key = registry::create(Root::CurrentUser, &path).expect("seed key");
+        registry::write_string(&key, "Default", "Stale Driver").expect("seed value");
+
+        ini.write_dsn(Scope::User, "Default", "Sample Driver", &BTreeMap::new())
+            .expect("write");
+
+        assert!(ini.data_sources(Scope::User).expect("sources").is_empty());
+    }
+
+    #[test]
+    fn write_default_dsn_preserves_other_data_sources() {
+        let (ini, _root, _env) = fixture();
+        ini.write_dsn(Scope::User, "Sales", "Sales Driver", &BTreeMap::new())
+            .expect("sales");
+        ini.write_dsn(Scope::User, "Default", "Sample Driver", &BTreeMap::new())
+            .expect("default");
+
+        let sources = ini.data_sources(Scope::User).expect("sources");
+        assert_eq!(
+            sources.get("Sales").map(String::as_str),
+            Some("Sales Driver")
+        );
+        assert!(!sources.contains_key("Default"));
+    }
+
+    #[test]
+    fn write_default_dsn_replaces_stale_values() {
+        let (ini, _root, _env) = fixture();
+        ini.write_dsn(
+            Scope::User,
+            "Default",
+            "Sample Driver",
+            &values(&[("Stale", "old"), ("Server", "first")]),
+        )
+        .expect("first write");
+        ini.write_dsn(
+            Scope::User,
+            "Default",
+            "Sample Driver",
+            &values(&[("Server", "second")]),
+        )
+        .expect("second write");
+
+        let entry = ini
+            .read_dsn_in(Scope::User, "Default")
+            .expect("read")
+            .expect("present");
+        assert_eq!(entry.get("Server"), Some("second"));
+        assert_eq!(entry.get("Stale"), None);
+    }
+
+    #[test]
+    fn write_non_default_dsn_still_registers_in_data_sources() {
+        let (ini, _root, _env) = fixture();
+        ini.write_dsn(Scope::User, "Sales", "Sample Driver", &BTreeMap::new())
+            .expect("write");
+
+        let sources = ini.data_sources(Scope::User).expect("sources");
+        assert_eq!(
+            sources.get("Sales").map(String::as_str),
+            Some("Sample Driver")
+        );
+    }
+
+    #[test]
+    fn resolve_reads_the_default_dsn_section() {
+        let (ini, _root, _env) = fixture();
+        ini.write_dsn(
+            Scope::User,
+            "Default",
+            "Sample Driver",
+            &values(&[("Server", "localhost")]),
+        )
+        .expect("write");
+
+        for (input, name) in [("DSN=Default;", "Default"), ("DSN=DEFAULT;", "DEFAULT")] {
+            let completed = ini
+                .resolve(input)
+                .unwrap_or_else(|| panic!("'{input}' should resolve"));
+            assert!(
+                completed.starts_with(&format!("DSN={name};DRIVER=Sample Driver;")),
+                "{completed}"
+            );
+            let parsed = ConnectionString::parse(&completed).expect("parse");
+            assert_eq!(parsed.get("Server"), Some("localhost"));
+        }
+    }
+
+    #[test]
+    fn remove_default_dsn_deletes_the_section() {
+        let (ini, _root, _env) = fixture();
+        ini.write_dsn(Scope::User, "Default", "Sample Driver", &BTreeMap::new())
+            .expect("write");
+
+        assert!(ini.remove_dsn(Scope::User, "Default").expect("remove"));
+        assert!(
+            ini.read_dsn_in(Scope::User, "Default")
+                .expect("read")
+                .is_none()
+        );
+        assert!(!ini.remove_dsn(Scope::User, "Default").expect("second"));
     }
 
     #[test]

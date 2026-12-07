@@ -81,7 +81,9 @@ resolution and any request. Failures after a valid load (spawn, handshake,
 
 The setup engine persists DSNs with `sdk/src/setup/registry.rs`: user scope
 `HKCU\SOFTWARE\ODBC\ODBC.INI`, system scope the `HKLM` counterpart, with
-`[ODBC Data Sources]` and `Driver=` bookkeeping. Its injectable test root
+`[ODBC Data Sources]` and `Driver=` bookkeeping. A data source named `Default`
+(the reference's default data source specification) is written as a section
+but is not listed in `[ODBC Data Sources]`. Its injectable test root
 `FLEX_ODBC_ODBCINI_ROOT` maps both scopes beneath a throwaway `HKCU` path. At
 `SQLConnect`/`SQLDriverConnect` the host resolves a `DSN=` value from
 `HKCU\Software\ODBC\ODBC.INI` and then `HKLM\SOFTWARE\ODBC\ODBC.INI` (explicit
@@ -323,7 +325,7 @@ classification are ordinary `cargo test --workspace` cases, and a real connect
 is never attempted there.
 
 Unit tests by file: `config.rs` (29), `ipc/frame.rs` (8), `odbc/convert/` (60),
-`setup/` (118: dsn 32, dialog 24, registry 22, schema 12, provider 6, engine 22),
+`setup/` (133: dsn 32, dialog 24, registry 35, schema 12, provider 6, engine 24),
 `odbc/attributes.rs` (9), `odbc/descriptor.rs` (16), `odbc/diag.rs` (3),
 `odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/parameters.rs` (6),
 `odbc/type_info.rs` (6), `odbc/ffi/` (32: common 2, diagnostics 2, env 2,
