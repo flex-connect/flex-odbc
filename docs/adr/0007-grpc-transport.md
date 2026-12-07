@@ -1,0 +1,324 @@
+# ADR 0007: gRPC/remote transport — selection, framing contract, and session fate
+
+- **Status:** Accepted (design). No gRPC implementation is scheduled; the
+  prerequisites are landed and the config/frame follow-ups are queued.
+- **Date:** 2026-12-07
+- **Deciders:** project owner (delegated to the task architect for queue task
+  `7-grpc-adr`)
+- **Related:** ADR 0001 (sidecar per environment), ADR 0002 §2, §6, and §7
+  (deadlines, pull/unary fetch, pipe-only transport),
+  `docs/architecture/design-review.md` findings G1–G5,
+  `docs/architecture/code-map.md` §1.5–§1.8, `docs/roadmap.md` D12,
+  queue tasks `7-transport-seam`, `7-transport-deadline`,
+  `7-session-supervisor`, `7-process-supervisor`, `7-transport-config`, and
+  `7-frame-conformance-vector`
+- **Amends:** ADR 0002 §2 (timeout fate) and §7 (transport selection) for a
+  future remote transport. Pipe behavior is unchanged.
+- **Wire impact:** none today. A future gRPC service reuses `proto/*.proto`
+  and `PROTOCOL_VERSION = 1`; the envelope does not change.
+
+## Context
+
+ADR 0002 §7 admits only `ipc.mode=pipe` and states that a socket or gRPC
+transport is not an `ipc.mode`: it changes the trust boundary and needs its own
+ADR and security model. This is that ADR. It records the decisions the code
+seam now makes possible and defers the implementation.
+
+The message-level seam has landed:
+
+- `sdk/src/ipc/mod.rs` defines `SessionTransport`. `into_split` yields a
+  `SessionSender`, a `SessionReceiver`, and a `SessionAbort`; `ipc::frame` is
+  the pipe's private codec, so the 4-byte length prefix never crosses the seam.
+- `sdk/src/session.rs` owns dispatch that is transport-agnostic: pending
+  response waiters by `request_id`, the one data round-trip slot, the one
+  cancel slot, the in-flight record, `supports_cancel`, and the deadline.
+- `sdk/src/supervisor.rs` owns process supervision for the pipe only:
+  `spawn`, the per-environment Job Object, child reaping, the writer and
+  reader threads, and the `SessionAbort` that kills the child.
+- `sdk/src/sidecar.rs` composes `Session` with `ProcessSupervisor`; the public
+  surface is `Sidecar::spawn`, `request`, `cancel`, `shutdown`, `Drop`.
+
+The configuration surface does not fit a remote transport today. In
+`sdk/src/config.rs`, `implementation.cmd`, `protocol.type`, and `ipc.mode` are
+required keys; in `sdk/src/odbc/ffi/env.rs::alloc_env`, `ipc.mode` must be
+`pipe` and `implementation.cmd` is always parsed as a `CommandSpec` and
+spawned at `SQLAllocHandle(ENV)`. A remote deployment has no executable and no
+process to spawn, so environment allocation fails before a transport can be
+chosen. This is design-review finding G4.
+
+The transport contract is also unrecorded. The host's seam is message-level,
+but each sidecar implementation owns its own copy of the length-prefix codec,
+and nothing states whether the framed stream is the protocol contract or a
+pipe detail. This is finding G5.
+
+The timeout policy is a pipe property presented as a protocol rule. ADR 0002
+§2 says a missed request deadline kills and reaps the sidecar. That works
+because a blocking pipe read cannot be interrupted any other way. A remote
+transport has a native deadline and a cancellable call, and no child to kill.
+This is finding G2.
+
+## Decisions
+
+### 1. The selector is a separate `transport.type`; `ipc.mode` stays pipe-only
+
+`ipc.mode` remains the pipe transport's own setting and keeps its single
+accepted value, `pipe` (ADR 0002 §7, roadmap D12). A remote transport is
+selected by a new top-level key:
+
+```properties
+transport.type = pipe        # default when absent
+transport.type = grpc
+
+# pipe only
+implementation.cmd = <full command line>
+ipc.mode = pipe
+protocol.type = protobuf
+
+# grpc only
+transport.endpoint = https://host:port
+protocol.type = protobuf
+```
+
+- `transport.type` is absent-means-`pipe`, so every existing
+  `driver.properties` is valid unchanged and every current deployment keeps
+  its behavior.
+- `protocol.type` stays required and `protobuf` for both transports. The
+  serializer is the same; only the message channel differs.
+- `implementation.cmd` becomes conditional, not optional: it is required for
+  `transport.type=pipe` and must be absent for `transport.type=grpc`. A
+  remote configuration that also names a command is rejected rather than
+  silently launching a local process, so an operator cannot confuse a local
+  and a remote deployment.
+- `ipc.mode` is required only for `transport.type=pipe`. `ipc.timeout.ms`
+  applies to both: it is the per-request deadline in either transport.
+
+The shape of the new keys is decided here; parsing, validation, docs, and the
+`implementation.cmd`/spawn conditionality are the follow-up task
+`7-transport-config` (G4). Until that task lands, the host keeps rejecting any
+non-`pipe` mode and requiring a command.
+
+Rejected alternative: `ipc.mode=grpc`. It contradicts ADR 0002 §7 and D12 and
+conflates two different things, the channel type and the pipe's read/write
+mode. A selector that names the transport is clearer and leaves `ipc.mode`
+meaning exactly what it means today.
+
+Rejected alternative: a URL accepted in `implementation.cmd`. It keeps a
+mandatory executable-shaped key, makes the deployment kind implicit in the
+value, and gives the host no explicit point at which to require authentication
+material.
+
+### 2. The message is the protocol contract; the frame prefix is pipe-only
+
+There are two layers, and the ADR fixes which one is normative:
+
+- **Protocol contract:** the `Request` / `Response` protobuf envelope at
+  `PROTOCOL_VERSION = 1`, one envelope per operation. This is what a sidecar
+  must implement in any language.
+- **Pipe framing:** the 4-byte little-endian length prefix and the 64 MiB
+  bound in `sdk/src/ipc/frame.rs`. This is a property of the pipe transport
+  and is already private to it (the seam is message-level after
+  `7-transport-seam`).
+
+A gRPC transport maps one `Request` to one unary RPC and returns one
+`Response`:
+
+```proto
+// Illustrative; the service definition lands with an implementation.
+service Sidecar {
+  rpc Call(Request) returns (Response);
+}
+```
+
+Every operation, including the out-of-band cancel, is one `Request` /
+`Response` envelope and one unary `Call`; a cancel is a second, concurrent
+`Call` carrying the `cancel` body. Whether the server implements that by
+cancelling the data RPC is an implementation detail, not a protocol change.
+
+- HTTP/2 supplies message framing, so the 4-byte prefix is not carried over
+  gRPC. The host must not wrap the pipe frame in an opaque `bytes` field:
+  double framing duplicates the codec, pays a length prefix plus a gRPC
+  length, and hides message boundaries from the transport that already has
+  them.
+- The service imports the same `proto/*.proto` messages; there is no second
+  envelope and no second schema. `PROTOCOL_VERSION` stays 1.
+- The transport enforces the existing bound (64 MiB) as its maximum message
+  size, so a hostile or broken peer still cannot force an arbitrary
+  allocation.
+- The RPCs stay unary. Fetch remains host-driven and pull/unary (ADR 0002
+  §6); gRPC server streaming and background row push are not adopted.
+- A sidecar SDK for gRPC receives a decoded `Request` and returns a decoded
+  `Response`. The pipe framing codec is not part of that surface, which is
+  the point of G5: a new transport must not fork the codec.
+
+The shared frame conformance vector remains valuable, but only for the pipe
+codec it describes: the same length, endianness, empty-frame, 64 MiB oversize,
+and truncated-frame cases in the host and all three samples
+(`7-frame-conformance-vector` and its C#/Java part). It does not become the
+gRPC conformance contract; the gRPC contract is the envelope and its dispatch
+semantics.
+
+### 3. Session fate on timeout: cancel the request, keep the session
+
+For a transport with native deadlines and cancellation, a missed
+`ipc.timeout.ms` deadline cancels the in-flight RPC and reports the existing
+transport-failure SQLSTATE: `08001` when the timed-out request was
+establishing the environment or a connection, `08S01` when it interrupted an
+operation on an established connection (ADR 0002 §2, unchanged).
+
+It does not kill the session:
+
+- ADR 0002 §2's kill-and-reap rule exists because the pipe cannot interrupt a
+  synchronous `read_exact`. `SessionAbort` was introduced by
+  `7-transport-deadline` exactly so the seam can express "unblock `recv`"
+  without prescribing a process kill.
+- The gRPC `SessionAbort` cancels the in-flight call (and any cancel call)
+  through its deadline or cancellation token. That unblocks `recv`, which is
+  the seam's contract, and leaves the channel and the environment's other
+  protocol state intact.
+- The session is marked dead only on an unrecoverable transport failure: the
+  channel closed, authentication or authorization failed, the protocol
+  version is unsupported, or the reply is malformed. Later calls then fail
+  fast without blocking, exactly as a dead pipe sidecar does today.
+- If cancellation does not unblock `recv` within a bounded grace period, the
+  transport may tear down the channel and mark the environment dead. That is
+  the backstop, not the first response.
+
+This is a deliberate, recorded difference from the pipe: a timeout loses the
+request, not the session. The `Session` dispatch state machine carries over
+unchanged, but the gRPC composition must not call the pipe's
+`abort_session` policy (which sets `dead` and clears every waiter) on a
+per-request timeout. Splitting per-request abort from session death is part of
+the gRPC implementation; the landed `SessionTransport` / `SessionAbort` seam
+is what makes it expressible without forking the dispatcher.
+
+Cancel keeps its existing protocol semantics: capability-negotiated by
+`HelloResponse.supports_cancel`, `HYC00` when the sidecar does not advertise
+it, `HY008` on the original call when the cancel wins, and no cancel frame to
+a sidecar that did not advertise support. A transport may implement the cancel
+as a second unary RPC or as RPC cancellation, but the observable ODBC
+behavior and the `CancelRequest`/`CancelResponse` contract do not change.
+
+### 4. Trust boundary and security model
+
+stdin/stdout is private to the parent-child relationship. A network endpoint
+is not. The security model is part of the transport, not an optional layer:
+
+- **The host is always the client.** The driver never listens. The sidecar
+  owns the listener and its configuration. The host connects to
+  `transport.endpoint` at `SQLAllocHandle(ENV)`.
+- **No anonymous mode.** Every connection is authenticated before the `hello`
+  or `alloc_env` request is sent. A failed authentication is a transport
+  failure: no handle, and the failure is recorded on the environment in the
+  same way as a failed spawn or handshake.
+- **Local (same-host) endpoints.** A loopback listener is reachable by any
+  local process, including other users unless the platform restricts it.
+  Local deployments use mTLS, or a per-spawn bearer token delivered to the
+  sidecar privately (an inherited handle or a restricted-ACL channel), not a
+  token passed only through the general environment block: an environment
+  value is readable by same-user processes.
+- **Remote endpoints.** TLS 1.2 or later (1.3 preferred) with a server
+  certificate the host validates against its configured trust roots, and
+  mutual TLS so the sidecar authenticates the host. Plaintext and
+  unauthenticated TLS are not accepted modes. Certificate provisioning and
+  rotation are deployment concerns; the ADR requires the capabilities, not a
+  provisioning UI.
+- **Authorization.** The sidecar authorizes who may submit SQL and use its
+  stored DSN, UID, and PWD. The sidecar holds credentials and returns row
+  data, so encryption in transit, replay protection, and credential storage
+  are all in the threat model.
+- **Bounded input.** The 64 MiB message bound, request deadlines, and
+  malformed-response handling apply to a remote peer exactly as they do to a
+  pipe. Authentication failures and malformed messages count as transport
+  failures; they never reach the ODBC layer as data.
+- **Logging.** Sidecars log to stderr, never to the protocol channel. A gRPC
+  server does not write protocol bytes to stdout.
+
+Explicitly out of this ADR: certificate management UI, token provisioning
+mechanics for a particular deployment, authorization policy language, and
+remote audit-log shipping.
+
+### 5. One environment, one session, one channel
+
+The ODBC ownership model does not change. An environment owns exactly one
+sidecar session today (`Environment.sidecar`, an `Arc<Sidecar>`), all
+connections share it, and one data request is outstanding at a time.
+
+For gRPC:
+
+- `SQLAllocHandle(ENV)` opens one channel to `transport.endpoint` and runs the
+  existing `hello` → `alloc_env` handshake on it. The channel plus the
+  server-side `alloc_env` scope is the environment's session. Connections
+  under that environment share the channel exactly as they share the pipe
+  today.
+- Channels are not pooled or shared across ODBC environments. Sharing would
+  cross the lifetime boundary (`free_env` must release exactly one session)
+  and would share credentials between DSNs that may use different UID/PWD.
+- `SQLDisconnect` leaves the session up (unchanged). `SQLFreeHandle(ENV)`
+  sends `free_env`, then closes the channel. There is no Job Object or child
+  to reap; closing the channel and dropping the client is the equivalent.
+- A dropped channel marks the environment transport dead. There is no
+  transparent reconnect; ODBC reconnect semantics stay as they are, and a new
+  environment is how an application re-establishes a session.
+- Per-environment serialization stays (ADR 0002 §1). HTTP/2 can multiplex, but
+  relaxing the one-data-request slot changes the in-flight and cancel model
+  and is a separate decision; it is out of scope here.
+- The server may serve many environments on one listener. Session identity is
+  the server-side `alloc_env` scope, not the listening port; the channel is
+  the client-side boundary.
+- `HelloRequest` / `HelloResponse` version negotiation and
+  `supports_cancel` carry over unchanged. The transport must not assume cancel
+  support because it happens to have cancellation primitives.
+
+## Alternatives considered
+
+- **`ipc.mode=grpc`.** Rejected in decision 1: conflates transport selection
+  with the pipe's mode and contradicts ADR 0002 §7 / D12.
+- **Carry the length-prefixed frame inside a gRPC `bytes` field.** Rejected in
+  decision 2: double framing, a forked codec, and worse cancellation and
+  message-bound behavior.
+- **Keep kill-and-reap as the timeout policy.** Rejected in decision 3: there
+  is no child, and one slow RPC must not destroy every connection under the
+  environment.
+- **Mark the session dead on every timeout.** Rejected for the same reason;
+  only an unrecoverable transport failure kills the session.
+- **One channel shared by all environments.** Rejected in decision 5:
+  lifetime and credential boundaries.
+- **Anonymous loopback, with authentication only for remote.** Rejected in
+  decision 4: loopback is not a security boundary against local processes.
+- **Server streaming or background fetch.** Out of scope; contradicts the
+  pull/unary fetch contract (ADR 0002 §6).
+- **Implement gRPC now.** Not scheduled. The ADR and the two follow-ups are
+  the deliverable; a gRPC transport is a later task with its own sidecar SDK.
+
+## Consequences and risks
+
+- A new config selector and conditional `implementation.cmd` are needed before
+  any remote transport can allocate an environment (`7-transport-config`).
+- A gRPC sidecar SDK surface (server, authentication, session scope) is larger
+  than the pipe surface; each language that wants a remote sidecar implements
+  it. The pipe samples keep their framing codec and gain a shared conformance
+  vector instead.
+- TLS and certificate deployment become operational requirements for a
+  remote endpoint.
+- No Job Object: the sidecar owns server-side session cleanup on channel
+  close, and abandoned sessions need a server-side idle policy.
+- A hung backend no longer forces a host-side process kill; the server must
+  honor cancellation for the per-request timeout to unblock the host.
+- Per-request abort versus session death is a policy split inside the gRPC
+  composition; the `Session` dispatcher itself is reused unchanged.
+- The pipe wire format and `PROTOCOL_VERSION = 1` are unchanged, so this ADR
+  has no effect on existing captures, tests, or sidecars.
+
+## Implementation status
+
+- **Prerequisites, landed:** `7-transport-seam` (#163, message-level
+  `SessionTransport` and removal of the stale socket comment), `7-transport-deadline`
+  (#170, deadline/abort through the seam), `7-session-supervisor` (#172,
+  transport-agnostic `Session`), and `7-process-supervisor` (#173,
+  `ProcessSupervisor` composed under `Sidecar`).
+- **Follow-ups, queued:** `7-transport-config` (G4: `transport.type`,
+  conditional `implementation.cmd`, docs) and `7-frame-conformance-vector`
+  (G5 part 1, host and Rust sample) with its C#/Java part.
+- **Not scheduled:** the gRPC `SessionTransport` implementation, the gRPC
+  sidecar SDK, and the authentication material. This ADR records the decisions
+  they must follow; it does not implement them.
