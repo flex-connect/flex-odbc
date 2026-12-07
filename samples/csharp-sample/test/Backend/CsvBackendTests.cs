@@ -214,6 +214,8 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             Assert.Equal(2, customers.Page.Rows[0].Cells[4].Value.DecimalValue.Scale);
             Assert.True(customers.Page.Rows[0].Cells[5].Value.Bit);
 
+            // The connection allows one active statement at a time.
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
             OperationResponse revenue = backend.ExecDirect(
                 connectionId,
                 2,
@@ -538,6 +540,32 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void OneStatementPerConnectionHasResultsPending()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+            const string Select =
+                "select customer_id from customers order by customer_id";
+
+            Assert.True(backend.ExecDirect(connectionId, 1, Select, 0).Success);
+            // Re-executing the same statement replaces its own cursor.
+            Assert.True(backend.ExecDirect(connectionId, 1, Select, 0).Success);
+
+            // A second statement cannot open a cursor while the first holds the
+            // connection, and the failed call leaves the second statement idle.
+            OperationResponse busy = backend.ExecDirect(connectionId, 2, Select, 0);
+            Assert.False(busy.Success);
+            Assert.Equal("HY000", busy.SqlState);
+            Assert.Equal(
+                "Connection is busy with results for another hstmt",
+                busy.ErrorMessage);
+            Assert.Empty(backend.Fetch(connectionId, 2, 0).Page.Rows);
+
+            // Freeing the first statement releases the connection.
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
+            Assert.True(backend.ExecDirect(connectionId, 2, Select, 0).Success);
+        }
+
+        [Fact]
         public void GetTablesReturnsTheSampleCatalog()
         {
             (CsvBackend backend, ulong connectionId) = Connected();
@@ -571,20 +599,25 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
                 connectionId, 1, null, null, "customers", null, 0);
             Assert.Single(exact.Page.Rows);
             Assert.Equal("customers", exact.Page.Rows[0].Cells[2].Value.Text);
+            // The connection allows one active statement at a time.
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
 
             OperationResponse wildcard = backend.GetTables(
                 connectionId, 2, null, null, "c%", null, 0);
             Assert.Single(wildcard.Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 2).Success);
 
             OperationResponse noMatch = backend.GetTables(
                 connectionId, 3, null, null, "no_such_table_xyz", null, 0);
             Assert.True(noMatch.Success);
             Assert.Empty(noMatch.Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 3).Success);
 
             // An empty TableType applies no restriction in the sample backend.
             OperationResponse emptyType = backend.GetTables(
                 connectionId, 4, null, null, null, string.Empty, 0);
             Assert.Equal(2, emptyType.Page.Rows.Count);
+            Assert.True(backend.FreeStmt(connectionId, 4).Success);
 
             OperationResponse view = backend.GetTables(
                 connectionId, 5, null, null, null, "'VIEW'", 0);
@@ -599,11 +632,14 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             OperationResponse emptyTable = backend.GetTables(
                 connectionId, 1, null, null, string.Empty, null, 0);
             Assert.Empty(emptyTable.Page.Rows);
+            // The connection allows one active statement at a time.
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
 
             // The sample has NULL catalog/schema, so any non-null filter is no
             // match.
             Assert.Empty(backend.GetTables(
                 connectionId, 2, string.Empty, null, null, null, 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 2).Success);
             Assert.Empty(backend.GetTables(
                 connectionId, 3, null, "%", null, null, 0).Page.Rows);
         }
@@ -683,20 +719,25 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             OperationResponse table = backend.GetColumns(
                 connectionId, 1, null, null, "customers", null, 0);
             Assert.Equal(7, CollectColumns(backend, connectionId, 1, table).Count);
+            // The connection allows one active statement at a time.
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
 
             OperationResponse wildcard = backend.GetColumns(
                 connectionId, 2, null, null, "c%", null, 0);
             Assert.Equal(7, CollectColumns(backend, connectionId, 2, wildcard).Count);
+            Assert.True(backend.FreeStmt(connectionId, 2).Success);
 
             OperationResponse column = backend.GetColumns(
                 connectionId, 3, null, null, "customers", "name", 0);
             List<Row> columnRows = CollectColumns(backend, connectionId, 3, column);
             Assert.Single(columnRows);
             Assert.Equal("name", columnRows[0].Cells[3].Value.Text);
+            Assert.True(backend.FreeStmt(connectionId, 3).Success);
 
             OperationResponse infix = backend.GetColumns(
                 connectionId, 4, null, null, "customers", "%e%", 0);
             Assert.Equal(5, CollectColumns(backend, connectionId, 4, infix).Count);
+            Assert.True(backend.FreeStmt(connectionId, 4).Success);
 
             OperationResponse noMatch = backend.GetColumns(
                 connectionId, 5, null, null, "no_such_table_xyz", null, 0);
@@ -711,13 +752,17 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
 
             Assert.Empty(backend.GetColumns(
                 connectionId, 1, null, null, string.Empty, null, 0).Page.Rows);
+            // The connection allows one active statement at a time.
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
             Assert.Empty(backend.GetColumns(
                 connectionId, 2, null, null, "customers", string.Empty, 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 2).Success);
 
             // The sample has NULL catalog/schema, so any non-null filter is no
             // match.
             Assert.Empty(backend.GetColumns(
                 connectionId, 3, string.Empty, null, null, null, 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 3).Success);
             Assert.Empty(backend.GetColumns(
                 connectionId, 4, null, "%", null, null, 0).Page.Rows);
         }
@@ -796,8 +841,11 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
 
             Assert.Empty(backend.GetPrimaryKeys(
                 connectionId, 1, null, null, "c%", 0).Page.Rows);
+            // The connection allows one active statement at a time.
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
             Assert.Empty(backend.GetPrimaryKeys(
                 connectionId, 2, null, null, string.Empty, 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 2).Success);
             Assert.Empty(backend.GetPrimaryKeys(
                 connectionId, 3, "flex_odbc_test", null, "customers", 0).Page.Rows);
         }
@@ -826,12 +874,17 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
 
             Assert.Empty(backend.GetStatistics(
                 connectionId, 1, null, null, "c%", 1, 0, 0).Page.Rows);
+            // The connection allows one active statement at a time.
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
             Assert.Empty(backend.GetStatistics(
                 connectionId, 2, null, null, "order_", 1, 0, 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 2).Success);
             Assert.Empty(backend.GetStatistics(
                 connectionId, 3, null, null, string.Empty, 1, 0, 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 3).Success);
             Assert.Empty(backend.GetStatistics(
                 connectionId, 4, "flex_odbc_test", null, "customers", 1, 0, 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 4).Success);
             Assert.Empty(backend.GetStatistics(
                 connectionId, 5, null, "dbo", "customers", 1, 0, 0).Page.Rows);
         }
@@ -849,6 +902,8 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
                     backend, connectionId, (ulong)(unique + 1), response);
                 Assert.Equal(2, rows.Count);
                 Assert.Equal(0L, rows[0].Cells[6].Value.Integer);
+                // The connection allows one active statement at a time.
+                Assert.True(backend.FreeStmt(connectionId, (ulong)(unique + 1)).Success);
             }
         }
 
@@ -875,8 +930,11 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
 
             Assert.Empty(backend.GetProcedures(
                 connectionId, 1, "flex_odbc_test", null, null, 0).Page.Rows);
+            // The connection allows one active statement at a time.
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
             Assert.Empty(backend.GetProcedures(
                 connectionId, 2, "fl%", null, null, 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 2).Success);
             Assert.Empty(backend.GetProcedures(
                 connectionId, 3, string.Empty, null, null, 0).Page.Rows);
         }
@@ -888,8 +946,11 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
 
             Assert.Single(backend.GetProcedures(
                 connectionId, 1, null, null, "usp_customer_", 0).Page.Rows);
+            // The connection allows one active statement at a time.
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
             Assert.Empty(backend.GetProcedures(
                 connectionId, 2, null, null, "no_such_proc_xyz", 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 2).Success);
             Assert.Empty(backend.GetProcedures(
                 connectionId, 3, null, null, string.Empty, 0).Page.Rows);
         }
@@ -921,8 +982,11 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
 
             Assert.Empty(backend.GetTablePrivileges(
                 connectionId, 1, "flex_odbc_test", null, null, 0).Page.Rows);
+            // The connection allows one active statement at a time.
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
             Assert.Empty(backend.GetTablePrivileges(
                 connectionId, 2, "fl%", null, null, 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 2).Success);
             Assert.Empty(backend.GetTablePrivileges(
                 connectionId, 3, string.Empty, null, null, 0).Page.Rows);
         }
@@ -936,8 +1000,11 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
                 backend, connectionId, 1,
                 backend.GetTablePrivileges(
                     connectionId, 1, null, null, "custom%", 0)).Count);
+            // The connection allows one active statement at a time.
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
             Assert.Empty(backend.GetTablePrivileges(
                 connectionId, 2, null, null, "no_such_table_xyz", 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 2).Success);
             Assert.Empty(backend.GetTablePrivileges(
                 connectionId, 3, null, null, string.Empty, 0).Page.Rows);
         }
@@ -962,6 +1029,8 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             Assert.Equal("INSERT", rows[0].Cells[6].Value.Text);
             Assert.Equal("YES", rows[0].Cells[7].Value.Text);
 
+            // The connection allows one active statement at a time.
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
             // Rows are ordered by TABLE_CAT, TABLE_SCHEM, TABLE_NAME,
             // COLUMN_NAME, PRIVILEGE: active/INSERT first, rating/UPDATE last.
             List<Row> all = CollectColumns(
@@ -982,14 +1051,19 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
 
             Assert.Empty(backend.GetColumnPrivileges(
                 connectionId, 1, "fl%", null, "customers", null, 0).Page.Rows);
+            // The connection allows one active statement at a time.
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
             Assert.Empty(backend.GetColumnPrivileges(
                 connectionId, 2, null, "d%", "customers", null, 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 2).Success);
             Assert.Empty(backend.GetColumnPrivileges(
                 connectionId, 3, null, null, "custom%", null, 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 3).Success);
             Assert.Equal(4, CollectColumns(
                 backend, connectionId, 4,
                 backend.GetColumnPrivileges(
                     connectionId, 4, null, null, "customers", "cust%", 0)).Count);
+            Assert.True(backend.FreeStmt(connectionId, 4).Success);
             Assert.Empty(backend.GetColumnPrivileges(
                 connectionId, 5, null, null, "customers", string.Empty, 0).Page.Rows);
         }
@@ -1018,8 +1092,11 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
 
             Assert.Empty(backend.GetProcedureColumns(
                 connectionId, 1, "flex_odbc_test", null, null, null, 0).Page.Rows);
+            // The connection allows one active statement at a time.
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
             Assert.Empty(backend.GetProcedureColumns(
                 connectionId, 2, "fl%", null, null, null, 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 2).Success);
             Assert.Empty(backend.GetProcedureColumns(
                 connectionId, 3, string.Empty, null, null, null, 0).Page.Rows);
         }
@@ -1031,10 +1108,14 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
 
             Assert.Single(backend.GetProcedureColumns(
                 connectionId, 1, null, null, "usp_customer_", null, 0).Page.Rows);
+            // The connection allows one active statement at a time.
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
             Assert.Empty(backend.GetProcedureColumns(
                 connectionId, 2, null, null, "no_such_proc_xyz", null, 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 2).Success);
             Assert.Empty(backend.GetProcedureColumns(
                 connectionId, 3, null, null, null, "no_such_column_xyz", 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 3).Success);
             Assert.Empty(backend.GetProcedureColumns(
                 connectionId, 4, null, null, string.Empty, null, 0).Page.Rows);
         }
@@ -1073,12 +1154,17 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
 
             Assert.Single(backend.GetForeignKeys(
                 connectionId, 1, null, null, null, null, null, "orders", 0).Page.Rows);
+            // The connection allows one active statement at a time.
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
             Assert.Single(backend.GetForeignKeys(
                 connectionId, 2, null, null, "customers", null, null, null, 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 2).Success);
             Assert.Empty(backend.GetForeignKeys(
                 connectionId, 3, null, null, "c%", null, null, null, 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 3).Success);
             Assert.Empty(backend.GetForeignKeys(
                 connectionId, 4, null, null, null, null, "dbo", "orders", 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 4).Success);
             Assert.Empty(backend.GetForeignKeys(
                 connectionId, 5, null, null, "orders", null, null, "customers", 0).Page.Rows);
         }

@@ -370,10 +370,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "set_desc_rec_implicit_apd_rec_zero",
         "known capture/host deviation: SQLSRV32 returns 07006 for record 0 on an implicitly allocated APD; the host follows the ODBC 3.5 reference and returns 07009 (docs/deferred.md)",
     ),
-    (
-        "concurrency_limit_second_statement_busy",
-        "D17 busy state not enforced by the mock or CSV backends (F3/G10); remove when implemented",
-    ),
 ];
 
 /// Whether the replay policy admits a scenario.
@@ -731,17 +727,11 @@ fn execute_step(
             ))
         }
         "SQLExecDirect" => {
-            expect_arg(step, "handle", "stmt")?;
+            let handle = state.handle(arg_str(step, "handle")?)?;
             let mut text = statement_text(step)?;
             let length = statement_text_length(step)?;
-            let return_code = driver.exec_direct(state.stmt, text.as_deref_mut(), length);
-            Ok(outcome(
-                driver,
-                return_code,
-                SQL_HANDLE_STMT,
-                state.stmt,
-                pick,
-            ))
+            let return_code = driver.exec_direct(handle, text.as_deref_mut(), length);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLExecDirectW" => {
             expect_arg(step, "handle", "stmt")?;
@@ -3076,6 +3066,7 @@ mod tests {
                 "col_attribute_name_truncated",
                 "col_attribute_null_character_buffer",
                 "col_attribute_nullable",
+                "concurrency_limit_second_statement_busy",
                 "connect_reconnect",
                 "connect_truncated_output",
                 "copy_desc_ard_to_apd",

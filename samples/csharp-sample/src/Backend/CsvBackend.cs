@@ -16,6 +16,9 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
         private readonly Dictionary<ulong, bool> connections = new();
         private readonly Dictionary<(ulong Connection, ulong Statement), RowCursor> cursors = new();
         private readonly Dictionary<(ulong Connection, ulong Statement), string> prepared = new();
+        // The one statement on a connection with results pending
+        // (SQL_MAX_CONCURRENT_ACTIVITIES is 1).
+        private readonly Dictionary<ulong, ulong> activeStatement = new();
         private ulong nextConnectionId = 1;
 
         private CsvBackend(SampleData data)
@@ -45,6 +48,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             connections.Clear();
             cursors.Clear();
             prepared.Clear();
+            activeStatement.Clear();
             return ResponseFactory.Success();
         }
 
@@ -95,6 +99,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 connections[connectionId] = false;
                 DropCursors(connectionId);
                 DropPrepared(connectionId);
+                activeStatement.Remove(connectionId);
                 return ResponseFactory.Success(connectionId);
             }
             return ResponseFactory.Failure("08003", "connection not open");
@@ -105,6 +110,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             connections.Remove(connectionId);
             DropCursors(connectionId);
             DropPrepared(connectionId);
+            activeStatement.Remove(connectionId);
             return ResponseFactory.Success(connectionId);
         }
 
@@ -112,6 +118,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
         {
             cursors.Remove((connectionId, statementId));
             prepared.Remove((connectionId, statementId));
+            Deactivate(connectionId, statementId);
             return ResponseFactory.Success(connectionId);
         }
 
@@ -188,14 +195,22 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             {
                 return ResponseFactory.Failure("HY000", "unknown query");
             }
-            // A direct execution replaces the statement's catalog cursor.
-            cursors.Remove((connectionId, statementId));
-            // A non-query succeeds without a result set or page.
+            // A non-query succeeds without a result set or page; its cursor is
+            // replaced by no result, so it releases the connection's slot.
             if (selected.Kind == QueryKind.NonQuery)
             {
+                cursors.Remove((connectionId, statementId));
+                Deactivate(connectionId, statementId);
                 return ResponseFactory.Success(connectionId);
             }
+            if (IsBusy(connectionId, statementId))
+            {
+                return BusyFailure();
+            }
 
+            // A direct execution replaces the statement's catalog cursor.
+            cursors.Remove((connectionId, statementId));
+            Activate(connectionId, statementId);
             QuerySelection selection = evaluator.Evaluate(selected);
             var cursor = new RowCursor(selection.Rows);
             DataPage page = cursor.TakePage(maxRows);
@@ -232,18 +247,26 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             }
             // Executing the prepared statement replaces the statement's catalog
             // cursor, including when the statement is a non-query.
-            cursors.Remove((connectionId, statementId));
             QuerySpec? spec = QueryCatalog.Lookup(QueryNormalizer.Normalize(substituted));
             if (spec is null)
             {
+                cursors.Remove((connectionId, statementId));
                 return ResponseFactory.Failure("HY000", "unknown query");
             }
             // A non-query and an empty statement succeed without a result or
             // page; the prepared query is kept for a later re-execution.
             if (spec.Kind == QueryKind.NonQuery || spec.Kind == QueryKind.Empty)
             {
+                cursors.Remove((connectionId, statementId));
+                Deactivate(connectionId, statementId);
                 return ResponseFactory.Success(connectionId);
             }
+            if (IsBusy(connectionId, statementId))
+            {
+                return BusyFailure();
+            }
+            cursors.Remove((connectionId, statementId));
+            Activate(connectionId, statementId);
 
             QuerySelection selection = evaluator.Evaluate(spec);
             var cursor = new RowCursor(selection.Rows);
@@ -283,6 +306,11 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 return ResponseFactory.Failure("08003", "connection not open");
             }
 
+            if (IsBusy(connectionId, statementId))
+            {
+                return BusyFailure();
+            }
+            Activate(connectionId, statementId);
             // A catalog call replaces the statement's query state.
             prepared.Remove((connectionId, statementId));
             var filters = new TableFilters(catalog, schema, table, tableType);
@@ -309,6 +337,11 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 return ResponseFactory.Failure("08003", "connection not open");
             }
 
+            if (IsBusy(connectionId, statementId))
+            {
+                return BusyFailure();
+            }
+            Activate(connectionId, statementId);
             // A catalog call replaces the statement's query state.
             prepared.Remove((connectionId, statementId));
             var filters = new ColumnFilters(catalog, schema, table, column);
@@ -334,6 +367,11 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 return ResponseFactory.Failure("08003", "connection not open");
             }
 
+            if (IsBusy(connectionId, statementId))
+            {
+                return BusyFailure();
+            }
+            Activate(connectionId, statementId);
             // A catalog call replaces the statement's query state.
             prepared.Remove((connectionId, statementId));
             var filters = new PrimaryKeyFilters(catalog, schema, table);
@@ -361,6 +399,11 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 return ResponseFactory.Failure("08003", "connection not open");
             }
 
+            if (IsBusy(connectionId, statementId))
+            {
+                return BusyFailure();
+            }
+            Activate(connectionId, statementId);
             // A catalog call replaces the statement's query state.
             prepared.Remove((connectionId, statementId));
             var filters = new StatisticsFilters(catalog, schema, table, unique, reserved);
@@ -386,6 +429,11 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 return ResponseFactory.Failure("08003", "connection not open");
             }
 
+            if (IsBusy(connectionId, statementId))
+            {
+                return BusyFailure();
+            }
+            Activate(connectionId, statementId);
             // A catalog call replaces the statement's query state.
             prepared.Remove((connectionId, statementId));
             var filters = new ProceduresFilters(catalog, schema, proc);
@@ -412,6 +460,11 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 return ResponseFactory.Failure("08003", "connection not open");
             }
 
+            if (IsBusy(connectionId, statementId))
+            {
+                return BusyFailure();
+            }
+            Activate(connectionId, statementId);
             // A catalog call replaces the statement's query state.
             prepared.Remove((connectionId, statementId));
             var filters = new ProcedureColumnFilters(catalog, schema, proc, column);
@@ -437,6 +490,11 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 return ResponseFactory.Failure("08003", "connection not open");
             }
 
+            if (IsBusy(connectionId, statementId))
+            {
+                return BusyFailure();
+            }
+            Activate(connectionId, statementId);
             // A catalog call replaces the statement's query state.
             prepared.Remove((connectionId, statementId));
             var filters = new TablePrivilegeFilters(catalog, schema, table);
@@ -463,6 +521,11 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 return ResponseFactory.Failure("08003", "connection not open");
             }
 
+            if (IsBusy(connectionId, statementId))
+            {
+                return BusyFailure();
+            }
+            Activate(connectionId, statementId);
             // A catalog call replaces the statement's query state.
             prepared.Remove((connectionId, statementId));
             var filters = new ColumnPrivilegeFilters(catalog, schema, table, column);
@@ -491,6 +554,11 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 return ResponseFactory.Failure("08003", "connection not open");
             }
 
+            if (IsBusy(connectionId, statementId))
+            {
+                return BusyFailure();
+            }
+            Activate(connectionId, statementId);
             // A catalog call replaces the statement's query state.
             prepared.Remove((connectionId, statementId));
             var filters = new ForeignKeyFilters(
@@ -530,6 +598,35 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             {
                 cursors.Remove(key);
             }
+        }
+
+        /// <summary>Whether another statement on the connection has results pending.</summary>
+        private bool IsBusy(ulong connectionId, ulong statementId)
+        {
+            return activeStatement.TryGetValue(connectionId, out ulong active) && active != statementId;
+        }
+
+        /// <summary>Record that this statement now has results pending.</summary>
+        private void Activate(ulong connectionId, ulong statementId)
+        {
+            activeStatement[connectionId] = statementId;
+        }
+
+        /// <summary>Release the slot when this statement is the one holding it.</summary>
+        private void Deactivate(ulong connectionId, ulong statementId)
+        {
+            if (activeStatement.TryGetValue(connectionId, out ulong active) && active == statementId)
+            {
+                activeStatement.Remove(connectionId);
+            }
+        }
+
+        /// <summary>The captured SQL Server busy error.</summary>
+        private static OperationResponse BusyFailure()
+        {
+            return ResponseFactory.Failure(
+                "HY000",
+                "Connection is busy with results for another hstmt");
         }
 
         private void DropPrepared(ulong connectionId)
