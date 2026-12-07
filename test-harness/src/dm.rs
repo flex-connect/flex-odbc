@@ -434,16 +434,18 @@ mod windows {
             field: SQLUSMALLINT,
         ) -> (SQLRETURN, SQLLEN) {
             let mut value: SQLLEN = 0;
-            // SAFETY: `stmt` is live and the numeric output cell is writable.
+            // SAFETY: `stmt` is live and the numeric output cell is writable;
+            // a numeric field ignores the character pointer, buffer length, and
+            // string length, so those are null/zero.
             let return_code = unsafe {
                 (self.col_attribute)(
                     stmt,
                     column,
                     field,
-                    (&mut value as *mut SQLLEN).cast(),
+                    std::ptr::null_mut(),
                     0,
                     std::ptr::null_mut(),
-                    std::ptr::null_mut(),
+                    &mut value,
                 )
             };
             (return_code, value)
