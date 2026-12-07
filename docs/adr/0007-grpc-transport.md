@@ -1,10 +1,11 @@
 # ADR 0007: gRPC/remote transport — selection, framing contract, and session fate
 
 - **Status:** Accepted (design). The design prerequisites, the config/frame
-  follow-ups, the unary service definition, the blocking transport client, and
-  the session composition are landed; TLS/token authentication, sidecar SDKs,
-  and deployment are queued and not implemented. ADR 0008 fixes the
-  authentication material and its configuration shape (decision 4 below).
+  follow-ups, the unary service definition, the blocking transport client, the
+  session composition, TLS/token client authentication, and the Rust server
+  SDK are landed; the C#/Java server SDKs and deployment are queued and not
+  implemented. ADR 0008 fixes the authentication material and its
+  configuration shape (decision 4 below).
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `7-grpc-adr`)
@@ -360,8 +361,16 @@ For gRPC:
   teardown joins without detaching a thread. A default build still compiles no
   tonic and stores `IM001` for a `grpc` configuration until authentication
   makes the path deployable.
-- **Not implemented:** TLS and token authentication, endpoint scheme
-  validation (`7-grpc-client-auth`), sidecar SDKs, and deployment. The Phase 7
-  queue carries them as separate tasks. This ADR records the decisions they
-  must follow; it does not implement them. The authentication-material
-  contract is recorded in ADR 0008.
+- **Server SDK (Rust), landed (`7-grpc-server-sdk-rust`):**
+  `crates/flex-odbc-server` (feature `grpc`) provides a TLS-only listener,
+  bearer-token and/or mutual-TLS authentication before dispatch, one
+  application session per accepted channel, cancel interception that reports
+  `HY008` on the cancelled call, the 64 MiB message bound, a bounded idle
+  close, exactly-once session cleanup, and stderr-only logging. The Rust sample
+  serves its unchanged `CsvBackend` + `RequestRouter` through it with
+  `--grpc`. The crate's default build compiles no tonic.
+- **Not implemented:** the C# and Java server SDKs (`7-grpc-server-sdks-*`),
+  the end-to-end gRPC conformance path (`7-grpc-conformance`), and
+  deployment. This ADR records the decisions they must follow; it does not
+  implement them. The authentication-material contract is recorded in ADR
+  0008.

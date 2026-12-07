@@ -18,6 +18,8 @@
 mod backend;
 mod controller;
 mod data;
+#[cfg(feature = "grpc")]
+mod grpc;
 mod model;
 mod server;
 mod transport;
@@ -32,8 +34,32 @@ pub use backend::{Backend, CsvBackend};
 
 pub(crate) const PROTOCOL_VERSION: u32 = 1;
 
-/// Load the backend and serve frames until EOF or `free_env`.
+/// Run the sidecar selected by the command line: the pipe frame loop by
+/// default, or the gRPC server with `--grpc` when the `grpc` feature is built.
 pub fn run() -> io::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    run_with_args(&args)
+}
+
+fn run_with_args(args: &[String]) -> io::Result<()> {
+    if args.iter().any(|argument| argument == "--grpc") {
+        #[cfg(feature = "grpc")]
+        {
+            return grpc::run(args);
+        }
+        #[cfg(not(feature = "grpc"))]
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--grpc requires a build with the `grpc` feature",
+            ));
+        }
+    }
+    serve_pipe()
+}
+
+/// Serve frames until EOF or `free_env`.
+fn serve_pipe() -> io::Result<()> {
     let mut backend =
         CsvBackend::load().map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
 

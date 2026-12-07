@@ -46,7 +46,7 @@ mod tests {
     use crate::transport::FrameCodec;
 
     #[test]
-    fn serve_answers_the_handshake_and_alloc_env() {
+    fn default_build_still_serves_the_pipe_handshake() {
         let mut backend = backend();
         let hello = Request {
             protocol_version: PROTOCOL_VERSION,
@@ -77,7 +77,11 @@ mod tests {
         assert_eq!(hello_reply.request_id, 1);
         assert!(matches!(
             hello_reply.body,
-            Some(response::Body::Hello(HelloResponse { version: 1, .. }))
+            Some(response::Body::Hello(HelloResponse {
+                version: 1,
+                supports_cancel: false,
+                ..
+            }))
         ));
 
         let alloc_env_reply = Response::decode(

@@ -41,6 +41,37 @@ containing `FAIL` so the error path can be exercised. It loads the fixture
 malformed CSV is a startup failure on stderr with a non-zero exit. The harness
 sets the variable to `test-data` for every sidecar it spawns.
 
+## gRPC mode
+
+The optional `grpc` feature serves the same backend over the remote transport
+(TLS only) using `crates/flex-odbc-server`. The default build keeps the pipe
+loop and compiles no tonic.
+
+```powershell
+cargo build -p flex-odbc-rust-sample --features grpc
+cargo test -p flex-odbc-rust-sample --features grpc
+```
+
+```text
+rust-sidecar --grpc --tls-cert <PEM> --tls-key <PEM>
+    [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]
+    [--idle-timeout-ms <N>]
+```
+
+- `--bind` defaults to `127.0.0.1:8443`; `--bind 127.0.0.1:0` reports the
+  ephemeral port on stderr (`rust-sidecar: grpc listening on <addr>`).
+- `--idle-timeout-ms` defaults to `300000`; `0` disables the idle close.
+- `--tls-cert`/`--tls-key` are required. At least one of `--client-ca`
+  (mutual TLS) or `--token-file` (bearer token; first ASCII-trimmed line) is
+  required; there is no anonymous mode.
+- A missing value, unknown flag, unreadable file, or invalid configuration is
+  a stderr usage error and a failure exit. Without the feature, `--grpc` is a
+  usage error rather than a silent pipe fallback.
+- The SDK owns cancel interception (the hello advertises `supports_cancel` and
+  a cancelled call reports `HY008`). The CSV backend's handler is blocking and
+  cannot interrupt a running query; a late result is discarded and the next
+  call runs after it returns.
+
 ## Test
 
 Unit tests run inside the sample crate:

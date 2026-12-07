@@ -1,7 +1,8 @@
 # ADR 0008: gRPC authentication material and configuration shape
 
-- **Status:** Accepted (design). The gRPC transport, authentication material,
-  and server SDKs are queued and not implemented.
+- **Status:** Accepted (design). The host client is landed and the Rust gRPC
+  server SDK implements the server side; the C#/Java server SDKs and
+  deployment are queued and not implemented.
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `7-grpc-auth-adr`)
@@ -357,13 +358,17 @@ implement the host client:
 
 ## Implementation status
 
-- **Not implemented.** `transport.type`, `transport.endpoint`, and
-  `protocol.type` parse and validate, and a `grpc` configuration allocates a
-  host-only environment reporting `IM001` (ADR 0007, `7-transport-config`
-  #176). None of the authentication keys in decision 1 exists yet.
-- **Queued:** `7-grpc-client-auth` implements this contract in the host
-  (configuration, endpoint validation, TLS/mTLS/token client, auth before
-  dispatch — TLS/mTLS handshake, then the token on the first call — SQLSTATE
-  mapping, and channel close on `free_env`). The `7-grpc-server-sdk-*` tasks
-  implement the server side. ADR 0007 remains the parent decision for
-  selector, framing, session fate, and the security model.
+- **Host client, landed (`7-grpc-client-auth`).** The keys in decision 1,
+  endpoint classification, the TLS/mTLS/token client, auth before dispatch,
+  and the `08001`/`08S01` mapping are implemented behind the `flex-odbc`
+  `grpc` feature. A `grpc` configuration without the required material fails
+  allocation; it never degrades to an unauthenticated connection.
+- **Server side (Rust), landed (`7-grpc-server-sdk-rust`).**
+  `crates/flex-odbc-server` requires TLS, rejects an anonymous configuration,
+  validates a configured bearer token on every call (including cancel) before
+  dispatch, requires a client certificate when a client CA is configured, and
+  never logs the token or key material. The Rust sample `--grpc` mode uses it.
+- **Queued:** `7-grpc-server-sdks-csharp-java` implements the same server
+  contract in the other languages; `7-grpc-conformance` adds the end-to-end
+  harness path. ADR 0007 remains the parent decision for selector, framing,
+  session fate, and the security model.

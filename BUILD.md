@@ -130,6 +130,23 @@ drive connect/disconnect/diagnostics through the exported functions.
 the sample crate does not depend on the harness. See
 [DEVELOPMENT.md](./DEVELOPMENT.md#test-strategy) for what each test tier covers.
 
+The gRPC server SDK (`crates/flex-odbc-server`) and the Rust sample's `--grpc`
+mode are feature-gated, so the default workspace build compiles no tonic. Run
+their tests and lints with the feature:
+
+```powershell
+cargo test -p flex-odbc-server --features grpc -- --test-threads=1
+cargo test -p flex-odbc-rust-sample --features grpc -- --test-threads=1
+cargo clippy -p flex-odbc-server --features grpc --all-targets -- -D warnings
+cargo clippy -p flex-odbc-rust-sample --features grpc --all-targets -- -D warnings
+```
+
+`flex-odbc-server` requires TLS and at least one credential (a bearer token or
+a client CA), serves one application session per channel, and is the Rust
+starting point for a remote sidecar; see `crates/flex-odbc-server/src/lib.rs`.
+The sample's `--grpc` flags are documented in
+`samples/rust-sample/README.md`.
+
 ## Testing a sidecar implementation
 
 `test-harness` is a reusable conformance harness for any sidecar implementation,
