@@ -83,6 +83,14 @@ function Invoke-Lifecycle {
     $createdDsnKey = $false
     $exitCode = 0
 
+    # New-Item -Force creates missing parent keys implicitly. Remember which
+    # keys existed before the run so the cleanup removes only what this
+    # invocation created, deepest first.
+    $existedBefore = @{}
+    foreach ($key in @("HKCU:\SOFTWARE", "HKCU:\SOFTWARE\ODBC", $InstallerRoot, $DriverKey, $DriverListKey, $IniRoot, $SourcesKey, $DsnKey)) {
+        $existedBefore[$key] = Test-Path $key
+    }
+
     try {
         if ($Provision) {
             # Populate only a driver key this invocation created; an existing
@@ -169,6 +177,13 @@ function Invoke-Lifecycle {
             $remaining = Get-ChildItem -Path $DriverListKey -ErrorAction SilentlyContinue
             if (-not $remaining) {
                 Remove-Item -Path $DriverListKey -Force -ErrorAction SilentlyContinue
+            }
+        }
+        # A Remove-Item on a non-empty registry key fails and is ignored, so a
+        # parent another process populated meanwhile survives.
+        foreach ($key in @($IniRoot, $InstallerRoot, "HKCU:\SOFTWARE\ODBC", "HKCU:\SOFTWARE")) {
+            if (-not $existedBefore[$key]) {
+                Remove-Item -Path $key -Force -ErrorAction SilentlyContinue
             }
         }
     }
