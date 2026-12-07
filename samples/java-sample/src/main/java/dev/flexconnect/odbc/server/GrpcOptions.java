@@ -40,12 +40,17 @@ public final class GrpcOptions {
     }
 
     public static boolean isGrpcRequested(String[] args) {
-        return args.length > 0 && "--grpc".equals(args[0]);
+        for (String arg : args) {
+            if ("--grpc".equals(arg)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Parse the flags. Throws {@link GrpcUsageException} on a usage error. */
     public static Options parse(String[] args) {
-        if (!isGrpcRequested(args)) {
+        if (args.length == 0 || !"--grpc".equals(args[0])) {
             throw new GrpcUsageException("`--grpc` must be the first argument");
         }
 

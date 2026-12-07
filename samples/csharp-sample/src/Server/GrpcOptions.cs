@@ -28,13 +28,13 @@ namespace FlexOdbc.Sidecar.CSharp.Server
 
         public static bool IsGrpcRequested(string[] args)
         {
-            return args.Length > 0 && args[0] == "--grpc";
+            return Array.IndexOf(args, "--grpc") >= 0;
         }
 
         /// <summary>Parse the <c>--grpc</c> flags. Paths are not read here.</summary>
         public static GrpcOptions Parse(string[] args)
         {
-            if (!IsGrpcRequested(args))
+            if (args.Length == 0 || args[0] != "--grpc")
             {
                 throw new GrpcUsageException("`--grpc` must be the first argument");
             }

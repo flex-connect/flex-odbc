@@ -15,7 +15,7 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         public async Task HandshakeAllocEnvAndFreeEnvOverTls()
         {
             using TestPki pki = TestPki.Generate();
-            var factory = new TestSessionFactory(TestMode.CloseOnFreeEnv);
+            var factory = new RouterSessionFactory();
             using GrpcBoundServer bound = GrpcBoundServer.Bind(
                 GrpcTestSupport.Config(pki, GrpcTestSupport.Token),
                 factory);
@@ -24,7 +24,7 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
 
             Response hello = await GrpcTestSupport.Call(
                 client, GrpcTestSupport.Hello(1), GrpcTestSupport.Token);
-            Assert.Equal("test-session-1", hello.Hello.Implementation);
+            Assert.Equal("csharp-sidecar", hello.Hello.Implementation);
             Assert.True(hello.Hello.SupportsCancel);
 
             Response alloc = await GrpcTestSupport.Call(
@@ -34,13 +34,13 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             Response free = await GrpcTestSupport.Call(
                 client, GrpcTestSupport.FreeEnv(3), GrpcTestSupport.Token);
             Assert.True(free.Operation.Success);
-            Assert.Equal(1, factory.Metrics.Closes);
+            Assert.Equal(1, factory.Closes);
 
             RpcException error = await Assert.ThrowsAsync<RpcException>(
                 () => GrpcTestSupport.Call(
                     client, GrpcTestSupport.AllocEnv(4), GrpcTestSupport.Token));
             Assert.Equal(StatusCode.FailedPrecondition, error.StatusCode);
-            Assert.Equal(1, factory.Metrics.Closes);
+            Assert.Equal(1, factory.Closes);
         }
 
         [Fact]
@@ -187,6 +187,9 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         [Fact]
         public void GrpcFlagsRequireTlsAndCredential()
         {
+            Assert.True(GrpcOptions.IsGrpcRequested(new[] { "--grpc" }));
+            Assert.True(GrpcOptions.IsGrpcRequested(new[] { "--odbc", "--grpc" }));
+            Assert.False(GrpcOptions.IsGrpcRequested(new[] { "--odbc" }));
             Assert.Throws<GrpcUsageException>(
                 () => GrpcOptions.Parse(new[] { "--grpc" }));
             Assert.Throws<GrpcUsageException>(
@@ -231,6 +234,40 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             });
             Assert.Equal(8443, defaults.Bind.Port);
             Assert.Equal(300000, defaults.IdleTimeoutMs);
+        }
+    }
+
+    /// <summary>The sample router over fixture data, counting session cleanup.</summary>
+    internal sealed class RouterSessionFactory : ISessionFactory
+    {
+        public int Closes { get; private set; }
+
+        public ISessionHandler Create()
+        {
+            return new CountingSession(new RouterSession(FixtureData.Backend()), this);
+        }
+
+        private sealed class CountingSession : ISessionHandler
+        {
+            private readonly ISessionHandler inner;
+            private readonly RouterSessionFactory factory;
+
+            public CountingSession(ISessionHandler inner, RouterSessionFactory factory)
+            {
+                this.inner = inner;
+                this.factory = factory;
+            }
+
+            public SessionReply Call(Request request)
+            {
+                return inner.Call(request);
+            }
+
+            public void Close()
+            {
+                factory.Closes++;
+                inner.Close();
+            }
         }
     }
 }

@@ -28,30 +28,33 @@ final class GrpcServerTest {
 
     @Test
     void handshakeAllocEnvAndFreeEnvOverTls() throws Exception {
-        try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki();
-                GrpcServer.BoundServer bound = GrpcServer.bind(
-                    GrpcTestSupport.config(pki, TOKEN),
-                    new GrpcTestSupport.TestSessionFactory(
-                        GrpcTestSupport.TestMode.CLOSE_ON_FREE_ENV, null));
-                GrpcTestSupport.TestChannel channel =
-                    GrpcTestSupport.channel(bound, pki)) {
-            SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
+        try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki()) {
+            GrpcTestSupport.RouterSessionFactory factory =
+                new GrpcTestSupport.RouterSessionFactory();
+            try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, TOKEN), factory);
+                    GrpcTestSupport.TestChannel channel =
+                        GrpcTestSupport.channel(bound, pki)) {
+                SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
 
-            Response hello = client.call(GrpcTestSupport.hello(1));
-            assertEquals("test-session-1", hello.getHello().getImplementation());
-            assertTrue(hello.getHello().getSupportsCancel());
+                Response hello = client.call(GrpcTestSupport.hello(1));
+                assertEquals("java-sidecar",
+                    hello.getHello().getImplementation());
+                assertTrue(hello.getHello().getSupportsCancel());
 
-            assertTrue(client.call(GrpcTestSupport.allocEnv(2))
-                .getOperation().getSuccess());
-            assertTrue(client.call(GrpcTestSupport.freeEnv(3))
-                .getOperation().getSuccess());
-            assertEquals(1, bound.liveConnections());
+                assertTrue(client.call(GrpcTestSupport.allocEnv(2))
+                    .getOperation().getSuccess());
+                assertTrue(client.call(GrpcTestSupport.freeEnv(3))
+                    .getOperation().getSuccess());
+                assertEquals(1, factory.metrics.closes.get());
 
-            StatusRuntimeException error = assertThrows(
-                StatusRuntimeException.class,
-                () -> client.call(GrpcTestSupport.allocEnv(4)));
-            assertEquals(Status.Code.FAILED_PRECONDITION,
-                error.getStatus().getCode());
+                StatusRuntimeException error = assertThrows(
+                    StatusRuntimeException.class,
+                    () -> client.call(GrpcTestSupport.allocEnv(4)));
+                assertEquals(Status.Code.FAILED_PRECONDITION,
+                    error.getStatus().getCode());
+                assertEquals(1, factory.metrics.closes.get());
+            }
         }
     }
 
@@ -196,6 +199,10 @@ final class GrpcServerTest {
 
     @Test
     void grpcFlagsRequireTlsAndCredential() {
+        assertTrue(GrpcOptions.isGrpcRequested(new String[] {"--grpc"}));
+        assertTrue(GrpcOptions.isGrpcRequested(
+            new String[] {"--odbc", "--grpc"}));
+        assertFalse(GrpcOptions.isGrpcRequested(new String[] {"--odbc"}));
         assertThrows(GrpcUsageException.class,
             () -> GrpcOptions.parse(new String[] {"--grpc"}));
         assertThrows(GrpcUsageException.class,

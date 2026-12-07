@@ -2332,8 +2332,11 @@ driver behavior to resolve an item silently.
   (remote endpoint provisioning, certificate and token distribution,
   rotation), a server-side idle-session policy beyond the bounded close, and a
   full cross-language conformance matrix — the C# and Java SDKs prove the
-  minimal handshake/`alloc_env`/`free_env` path and the shared auth, cancel,
-  cleanup, and bounds behavior, not every host scenario. The C# server loads
+  minimal handshake/`alloc_env`/`free_env` path and the shared token auth,
+  cancel, cleanup, and bounds behavior, not every host scenario. Mutual TLS is
+  implemented (a configured client CA requires a client certificate in both
+  languages) but the minimal run does not exercise the mTLS handshake or a
+  rejected client certificate; a full matrix should add both. The C# server loads
   the leaf certificate and key from the PEM; an intermediate chain must be
   reachable through the platform trust store until a deployment task adds
   explicit chain loading. The transport

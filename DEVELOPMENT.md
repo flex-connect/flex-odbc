@@ -244,7 +244,7 @@ The test tiers are:
 | Client simulator | `tools/client-simulator/src/**` | 32 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
 | C# sample | `samples/csharp-sample/test` | 102 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 120 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 97 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
 
 `docs/conformance-matrix.md` maps each of the 83 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
@@ -262,13 +262,16 @@ the feature-build half is in the gated file.
 
 The C# and Java samples carry the same server contract natively. Each sample's
 gRPC server tests run in its normal suite (no feature gate): a real TLS
-loopback listener with a generated client, per-channel session creation and
-exactly-once cleanup, bearer-token auth before dispatch, mutual-TLS
-configuration, cancel/`HY008`, configuration validation and redaction, and
-`--grpc` flag parsing. The tests mint their TLS material at run time; no
-private key is checked in. The minimal handshake/`alloc_env`/`free_env` run is
-the cross-language conformance bar for these SDKs; the full lifecycle, query,
-and function-replay matrix stays on the Rust in-process tier above.
+loopback listener with a generated client driving the real `CsvBackend` and
+`RequestRouter` for the handshake/`alloc_env`/`free_env` path, per-channel
+session creation and exactly-once cleanup, bearer-token auth before dispatch,
+cancel/`HY008`, configuration validation and redaction, and `--grpc` flag
+parsing. The tests mint their TLS material at run time; no private key is
+checked in. Mutual TLS is implemented (client CA required when configured) but
+its end-to-end handshake path is not part of this minimal run; see
+`docs/deferred.md`. The minimal handshake path is the cross-language
+conformance bar for these SDKs; the full lifecycle, query, and function-replay
+matrix stays on the Rust in-process tier above.
 
 The setup tiers are added by ADR 0005: unit tests under `sdk/src/setup/**`
 (schema, DSN registry, merge/normalize, provider contract, the engine's mode

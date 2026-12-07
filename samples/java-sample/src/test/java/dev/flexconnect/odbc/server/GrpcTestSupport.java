@@ -1,5 +1,8 @@
 package dev.flexconnect.odbc.server;
 
+import dev.flexconnect.odbc.backend.SidecarBackend;
+import dev.flexconnect.odbc.controller.RequestRouter;
+import dev.flexconnect.odbc.controller.RoutingResult;
 import dev.flexconnect.odbc.proto.AllocEnvRequest;
 import dev.flexconnect.odbc.proto.CancelRequest;
 import dev.flexconnect.odbc.proto.FreeEnvRequest;
@@ -13,6 +16,7 @@ import dev.flexconnect.odbc.server.GrpcConfig.TlsIdentity;
 import dev.flexconnect.odbc.server.GrpcSession.SessionFactory;
 import dev.flexconnect.odbc.server.GrpcSession.SessionHandler;
 import dev.flexconnect.odbc.server.GrpcSession.SessionReply;
+import dev.flexconnect.odbc.support.TestData;
 import dev.flexconnect.odbc.view.ResponseFactory;
 import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
@@ -219,6 +223,30 @@ final class GrpcTestSupport {
         public SessionHandler create() {
             int id = metrics.creates.incrementAndGet();
             return new TestSession(id, metrics, mode, gate);
+        }
+    }
+
+    /** The sample router over fixture data, counting session cleanup. */
+    static final class RouterSessionFactory implements SessionFactory {
+        final TestMetrics metrics = new TestMetrics();
+
+        @Override
+        public SessionHandler create() {
+            metrics.creates.incrementAndGet();
+            SidecarBackend backend = TestData.backend();
+            return new SessionHandler() {
+                @Override
+                public SessionReply call(Request request) {
+                    RoutingResult result = RequestRouter.route(request, backend);
+                    return new SessionReply(result.response(), result.close());
+                }
+
+                @Override
+                public void close() {
+                    metrics.closes.incrementAndGet();
+                    backend.freeEnv();
+                }
+            };
         }
     }
 
