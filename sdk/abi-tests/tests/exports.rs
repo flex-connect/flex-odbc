@@ -23805,6 +23805,20 @@ fn get_desc_field_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!(small, SQL_DESC_ALLOC_USER as i16);
+        // A header field ignores RecNumber: record 7 still reads the header.
+        let mut explicit_count: i16 = -1;
+        assert_eq!(
+            get_desc_field(
+                explicit,
+                7,
+                SQL_DESC_COUNT,
+                (&mut explicit_count as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(explicit_count, 0);
         assert_eq!(free(SQL_HANDLE_DESC, explicit), SQL_SUCCESS);
 
         // An unset IPD or IRD rows-processed header is SQL_SUCCESS with the
@@ -23845,8 +23859,9 @@ fn get_desc_field_through_the_dll() {
             SQL_SUCCESS
         );
 
-        // An empty record list answers SQL_NO_DATA; a past-count header read
-        // and a negative record number follow the captured rules.
+        // An empty record list answers SQL_NO_DATA; a header read ignores the
+        // record number, and a negative record number follows the captured
+        // rules.
         assert_eq!(
             get_desc_field(
                 ard,
@@ -23858,17 +23873,19 @@ fn get_desc_field_through_the_dll() {
             ),
             SQL_NO_DATA
         );
+        let mut header_count: i16 = -1;
         assert_eq!(
             get_desc_field(
                 ard,
                 7,
                 SQL_DESC_COUNT,
-                (&mut small as *mut i16).cast(),
+                (&mut header_count as *mut i16).cast(),
                 0,
                 std::ptr::null_mut(),
             ),
-            SQL_NO_DATA
+            SQL_SUCCESS
         );
+        assert_eq!(header_count, 0);
         assert_eq!(
             get_desc_field(
                 ard,
