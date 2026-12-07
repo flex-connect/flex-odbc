@@ -10,8 +10,8 @@
   failure), §7 (remote transport needs its own security model), ADR 0001
   (sidecar per environment)
 - **Amends:** ADR 0007 decision 4 by fixing the client-side authentication
-  material, its property keys, and the endpoint rules. It changes no decided
-  behavior; it supplies the contract the client-auth task must implement.
+  material, its property keys, and the endpoint rules. It supplies the
+  contract that implements decision 4; it changes no pipe behavior.
 - **Wire impact:** none to `proto/*.proto` or `PROTOCOL_VERSION = 1`. A token
   travels as gRPC metadata, not as a `Request` field; TLS and HTTP/2 framing
   are below the envelope.
@@ -53,23 +53,26 @@ the rule already applied to a `pipe` configuration that names
 
 | Key | Required | Shape |
 |---|---|---|
-| `transport.tls.ca` | conditional | PEM file of trust roots |
+| `transport.tls.ca` | no (system roots when absent) | PEM file of trust roots |
 | `transport.tls.cert` | conditional | PEM file, client certificate chain |
 | `transport.tls.key` | conditional | PEM file, client private key |
-| `transport.tls.server_name` | no | DNS name or IP literal string |
+| `transport.tls.server_name` | no | DNS name (verification target; no SNI for an IP literal) |
 | `transport.token` | no | literal token string |
-| `transport.token.file` | no | file path; whole first line is the token |
+| `transport.token.file` | no | file path; first line, ASCII-trimmed, is the token |
 | `transport.token.env` | no | environment variable name |
 
-- An empty value counts as absent, matching the existing loader rule for
-  every other key.
+- As with the existing transport keys, an empty value counts as absent.
 - A file path is absolute, or relative to the same configuration directory the
-  loader uses for `implementation.cmd` and `setup.schema` (the property file
-  that was consulted, or the DLL directory for a registry-only configuration).
-  The process CWD is never the base. No environment-variable or `~` expansion
-  is performed.
+  loader uses for `implementation.cmd` (the property file that was consulted,
+  or the DLL directory for a registry-only configuration). The process CWD is
+  never the base. No environment-variable or `~` expansion is performed.
+  (`setup.schema` is deliberately not the model here; the setup engine
+  requires it to be absolute.)
 - Certificates, keys, and trust roots are **PEM only** in v1. DER, PKCS#12,
   and the Windows certificate store are not read.
+- `transport.tls.cert` and `transport.tls.key` are TLS material and are
+  inapplicable (`IM001`) under an `http` endpoint; so are `transport.tls.ca`
+  and `transport.tls.server_name`.
 - There is no `transport.tls.insecure`, no skip-verify flag, no cipher or ALPN
   override, and no configurable minimum TLS version. ADR 0007 already rejects
   unauthenticated TLS; a key that disables verification is not part of the
@@ -88,6 +91,8 @@ the rule already applied to a `pipe` configuration that names
   the name used for SNI and verification; it does not weaken verification.
   It exists for an endpoint reached by IP, a load balancer alias, or a local
   listener whose certificate names a host the client does not otherwise use.
+  A DNS name is sent as SNI; an IP-literal override is only the verification
+  target (RFC 6066 does not carry an IP in SNI).
 - Mutual TLS is configured by `transport.tls.cert` plus `transport.tls.key`,
   which must be set together. One without the other is a configuration error
   (`IM001`). The certificate file is the client chain, leaf first; the key is
@@ -107,38 +112,48 @@ the rule already applied to a `pipe` configuration that names
 
 ### 3. Bearer token material and precedence
 
-A bearer token is an opaque string presented by the client. Three mutually
-exclusive sources select it, in this precedence order **(highest first)**:
+A bearer token is an opaque string presented by the client. Three sources are
+defined, in this precedence order **(highest first)**:
 
-1. `transport.token.env` — the value is the *name* of an environment variable.
-   The host reads that variable at `SQLAllocHandle(ENV)`.
-2. `transport.token.file` — the value is a path; the token is the file's first
-   line with leading and trailing ASCII whitespace removed. A file with no
-   non-empty first line is a configuration error, not an empty token.
+1. `transport.token.file` — the value is a path; the token is the file's first
+   line with leading and trailing ASCII whitespace removed.
+2. `transport.token.env` — the value is the *name* of an environment variable;
+   the host reads that variable at `SQLAllocHandle(ENV)`.
 3. `transport.token` — the literal value in `driver.properties`.
 
-The highest-precedence source that yields a non-empty value is used; lower
-sources are ignored. An unset or empty `transport.token.env` variable, an
-unreadable token file, or an empty literal counts as **absent** and falls
-through to the next source, except that a configured source that cannot be
-read at all (a missing file, an unset named variable when it is the only
-source, a malformed value) ends resolution with `IM001` when a token is
-required and no later source supplies one.
+The highest-precedence **configured** source is authoritative. A configured
+source that yields no token is an `IM001`, not a silent fall-through: an
+unreadable or empty token file, or an unset or empty named variable, fails
+allocation even when a lower-precedence source is also configured. A
+typo therefore cannot silently select the checked-in literal. An empty-valued
+key (for example `transport.token.file=`) counts as not configured.
 
-Precedence rationale: the environment variable is the deployment-local
-override, the file is the operator-provisioned secret, and the literal is the
-checked-in development fallback. Making the literal lowest lets a deployment
-override a shipped value without editing the property file. The general
-environment block is the weakest delivery channel (ADR 0007 decision 4), so a
-deployment that cares about same-user process isolation uses the file (or,
-later, a private bootstrap) rather than the environment variable.
+Precedence rationale: the file is the operator-provisioned, ACL-manageable
+secret; the environment variable is the deployment override but the weakest
+delivery channel (ADR 0007 decision 4); the literal is the checked-in
+development fallback. The file outranks the environment so that a restricted
+file is not silently overridden by an ambient variable.
+
+**Loopback restriction.** For a loopback endpoint a bearer token may come only
+from `transport.token.file` (a dedicated file with deployment ACLs) or the
+deferred private bootstrap. `transport.token.env` and a literal
+`transport.token` are `IM001` under a loopback endpoint: ADR 0007 decision 4
+rejects a local token delivered through the general environment block, and a
+literal in a shared property file is no more private. For a remote endpoint
+all three sources are allowed; mutual TLS remains the required credential and
+the token is optional (decision 2).
+
+This decision governs how the **host** obtains the token it presents. How the
+sidecar obtains and stores its expected copy, including private delivery for a
+loopback deployment, is a server-side provisioning concern (decision 9).
 
 - The token is sent as gRPC metadata `authorization: Bearer <token>` on every
   `Call`, including the out-of-band cancel `Call`. It is never placed in a
   `Request` or `Response` field.
 - The token is required for a loopback endpoint only when no client
-  certificate is configured. For a remote endpoint it is optional and never a
-  substitute for mutual TLS.
+  certificate is configured; with `http` it is the only possible credential
+  (decision 4). For a remote endpoint it is optional and never a substitute
+  for mutual TLS.
 - The token is read once at environment allocation. There is no refresh. An
   expired or revoked token therefore surfaces mid-session as a `08S01`
   authentication failure (decision 5), not as a reconnect.
@@ -152,11 +167,17 @@ defaults to 443 for `https` and 80 for `http`.
 
 - `https` is valid for every host. TLS is mandatory (decision 2).
 - `http` is valid **only** for a loopback host and **only** when a bearer
-  token is configured. Plaintext is never accepted for a non-loopback host,
-  and a plaintext loopback endpoint without a token is rejected.
-- A host is loopback when it is the literal `localhost` (case-insensitive), an
-  IPv4 literal in `127.0.0.0/8`, or the IPv6 literal `::1`. The unspecified
-  addresses `0.0.0.0` and `::`, multicast, and empty hosts are rejected.
+  token is configured from the file source (decision 3). Plaintext is never
+  accepted for a non-loopback host, and a plaintext loopback endpoint without
+  a token is rejected. TLS keys are inapplicable under `http` (decision 1).
+- A host is loopback when it is an IPv4 literal in `127.0.0.0/8`, the IPv6
+  literal `::1`, or the name `localhost` **that resolves exclusively to such
+  addresses**. Resolution happens at allocation; if `localhost` resolves to
+  any non-loopback address, the endpoint is treated as remote and `http` is
+  rejected. The resolved address set validated here is the one the channel
+  uses, so a hosts-file or DNS override cannot turn a remote peer into a
+  plaintext loopback. The unspecified addresses `0.0.0.0` and `::`,
+  multicast, and empty hosts are rejected.
 - Any other scheme, including `grpc`, `http+unix`, or a bare `host:port`, is a
   configuration error (`IM001`). TLS is not enabled implicitly by a bare
   host.
@@ -177,15 +198,18 @@ security boundary (ADR 0007 decision 4).
 
 ### 5. Authentication failures and SQLSTATE mapping
 
-Authentication is completed before the first `Request`: the TLS handshake
-validates the server, the client certificate is presented, and the token
-metadata accompanies every call. No `hello` or `alloc_env` request is sent on
-an unauthenticated channel.
+TLS and mutual TLS complete before the first `Request`: the server certificate
+is validated and the client certificate is presented during the handshake. A
+bearer token travels as metadata on every `Call`, including the first; the
+server validates it (and the client identity) **before dispatching** that
+call. No `hello` or `alloc_env` is processed on an unauthenticated channel.
+The handshake plus the first authenticated call are the establish phase for
+SQLSTATE purposes; no session exists until both succeed.
 
 - **Establish-time failures report `08001`.** This covers a TLS handshake
   failure, an untrusted, expired, or hostname-mismatched server certificate, a
-  rejected client certificate, a required token that the server rejects at
-  channel establishment, and an unreachable endpoint. The environment is
+  rejected client certificate, a required token that the server rejects on the
+  first authenticated call, and an unreachable endpoint. The environment is
   allocated host-only without a session and records the failure for the
   connect entrypoints, exactly as an unusable configuration does today;
   `SQLAllocHandle(ENV)` itself still returns the handle.
@@ -207,25 +231,31 @@ an unauthenticated channel.
 
 ADR 0007 §3 splits a per-request timeout from session death and allows a
 bounded grace before the transport tears the channel down. This ADR fixes the
-bound:
+bound and the sequence:
 
 - On `ipc.timeout.ms` expiry, the gRPC transport cancels the in-flight RPC
-  (and any cancel RPC) and unblocks `recv`. The request reports the
-  transport-failure SQLSTATE (`08001` establishing, `08S01` on an established
-  connection) as ADR 0002 §2 requires.
-- The transport then waits up to **5 seconds** (`ABORT_GRACE`) for the
-  cancellation to complete. If `recv` unblocks within the grace, the session
-  stays alive and later requests proceed.
-- If `recv` is still blocked after the grace, the channel is closed and the
-  environment is marked dead. Subsequent calls fail fast with `08S01`; there
-  is no reconnect.
+  (through its deadline or cancellation token). The runtime task ends; the
+  blocking adapter behind `recv` wakes when that completion is observed. The
+  timed-out request reports the transport-failure SQLSTATE for its phase —
+  `08001` establishing, `08S01` on an established connection (ADR 0002 §2).
+- The transport waits up to **5 seconds** (`ABORT_GRACE`) for `recv` to
+  return. If it returns within the grace, the session stays alive and later
+  requests proceed.
+- If `recv` has not returned after the grace, the transport closes the
+  channel and shuts down the runtime task, which unblocks `recv`
+  unconditionally, and marks the environment dead. Subsequent calls fail fast
+  with `08S01`; there is no reconnect.
+- **Cancel backstop.** A cancel is a second unary `Call` with the same
+  `ipc.timeout.ms` deadline (ADR 0002 §4). If it cannot be delivered or
+  acknowledged within that deadline plus `ABORT_GRACE`, the host follows
+  ADR 0002 §4's cancel-ack-timeout row: the original call and the cancel call
+  report `08001`, and the session is torn down. A request timeout and a
+  cancel-ack timeout therefore have distinct SQLSTATEs; the phase-based
+  `08001`/`08S01` split applies to the request itself.
 - `ABORT_GRACE` is a fixed 5-second transport constant in v1, not a property
   key. It is independent of `ipc.timeout.ms`; when `ipc.timeout.ms=0` disables
   the deadline, the grace never starts. A deployment-tunable key can be added
   later if operation shows a need.
-- The same grace applies to a cancel that cannot be delivered or acknowledged:
-  once the cancel backstop expires, the session is torn down rather than left
-  with a permanently stuck `recv`.
 
 ### 7. Secret handling and redaction
 
@@ -238,6 +268,9 @@ bound:
   do.
 - No secret is written to stdout, and the sidecar keeps its logs on stderr
   (ADR 0007 decision 4).
+- The gRPC client's tracing and logging redact or omit the `Authorization`
+  metadata and key bytes. No trace level, including a verbose transport trace,
+  may emit raw request metadata, PEM contents, or the token.
 - A malformed value is reported as malformed, never echoed.
 
 ### 8. No second transport and no anonymous fallback
@@ -281,9 +314,13 @@ implement the host client:
   it.
 - **Plaintext remote or plaintext loopback without a token.** Rejected:
   loopback is not a trust boundary.
-- **Environment-variable token only.** Rejected: an environment value is
-  readable by same-user processes; the file source (with deployment ACLs) is
-  stronger, and a private bootstrap is deferred.
+- **Environment-variable token only, or ranked above the file.** Rejected: an
+  environment value is readable by same-user processes, so the file (with
+  deployment ACLs) outranks it, and a loopback token must come from the file
+  source. A private bootstrap is deferred.
+- **A literal loopback token in `driver.properties`.** Rejected: a shared
+  property file is the same general-readability problem ADR 0007 decision 4
+  rejects for the environment block; loopback uses the dedicated file source.
 - **Auth keys in the registry.** Rejected for v1: the existing transport keys
   are property-file only and mixing secret material into `ODBCINST.INI` adds a
   second discovery path without a requirement. A future decision can add
@@ -297,7 +334,8 @@ implement the host client:
   and deployment is unaffected.
 - A remote deployment must provision a trust root and a client certificate.
   A loopback deployment must provision either a client certificate or a
-  token; the simplest local setup is a token.
+  token; a loopback token must live in an ACL-restricted file, because the
+  environment and literal sources are rejected there.
 - File-based material relies on deployment ACLs; the host can check
   readability but cannot enforce who else may read the file.
 - No in-process rotation or reconnect means a revoked credential is recovered

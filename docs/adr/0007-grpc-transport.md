@@ -210,11 +210,13 @@ is not. The security model is part of the transport, not an optional layer:
 - **The host is always the client.** The driver never listens. The sidecar
   owns the listener and its configuration. The host connects to
   `transport.endpoint` at `SQLAllocHandle(ENV)`.
-- **No anonymous mode.** Every connection is authenticated before the `hello`
-  or `alloc_env` request is sent. A failed authentication is a transport
-  failure: the environment is returned without a session and records the
-  failure for the connect entrypoints, as an unusable configuration does
-  today.
+- **No anonymous mode.** Every call is authenticated before it is dispatched:
+  TLS and mutual TLS complete before the first request, and a bearer token,
+  when configured, accompanies every call and is validated before dispatch.
+  A `hello` or `alloc_env` request is never processed on an unauthenticated
+  channel. A failed authentication is a transport failure: the environment is
+  returned without a session and records the failure for the connect
+  entrypoints, as an unusable configuration does today.
 - **Local (same-host) endpoints.** A loopback listener is reachable by any
   local process, including other users unless the platform restricts it.
   Local deployments use mTLS, or a per-spawn bearer token delivered to the
