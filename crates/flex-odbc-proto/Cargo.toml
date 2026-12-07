@@ -9,7 +9,13 @@ license.workspace = true
 default = []
 # Generate the unary gRPC service binding for proto/service.proto. The default
 # build generates messages only and does not depend on tonic.
-grpc = ["dep:tonic", "dep:tonic-prost", "dep:tonic-prost-build"]
+grpc = [
+    "dep:tonic",
+    "dep:tonic-prost",
+    "dep:tonic-prost-build",
+    "tonic/tls-ring",
+    "tonic/tls-native-roots",
+]
 
 [dependencies]
 prost.workspace = true

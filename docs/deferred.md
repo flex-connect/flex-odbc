@@ -2238,6 +2238,14 @@ driver behavior to resolve an item silently.
 
 ## IPC and concurrency (cross-cutting)
 
+- **A client certificate/private-key mismatch is detected only at the TLS
+  handshake (`7-grpc-client-auth`, 2026-12-07).** v1 validates that each file is
+  well-formed PEM and that `transport.tls.cert` and `transport.tls.key` are set
+  together, but it does not check that the key matches the certificate. A
+  mismatch is a failed handshake and therefore an establish-time `08001`, not
+  the local `IM001` a malformed file produces. Local detection needs a
+  certificate/key pair check (for example via `rustls` key matching) and can
+  land with the deferred encrypted-key and rotation work (ADR 0008 decision 9).
 - **#22 is closed as option C: the Job Object landed; reuse and idle shutdown
   are deferred.** Every spawned sidecar is assigned to a process-wide Windows Job
   Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
@@ -2281,9 +2289,10 @@ driver behavior to resolve an item silently.
   over the unary `Sidecar.Call` (`sdk/src/ipc/grpc.rs`), and the
   transport-selectable `Sidecar` composition that makes a missed deadline
   cancel the RPC instead of killing the session
-  (`7-grpc-session-composition`, ADR 0007 §3), all behind the `flex-odbc`
-  `grpc` feature. TLS/token authentication, endpoint scheme validation, the
-  Rust server SDK, and deployment are still queued. The transport imposes an
+  (`7-grpc-session-composition`, ADR 0007 §3), and the TLS/mTLS/bearer-token
+  client with endpoint classification, credential rules, and the `08001`/`08S01`
+  mapping (`7-grpc-client-auth`, ADR 0008), all behind the `flex-odbc` `grpc`
+  feature. The Rust server SDK and deployment are still queued. The transport imposes an
   internal 1 s connect timeout so an unreachable endpoint fails fast; the
   eventual timeout and auth policy may revisit the value. A default build has
   no gRPC transport: `transport.type=grpc` is parsed and validated but

@@ -23,16 +23,21 @@ grpc = [
     "tokio/rt-multi-thread",
     "tokio/sync",
     "tokio/time",
+    "dep:rustls-pemfile",
+    "dep:rustls-native-certs",
 ]
 
 [dependencies]
 flex-odbc-proto = { path = "../crates/flex-odbc-proto" }
 prost.workspace = true
+rustls-native-certs = { version = "0.8", optional = true }
+rustls-pemfile = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
+zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -51,6 +56,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+rcgen = "0.14"
 tempfile.workspace = true
 tokio = { workspace = true, features = [
     "macros",

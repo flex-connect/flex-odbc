@@ -24,7 +24,11 @@ pub mod error;
 pub mod ipc;
 pub mod odbc;
 pub mod platform;
+pub mod secret;
 pub(crate) mod session;
 pub mod setup;
 pub mod sidecar;
 pub(crate) mod supervisor;
+#[cfg(all(test, feature = "grpc"))]
+pub(crate) mod test_certs;
+pub mod transport;

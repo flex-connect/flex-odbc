@@ -863,8 +863,16 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str) -> SQLRETURN {
             SQL_ERROR
         }
         Err(error) => {
-            dbc.diags
-                .set("08001", 0, format!("Sidecar communication failed: {error}"));
+            let sql_state = if error.is_auth_failure() {
+                "08S01"
+            } else {
+                "08001"
+            };
+            dbc.diags.set(
+                sql_state,
+                0,
+                format!("Sidecar communication failed: {error}"),
+            );
             env.shutdown();
             SQL_ERROR
         }
@@ -1256,7 +1264,11 @@ fn allocate_test_connection(
         Err(error) => {
             env.shutdown();
             Err(test_failed(
-                Some("08001"),
+                Some(if error.is_auth_failure() {
+                    "08S01"
+                } else {
+                    "08001"
+                }),
                 format!("Sidecar communication failed: {error}"),
             ))
         }

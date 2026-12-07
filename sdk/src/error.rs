@@ -62,6 +62,54 @@ pub enum ConfigError {
         value: &'static str,
         kind: u32,
     },
+
+    #[error("invalid transport.endpoint '{value}': {reason}")]
+    InvalidEndpoint { value: String, reason: &'static str },
+
+    #[error("transport.tls.cert and transport.tls.key must be set together")]
+    IncompleteTlsIdentity,
+
+    #[error("invalid transport.tls.server_name '{value}'")]
+    InvalidServerName { value: String },
+
+    #[error(
+        "the loopback endpoint {endpoint} requires a client certificate or a transport.token.file token"
+    )]
+    LoopbackCredentialRequired { endpoint: String },
+
+    #[error("the remote endpoint {endpoint} requires transport.tls.cert and transport.tls.key")]
+    RemoteMutualTlsRequired { endpoint: String },
+
+    #[error("property '{property}' is not applicable to a loopback endpoint")]
+    InapplicableLoopbackTokenSource { property: &'static str },
+
+    #[error("could not read {path}: {source}")]
+    UnreadableMaterial {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("{path} is empty")]
+    EmptyMaterialFile { path: PathBuf },
+
+    #[error("the token file {path} is empty")]
+    EmptyTokenFile { path: PathBuf },
+
+    #[error("the environment variable '{name}' named by transport.token.env is unset or empty")]
+    UnsetTokenEnvironment { name: String },
+
+    #[error("property '{property}' is not a legal gRPC metadata value")]
+    InvalidTokenValue { property: &'static str },
+
+    #[error("{path} is not valid PEM material")]
+    InvalidTlsMaterial { path: PathBuf },
+
+    #[error("could not resolve the endpoint host '{host}'")]
+    EndpointResolution { host: String },
+
+    #[error("could not load the system trust store")]
+    SystemTrustRoots,
 }
 
 impl ConfigError {
@@ -88,7 +136,21 @@ impl ConfigError {
             | ConfigError::RegistryOpen { .. }
             | ConfigError::RegistryEnum { .. }
             | ConfigError::RegistryRead { .. }
-            | ConfigError::RegistryType { .. } => "IM001",
+            | ConfigError::RegistryType { .. }
+            | ConfigError::InvalidEndpoint { .. }
+            | ConfigError::IncompleteTlsIdentity
+            | ConfigError::InvalidServerName { .. }
+            | ConfigError::LoopbackCredentialRequired { .. }
+            | ConfigError::RemoteMutualTlsRequired { .. }
+            | ConfigError::InapplicableLoopbackTokenSource { .. }
+            | ConfigError::UnreadableMaterial { .. }
+            | ConfigError::EmptyMaterialFile { .. }
+            | ConfigError::EmptyTokenFile { .. }
+            | ConfigError::UnsetTokenEnvironment { .. }
+            | ConfigError::InvalidTokenValue { .. }
+            | ConfigError::InvalidTlsMaterial { .. }
+            | ConfigError::EndpointResolution { .. }
+            | ConfigError::SystemTrustRoots => "IM001",
         }
     }
 }
@@ -142,6 +204,19 @@ pub enum IpcError {
 
     #[error("the sidecar did not respond within {deadline_ms} ms")]
     Timeout { deadline_ms: u64 },
+
+    #[error("the sidecar rejected the client credentials")]
+    Unauthenticated,
+}
+
+impl IpcError {
+    /// Whether the peer rejected the client's authentication material.
+    ///
+    /// Call sites that post `08001` for a transport failure after
+    /// establishment use `08S01` instead when this is true.
+    pub fn is_auth_failure(&self) -> bool {
+        matches!(self, Self::Unauthenticated)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -154,6 +229,9 @@ pub enum SidecarError {
 
     #[error("failed to connect to the gRPC sidecar: {0}")]
     Connect(#[source] IpcError),
+
+    #[error("invalid gRPC client configuration: {0}")]
+    Config(#[from] ConfigError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -292,6 +370,65 @@ mod tests {
             }
             .sql_state(),
             "IM001"
+        );
+    }
+
+    #[test]
+    fn authentication_material_errors_classify_as_im001() {
+        for error in [
+            ConfigError::InvalidEndpoint {
+                value: "grpc://host".to_owned(),
+                reason: "only the https scheme is accepted",
+            },
+            ConfigError::IncompleteTlsIdentity,
+            ConfigError::InvalidServerName {
+                value: "bad name".to_owned(),
+            },
+            ConfigError::LoopbackCredentialRequired {
+                endpoint: "https://127.0.0.1".to_owned(),
+            },
+            ConfigError::RemoteMutualTlsRequired {
+                endpoint: "https://example.com".to_owned(),
+            },
+            ConfigError::InapplicableLoopbackTokenSource {
+                property: "transport.token",
+            },
+            ConfigError::UnreadableMaterial {
+                path: PathBuf::from(r"C:\missing\ca.pem"),
+                source: Error::from(ErrorKind::NotFound),
+            },
+            ConfigError::EmptyMaterialFile {
+                path: PathBuf::from(r"C:\empty\ca.pem"),
+            },
+            ConfigError::EmptyTokenFile {
+                path: PathBuf::from(r"C:\empty\token"),
+            },
+            ConfigError::UnsetTokenEnvironment {
+                name: "FLEX_TOKEN".to_owned(),
+            },
+            ConfigError::InvalidTokenValue {
+                property: "transport.token",
+            },
+            ConfigError::InvalidTlsMaterial {
+                path: PathBuf::from(r"C:\bad\ca.pem"),
+            },
+            ConfigError::EndpointResolution {
+                host: "localhost".to_owned(),
+            },
+            ConfigError::SystemTrustRoots,
+        ] {
+            assert_eq!(error.sql_state(), "IM001", "{error}");
+        }
+    }
+
+    #[test]
+    fn unauthenticated_is_an_auth_failure() {
+        assert!(IpcError::Unauthenticated.is_auth_failure());
+        assert!(!IpcError::Closed.is_auth_failure());
+        assert!(!IpcError::Aborted.is_auth_failure());
+        assert_eq!(
+            IpcError::Unauthenticated.to_string(),
+            "the sidecar rejected the client credentials"
         );
     }
 }
