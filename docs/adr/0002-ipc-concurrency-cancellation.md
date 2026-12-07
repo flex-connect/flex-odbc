@@ -112,8 +112,9 @@ Replace the whole-round-trip environment mutex with a sidecar handle that owns:
 
 `Environment::request` must not hold `Mutex<Option<Sidecar>>` across the wait.
 It clones the sidecar handle, registers a waiter, releases the environment
-lock, enqueues the frame, and waits with a deadline. The `Transport` trait can
-remain the blocking pipe core; `Sidecar` owns the orchestration.
+lock, enqueues the request, and waits with a deadline. The pipe
+`SessionTransport` can remain the blocking core; `Sidecar` owns the
+orchestration.
 
 ### 4. Out-of-band cancellation is same-pipe, single-slot control
 
@@ -234,7 +235,8 @@ gRPC or a socket transport changes the trust boundary:
   deadlines and cancellation map to protocol or transport mechanisms.
 
 A gRPC transport would be a separate ADR and a separate sidecar SDK surface. The
-`Transport` trait is the seam, but the wire protocol and error model differ.
+message-level transport seam (`SessionTransport` in `sdk/src/ipc/`) is the seam,
+but the wire protocol and error model differ.
 
 ### 8. Asynchronous execution is out of scope
 
