@@ -464,15 +464,22 @@ layers as the Rust sample:
   the samples never read them.
 
 The query baselines under `test-data/expected/` are SQL Server
-captures. `query-baselines.json` is the machine oracle the tests read;
-`expected/*.csv` are generated human-readable views. The
+captures. `query-baselines.json` is the machine oracle the tests read where
+the ODBC reference is silent or explicitly driver-defined; a capture that
+contradicts the reference is a documented deviation in `docs/deferred.md`, not
+an expectation. `expected/*.csv` are generated human-readable views. The
 `tools/sqlserver-baseline` console app creates the `flex_odbc_test` database
 from the source CSVs, loads them, runs each case's `# query:` line through the
 installed SQL Server ODBC driver, and rewrites both artifacts. It is a local
 development step, not part of CI. To add a case, create
 `expected/<case>.csv` with `# name:` and `# query:` lines and re-capture.
 
-Function-level expectations follow the same rule. The same tool is an ODBC
+Function-level expectations follow the same rule: the reference decides
+behavior and SQLSTATEs, and the capture is the oracle only where the reference
+is silent or explicitly driver-defined. A capture that contradicts the
+reference is a documented deviation (possibly an explicit `PENDING_REPLAY`
+entry), never the host expectation; record the deviation and proceed, and
+escalate only when the reference is genuinely ambiguous. The same tool is an ODBC
 application that calls the Driver Manager and records return codes, SQLSTATEs,
 diagnostic records, and handle state for a cataloged call sequence. To add an
 expectation, add a scenario to

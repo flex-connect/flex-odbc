@@ -341,9 +341,12 @@ serialization (D11) is unrelated. `SQLAllocHandle(SQL_HANDLE_STMT)` returns
 7. Docs: README capability list, `DEVELOPMENT.md`, and the CLAUDE.md
    follow-up list where relevant.
 8. fmt, clippy, and `.\scripts\test.ps1` green.
-9. Expectations come from SQL Server: function-level codes and diagnostics from
-   `function-baselines.json`, result rows from `test-data/expected/query-baselines.json`. Never
-   hand-write either; extend the capture catalog instead.
+9. Expectations come from the reference; where it is silent or explicitly
+   driver-defined, function-level codes and diagnostics come from
+   `function-baselines.json` and result rows from
+   `test-data/expected/query-baselines.json`. Never hand-write either; extend
+   the capture catalog instead. A capture that contradicts the reference is a
+   documented deviation, not the expectation.
 10. Cross-process entrypoints record their timeout and cancellation status:
     until #1 lands the per-request deadline and cancellation (ADR 0002), the
     spec and `docs/deferred.md` note the pending timeout test (and cancel test

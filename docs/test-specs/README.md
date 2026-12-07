@@ -34,7 +34,9 @@ Template:
 
 Rules:
 
-- Every expectation in the tables comes from
+- The ODBC reference decides behavior and SQLSTATEs. A baseline is the oracle
+  only where the reference is silent or explicitly leaves the behavior
+  driver-defined. Every expectation in the tables comes from
   `test-data/expected/function-baselines.json` (function behavior) or
   `test-data/expected/query-baselines.json` (query SQL, columns, and
   rows); cite scenario/step or case ids, never invented values. The
@@ -45,5 +47,8 @@ Rules:
   it) must be called out, because the capture shows DM behavior the host adopts
   deliberately.
 - Pending timeout/cancel tests are noted here per DoD #10 until issue #1 lands.
-- Spec-vs-capture conflicts are recorded in `docs/deferred.md` under the format
-  there and escalated; the spec cites the deferred item instead of resolving it.
+- A baseline that contradicts the reference is a documented deviation in
+  `docs/deferred.md` under the format there and may be an explicit
+  `PENDING_REPLAY` entry, never the expected host behavior; the spec cites the
+  deferred item. The tester records the deviation and proceeds, escalating only
+  when the reference is genuinely ambiguous.
