@@ -264,8 +264,8 @@ The server SDK's idle policy closes a channel after `DEFAULT_IDLE_TIMEOUT`
 
 | Condition | SQLSTATE |
 |---|---|
-| Missing or invalid key, unreadable or malformed PEM, cert/key mismatch, unreadable or empty token source, invalid token value, invalid endpoint syntax, loopback token from env/literal, auth key under `pipe`, `grpc` in a default build | `IM001` |
-| TLS handshake failure, untrusted/expired/hostname-mismatched server certificate, rejected client certificate, required token rejected on the first call, unreachable endpoint | `08001` |
+| Missing or invalid key, unreadable or malformed PEM, unreadable or empty token source, invalid token value, invalid endpoint syntax, loopback token from env/literal, auth key under `pipe`, `grpc` in a default build | `IM001` |
+| TLS handshake failure, cert/key mismatch, untrusted/expired/hostname-mismatched server certificate, rejected client certificate, required token rejected on the first call, unreachable endpoint | `08001` |
 | A later call rejected as `UNAUTHENTICATED`/`PERMISSION_DENIED`, expired or revoked token, closed channel, transport failure mid-operation | `08S01` |
 
 A local configuration defect is never `08001`: the environment is allocated
