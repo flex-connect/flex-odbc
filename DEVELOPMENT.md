@@ -283,7 +283,8 @@ Remove with confirmation.
 referenced by `scripts/test.ps1` or CI. By default it checks the staged
 DLLs/config and the HKCU driver/DSN keys, skips cleanly (exit 0, with the
 provisioning command) when anything is missing, and otherwise runs the harness
-DM lifecycle (`--dm --dsn <DsnName>`) and propagates its exit code.
+DM lifecycle and query coverage (`--dm --dsn <DsnName>`) and propagates its
+exit code.
 `-Provision` creates only the absent HKCU user-scope keys and values (the
 driver key with Driver/Setup, the `ODBC Drivers` list and `ODBC Data Sources`
 entries, and the DSN key with DSN/Driver), never writes HKLM, never modifies a
@@ -553,15 +554,23 @@ The harness also has an opt-in Driver Manager tier,
 connection lifecycle through `odbc32.dll` against an already-registered driver
 and DSN: `SQLAllocHandle(ENV)`, `SQLSetEnvAttr(SQL_ATTR_ODBC_VERSION,
 SQL_OV_ODBC3)`, `SQLAllocHandle(DBC)`, `SQLConnectW`, `SQLDisconnect`, and both
-frees. It prints `PASS` per step and exits 0, prints `SKIP` with the reason and
-exits 0 when the host or the registration is unavailable, and prints
-`FAIL <step>: <SQLSTATE> <message>` and exits 1 otherwise. Only `IM002`/`IM003`
-from the first `SQLConnectW` diagnostic are skips; `IM004`/`IM005`/`IM006` and
-all driver or transport errors fail. `--dm` conflicts with `--library`, `--dll`,
-`--replay`, `--queries`, and `--sidecar`, `--dsn` requires `--dm`, and the
-Driver Manager path requires no sidecar command because the driver discovers
-its own. `scripts/test-dm.ps1` provisions the HKCU registration and invokes it;
-CI does not run the tier yet (see `docs/deferred.md`).
+frees. Between `SQLConnectW` and `SQLDisconnect` it runs the query flow on the
+same connection: the three `query_cases()` execute with `SQLExecDirect` and
+their rows are read with `SQLGetData(SQL_C_CHAR)` and compared with
+`query-baselines.json`; `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`,
+and `SQLRowCount` are checked; one case also runs `SQLExecDirectW`,
+`SQLDescribeColW`, and `SQLColAttributeW`; and `SQLBindCol`/`SQLFetch` are
+covered through a mixed integer/bit/double binding, a NULL cell, and
+character/wide truncation. It prints `PASS` per step and exits 0, prints `SKIP`
+with the reason and exits 0 when the host or the registration is unavailable,
+and prints `FAIL <step>: <SQLSTATE> <message>` and exits 1 otherwise. Only
+`IM002`/`IM003` from the first `SQLConnectW` diagnostic are skips;
+`IM004`/`IM005`/`IM006` and all driver, statement, or transport errors after
+that fail. `--dm` conflicts with `--library`, `--dll`, `--replay`, `--queries`,
+and `--sidecar`, `--dsn` requires `--dm`, and the Driver Manager path requires
+no sidecar command because the driver discovers its own.
+`scripts/test-dm.ps1` provisions the HKCU registration and invokes it; CI does
+not run the tier yet (see `docs/deferred.md`).
 
 ### Running
 
@@ -575,7 +584,7 @@ cargo test -p flex-odbc-test-harness -- --test-threads=1       # harness unit + 
 dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj    # C# sample
 mvn -B -f samples\java-sample\pom.xml test                     # Java sample
 .\scripts\test.ps1                                             # Rust, all samples, replay, queries, exports
-.\scripts\test-dm.ps1                                          # opt-in DM lifecycle against a provisioned DSN (not CI)
+.\scripts\test-dm.ps1                                          # opt-in DM lifecycle + query coverage against a provisioned DSN (not CI)
 .\scripts\test-dm.ps1 -Provision                               # create the missing HKCU driver/DSN keys first, run, clean up
 .\scripts\test-dm.ps1 -SetupSmoke                              # interactive odbcad32 Test-button smoke (not CI)
 dotnet run --project tools\sqlserver-baseline -c Release -- all   # re-capture both baselines
