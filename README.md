@@ -35,8 +35,10 @@ sidecar's stdin and read from its stdout. The host keeps one sidecar per
 environment and serializes data requests over the pipe. Per-request deadlines and
 out-of-band `SQLCancel` are tracked in
 [#1](https://github.com/flex-connect/flex-odbc/issues/1) and ADR 0002;
-`ipc.mode=pipe` is the only supported transport, and a remote/gRPC sidecar is
-future work with its own security model.
+`transport.type` selects the transport: `pipe` (the default when absent) or
+`grpc`; only `pipe` is implemented today, and a remote/gRPC sidecar is future
+work with its own security model (ADR 0007). `ipc.mode=pipe` is the pipe
+transport's own setting, not a transport switch.
 
 ---
 

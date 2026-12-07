@@ -293,12 +293,16 @@ concurrently subject to the driver's thread-safety level. The host keeps one
 data request in flight per environment; cancellation is the only control
 exception (ADR 0002).
 
-**D12 — pipe is the only implemented transport.** `ipc.mode=pipe` is the only
-implemented and accepted value. A socket/gRPC/remote sidecar is not an
-`ipc.mode` switch: it changes the trust boundary and needs a separate ADR
-covering localhost exposure, per-spawn tokens, TLS/mTLS for remote, and
-authorization (ADR 0002). ADR 0007 records that decision — selector, framing,
-session fate, and security model — without implementing the transport.
+**D12 — pipe is the only implemented transport.** `transport.type` is the
+transport selector: `pipe` when absent, or `grpc`. `ipc.mode=pipe` is the pipe
+transport's own setting and is not a transport switch. Only `pipe` is
+implemented; a `grpc` configuration parses and validates (requiring
+`transport.endpoint`, rejecting `implementation.cmd`/`ipc.mode`) but allocates
+a host-only environment reporting `IM001`. A socket/gRPC/remote sidecar changes
+the trust boundary and needs a separate ADR covering localhost exposure,
+per-spawn tokens, TLS/mTLS for remote, and authorization (ADR 0002). ADR 0007
+records that decision — selector, framing, session fate, and security model —
+without implementing the transport.
 
 **D13 — cancellation is same-pipe, single-slot control.** The first
 implementation adds `CancelRequest`/`CancelResponse` and a worker-side cancel

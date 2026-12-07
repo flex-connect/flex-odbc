@@ -643,7 +643,7 @@ response to exercise the mid-session `08001` paths.
 - Idle sidecar reuse/shutdown and a Windows Job Object
   ([issue #22](https://github.com/flex-connect/flex-odbc/issues/22),
   ADR 0001).
-- Remote/gRPC sidecars (`ipc.mode=pipe` only).
+- Remote/gRPC sidecars (`transport.type=grpc` parses but is not implemented).
 
 ## Formatting and lint
 

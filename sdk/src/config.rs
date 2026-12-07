@@ -47,6 +47,8 @@ pub const REGISTRY_SETUP_PROVIDER: &str = "SetupProvider";
 
 pub const PROPERTY_SETUP_SCHEMA: &str = "setup.schema";
 pub const PROPERTY_SETUP_PROVIDER: &str = "setup.provider";
+pub const PROPERTY_TRANSPORT_TYPE: &str = "transport.type";
+pub const PROPERTY_TRANSPORT_ENDPOINT: &str = "transport.endpoint";
 
 /// The `ODBCINST.INI` base key, in production under `HKLM`.
 const ODBCINST_INI: &str = r"SOFTWARE\ODBC\ODBCINST.INI";
@@ -54,14 +56,28 @@ const ODBCINST_INI: &str = r"SOFTWARE\ODBC\ODBCINST.INI";
 /// Per-request deadline used when `ipc.timeout.ms` is not configured.
 pub const DEFAULT_IPC_TIMEOUT_MS: u64 = 30_000;
 
+/// The selected message channel. `transport.type` is property-file only and
+/// absent or empty means `Pipe`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportType {
+    /// A local sidecar process over anonymous pipes.
+    Pipe,
+    /// A remote endpoint. Parsed and validated; not implemented yet.
+    Grpc,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriverConfig {
-    /// Shell command that starts the sidecar.
-    pub implementation_cmd: String,
+    /// The selected transport.
+    pub transport_type: TransportType,
+    /// Shell command that starts the sidecar; `Some` only for `Pipe`.
+    pub implementation_cmd: Option<String>,
     /// Wire protocol name; only `protobuf` is meaningful today.
     pub protocol_type: String,
-    /// Transport; only `pipe` is implemented.
-    pub ipc_mode: String,
+    /// Pipe transport setting; `Some` only for `Pipe`.
+    pub ipc_mode: Option<String>,
+    /// Remote endpoint; `Some` only for `Grpc`.
+    pub transport_endpoint: Option<String>,
     /// Per-request deadline in milliseconds; `0` disables it.
     pub ipc_timeout_ms: u64,
     /// Raw `SetupSchema` registry value or `setup.schema` property file value.
@@ -370,6 +386,17 @@ impl DriverConfig {
                 .ok_or(ConfigError::MissingProperty(key))
         };
 
+        let transport_type = match file_value(PROPERTY_TRANSPORT_TYPE) {
+            Some(value) if value.eq_ignore_ascii_case("pipe") => TransportType::Pipe,
+            Some(value) if value.eq_ignore_ascii_case("grpc") => TransportType::Grpc,
+            Some(value) => return Err(ConfigError::InvalidTransportType(value.to_owned())),
+            None => TransportType::Pipe,
+        };
+
+        let inapplicable = |property: &'static str, value: String| {
+            ConfigError::InapplicableTransportProperty { property, value }
+        };
+
         let ipc_timeout_ms =
             match properties.and_then(|properties| properties.get("ipc.timeout.ms")) {
                 None => DEFAULT_IPC_TIMEOUT_MS,
@@ -378,13 +405,48 @@ impl DriverConfig {
                     .map_err(|_| ConfigError::InvalidIpcTimeout(value.to_owned()))?,
             };
 
+        let (implementation_cmd, protocol_type, ipc_mode, transport_endpoint) = match transport_type
+        {
+            TransportType::Pipe => {
+                if let Some(endpoint) = file_value(PROPERTY_TRANSPORT_ENDPOINT) {
+                    return Err(inapplicable(
+                        PROPERTY_TRANSPORT_ENDPOINT,
+                        endpoint.to_owned(),
+                    ));
+                }
+                let command = required(
+                    registry_value(&registry.sidecar_command),
+                    "implementation.cmd",
+                )?;
+                let protocol = required(registry_value(&registry.protocol_type), "protocol.type")?;
+                let mode = required(registry_value(&registry.ipc_mode), "ipc.mode")?;
+                (Some(command), protocol, Some(mode), None)
+            }
+            TransportType::Grpc => {
+                let protocol = required(registry_value(&registry.protocol_type), "protocol.type")?;
+                let endpoint = file_value(PROPERTY_TRANSPORT_ENDPOINT)
+                    .map(str::to_owned)
+                    .ok_or(ConfigError::MissingProperty(PROPERTY_TRANSPORT_ENDPOINT))?;
+                if let Some(command) = registry_value(&registry.sidecar_command)
+                    .or_else(|| file_value("implementation.cmd"))
+                {
+                    return Err(inapplicable("implementation.cmd", command.to_owned()));
+                }
+                if let Some(mode) =
+                    registry_value(&registry.ipc_mode).or_else(|| file_value("ipc.mode"))
+                {
+                    return Err(inapplicable("ipc.mode", mode.to_owned()));
+                }
+                (None, protocol, None, Some(endpoint))
+            }
+        };
+
         Ok(Self {
-            implementation_cmd: required(
-                registry_value(&registry.sidecar_command),
-                "implementation.cmd",
-            )?,
-            protocol_type: required(registry_value(&registry.protocol_type), "protocol.type")?,
-            ipc_mode: required(registry_value(&registry.ipc_mode), "ipc.mode")?,
+            transport_type,
+            implementation_cmd,
+            protocol_type,
+            ipc_mode,
+            transport_endpoint,
             ipc_timeout_ms,
             setup_schema: registry_value(&registry.setup_schema)
                 .or_else(|| file_value(PROPERTY_SETUP_SCHEMA))
@@ -652,9 +714,11 @@ mod tests {
     #[test]
     fn parses_the_minimal_format() {
         let config = DriverConfig::parse(VALID).expect("parse");
-        assert_eq!(config.implementation_cmd, "./sidecar.exe");
+        assert_eq!(config.transport_type, TransportType::Pipe);
+        assert_eq!(config.implementation_cmd.as_deref(), Some("./sidecar.exe"));
         assert_eq!(config.protocol_type, "protobuf");
-        assert_eq!(config.ipc_mode, "pipe");
+        assert_eq!(config.ipc_mode.as_deref(), Some("pipe"));
+        assert_eq!(config.transport_endpoint, None);
         assert_eq!(config.ipc_timeout_ms, DEFAULT_IPC_TIMEOUT_MS);
         assert_eq!(
             config.ipc_timeout(),
@@ -710,15 +774,18 @@ mod tests {
         let text = "\u{feff}# comment\r\n\r\n  implementation.cmd  =  C:\\a b\\sidecar.exe  \r\n\
                     protocol.type=protobuf\r\n   # another\r\nipc.mode=pipe\r\n";
         let config = DriverConfig::parse(text).expect("parse");
-        assert_eq!(config.implementation_cmd, r"C:\a b\sidecar.exe");
-        assert_eq!(config.ipc_mode, "pipe");
+        assert_eq!(
+            config.implementation_cmd.as_deref(),
+            Some(r"C:\a b\sidecar.exe")
+        );
+        assert_eq!(config.ipc_mode.as_deref(), Some("pipe"));
     }
 
     #[test]
     fn splits_on_the_first_equals_only() {
         let text = "implementation.cmd=a=b\nprotocol.type=protobuf\nipc.mode=pipe\n";
         let config = DriverConfig::parse(text).expect("parse");
-        assert_eq!(config.implementation_cmd, "a=b");
+        assert_eq!(config.implementation_cmd.as_deref(), Some("a=b"));
     }
 
     #[test]
@@ -726,8 +793,11 @@ mod tests {
         let text = "implementation.cmd=first\nimplementation.cmd=second\n\
                     protocol.type=protobuf\nipc.mode=pipe\n";
         assert_eq!(
-            DriverConfig::parse(text).expect("parse").implementation_cmd,
-            "second"
+            DriverConfig::parse(text)
+                .expect("parse")
+                .implementation_cmd
+                .as_deref(),
+            Some("second")
         );
     }
 
@@ -746,6 +816,166 @@ mod tests {
         assert!(matches!(
             DriverConfig::parse(text),
             Err(ConfigError::MissingProperty("implementation.cmd"))
+        ));
+    }
+
+    const GRPC: &str =
+        "transport.type=grpc\ntransport.endpoint=https://host:443\nprotocol.type=protobuf\n";
+
+    #[test]
+    fn absent_transport_type_defaults_to_pipe() {
+        let config = DriverConfig::parse(VALID).expect("parse");
+        assert_eq!(config.transport_type, TransportType::Pipe);
+        assert_eq!(config.implementation_cmd.as_deref(), Some("./sidecar.exe"));
+        assert_eq!(config.ipc_mode.as_deref(), Some("pipe"));
+        assert_eq!(config.transport_endpoint, None);
+    }
+
+    #[test]
+    fn empty_transport_type_defaults_to_pipe() {
+        let text = format!("transport.type=\n{VALID}");
+        let config = DriverConfig::parse(&text).expect("parse");
+        assert_eq!(config.transport_type, TransportType::Pipe);
+        assert_eq!(config.implementation_cmd.as_deref(), Some("./sidecar.exe"));
+        assert_eq!(config.ipc_mode.as_deref(), Some("pipe"));
+        assert_eq!(config.transport_endpoint, None);
+    }
+
+    #[test]
+    fn explicit_pipe_transport_parses() {
+        let text = format!("transport.type=pipe\n{VALID}");
+        let config = DriverConfig::parse(&text).expect("parse");
+        assert_eq!(config.transport_type, TransportType::Pipe);
+        assert_eq!(config.implementation_cmd.as_deref(), Some("./sidecar.exe"));
+        assert_eq!(config.ipc_mode.as_deref(), Some("pipe"));
+        assert_eq!(config.transport_endpoint, None);
+    }
+
+    #[test]
+    fn transport_selector_is_case_insensitive() {
+        let pipe = DriverConfig::parse(&format!("transport.type=PIPE\n{VALID}")).expect("pipe");
+        assert_eq!(pipe.transport_type, TransportType::Pipe);
+
+        let grpc = DriverConfig::parse(
+            "transport.type=GRPC\ntransport.endpoint=https://host:443\nprotocol.type=protobuf\n",
+        )
+        .expect("grpc");
+        assert_eq!(grpc.transport_type, TransportType::Grpc);
+    }
+
+    #[test]
+    fn unknown_transport_selector_is_an_error_im001() {
+        let text = format!("transport.type=socket\n{VALID}");
+        let error = DriverConfig::parse(&text).expect_err("invalid selector");
+        assert!(matches!(
+            &error,
+            ConfigError::InvalidTransportType(value) if value == "socket"
+        ));
+        assert!(error.to_string().contains("socket"), "{error}");
+        assert_eq!(error.sql_state(), "IM001");
+    }
+
+    #[test]
+    fn grpc_parses_with_endpoint_and_protocol_only() {
+        let config = DriverConfig::parse(GRPC).expect("parse");
+        assert_eq!(config.transport_type, TransportType::Grpc);
+        assert_eq!(config.implementation_cmd, None);
+        assert_eq!(config.ipc_mode, None);
+        assert_eq!(
+            config.transport_endpoint.as_deref(),
+            Some("https://host:443")
+        );
+        assert_eq!(config.protocol_type, "protobuf");
+        assert_eq!(config.ipc_timeout_ms, DEFAULT_IPC_TIMEOUT_MS);
+    }
+
+    #[test]
+    fn grpc_without_endpoint_is_missing_transport_endpoint() {
+        for text in [
+            "transport.type=grpc\nprotocol.type=protobuf\n",
+            "transport.type=grpc\ntransport.endpoint=\nprotocol.type=protobuf\n",
+        ] {
+            assert!(matches!(
+                DriverConfig::parse(text),
+                Err(ConfigError::MissingProperty("transport.endpoint"))
+            ));
+        }
+    }
+
+    #[test]
+    fn grpc_with_implementation_cmd_is_rejected_im001() {
+        let text = format!("{GRPC}implementation.cmd=sidecar.exe\n");
+        let error = DriverConfig::parse(&text).expect_err("inapplicable command");
+        match &error {
+            ConfigError::InapplicableTransportProperty { property, value } => {
+                assert_eq!(*property, "implementation.cmd");
+                assert_eq!(value, "sidecar.exe");
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        assert!(error.to_string().contains("implementation.cmd"), "{error}");
+        assert_eq!(error.sql_state(), "IM001");
+    }
+
+    #[test]
+    fn grpc_with_ipc_mode_is_rejected_im001() {
+        let text = format!("{GRPC}ipc.mode=pipe\n");
+        let error = DriverConfig::parse(&text).expect_err("inapplicable mode");
+        match &error {
+            ConfigError::InapplicableTransportProperty { property, value } => {
+                assert_eq!(*property, "ipc.mode");
+                assert_eq!(value, "pipe");
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        assert!(error.to_string().contains("ipc.mode"), "{error}");
+        assert_eq!(error.sql_state(), "IM001");
+    }
+
+    #[test]
+    fn pipe_with_transport_endpoint_is_rejected_im001() {
+        let text = format!("{VALID}transport.endpoint=https://host:443\n");
+        let error = DriverConfig::parse(&text).expect_err("inapplicable endpoint");
+        match &error {
+            ConfigError::InapplicableTransportProperty { property, value } => {
+                assert_eq!(*property, "transport.endpoint");
+                assert_eq!(value, "https://host:443");
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        assert!(error.to_string().contains("transport.endpoint"), "{error}");
+        assert_eq!(error.sql_state(), "IM001");
+
+        // Empty counts as absent.
+        let config =
+            DriverConfig::parse(&format!("{VALID}transport.endpoint=\n")).expect("empty endpoint");
+        assert_eq!(config.transport_endpoint, None);
+    }
+
+    #[test]
+    fn pipe_still_requires_implementation_cmd() {
+        let text = "transport.type=pipe\nprotocol.type=protobuf\nipc.mode=pipe\n";
+        assert!(matches!(
+            DriverConfig::parse(text),
+            Err(ConfigError::MissingProperty("implementation.cmd"))
+        ));
+    }
+
+    #[test]
+    fn pipe_still_requires_ipc_mode() {
+        let text = "transport.type=pipe\nimplementation.cmd=sidecar.exe\nprotocol.type=protobuf\n";
+        assert!(matches!(
+            DriverConfig::parse(text),
+            Err(ConfigError::MissingProperty("ipc.mode"))
+        ));
+    }
+
+    #[test]
+    fn grpc_still_requires_protocol_type() {
+        let text = "transport.type=grpc\ntransport.endpoint=https://host:443\n";
+        assert!(matches!(
+            DriverConfig::parse(text),
+            Err(ConfigError::MissingProperty("protocol.type"))
         ));
     }
 
@@ -800,9 +1030,13 @@ mod tests {
         key.set(REGISTRY_IPC_MODE, "pipe");
 
         let loaded = DriverConfig::load_with(key.location(), &[]).expect("load");
-        assert_eq!(loaded.config.implementation_cmd, r"C:\sidecars\mock.exe");
+        assert_eq!(
+            loaded.config.implementation_cmd.as_deref(),
+            Some(r"C:\sidecars\mock.exe")
+        );
         assert_eq!(loaded.config.protocol_type, "protobuf");
-        assert_eq!(loaded.config.ipc_mode, "pipe");
+        assert_eq!(loaded.config.ipc_mode.as_deref(), Some("pipe"));
+        assert_eq!(loaded.config.transport_type, TransportType::Pipe);
         assert_eq!(loaded.config.ipc_timeout_ms, DEFAULT_IPC_TIMEOUT_MS);
     }
 
@@ -823,9 +1057,12 @@ mod tests {
         );
 
         let loaded = DriverConfig::load_with(key.location(), &[file]).expect("load");
-        assert_eq!(loaded.config.implementation_cmd, "registry-sidecar.exe");
+        assert_eq!(
+            loaded.config.implementation_cmd.as_deref(),
+            Some("registry-sidecar.exe")
+        );
         assert_eq!(loaded.config.protocol_type, "protobuf");
-        assert_eq!(loaded.config.ipc_mode, "pipe");
+        assert_eq!(loaded.config.ipc_mode.as_deref(), Some("pipe"));
         // `ipc.timeout.ms` stays file-only even when the registry wins the rest.
         assert_eq!(loaded.config.ipc_timeout_ms, 1234);
     }
@@ -848,7 +1085,10 @@ mod tests {
         unsafe { std::env::set_var(CONFIG_PATH_ENV, &file) };
 
         let loaded = DriverConfig::load_with(key.location(), &[]).expect("load");
-        assert_eq!(loaded.config.implementation_cmd, "env-sidecar.exe");
+        assert_eq!(
+            loaded.config.implementation_cmd.as_deref(),
+            Some("env-sidecar.exe")
+        );
         assert_eq!(loaded.path, file);
 
         // A configured-but-missing file is an error even with a complete
@@ -876,9 +1116,12 @@ mod tests {
         );
 
         let loaded = DriverConfig::load_with(key.location(), &[file]).expect("load");
-        assert_eq!(loaded.config.implementation_cmd, "registry-sidecar.exe");
+        assert_eq!(
+            loaded.config.implementation_cmd.as_deref(),
+            Some("registry-sidecar.exe")
+        );
         assert_eq!(loaded.config.protocol_type, "protobuf");
-        assert_eq!(loaded.config.ipc_mode, "pipe");
+        assert_eq!(loaded.config.ipc_mode.as_deref(), Some("pipe"));
     }
 
     #[cfg(windows)]
@@ -923,7 +1166,52 @@ mod tests {
 
         let loaded = DriverConfig::load_with(key.location(), &[]).expect("load");
         assert_eq!(loaded.config.protocol_type, "carrier-pigeon");
-        assert_eq!(loaded.config.ipc_mode, "socket");
+        assert_eq!(loaded.config.ipc_mode.as_deref(), Some("socket"));
+        assert_eq!(loaded.config.transport_type, TransportType::Pipe);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_sidecar_command_with_file_grpc_is_rejected_im001() {
+        let _env = EnvGuard::clear();
+        let key = TestKey::create();
+        key.set(REGISTRY_SIDECAR_COMMAND, "registry-sidecar.exe");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = write_properties(dir.path(), GRPC);
+
+        let error = DriverConfig::load_with(key.location(), &[file]).expect_err("inapplicable");
+        match &error {
+            ConfigError::InapplicableTransportProperty { property, value } => {
+                assert_eq!(*property, "implementation.cmd");
+                assert_eq!(value, "registry-sidecar.exe");
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        assert!(error.to_string().contains("implementation.cmd"), "{error}");
+        assert_eq!(error.sql_state(), "IM001");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_ipc_mode_with_file_grpc_is_rejected_im001() {
+        let _env = EnvGuard::clear();
+        let key = TestKey::create();
+        key.set(REGISTRY_IPC_MODE, "pipe");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = write_properties(dir.path(), GRPC);
+
+        let error = DriverConfig::load_with(key.location(), &[file]).expect_err("inapplicable");
+        match &error {
+            ConfigError::InapplicableTransportProperty { property, value } => {
+                assert_eq!(*property, "ipc.mode");
+                assert_eq!(value, "pipe");
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        assert!(error.to_string().contains("ipc.mode"), "{error}");
+        assert_eq!(error.sql_state(), "IM001");
     }
 
     #[cfg(windows)]
@@ -1046,9 +1334,12 @@ mod tests {
 
         let loaded =
             DriverConfig::load_for_driver_in(key.base(), Some("Sample Driver")).expect("load");
-        assert_eq!(loaded.config.implementation_cmd, "sample-sidecar.exe");
+        assert_eq!(
+            loaded.config.implementation_cmd.as_deref(),
+            Some("sample-sidecar.exe")
+        );
         assert_eq!(loaded.config.protocol_type, "protobuf");
-        assert_eq!(loaded.config.ipc_mode, "pipe");
+        assert_eq!(loaded.config.ipc_mode.as_deref(), Some("pipe"));
         assert_eq!(
             loaded.config.setup_schema,
             Some(PathBuf::from(r"C:\setup\schema.json"))
@@ -1177,7 +1468,10 @@ mod tests {
         key.set(REGISTRY_IPC_MODE, "pipe");
 
         let loaded = DriverConfig::load_for_driver_in(key.base(), None).expect("load");
-        assert_eq!(loaded.config.implementation_cmd, "sidecar.exe");
+        assert_eq!(
+            loaded.config.implementation_cmd.as_deref(),
+            Some("sidecar.exe")
+        );
     }
 
     #[cfg(windows)]

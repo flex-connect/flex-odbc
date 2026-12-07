@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use flex_odbc_proto::{AllocEnvRequest, HelloRequest, SetEnvAttrRequest, request, response};
 
-use crate::config::DriverConfig;
+use crate::config::{DriverConfig, TransportType};
 use crate::ipc::PROTOCOL_VERSION;
 use crate::odbc::handles::{self, Environment};
 use crate::odbc::*;
@@ -17,8 +17,12 @@ use super::common::{guard, guard_with_handle, handle_operation};
 ///
 /// A configuration discovery failure does not fail the allocation: the
 /// environment is returned host-only with the failure stored for the connect
-/// entrypoints. Failures after a valid load (unsupported transport values,
-/// spawn, handshake, `alloc_env`) are errors with no handle.
+/// entrypoints. A configuration that loaded but cannot be used also returns a
+/// host-only environment with a stored `IM001`: an unsupported `ipc.mode` or
+/// `protocol.type` for the pipe transport, or the not-yet-implemented `grpc`
+/// transport. For `grpc`, `protocol.type` is validated first and no command is
+/// parsed and no process is spawned. Failures after a valid pipe configuration
+/// (command parse, spawn, handshake, `alloc_env`) are errors with no handle.
 pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
     let loaded = match DriverConfig::load() {
         Ok(loaded) => loaded,
@@ -28,13 +32,29 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
         }
     };
 
-    if !loaded.config.ipc_mode.eq_ignore_ascii_case("pipe") {
+    if loaded.config.transport_type == TransportType::Grpc {
+        if !loaded.config.protocol_type.eq_ignore_ascii_case("protobuf") {
+            env.record_config_state(
+                "IM001",
+                format!(
+                    "Unsupported protocol.type '{}': only 'protobuf' is implemented",
+                    loaded.config.protocol_type
+                ),
+            );
+            return Ok(());
+        }
         env.record_config_state(
             "IM001",
-            format!(
-                "Unsupported ipc.mode '{}': only 'pipe' is implemented",
-                loaded.config.ipc_mode
-            ),
+            "Unsupported transport.type 'grpc': not implemented".to_owned(),
+        );
+        return Ok(());
+    }
+
+    let ipc_mode = loaded.config.ipc_mode.as_deref().unwrap_or_default();
+    if !ipc_mode.eq_ignore_ascii_case("pipe") {
+        env.record_config_state(
+            "IM001",
+            format!("Unsupported ipc.mode '{ipc_mode}': only 'pipe' is implemented"),
         );
         return Ok(());
     }
@@ -49,7 +69,12 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
         return Ok(());
     }
 
-    let spec = CommandSpec::parse(&loaded.config.implementation_cmd, loaded.path.parent())
+    let command = loaded
+        .config
+        .implementation_cmd
+        .as_deref()
+        .unwrap_or_default();
+    let spec = CommandSpec::parse(command, loaded.path.parent())
         .map_err(|error| format!("Cannot launch the sidecar: {error}"))?;
     let timeout = loaded.config.ipc_timeout();
     let sidecar = Sidecar::spawn(&spec, timeout)
@@ -368,6 +393,142 @@ mod tests {
             "{}",
             failure.message
         );
+        free_environment(handle);
+    }
+
+    #[test]
+    fn grpc_config_allocates_host_only_env_with_stored_im001() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = write_config(
+            temp.path(),
+            "transport.type=grpc\ntransport.endpoint=https://host:443\nprotocol.type=protobuf\n",
+        );
+        let _config = ConfigGuard::set(&path);
+
+        let handle = allocate_environment();
+        let id = handles::from_handle(handle).expect("handle");
+        let env = handles::get_env(id).expect("env");
+        assert!(handles::lock(&env.sidecar).is_none());
+        let failure = stored_state(handle).expect("stored failure");
+        assert_eq!(failure.sql_state, "IM001");
+        assert!(failure.message.contains("grpc"), "{}", failure.message);
+        assert!(
+            failure.message.contains("not implemented"),
+            "{}",
+            failure.message
+        );
+        free_environment(handle);
+    }
+
+    #[test]
+    fn grpc_config_connect_reports_stored_im001() {
+        use std::sync::atomic::Ordering;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = write_config(
+            temp.path(),
+            "transport.type=grpc\ntransport.endpoint=https://host:443\nprotocol.type=protobuf\n",
+        );
+        let _config = ConfigGuard::set(&path);
+
+        let env_handle = allocate_environment();
+        let mut dbc: SQLHANDLE = std::ptr::null_mut();
+        // SAFETY: `dbc` is writable and the environment handle is live.
+        assert_eq!(
+            unsafe { SQLAllocHandle(SQL_HANDLE_DBC, env_handle, &mut dbc) },
+            SQL_SUCCESS
+        );
+        let mut server = b"mock\0".to_vec();
+        // SAFETY: the server name is a valid NUL-terminated buffer and the DBC
+        // handle is live; the user name and authentication are null.
+        assert_eq!(
+            unsafe {
+                crate::odbc::ffi::SQLConnect(
+                    dbc,
+                    server.as_mut_ptr(),
+                    SQL_NTS,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            SQL_ERROR
+        );
+
+        let dbc_id = handles::from_handle(dbc).expect("dbc handle");
+        let connection = handles::get_dbc(dbc_id).expect("dbc");
+        let records = connection.diags.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state_str(), "IM001");
+        assert!(
+            records[0].message.contains("grpc"),
+            "{}",
+            records[0].message
+        );
+        assert!(!connection.connected.load(Ordering::Acquire));
+        let env_id = handles::from_handle(env_handle).expect("env handle");
+        let env = handles::get_env(env_id).expect("env");
+        assert!(handles::lock(&env.sidecar).is_none());
+
+        assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
+        free_environment(env_handle);
+    }
+
+    #[test]
+    fn grpc_non_protobuf_protocol_is_rejected_before_grpc_not_implemented() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = write_config(
+            temp.path(),
+            "transport.type=grpc\ntransport.endpoint=https://host:443\n\
+             protocol.type=carrier-pigeon\n",
+        );
+        let _config = ConfigGuard::set(&path);
+
+        let handle = allocate_environment();
+        let failure = stored_state(handle).expect("stored failure");
+        assert_eq!(failure.sql_state, "IM001");
+        assert!(
+            failure.message.contains("protocol.type"),
+            "{}",
+            failure.message
+        );
+        assert!(!failure.message.contains("not implemented"));
+        free_environment(handle);
+    }
+
+    #[test]
+    fn explicit_pipe_transport_spawns_and_round_trips() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mock = mock_sidecar_path();
+        let path = write_config(
+            temp.path(),
+            &format!(
+                "transport.type=pipe\nimplementation.cmd=\"{}\"\nprotocol.type=protobuf\n\
+                 ipc.mode=pipe\n",
+                mock.display()
+            ),
+        );
+        let _config = ConfigGuard::set(&path);
+
+        let handle = allocate_environment();
+        let id = handles::from_handle(handle).expect("handle");
+        let env = handles::get_env(id).expect("env");
+        assert!(handles::lock(&env.sidecar).is_some());
+        assert!(stored_state(handle).is_none());
+
+        // SAFETY: valid handle and value pointer.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(
+                    handle,
+                    SQL_ATTR_ODBC_VERSION,
+                    SQL_OV_ODBC3 as isize as SQLPOINTER,
+                    0
+                ),
+                SQL_SUCCESS
+            );
+        }
         free_environment(handle);
     }
 

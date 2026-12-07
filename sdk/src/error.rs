@@ -34,6 +34,15 @@ pub enum ConfigError {
     )]
     InvalidIpcTimeout(String),
 
+    #[error("unsupported transport.type '{0}': expected 'pipe' or 'grpc'")]
+    InvalidTransportType(String),
+
+    #[error("property '{property}' is not applicable to the selected transport (value '{value}')")]
+    InapplicableTransportProperty {
+        property: &'static str,
+        value: String,
+    },
+
     #[error("could not open registry key {key}: Windows error {code}")]
     RegistryOpen { key: String, code: u32 },
 
@@ -74,6 +83,8 @@ impl ConfigError {
             ConfigError::MissingProperty(_)
             | ConfigError::MissingPropertyFromSources { .. }
             | ConfigError::InvalidIpcTimeout(_)
+            | ConfigError::InvalidTransportType(_)
+            | ConfigError::InapplicableTransportProperty { .. }
             | ConfigError::RegistryOpen { .. }
             | ConfigError::RegistryEnum { .. }
             | ConfigError::RegistryRead { .. }
@@ -204,6 +215,26 @@ mod tests {
     fn invalid_ipc_timeout_classifies_as_im001() {
         assert_eq!(
             ConfigError::InvalidIpcTimeout("soon".to_owned()).sql_state(),
+            "IM001"
+        );
+    }
+
+    #[test]
+    fn invalid_transport_type_classifies_as_im001() {
+        assert_eq!(
+            ConfigError::InvalidTransportType("socket".to_owned()).sql_state(),
+            "IM001"
+        );
+    }
+
+    #[test]
+    fn inapplicable_transport_property_classifies_as_im001() {
+        assert_eq!(
+            ConfigError::InapplicableTransportProperty {
+                property: "transport.endpoint",
+                value: "https://host:443".to_owned(),
+            }
+            .sql_state(),
             "IM001"
         );
     }

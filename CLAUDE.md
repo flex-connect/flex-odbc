@@ -88,9 +88,9 @@ Layers: `sdk/src/odbc/ffi/` (C ABI) → `sdk/src/odbc/handles/` (registry) →
   not import the ODBC Driver Manager (`odbc32`).
 - Keep `unsafe` at the FFI boundary with a `SAFETY` comment. Prefer borrowing,
   and validate lengths before allocating.
-- Do not add a second transport (`ipc.mode` other than `pipe`), export
-  `SQLCancel`/`SQLCancelHandle`, or treat per-environment serialization as a
-  Driver Manager rule without ADR 0002 and #1. A sidecar that does not
+- Do not implement a second transport (`transport.type` other than `pipe`),
+  export `SQLCancel`/`SQLCancelHandle`, or treat per-environment serialization
+  as a Driver Manager rule without ADR 0002 and #1. A sidecar that does not
   advertise `supports_cancel` must not receive cancel frames.
 
 ## Wire protocol
@@ -201,10 +201,14 @@ denies anything else.
 
 - Discovery: `FLEX_ODBC_CONFIG` (strict when set) → `<dll>\config\driver.properties`
   → `<dll>\driver.properties`. The process CWD is never searched.
-- `implementation.cmd` is a full command line. Relative programs resolve
+- `transport.type` selects the transport: `pipe` (the default when absent) or
+  `grpc`; only `pipe` is implemented. `implementation.cmd` is a full command
+  line, required for `pipe` and forbidden for `grpc`; relative programs resolve
   against the config directory, then the CWD. `protocol.type` must be
-  `protobuf` (case-insensitive). `ipc.mode` must be `pipe`. A socket, gRPC, or
-  remote sidecar needs its own ADR and security model (ADR 0002).
+  `protobuf` (case-insensitive) for both. `ipc.mode` must be `pipe` and is
+  required only for `pipe`. `transport.endpoint` is required for `grpc` and
+  forbidden for `pipe`. A `grpc` configuration allocates a host-only
+  environment reporting `IM001` (ADR 0007; see also ADR 0002 §7).
 - Spawn at environment allocation with stderr off the protocol pipe.
   `SQLDisconnect` leaves the process up. `SQLFreeHandle(DBC)` sends
   `free_connect`. `SQLFreeHandle(ENV)` sends `free_env` and reaps the child.
