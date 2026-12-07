@@ -413,7 +413,9 @@ pub unsafe extern "system" fn SQLGetInfoW(
 /// Shared implementation of the ANSI and wide `SQLGetInfo` entrypoints.
 ///
 /// Validates in the spec's order: the handle (`SQL_INVALID_HANDLE`), clears
-/// diagnostics, requires an open connection (`08003`), resolves the value
+/// diagnostics, requires an open connection (`08003`) for sidecar-forwarded
+/// values (host-owned values are available on an allocated-but-unconnected DBC
+/// for the Windows DM's pre-connect classification probe), resolves the value
 /// (unsupported `HYC00`, sidecar failures as in ANSI), then writes the output.
 /// For character output `BufferLength` applies only to a non-null
 /// `InfoValuePtr`; the ANSI form rejects every negative length, while the wide
@@ -437,7 +439,13 @@ unsafe fn get_info(
     };
     dbc.diags.clear();
 
-    if !dbc.connected.load(Ordering::Acquire) {
+    // Host-owned values are available on an allocated-but-unconnected DBC:
+    // the Windows DM probes SQL_DRIVER_ODBC_VER before connect to classify the
+    // driver as ODBC 3.x. After a successful connect and a later disconnect,
+    // the reference's 08003 applies again.
+    let host_owned = info::is_host_owned(info_type);
+    let never_connected = !dbc.ever_connected.load(Ordering::Acquire);
+    if !dbc.connected.load(Ordering::Acquire) && !(host_owned && never_connected) {
         dbc.diags.set("08003", 0, "Connection not open");
         return SQL_ERROR;
     }
@@ -806,6 +814,7 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str) -> SQLRETURN {
     match env.request(request) {
         Ok(response::Body::Operation(operation)) if operation.success => {
             dbc.connected.store(true, Ordering::Release);
+            dbc.ever_connected.store(true, Ordering::Release);
             SQL_SUCCESS
         }
         Ok(response::Body::Operation(operation)) => handle_operation(&dbc.diags, operation),

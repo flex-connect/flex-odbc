@@ -333,9 +333,14 @@ defined-but-unimplemented types and the `HY096` range distinction are deferred
 
 ### 9. Connection state and sidecar failures
 
-- Before connect, after disconnect, on a connection whose connected flag is
-  false: `SQL_ERROR`/`08003` ("Connection not open"), posted on the DBC, with
-  nothing written. This check precedes `get_info` and the buffer checks.
+- Forwarded values (`SQL_DBMS_NAME`/`SQL_DBMS_VER`) require an open connection;
+  on a never-connected DBC or after disconnect they are `SQL_ERROR`/`08003`
+  ("Connection not open"), posted on the DBC, with nothing written. Host-owned
+  values are available on an allocated-but-never-connected DBC because the
+  Windows DM probes `SQL_DRIVER_ODBC_VER` before connect to classify the driver
+  as ODBC 3.x; this is a documented DM-required deviation from the reference.
+  After a successful connect and a later disconnect, `08003` applies again.
+  The connection-state check precedes `get_info` and the buffer checks.
 - `SQL_DBMS_NAME`/`SQL_DBMS_VER` are forwarded through the existing `get_info`
   request. A sidecar failure record is mapped to its SQLSTATE (empty -> 
   `HY000`); a malformed reply is `HY000`; a transport failure is `08S01` and
@@ -349,7 +354,9 @@ defined-but-unimplemented types and the `HY096` range distinction are deferred
 1. **Handle.** `guard_with_handle` / `handles::get_dbc`: null, stale, freed, or
    a token of the wrong type is `SQL_INVALID_HANDLE`, no diagnostic.
 2. **Clear diagnostics.** `dbc.diags.clear()` on entry (ANSI parity).
-3. **Connection state.** Not connected -> `SQL_ERROR`/`08003`, nothing written.
+3. **Connection state.** Forwarded values on a never-connected or disconnected
+   DBC -> `SQL_ERROR`/`08003`, nothing written; host-owned values are allowed
+   on a never-connected DBC.
 4. **Resolve the value.** `info::get_info`: host table first, then the sidecar
    for 17/18. Unsupported -> `HYC00`; sidecar errors as in item 9. This
    precedes every buffer check.
@@ -400,7 +407,7 @@ rows are exercised in
 
 | Scenario | What it proves | Replay / portability | Test |
 |---|---|---|---|
-| `get_info_w_before_connect` | An allocated but unconnected DBC is `SQL_ERROR`/`08003` with nothing written. | none / portable | ABI 1 |
+| `get_info_w_before_connect` | An allocated but unconnected DBC answers host-owned values (`SQL_DRIVER_NAME`, 26 bytes) and rejects a forwarded value (`SQL_DBMS_NAME`) with `SQL_ERROR`/`08003`. | none / portable | ABI 1 |
 | `get_info_w_driver_name_bytes` | `SQL_DRIVER_NAME` writes `"flex_odbc.dll"` as UTF-16LE and reports **26** bytes, not 13 units. | none / portable | ABI 2 |
 | `get_info_w_host_strings` | `SQL_DRIVER_VER` and `SQL_DRIVER_ODBC_VER` are wide strings with byte lengths 20 and 10. | none / portable | ABI 3 |
 | `get_info_w_dbms_from_sidecar` | `SQL_DBMS_NAME`/`SQL_DBMS_VER` forward and return the mock's `"Microsoft SQL Server"`/`"16.00.4245"` with lengths 40/20. | none / portable | ABI 4 |
@@ -434,7 +441,8 @@ connects with `DSN=mock`; the mock's DBMS values are `"Microsoft SQL Server"`
 
 | Call | Condition | Return | SQLSTATE | Output |
 |---|---|---|---|---|
-| `SQLGetInfoW` | allocated but unconnected DBC, `SQL_DRIVER_NAME` | `SQL_ERROR` | `08003` | nothing written |
+| `SQLGetInfoW` | allocated but unconnected DBC, `SQL_DRIVER_NAME` | `SQL_SUCCESS` | — | `flex_odbc.dll` + NUL (13 units); length **26** (host-owned exception) |
+| `SQLGetInfoW` | allocated but unconnected DBC, `SQL_DBMS_NAME` | `SQL_ERROR` | `08003` | nothing written |
 | `SQLGetInfoW` | `SQL_DRIVER_NAME` 6, `BufferLength` 64 | `SQL_SUCCESS` | — | `flex_odbc.dll` + NUL (13 units); length **26** |
 | `SQLGetInfoW` | `SQL_DRIVER_VER` 7 | `SQL_SUCCESS` | — | `00.01.0000` + NUL (10 units); length **20** |
 | `SQLGetInfoW` | `SQL_DRIVER_ODBC_VER` 77 | `SQL_SUCCESS` | — | `03.52` + NUL (5 units); length **10** |
@@ -487,8 +495,10 @@ leave it unconnected for step 1. Connect with `DSN=mock;` (`SQL_NTS` -3,
 128-byte output) before step 2.
 
 1. **Before connect.** `SQLGetInfoW(dbc, 6, buf, 64, &mut length)` ->
-   `SQL_ERROR`; `diagnostic_state` `08003`; buffer and length sentinels
-   untouched.
+   `SQL_SUCCESS`; the first 14 cells equal `wide("flex_odbc.dll")`;
+   `length == 26`; the cell after the NUL is still `0xABCD`. Then
+   `SQLGetInfoW(dbc, 17, ...)` -> `SQL_ERROR`; `diagnostic_state` `08003`;
+   buffer and length sentinels untouched.
 2. **Driver name.** After connect: InfoType 6 with a 64-byte buffer ->
    `SQL_SUCCESS`; the first 14 cells equal `wide("flex_odbc.dll")` (13 units +
    NUL); `length == 26` (not 13); the cell after the NUL is still `0xABCD`.

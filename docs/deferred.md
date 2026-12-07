@@ -717,7 +717,7 @@ driver behavior to resolve an item silently.
   `test-data/power-bi/direct-query/<fixture>.json`, and add it to the simulator
   tests once the capture exists; no code change is expected beyond the fixture.
 
-### 2026-12-02 — The DM classifies flex-odbc as ODBC 2.x and remaps date/time/timestamp C types — open
+### 2026-12-02 — The DM classifies flex-odbc as ODBC 2.x and remaps date/time/timestamp C types — resolved (pre-connect classification)
 - Found by: architect, while running the first DM-mediated end-to-end demo
 - Observed: through the 64-bit Windows DM (manually registered driver/DSN, Rust
   sample sidecar), `SQLBindCol(stmt, 4, SQL_C_TYPE_TIMESTAMP, ...)` logs
@@ -755,6 +755,12 @@ driver behavior to resolve an item silently.
   the reference-faithful `08003` and the DM's 2.x behavior until the 3.x path
   below is understood and a broader 3.x surface exists. No driver change is
   made for it in the `SQLGetInfo` PR; revisit after Phase 4/5 surface work.
+- Resolved (user, 2026-12-07): answer host-owned `SQLGetInfo` values on an
+  allocated-but-never-connected DBC and keep `08003` after a later disconnect.
+  This is the DM-required deviation from the reference's open-connection rule
+  (PR #194); forwarded `SQL_DBMS_NAME`/`SQL_DBMS_VER` still require a
+  connection. The DM tier now exercises the 3.x path; the `SQLExecDirect` fault
+  in the next item must be retested against the current wide/attribute surface.
 
 ### 2026-12-02 — The DM's 3.x path faults at SQLExecDirect before the driver is entered — open
 - Found by: architect, while validating the SQLGetInfo DM classification

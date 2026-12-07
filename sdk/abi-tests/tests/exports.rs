@@ -5018,11 +5018,25 @@ fn get_info_through_the_dll() {
         );
         assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
 
-        // An allocated but unconnected connection is 08003.
+        // Host-owned values are available on an allocated-but-unconnected DBC
+        // (the DM classification probe); forwarded values still require a
+        // connection.
         assert_eq!(
             get_info(
                 dbc,
                 6,
+                name.as_mut_ptr().cast(),
+                name.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 13);
+        assert_eq!(&name[..13], b"flex_odbc.dll");
+        assert_eq!(
+            get_info(
+                dbc,
+                17,
                 name.as_mut_ptr().cast(),
                 name.len() as i16,
                 &mut length,
@@ -5287,11 +5301,29 @@ fn get_info_w_through_the_dll() {
         );
         assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
 
-        // 1. An allocated but unconnected connection is 08003; nothing written.
+        // 1. Host-owned values are available on an allocated-but-unconnected
+        // DBC (the DM classification probe); forwarded values still require a
+        // connection.
         assert_eq!(
             get_info_w(
                 dbc,
                 6,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * 2) as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 26);
+        assert_eq!(&buf[..14], wide("flex_odbc.dll").as_slice());
+        assert_eq!(buf[14], 0xABCD);
+
+        buf = [0xABCDu16; 32];
+        length = -7;
+        assert_eq!(
+            get_info_w(
+                dbc,
+                17,
                 buf.as_mut_ptr().cast(),
                 (buf.len() * 2) as i16,
                 &mut length,

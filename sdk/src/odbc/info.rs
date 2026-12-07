@@ -64,6 +64,13 @@ pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, 
     }
 }
 
+/// True for values the driver owns and answers without a sidecar session.
+/// The FFI adapter allows these on an allocated-but-unconnected DBC so the
+/// Windows DM can classify the driver before `SQLConnect`.
+pub fn is_host_owned(info_type: SQLUSMALLINT) -> bool {
+    host_value(info_type).is_some()
+}
+
 /// The values the driver owns; these never cross the process boundary.
 fn host_value(info_type: SQLUSMALLINT) -> Option<InfoValue> {
     Some(match info_type {

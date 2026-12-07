@@ -15,6 +15,10 @@ pub struct Connection {
     /// Explicit descriptors allocated under this connection.
     pub descriptors: Mutex<HashSet<usize>>,
     pub connected: AtomicBool,
+    /// Set on the first successful connect and never cleared. The Windows DM
+    /// probes host-owned `SQLGetInfo` values on an allocated-but-unconnected
+    /// DBC; after a later disconnect the reference's `08003` still applies.
+    pub ever_connected: AtomicBool,
     /// Host-local `SQLSetConnectAttr`/`SQLGetConnectAttr` state.
     pub attributes: crate::odbc::attributes::ConnectionAttributes,
     /// Serializes `SQLSetCursorName`'s connection-wide duplicate check and
@@ -33,6 +37,7 @@ impl Connection {
             statements: Mutex::new(HashSet::new()),
             descriptors: Mutex::new(HashSet::new()),
             connected: AtomicBool::new(false),
+            ever_connected: AtomicBool::new(false),
             attributes: crate::odbc::attributes::ConnectionAttributes::new(),
             cursor_name_lock: Mutex::new(()),
             diags: DiagSink::new(),
