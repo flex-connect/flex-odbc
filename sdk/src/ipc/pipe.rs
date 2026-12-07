@@ -71,12 +71,44 @@ impl<R: Read + Send + 'static> SessionReceiver for PipeReader<R> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use std::io::{Cursor, Read, Write};
+    use std::sync::{Arc, Mutex};
 
     use flex_odbc_proto::{CancelRequest, CancelResponse, request, response};
 
     use super::*;
     use crate::ipc::PROTOCOL_VERSION;
+
+    /// A `Write` half that appends into a shared in-test wire buffer.
+    struct WireSink(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for WireSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("wire lock").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A `Read` half that reads a shared in-test wire buffer from the start.
+    struct WireSource {
+        bytes: Arc<Mutex<Vec<u8>>>,
+        position: usize,
+    }
+
+    impl Read for WireSource {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let bytes = self.bytes.lock().expect("wire lock");
+            let remaining = &bytes[self.position..];
+            let len = remaining.len().min(buf.len());
+            buf[..len].copy_from_slice(&remaining[..len]);
+            self.position += len;
+            Ok(len)
+        }
+    }
 
     fn request() -> Request {
         Request {
@@ -125,5 +157,38 @@ mod tests {
             reader: BufReader::new(Cursor::new(wire)),
         };
         assert_eq!(reader.recv().expect("recv response"), response);
+    }
+
+    #[test]
+    fn session_seam_round_trips_a_request_and_response() {
+        let request = request();
+        let response = response();
+        let request_wire = Arc::new(Mutex::new(Vec::new()));
+        let response_wire = Arc::new(Mutex::new(Vec::new()));
+
+        let transport: Box<dyn SessionTransport> = Box::new(PipeTransport::new(
+            WireSink(Arc::clone(&request_wire)),
+            WireSource {
+                bytes: Arc::clone(&response_wire),
+                position: 0,
+            },
+        ));
+        let (mut sender, mut receiver): (Box<dyn SessionSender>, Box<dyn SessionReceiver>) =
+            transport.into_split();
+
+        sender.send(&request).expect("send request");
+
+        let request_bytes = request_wire.lock().expect("wire lock").clone();
+        let payload = read_frame(&mut Cursor::new(request_bytes)).expect("read request frame");
+        let decoded = Request::decode(payload.as_slice()).expect("decode request");
+        assert_eq!(decoded, request);
+
+        write_frame(
+            &mut *response_wire.lock().expect("wire lock"),
+            &response.encode_to_vec(),
+        )
+        .expect("write response frame");
+
+        assert_eq!(receiver.recv().expect("recv response"), response);
     }
 }
