@@ -15,7 +15,7 @@
 
 The 2026-12-06 project decision changes how a reference/capture conflict is
 resolved. It supersedes the "capture wins as the oracle" and "a conflict stops
-the task" wording in decisions 3 and 4 below without rewriting that history.
+the task" wording in decision 3 below without rewriting that history.
 
 - The Microsoft ODBC reference decides behavior and SQLSTATEs.
 - A capture is the oracle only where the reference is silent or explicitly

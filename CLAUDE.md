@@ -250,7 +250,9 @@ entry points); the harness CLI drives the compiled Rust sample. C# tests are in
   "formerly", "used to"); history belongs in the ADR and git. Add tests for
   new behavior, and update `BUILD.md` / `DEVELOPMENT.md` when behavior or
   commands change.
-- Expectations come from the SQL Server driver, never a guess. Regenerate
+- Expectations come from the reference, and from the SQL Server capture only
+  where the reference is silent or explicitly driver-defined; never a guess.
+  Regenerate
   with `dotnet run --project tools\sqlserver-baseline -c Release -- all`
   after editing `Scenarios/<Domain>Scenarios.cs` or a query case's `# name:` /
   `# query:` lines. The mock's rows mirror the query baselines; the SDK query

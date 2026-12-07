@@ -1573,8 +1573,10 @@ driver behavior to resolve an item silently.
   and ARD/APD Unused, so the captured IPD `HY091` is a capture/reference
   conflict, not a reference-consistent answer.
 - Decision (architect): follow the capture for the IPD (the oracle); ADR 0006
-  records the conflict. `HY017` for SET on the implicit descriptors is
-  separate and stands.
+  records the conflict. Superseded 2026-12-06: the reference decides, so the
+  captured IPD `HY091` is a documented deviation, not the host expectation;
+  `7-spec-fix-desc-rows-processed-ipd` flips the host. `HY017` for SET on the
+  implicit descriptors is separate and stands.
 - Needed: capture `SQL_DESC_ROWS_PROCESSED_PTR` on the IRD, ARD, APD, and an
   explicit descriptor, then align or defer with `SQLSetDescField`. The host
   currently accepts it with a null pointer on the ARD, APD, and an explicit

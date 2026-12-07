@@ -476,7 +476,10 @@ development step, not part of CI. To add a case, create
 
 Function-level expectations follow the same rule: the reference decides
 behavior and SQLSTATEs, and the capture is the oracle only where the reference
-is silent or explicitly driver-defined. The same tool is an ODBC
+is silent or explicitly driver-defined. A capture that contradicts the
+reference is a documented deviation (possibly an explicit `PENDING_REPLAY`
+entry), never the host expectation; record the deviation and proceed, and
+escalate only when the reference is genuinely ambiguous. The same tool is an ODBC
 application that calls the Driver Manager and records return codes, SQLSTATEs,
 diagnostic records, and handle state for a cataloged call sequence. To add an
 expectation, add a scenario to
