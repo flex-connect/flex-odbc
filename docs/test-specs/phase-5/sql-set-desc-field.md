@@ -216,7 +216,7 @@ This field is a *deferred field*: It is not used at the time it is set but is us
 
 An application can set the SQL\_DESC\_NAME field of an IPD to a parameter name or alias to specify stored procedure parameters by name. (For more information, see [Binding Parameters by Name (Named Parameters)](../develop-app/binding-parameters-by-name-named-parameters).) The SQL\_DESC\_NAME field of an IRD is a read-only field; SQLSTATE HY091 (Invalid descriptor field identifier) will be returned if an application attempts to set it.
 
-In IPDs, this field is undefined if the driver does not support named parameters.
+In IPDs, this field is undefined if the driver does not support named parameters. If the driver supports named parameters and is capable of describing parameters, the parameter name is returned in this field.
 
 **SQL\_DESC\_OCTET\_LENGTH [All]** This SQLLEN record field contains the length, in bytes, of a character string or binary data type. For fixed-length character or binary types, this is the actual length in bytes. For variable-length character or binary types, this is the maximum length in bytes. This value always excludes space for the null-termination character for implementation descriptors and always includes space for the null-termination character for application descriptors. For application data, this field contains the size of the buffer. For APDs, this field is defined only for output or input/output parameters.
 
@@ -234,6 +234,45 @@ A consistency check is performed by the driver automatically whenever an applica
 - Pointer-valued fields take a pointer in `ValuePtr`; `BufferLength` is ignored.
 - Character fields take a pointer to ANSI text and `BufferLength` bytes. ANSI `SQLSetDescField` has no wide form in this slice.
 - A failed call leaves the record undefined; no scenario reads a record after a failed write.
+
+## Host rule: IPD `SQL_DESC_NAME` identifier length (`22001`)
+
+The driver's declared maximum identifier length is **128** characters
+(`SQL_MAX_IDENTIFIER_LEN`), matching the SQL Server target. This rule applies to
+the ANSI `SQLSetDescField` entrypoint only. `SQLSetDescFieldW` is a separate
+landed entrypoint and keeps its current behavior; do not widen the ANSI rule to
+the shared character-field path in a way that changes `SQLSetDescFieldW`.
+
+- **Limit and ordering.** `SQL_DESC_NAME` is the only writable character field.
+  For an IPD record, an explicit, non-`SQL_NTS` `BufferLength` strictly greater
+  than 128 is `SQL_ERROR`/`22001`, checked **before the text is read**. The value
+  128 is accepted. The comparison is on the raw `BufferLength` value (bytes, per
+  the reference's wording), not on a decoded character count.
+- **`SQL_NTS`.** `SQL_NTS` is exempt from the length check: the host scans to
+  the NUL and accepts any length without `22001`. A negative `BufferLength`
+  other than `SQL_NTS` stays `SQL_ERROR`/`HY090`.
+- **Precedence.** Field-validity errors keep their established outcomes and
+  outrank the new `22001` rule: `SQL_DESC_NAME` on an ARD or APD is
+  `SQL_ERROR`/`HY091`; on an IRD it is `SQL_ERROR`/`HY016`; a record field with
+  `RecNumber <= 0` is `SQL_ERROR`/`07009`. An over-long `BufferLength` does not
+  change those outcomes (an over-long write on the ARD is still `HY091`, and on
+  the IPD at record 0 is still `07009`). Only an IPD record with a valid record
+  number reaches the length rule.
+- **Terminator nuance.** The captured convention counts the trailing NUL in
+  `BufferLength` (`"param"` is 6). Because the reference compares `BufferLength`
+  to the limit literally, a 128-character name passed with `BufferLength` 129
+  is over-long and is `22001`; under that convention the limit leaves room for
+  127 characters plus the terminator.
+- **`SQLGetInfo` relationship.** `SQLGetInfo` is out of scope here (D18): the
+  `SQL_MAX_IDENTIFIER_LEN` InfoType still answers `SQL_ERROR`/`HYC00`. The value
+  128 is the driver's declared limit and is the value a later `SQLGetInfo`
+  implementation must report (as a `SQLUSMALLINT`). This rule is enforced by
+  `SQLSetDescField` alone and does not change `SQLGetInfo`.
+- **No capture.** SQLSRV32 returns `SQL_ERROR`/`HY092` for every IPD
+  `SQL_DESC_NAME` write (conflict 1), so the over-long case is uncapturable as
+  host behavior. The existing `set_desc_field_ipd_name_character` scenario and
+  its explicit `PENDING_REPLAY` entry are unchanged. The executable oracle is
+  the direct-FFI ABI test below, written in the implementation commit.
 
 ## Scenarios
 - `set_desc_field_explicit_header_round_trip` - header COUNT, ARRAY_SIZE, BIND_TYPE, ARRAY_STATUS_PTR, and BIND_OFFSET_PTR written on an explicit descriptor read back, and the pointer headers reset to null.
@@ -288,6 +327,42 @@ A consistency check is performed by the driver automatically whenever an applica
 
 Setup (non-asserted) steps: allocate ENV/DBC/STM; connect; SQLAllocHandle(DESC); the owning statement's SQLGetStmtAttr handle reads; SQLExecDirect / SQLBindCol / SQLBindParameter. Setup return codes are skipped by `step_matches`.
 
+## Host-only ABI cases: identifier length (`22001`)
+
+No `ScenarioDefinition` is added for this rule. SQLSRV32 returns
+`SQL_ERROR`/`HY092` for every IPD `SQL_DESC_NAME` write, so the over-long case
+cannot be captured as host behavior, and the fixture is frozen. These rows are
+host-defined (`replay` none, `portability` portable) and do not enter the
+captured replay set; the mechanical replay rules apply only to
+`ScenarioDefinition`s. They are exercised in
+`sdk/abi-tests/tests/exports.rs::set_desc_field_identifier_length_through_the_dll`
+(written in the implementation commit).
+
+Setup: mock-sidecar config; allocate ENV/DBC/STM; `SQLDriverConnect` with
+`DSN=mock;` (`SQL_NTS`); read the implicit descriptors through `SQLGetStmtAttr`
+(`SQL_ATTR_APP_ROW_DESC` 10010, `SQL_ATTR_APP_PARAM_DESC` 10011,
+`SQL_ATTR_IMP_ROW_DESC` 10012, `SQL_ATTR_IMP_PARAM_DESC` 10013); allocate one
+explicit descriptor where a row names `desc`. A failed call is checked with
+`SQLGetDiagRec(SQL_HANDLE_DESC, handle, 1, ...)` and the SQLSTATE must match
+exactly. The test asserts the return code and SQLSTATE; the success rows also
+read the stored name back with `SQLGetDescField`.
+
+| Case | Call | Return | SQLSTATE |
+| --- | --- | --- | --- |
+| `set_desc_field_name_buffer_128` | IPD record 1, 127 bytes + NUL, `BufferLength` 128 | SQL_SUCCESS | - |
+| `set_desc_field_name_buffer_129` | IPD record 1, 128 bytes + NUL (a 128-character name), `BufferLength` 129 | SQL_ERROR | 22001 |
+| `set_desc_field_name_nts_over_limit` | IPD record 1, 200-byte NUL-terminated name, `SQL_NTS` | SQL_SUCCESS | - |
+| `set_desc_field_name_negative_buffer` | IPD record 1, `BufferLength` -1 | SQL_ERROR | HY090 |
+| `set_desc_field_name_on_ard` | ARD record 1, `BufferLength` 129 | SQL_ERROR | HY091 |
+| `set_desc_field_name_on_apd` | APD record 1, `BufferLength` 129 | SQL_ERROR | HY091 |
+| `set_desc_field_name_on_ird` | IRD record 1, `BufferLength` 129 | SQL_ERROR | HY016 |
+| `set_desc_field_name_record_zero` | IPD record 0, `BufferLength` 129 | SQL_ERROR | 07009 |
+| `set_desc_field_name_negative_record` | IPD record -1, `BufferLength` 128 | SQL_ERROR | 07009 |
+
+The over-long check is on `BufferLength` before the text is read; the
+`buffer_129` row is the terminator nuance (128 characters plus NUL). The `ARD`/
+`APD`/`IRD`/`record_zero` rows pin field-validity precedence over `22001`.
+
 ## Replay plan
 - `DriverApi` methods needed in `test-harness/src/lib.rs` (matching the capture helpers in `ScenarioContext.cs`):
   - `set_desc_field_numeric(&self, desc: SQLHDESC, rec: SQLSMALLINT, field: SQLSMALLINT, value: SQLLEN, buffer_length: SQLINTEGER) -> SQLRETURN` - passes `value` in `ValuePtr` (not a pointer to it) and the recorded `buffer_length`.
@@ -301,15 +376,16 @@ Setup (non-asserted) steps: allocate ENV/DBC/STM; connect; SQLAllocHandle(DESC);
   - Map `args.field` symbols (`SQL_DESC_*`; `FieldIdentifier(N)` passes N through). No new symbol table is needed beyond the one the `SQLGetDescField` arm already has.
   - Read diagnostics from `SQL_HANDLE_DESC` on the descriptor handle, matching the capture.
 - Replay test location and scenario filter: `test-harness/tests/function_baseline_replay.rs::function_baselines_replay_against_the_mock` (mock sidecar) plus the in-module tests `every_flex_portable_scenario_is_replayed_or_pending`, `pending_entries_name_real_flex_portable_scenarios`, and `replayable_scenarios_are_the_expected_set`. Run `cargo test -p flex-odbc-test-harness -- --test-threads=1`.
-- `PENDING_REPLAY` entries this spec adds: two explicit entries, `set_desc_field_ipd_name_character` and `set_desc_field_rows_processed_ptr_ird`. Each reason records the SQL Server capture as a documented deviation from the ODBC 3.5 reference (conflicts 1 and 2 below): SQLSRV32 returns HY092 for IPD SQL_DESC_NAME and HY016 for IRD SQL_DESC_ROWS_PROCESSED_PTR, while the host follows the reference and accepts both fields. The other 15 flex/portable scenarios auto-pend today because `SQLSetDescField` is in `KNOWN_CALLS` but not yet in `SUPPORTED_CALLS`. When the arm is mapped, add those 15 names to the sorted golden array in `replayable_scenarios_are_the_expected_set` if they replay green; the two `dm` scenarios stay excluded by `replay_policy_allows`. The two explicit entries are re-validated (the staleness test replays each and requires it to stay red) and are removed only when the deviation is resolved or a new fixture capture changes the scenario.
+- `PENDING_REPLAY` entries this spec adds: two explicit entries, `set_desc_field_ipd_name_character` and `set_desc_field_rows_processed_ptr_ird`. Each reason records the SQL Server capture as a documented deviation from the ODBC 3.5 reference (conflicts 1 and 2 below): SQLSRV32 returns HY092 for IPD SQL_DESC_NAME and HY016 for IRD SQL_DESC_ROWS_PROCESSED_PTR, while the host follows the reference and accepts both fields. The other 15 flex/portable scenarios are in the sorted golden array in `replayable_scenarios_are_the_expected_set` and replay green against the mock now that the arm is mapped; the two `dm` scenarios stay excluded by `replay_policy_allows`. The two explicit entries are re-validated (the staleness test replays each and requires it to stay red) and are removed only when the deviation is resolved or a new fixture capture changes the scenario.
+- This `22001` rule adds no `ScenarioDefinition` and no `REQUIRED_SCENARIOS` entry, and no baseline is re-captured. The existing 19 scenarios keep their classification. The over-long `SQL_DESC_NAME` case is uncapturable (SQLSRV32 `HY092`, conflict 1); its executable oracle is the host-only ABI test `set_desc_field_identifier_length_through_the_dll` listed above. Those rows have replay `none` and do not change the golden or `PENDING_REPLAY` sets.
 - Assertions: `step_matches` (exact `result` JSON, exact return code, exact SQLSTATE when matched). Never drop a `match` field to make a deviation pass.
 - Per-scenario outcome:
-  - auto-pending now on the unmapped `SQLSetDescField`; green target (then in the golden array) once mapped (15): `set_desc_field_explicit_header_round_trip`, `set_desc_field_explicit_record_round_trip`, `set_desc_field_explicit_count_growth`, `set_desc_field_negative_rec_number`, `set_desc_field_ipd_bookmark_rec_number`, `set_desc_field_unknown_field_identifier`, `set_desc_field_read_only_alloc_type`, `set_desc_field_ird_read_only`, `set_desc_field_numeric_ignores_buffer_length`, `set_desc_field_ard_pointers_after_bind_col`, `set_desc_field_apd_octet_length_after_bind_param`, `set_desc_field_rows_processed_ptr_ipd`, `set_desc_field_array_status_ptr_implicit`, `set_desc_field_header_ignores_rec_number`, `set_desc_field_negative_character_buffer_length`.
+  - golden/green (15): `set_desc_field_explicit_header_round_trip`, `set_desc_field_explicit_record_round_trip`, `set_desc_field_explicit_count_growth`, `set_desc_field_negative_rec_number`, `set_desc_field_ipd_bookmark_rec_number`, `set_desc_field_unknown_field_identifier`, `set_desc_field_read_only_alloc_type`, `set_desc_field_ird_read_only`, `set_desc_field_numeric_ignores_buffer_length`, `set_desc_field_ard_pointers_after_bind_col`, `set_desc_field_apd_octet_length_after_bind_param`, `set_desc_field_rows_processed_ptr_ipd`, `set_desc_field_array_status_ptr_implicit`, `set_desc_field_header_ignores_rec_number`, `set_desc_field_negative_character_buffer_length`.
   - explicit `PENDING_REPLAY` (2): `set_desc_field_ipd_name_character` (SQLSRV32 HY092 vs the reference's IPD R/W, conflict 1) and `set_desc_field_rows_processed_ptr_ird` (SQLSRV32 HY016 vs the reference's IRD R/W, conflict 2). These stay red after the arm lands; do not add them to the golden array.
   - never replayed (`portability: dm`, reference-only): `set_desc_field_invalid_handle`, `set_desc_field_wrong_handle_type`.
 
 ## Conflicts / pending
-User decision (2026-12-06): follow the ODBC 3.5 reference for conflicts 1-3; the SQL Server capture is the documented deviation. No capture was changed, `test-data/expected/*` is untouched, and the expected-outcome table above remains the captured contract.
+User decision (2026-12-06): follow the ODBC 3.5 reference for conflicts 1-3; the SQL Server capture is the documented deviation. No capture was changed, `test-data/expected/*` is untouched, and the expected-outcome table above remains the captured contract. The `22001` identifier-length rule (item 7) is reference-derived and has no capture.
 
 1. `set_desc_field_ipd_name_character` (IPD SQL_DESC_NAME) - **resolved, follow the reference.** The reference classifies SQL_DESC_NAME as IPD R/W and says it is undefined if the driver does not support named parameters; SQLSRV32 returns `SQL_ERROR`/`HY092` ("Invalid attribute/option identifier") for "param" with BufferLength 5, 6, and SQL_NTS, before and after prepare and bind. The host will accept and store the name, applying the reference character `BufferLength` rules. The scenario keeps its captured `SQL_ERROR`/`HY092` and is an explicit `PENDING_REPLAY` entry whose reason records the HY092 capture as the documented deviation.
 2. `set_desc_field_rows_processed_ptr_ird` (IRD SQL_DESC_ROWS_PROCESSED_PTR) - **resolved, follow the reference.** The reference classifies it IRD R/W and HY016 expressly excludes SQL_DESC_ROWS_PROCESSED_PTR from the IRD reject list; SQLSRV32 returns `SQL_ERROR`/`HY016` at RecNumber 0 and 1. The host will accept the write. The scenario keeps its captured `SQL_ERROR`/`HY016` and is an explicit `PENDING_REPLAY` entry whose reason records the HY016 capture as the documented deviation.
@@ -317,3 +393,4 @@ User decision (2026-12-06): follow the ODBC 3.5 reference for conflicts 1-3; the
 4. `set_desc_field_negative_character_buffer_length` (HY090 attribution) - **resolved, follow the capture and the direct-FFI rule.** The reference marks HY090 (DM); the capture surfaces HY090 through SQLSRV32 (origin driver), and a direct-FFI caller must receive it as well. The scenario is classified `flex`/`portable`, matching `get_desc_field_negative_buffer_length`.
 5. Integer `ValuePtr` convention - **resolved by probe.** SQLSetDescField takes an integer field's value in `ValuePtr` itself; a pointer to the value is read as an address (CONCISE_TYPE HY021, OCTET_LENGTH returns a heap address). The capture helpers and the replay plan follow the value-in-ValuePtr form.
 6. ANSI vs wide - **out of scope.** SQLSetDescFieldW, SQLSetDescRec, SQLGetDescRec, SQLCopyDesc, explicit-descriptor binding, and row-wise/array binding are separate queued functions (D18).
+7. IPD `SQL_DESC_NAME` identifier length (`22001`) - **resolved, follow the reference; no capture.** The reference's `22001` row returns `SQL_ERROR` when `FieldIdentifier` is `SQL_DESC_NAME` and `BufferLength` is larger than `SQL_MAX_IDENTIFIER_LEN`. The driver's declared limit is 128 characters (the SQL Server target), checked as a raw `BufferLength` value on the ANSI `SQLSetDescField` only; 128 is accepted, `SQL_NTS` is exempt, and the existing negative-length `HY090` check is unchanged. Field-validity errors (`HY091` on ARD/APD, `HY016` on the IRD, `07009` for `RecNumber <= 0`) outrank it. SQLSRV32 rejects every IPD `SQL_DESC_NAME` write with `HY092`, so the over-long case is uncapturable; the existing `set_desc_field_ipd_name_character` capture and its `PENDING_REPLAY` entry are unchanged. `SQLGetInfo` stays out of scope (D18): `SQL_MAX_IDENTIFIER_LEN` still answers `HYC00`, and 128 is the declared value a later implementation must report. The executable oracle is `sdk/abi-tests/tests/exports.rs::set_desc_field_identifier_length_through_the_dll`.
