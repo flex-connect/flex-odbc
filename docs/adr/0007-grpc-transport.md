@@ -340,9 +340,17 @@ For gRPC:
   does not compile tonic; the C# (`Grpc.Tools`) and Java
   (`protoc-gen-grpc-java`) sample hooks generate the stubs. No envelope field
   or `PROTOCOL_VERSION` changed.
-- **Not implemented:** the gRPC `SessionTransport`, sidecar SDKs, the
-  authentication material, and deployment. The Phase 7 queue carries them as
-  separate tasks (transport client, session composition, client auth,
-  Rust/C#/Java server SDKs, conformance, and deployment docs). This ADR
-  records the decisions they must follow; it does not implement them. The
-  authentication-material contract is now recorded in ADR 0008.
+- **Transport client, landed (`7-grpc-transport-client`):**
+  `sdk/src/ipc/grpc.rs` implements the blocking `SessionTransport` over the
+  unary `Sidecar.Call` behind the `flex-odbc` `grpc` feature: a
+  transport-owned tokio runtime, one unary task per request, the 64 MiB
+  encode/decode bound, explicit tonic-status to `IpcError` mapping, abort
+  cancelling in-flight calls and unblocking `recv`, and fail-fast after an
+  unrecoverable transport failure. It is not composed into `Sidecar` yet, and
+  it does not select session fate. Its tests run only with the feature:
+  `cargo test -p flex-odbc --features grpc --lib`.
+- **Not implemented:** session composition and per-request timeout fate, TLS
+  and token authentication, sidecar SDKs, and deployment. The Phase 7 queue
+  carries them as separate tasks. This ADR records the decisions they must
+  follow; it does not implement them. The authentication-material contract is
+  recorded in ADR 0008.

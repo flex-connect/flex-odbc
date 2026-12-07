@@ -2239,9 +2239,14 @@ driver behavior to resolve an item silently.
   cancellation design is same-pipe and single-slot (ADR 0002, #1).
 - **Remote/gRPC sidecars are future work.** The design prerequisites landed:
   the message-level seam, deadline/abort, the transport-agnostic `Session` and
-  `ProcessSupervisor`, the `transport.type` selector (#176, ADR 0007), and the
-  pipe frame conformance vector. `transport.type=grpc` is parsed and validated
-  but not implemented: environment allocation stores `IM001` and never spawns.
+  `ProcessSupervisor`, the `transport.type` selector (#176, ADR 0007), the
+  pipe frame conformance vector, and the blocking `SessionTransport` over the
+  unary `Sidecar.Call` (`sdk/src/ipc/grpc.rs`, behind the `flex-odbc` `grpc`
+  feature; not yet composed into `Sidecar`, with TLS/auth and the timeout-fate
+  split still queued). That transport imposes an internal 1 s connect timeout
+  so an unreachable endpoint fails fast; the eventual timeout and auth policy
+  may revisit the value. `transport.type=grpc` is parsed and validated but not
+  implemented: environment allocation stores `IM001` and never spawns.
   `ipc.mode=pipe` remains the pipe transport's own setting, not a transport
   switch. A socket or gRPC transport exposes a local endpoint, needs a
   per-spawn token and TLS/mTLS for remote use, and changes process/lifecycle
