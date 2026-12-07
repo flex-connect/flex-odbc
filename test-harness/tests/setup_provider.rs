@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use flex_odbc::config::DriverConfig;
+use flex_odbc::config::{DriverConfig, TransportType};
 use flex_odbc::error::PlatformError;
 use flex_odbc::setup::provider::{
     DEFAULT_PROVIDER_TIMEOUT, MAX_PROVIDER_RESPONSE_BYTES, ProviderError, SETUP_CONTRACT,
@@ -35,9 +35,11 @@ fn request() -> SetupRequest {
 
 fn config_with(provider: Option<&str>) -> DriverConfig {
     DriverConfig {
-        implementation_cmd: String::new(),
+        transport_type: TransportType::Pipe,
+        implementation_cmd: Some(String::new()),
         protocol_type: "protobuf".to_owned(),
-        ipc_mode: "pipe".to_owned(),
+        ipc_mode: Some("pipe".to_owned()),
+        transport_endpoint: None,
         ipc_timeout_ms: 30_000,
         setup_schema: None,
         setup_provider: provider.map(str::to_owned),
