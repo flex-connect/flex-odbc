@@ -2678,6 +2678,25 @@ fn end_tran_through_the_dll() {
             ),
             SQL_SUCCESS
         );
+        // The commit and rollback left the cursor on the second row rather
+        // than rewinding it or invalidating it.
+        assert_eq!(&value[..2], b"2\0");
+        assert_eq!(indicator, 1);
+        let mut name = [0u8; 64];
+        let mut name_indicator: isize = 0;
+        assert_eq!(
+            get_data(
+                stmt,
+                2,
+                SQL_C_CHAR,
+                name.as_mut_ptr().cast(),
+                name.len() as isize,
+                &mut name_indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&name[..4], b"Bob\0");
+        assert_eq!(name_indicator, 3);
         let mut row_count_value: isize = 0;
         assert_eq!(row_count(stmt, &mut row_count_value), SQL_SUCCESS);
         assert_eq!(row_count_value, -1);
