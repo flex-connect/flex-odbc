@@ -13,7 +13,7 @@ mod registry;
 mod statement;
 
 pub use connection::Connection;
-pub use env::Environment;
+pub use env::{ConfigFailure, Environment};
 pub use registry::{
     HandleObject, alloc_dbc, alloc_desc, alloc_env, alloc_stmt, free, free_descriptors,
     free_statements, from_handle, get, get_dbc, get_desc, get_env, get_stmt, live_handles,

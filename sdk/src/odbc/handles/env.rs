@@ -6,12 +6,22 @@ use std::sync::{Arc, Mutex};
 
 use flex_odbc_proto::{request, response};
 
-use crate::error::IpcError;
+use crate::error::{ConfigError, IpcError};
 use crate::odbc::SQLINTEGER;
 use crate::odbc::diag::DiagSink;
 use crate::sidecar::{CancelOutcome, CancelTarget, Sidecar};
 
 use super::lock;
+
+/// A driver-configuration failure discovered while allocating an environment.
+///
+/// The environment handle is still returned `SQL_SUCCESS`; the failure is
+/// surfaced by the connect entrypoints on the connection handle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigFailure {
+    pub sql_state: &'static str,
+    pub message: String,
+}
 
 pub struct Environment {
     pub odbc_version: Mutex<SQLINTEGER>,
@@ -22,6 +32,9 @@ pub struct Environment {
     /// Cloned out of the mutex before a round trip so the lock is never held
     /// across the wait (ADR 0002 decision 3).
     pub sidecar: Mutex<Option<Arc<Sidecar>>>,
+    /// The configuration failure that prevented spawning a sidecar, if any.
+    /// A failed environment is host-only and every connect reports this.
+    config_failure: Mutex<Option<ConfigFailure>>,
     pub diags: DiagSink,
     next_request_id: AtomicU64,
 }
@@ -32,9 +45,28 @@ impl Environment {
             odbc_version: Mutex::new(crate::odbc::SQL_OV_ODBC3),
             connections: Mutex::new(HashSet::new()),
             sidecar: Mutex::new(None),
+            config_failure: Mutex::new(None),
             diags: DiagSink::new(),
             next_request_id: AtomicU64::new(0),
         }
+    }
+
+    /// Record a configuration discovery failure and its classified SQLSTATE.
+    pub fn record_config_failure(&self, error: &ConfigError) {
+        *lock(&self.config_failure) = Some(ConfigFailure {
+            sql_state: error.sql_state(),
+            message: error.to_string(),
+        });
+    }
+
+    /// Record a configuration that loaded but cannot be used (`IM001`).
+    pub fn record_config_state(&self, sql_state: &'static str, message: String) {
+        *lock(&self.config_failure) = Some(ConfigFailure { sql_state, message });
+    }
+
+    /// The stored configuration failure, if discovery failed.
+    pub fn config_failure(&self) -> Option<ConfigFailure> {
+        lock(&self.config_failure).clone()
     }
 
     /// Continue request numbering after the handshake used ids 0 and 1.

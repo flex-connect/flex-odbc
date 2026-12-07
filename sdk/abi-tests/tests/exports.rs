@@ -60,6 +60,8 @@ type DriverConnectWFn = unsafe extern "system" fn(
     *mut i16,
     u16,
 ) -> SqlReturn;
+type ConnectFn =
+    unsafe extern "system" fn(SqlHandle, *mut u8, i16, *mut u8, i16, *mut u8, i16) -> SqlReturn;
 type ConnectWFn =
     unsafe extern "system" fn(SqlHandle, *mut u16, i16, *mut u16, i16, *mut u16, i16) -> SqlReturn;
 type DisconnectFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
@@ -26453,4 +26455,520 @@ fn get_data_c_targets_through_the_dll() {
 
     // SAFETY: cleanup matches the set above.
     unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+}
+
+/// Sets `FLEX_ODBC_CONFIG` under `CONFIG_ENV_LOCK` for the lifetime of the
+/// guard and restores the previous value on drop, so a panic cannot leak the
+/// process-global variable.
+struct ConfigOverride {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    previous: Option<std::ffi::OsString>,
+}
+
+impl ConfigOverride {
+    fn set(path: &Path) -> Self {
+        let lock = CONFIG_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("FLEX_ODBC_CONFIG");
+        // SAFETY: the lock serializes every config-using test.
+        unsafe { std::env::set_var("FLEX_ODBC_CONFIG", path) };
+        Self {
+            _lock: lock,
+            previous,
+        }
+    }
+}
+
+impl Drop for ConfigOverride {
+    fn drop(&mut self) {
+        // SAFETY: still under the lock.
+        unsafe {
+            match self.previous.take() {
+                Some(value) => std::env::set_var("FLEX_ODBC_CONFIG", value),
+                None => std::env::remove_var("FLEX_ODBC_CONFIG"),
+            }
+        }
+    }
+}
+
+/// A config that loads but is unusable (missing `protocol.type`).
+fn unusable_config(dir: &Path) -> PathBuf {
+    let path = dir.join("driver.properties");
+    std::fs::write(&path, "implementation.cmd=sidecar.exe\nipc.mode=pipe\n")
+        .expect("write driver.properties");
+    path
+}
+
+/// Allocate a config-failed ENV and a host-only DBC through the DLL.
+///
+/// # Safety
+///
+/// The entrypoints must be resolved from a loaded driver.
+unsafe fn config_failed_handles(
+    alloc: AllocHandleFn,
+    set_env_attr: SetEnvAttrFn,
+) -> (SqlHandle, SqlHandle) {
+    let mut env: SqlHandle = std::ptr::null_mut();
+    assert_eq!(
+        unsafe { alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env) },
+        SQL_SUCCESS
+    );
+    assert!(!env.is_null());
+    assert_eq!(
+        unsafe { set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0) },
+        SQL_SUCCESS
+    );
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    assert_eq!(unsafe { alloc(SQL_HANDLE_DBC, env, &mut dbc) }, SQL_SUCCESS);
+    assert!(!dbc.is_null());
+    (env, dbc)
+}
+
+/// The message text of the first diagnostic record.
+fn diagnostic_message(get_diag_rec: GetDiagRecFn, handle_type: i16, handle: SqlHandle) -> Vec<u8> {
+    let mut state = [0u8; 6];
+    let mut native_error: i32 = 0;
+    let mut message = [0u8; 256];
+    let mut length: i16 = 0;
+    // SAFETY: buffers are sized for the call.
+    let return_code = unsafe {
+        get_diag_rec(
+            handle_type,
+            handle,
+            1,
+            state.as_mut_ptr(),
+            &mut native_error,
+            message.as_mut_ptr(),
+            message.len() as i16,
+            &mut length,
+        )
+    };
+    assert!(
+        return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO,
+        "missing diagnostic record (SQLGetDiagRec returned {return_code})"
+    );
+    message[..length as usize].to_vec()
+}
+
+#[test]
+fn config_missing_file_surfaces_im002_on_connect() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let missing = temp.path().join("missing.properties");
+    let _config = ConfigOverride::set(&missing);
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let connect: Symbol<'_, ConnectFn> =
+        unsafe { library.get(b"SQLConnect\0") }.expect("SQLConnect");
+
+    // SAFETY: live handles from the driver; buffers are valid.
+    unsafe {
+        let (env, dbc) = config_failed_handles(*alloc, *set_env_attr);
+        let mut driver_input = b"DSN=mock;\0".to_vec();
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                driver_input.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_ERROR
+        );
+        let mut server = b"mock\0".to_vec();
+        assert_eq!(
+            connect(
+                dbc,
+                server.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            b"IM002"
+        );
+        assert!(!diagnostic_message(*get_diag_rec, SQL_HANDLE_DBC, dbc).is_empty());
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+#[test]
+fn config_invalid_property_surfaces_im001_on_connect() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = unusable_config(temp.path());
+    let _config = ConfigOverride::set(&config);
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let connect: Symbol<'_, ConnectFn> =
+        unsafe { library.get(b"SQLConnect\0") }.expect("SQLConnect");
+
+    // SAFETY: live handles from the driver; buffers are valid.
+    unsafe {
+        let (env, dbc) = config_failed_handles(*alloc, *set_env_attr);
+        let mut driver_input = b"DSN=mock;\0".to_vec();
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                driver_input.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_ERROR
+        );
+        let mut server = b"mock\0".to_vec();
+        assert_eq!(
+            connect(
+                dbc,
+                server.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            b"IM001"
+        );
+        let message = diagnostic_message(*get_diag_rec, SQL_HANDLE_DBC, dbc);
+        assert!(
+            String::from_utf8_lossy(&message).contains("protocol.type"),
+            "{}",
+            String::from_utf8_lossy(&message)
+        );
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+#[test]
+fn config_unsupported_transport_surfaces_im001_on_connect() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        "implementation.cmd=sidecar.exe\nprotocol.type=protobuf\nipc.mode=socket\n",
+    )
+    .expect("write driver.properties");
+    let _config = ConfigOverride::set(&config);
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let connect: Symbol<'_, ConnectFn> =
+        unsafe { library.get(b"SQLConnect\0") }.expect("SQLConnect");
+
+    // SAFETY: live handles from the driver; buffers are valid.
+    unsafe {
+        let (env, dbc) = config_failed_handles(*alloc, *set_env_attr);
+        let mut driver_input = b"DSN=mock;\0".to_vec();
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                driver_input.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_ERROR
+        );
+        let mut server = b"mock\0".to_vec();
+        assert_eq!(
+            connect(
+                dbc,
+                server.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            b"IM001"
+        );
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+#[test]
+fn config_missing_file_surfaces_im002_through_wide_diag() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let missing = temp.path().join("missing.properties");
+    let _config = ConfigOverride::set(&missing);
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec_w: Symbol<'_, GetDiagRecWFn> =
+        unsafe { library.get(b"SQLGetDiagRecW\0") }.expect("SQLGetDiagRecW");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+
+    // SAFETY: live handles from the driver; buffers are valid UTF-16.
+    unsafe {
+        let (env, dbc) = config_failed_handles(*alloc, *set_env_attr);
+        let mut driver_input = b"DSN=mock;\0".to_vec();
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                driver_input.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_ERROR
+        );
+        let mut state = [0u16; 6];
+        let mut native_error: i32 = 0;
+        let mut message = [0u16; 256];
+        let mut length: i16 = 0;
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_DBC,
+                dbc,
+                1,
+                state.as_mut_ptr(),
+                &mut native_error,
+                message.as_mut_ptr(),
+                message.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&state[..5], &[73u16, 77, 48, 48, 50][..]);
+        assert!(length > 0);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+#[test]
+fn config_invalid_property_surfaces_im001_through_wide_diag() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = unusable_config(temp.path());
+    let _config = ConfigOverride::set(&config);
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec_w: Symbol<'_, GetDiagRecWFn> =
+        unsafe { library.get(b"SQLGetDiagRecW\0") }.expect("SQLGetDiagRecW");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+
+    // SAFETY: live handles from the driver; buffers are valid UTF-16.
+    unsafe {
+        let (env, dbc) = config_failed_handles(*alloc, *set_env_attr);
+        let mut driver_input = b"DSN=mock;\0".to_vec();
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                driver_input.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_ERROR
+        );
+        let mut state = [0u16; 6];
+        let mut native_error: i32 = 0;
+        let mut message = [0u16; 256];
+        let mut length: i16 = 0;
+        assert_eq!(
+            get_diag_rec_w(
+                SQL_HANDLE_DBC,
+                dbc,
+                1,
+                state.as_mut_ptr(),
+                &mut native_error,
+                message.as_mut_ptr(),
+                message.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&state[..5], &[73u16, 77, 48, 48, 49][..]);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+#[test]
+fn config_failure_precedes_empty_connection_string() {
+    // Missing configuration: an empty input is IM002, not 08001.
+    let temp = tempfile::tempdir().expect("tempdir");
+    let missing = temp.path().join("missing.properties");
+    {
+        let _config = ConfigOverride::set(&missing);
+        let library = library();
+        // SAFETY: symbols resolved with the signatures the driver exports.
+        let alloc: Symbol<'_, AllocHandleFn> =
+            unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+        let free: Symbol<'_, FreeHandleFn> =
+            unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+        let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+            unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+        let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+            unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+        let driver_connect: Symbol<'_, DriverConnectFn> =
+            unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+
+        // SAFETY: live handles from the driver; the input is empty.
+        unsafe {
+            let (env, dbc) = config_failed_handles(*alloc, *set_env_attr);
+            assert_eq!(
+                driver_connect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(
+                &diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                b"IM002"
+            );
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+    }
+
+    // Unusable configuration: an empty input is IM001, not 08001.
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = unusable_config(temp.path());
+    let _config = ConfigOverride::set(&config);
+    let library = library();
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+
+    // SAFETY: live handles from the driver; the input is empty.
+    unsafe {
+        let (env, dbc) = config_failed_handles(*alloc, *set_env_attr);
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            b"IM001"
+        );
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+#[test]
+fn config_failed_handles_free_without_a_sidecar() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let missing = temp.path().join("missing.properties");
+    let _config = ConfigOverride::set(&missing);
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+
+    // SAFETY: live handles from the driver. No sidecar exists, so the frees
+    // complete without any request.
+    unsafe {
+        let (env, dbc) = config_failed_handles(*alloc, *set_env_attr);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
 }

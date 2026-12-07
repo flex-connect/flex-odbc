@@ -14,21 +14,39 @@ use crate::sidecar::Sidecar;
 use super::common::{guard, guard_with_handle, handle_operation};
 
 /// Spawn the sidecar for an environment and run the handshake and `alloc_env`.
+///
+/// A configuration discovery failure does not fail the allocation: the
+/// environment is returned host-only with the failure stored for the connect
+/// entrypoints. Failures after a valid load (unsupported transport values,
+/// spawn, handshake, `alloc_env`) are errors with no handle.
 pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
-    let loaded = DriverConfig::load()
-        .map_err(|error| format!("Unable to load the driver configuration: {error}"))?;
+    let loaded = match DriverConfig::load() {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            env.record_config_failure(&error);
+            return Ok(());
+        }
+    };
 
     if !loaded.config.ipc_mode.eq_ignore_ascii_case("pipe") {
-        return Err(format!(
-            "Unsupported ipc.mode '{}': only 'pipe' is implemented",
-            loaded.config.ipc_mode
-        ));
+        env.record_config_state(
+            "IM001",
+            format!(
+                "Unsupported ipc.mode '{}': only 'pipe' is implemented",
+                loaded.config.ipc_mode
+            ),
+        );
+        return Ok(());
     }
     if !loaded.config.protocol_type.eq_ignore_ascii_case("protobuf") {
-        return Err(format!(
-            "Unsupported protocol.type '{}': only 'protobuf' is implemented",
-            loaded.config.protocol_type
-        ));
+        env.record_config_state(
+            "IM001",
+            format!(
+                "Unsupported protocol.type '{}': only 'protobuf' is implemented",
+                loaded.config.protocol_type
+            ),
+        );
+        return Ok(());
     }
 
     let spec = CommandSpec::parse(&loaded.config.implementation_cmd, loaded.path.parent())
@@ -135,6 +153,12 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                     );
                     return SQL_ERROR;
                 }
+                if env.config_failure().is_some() {
+                    // There is no sidecar to tell; the environment is host-only
+                    // and the connect entrypoints report the stored failure.
+                    *handles::lock(&env.odbc_version) = version;
+                    return SQL_SUCCESS;
+                }
                 match env.request(request::Body::SetEnvAttr(SetEnvAttrRequest {
                     attribute,
                     value: i64::from(version),
@@ -196,6 +220,227 @@ pub unsafe extern "system" fn SQLFreeEnv(environment_handle: SQLHENV) -> SQLRETU
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::{Path, PathBuf};
+
+    use crate::config::CONFIG_PATH_ENV;
+    use crate::odbc::ffi::allocation::{SQLAllocHandle, SQLFreeHandle};
+
+    /// Sets or clears the process-global `FLEX_ODBC_CONFIG` for a test and
+    /// restores it on drop, so a panic does not leak it into the next test.
+    struct ConfigGuard;
+
+    impl ConfigGuard {
+        fn set(path: &Path) -> Self {
+            // SAFETY: the SDK tests run with --test-threads=1.
+            unsafe { std::env::set_var(CONFIG_PATH_ENV, path) };
+            Self
+        }
+    }
+
+    impl Drop for ConfigGuard {
+        fn drop(&mut self) {
+            // SAFETY: as above.
+            unsafe { std::env::remove_var(CONFIG_PATH_ENV) };
+        }
+    }
+
+    fn write_config(dir: &Path, text: &str) -> PathBuf {
+        let path = dir.join("driver.properties");
+        std::fs::write(&path, text).expect("write driver.properties");
+        path
+    }
+
+    fn allocate_environment() -> SQLHANDLE {
+        let mut handle: SQLHANDLE = std::ptr::null_mut();
+        // SAFETY: `handle` is writable and the input handle is null.
+        assert_eq!(
+            unsafe { SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &mut handle) },
+            SQL_SUCCESS
+        );
+        assert!(!handle.is_null());
+        handle
+    }
+
+    fn stored_state(handle: SQLHANDLE) -> Option<crate::odbc::handles::ConfigFailure> {
+        let id = handles::from_handle(handle).expect("handle");
+        handles::get_env(id).expect("env").config_failure()
+    }
+
+    fn free_environment(handle: SQLHANDLE) {
+        assert_eq!(
+            unsafe { SQLFreeHandle(SQL_HANDLE_ENV, handle) },
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn alloc_handle_env_missing_config_returns_a_handle() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let missing = temp.path().join("missing.properties");
+        let _config = ConfigGuard::set(&missing);
+
+        let handle = allocate_environment();
+        let id = handles::from_handle(handle).expect("handle");
+        let env = handles::get_env(id).expect("env");
+        assert!(handles::lock(&env.sidecar).is_none());
+        free_environment(handle);
+    }
+
+    #[test]
+    fn alloc_handle_env_missing_config_stores_im002() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let missing = temp.path().join("missing.properties");
+        let _config = ConfigGuard::set(&missing);
+
+        let handle = allocate_environment();
+        let failure = stored_state(handle).expect("stored failure");
+        assert_eq!(failure.sql_state, "IM002");
+        assert!(
+            failure.message.starts_with("could not read"),
+            "{}",
+            failure.message
+        );
+        free_environment(handle);
+    }
+
+    #[test]
+    fn alloc_handle_env_invalid_property_stores_im001() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = write_config(
+            temp.path(),
+            "implementation.cmd=sidecar.exe\nipc.mode=pipe\n",
+        );
+        let _config = ConfigGuard::set(&path);
+
+        let handle = allocate_environment();
+        let failure = stored_state(handle).expect("stored failure");
+        assert_eq!(failure.sql_state, "IM001");
+        assert!(
+            failure.message.contains("protocol.type"),
+            "{}",
+            failure.message
+        );
+        free_environment(handle);
+    }
+
+    #[test]
+    fn alloc_handle_env_non_not_found_io_stores_im001() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        // A directory is readable as a path but cannot be read as text.
+        let _config = ConfigGuard::set(temp.path());
+
+        let handle = allocate_environment();
+        let failure = stored_state(handle).expect("stored failure");
+        assert_eq!(failure.sql_state, "IM001");
+        free_environment(handle);
+    }
+
+    #[test]
+    fn alloc_handle_env_unsupported_ipc_mode_stores_im001() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = write_config(
+            temp.path(),
+            "implementation.cmd=sidecar.exe\nprotocol.type=protobuf\nipc.mode=socket\n",
+        );
+        let _config = ConfigGuard::set(&path);
+
+        let handle = allocate_environment();
+        let failure = stored_state(handle).expect("stored failure");
+        assert_eq!(failure.sql_state, "IM001");
+        assert!(failure.message.contains("ipc.mode"), "{}", failure.message);
+        free_environment(handle);
+    }
+
+    #[test]
+    fn alloc_handle_env_unsupported_protocol_type_stores_im001() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = write_config(
+            temp.path(),
+            "implementation.cmd=sidecar.exe\nprotocol.type=carrier-pigeon\nipc.mode=pipe\n",
+        );
+        let _config = ConfigGuard::set(&path);
+
+        let handle = allocate_environment();
+        let failure = stored_state(handle).expect("stored failure");
+        assert_eq!(failure.sql_state, "IM001");
+        assert!(
+            failure.message.contains("protocol.type"),
+            "{}",
+            failure.message
+        );
+        free_environment(handle);
+    }
+
+    #[test]
+    fn alloc_handle_env_spawn_failure_after_valid_config_still_returns_sql_error() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = write_config(
+            temp.path(),
+            "implementation.cmd=C:\\definitely\\not\\here\\sidecar.exe\n\
+             protocol.type=protobuf\nipc.mode=pipe\n",
+        );
+        let _config = ConfigGuard::set(&path);
+
+        let mut handle: SQLHANDLE = std::ptr::null_mut();
+        // SAFETY: `handle` is writable; failure leaves it null.
+        assert_eq!(
+            unsafe { SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &mut handle) },
+            SQL_ERROR
+        );
+        assert!(handle.is_null());
+    }
+
+    fn mock_sidecar_path() -> PathBuf {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| manifest.join("..").join("target"));
+        let name = format!("flex-odbc-mock-sidecar{}", std::env::consts::EXE_SUFFIX);
+        for profile in ["debug", "release"] {
+            let candidate = target.join(profile).join(&name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        panic!(
+            "mock sidecar not found under {}; run `cargo build -p flex-odbc-test-harness`",
+            target.display()
+        );
+    }
+
+    #[test]
+    fn config_failure_does_not_poison_a_later_env() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let missing = temp.path().join("missing.properties");
+        {
+            let _config = ConfigGuard::set(&missing);
+            let failed = allocate_environment();
+            let failure = stored_state(failed).expect("stored failure");
+            assert_eq!(failure.sql_state, "IM002");
+
+            {
+                let mock = mock_sidecar_path();
+                let valid = write_config(
+                    temp.path(),
+                    &format!(
+                        "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+                        mock.display()
+                    ),
+                );
+                let _valid_config = ConfigGuard::set(&valid);
+                let healthy = allocate_environment();
+                let id = handles::from_handle(healthy).expect("handle");
+                let env = handles::get_env(id).expect("env");
+                assert!(handles::lock(&env.sidecar).is_some());
+                assert!(stored_state(healthy).is_none());
+                free_environment(healthy);
+            }
+
+            let failure = stored_state(failed).expect("stored failure");
+            assert_eq!(failure.sql_state, "IM002");
+            free_environment(failed);
+        }
+    }
 
     #[test]
     fn set_env_attr_rejects_invalid_values_and_attributes() {
@@ -252,5 +497,103 @@ mod tests {
             handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
             SQL_SUCCESS
         );
+    }
+
+    #[test]
+    fn set_env_attr_version_on_config_failed_env_succeeds_locally() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let missing = temp.path().join("missing.properties");
+        let _config = ConfigGuard::set(&missing);
+        let handle = allocate_environment();
+
+        // SAFETY: valid handle and value pointer.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(
+                    handle,
+                    SQL_ATTR_ODBC_VERSION,
+                    SQL_OV_ODBC3 as isize as SQLPOINTER,
+                    0
+                ),
+                SQL_SUCCESS
+            );
+        }
+        let id = handles::from_handle(handle).expect("handle");
+        let env = handles::get_env(id).expect("env");
+        assert_eq!(*handles::lock(&env.odbc_version), SQL_OV_ODBC3);
+        assert!(handles::lock(&env.sidecar).is_none());
+        free_environment(handle);
+    }
+
+    #[test]
+    fn set_env_attr_invalid_version_on_config_failed_env_is_hy024() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let missing = temp.path().join("missing.properties");
+        let _config = ConfigGuard::set(&missing);
+        let handle = allocate_environment();
+
+        // SAFETY: valid handle; the value is rejected before use.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(handle, SQL_ATTR_ODBC_VERSION, 99isize as SQLPOINTER, 0),
+                SQL_ERROR
+            );
+        }
+        let id = handles::from_handle(handle).expect("handle");
+        let env = handles::get_env(id).expect("env");
+        assert_eq!(env.diags.records()[0].state_str(), "HY024");
+        free_environment(handle);
+    }
+
+    #[test]
+    fn set_env_attr_unknown_attribute_on_config_failed_env_is_hy092() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let missing = temp.path().join("missing.properties");
+        let _config = ConfigGuard::set(&missing);
+        let handle = allocate_environment();
+
+        // SAFETY: valid handle; the attribute is rejected before use.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(handle, 12_345, std::ptr::null_mut(), 0),
+                SQL_ERROR
+            );
+        }
+        let id = handles::from_handle(handle).expect("handle");
+        let env = handles::get_env(id).expect("env");
+        assert_eq!(env.diags.records()[0].state_str(), "HY092");
+        free_environment(handle);
+    }
+
+    #[test]
+    fn set_env_attr_version_on_valid_env_still_round_trips() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mock = mock_sidecar_path();
+        let path = write_config(
+            temp.path(),
+            &format!(
+                "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+                mock.display()
+            ),
+        );
+        let _config = ConfigGuard::set(&path);
+        let handle = allocate_environment();
+
+        // SAFETY: valid handle and value pointer.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(
+                    handle,
+                    SQL_ATTR_ODBC_VERSION,
+                    SQL_OV_ODBC2 as isize as SQLPOINTER,
+                    0
+                ),
+                SQL_SUCCESS
+            );
+        }
+        let id = handles::from_handle(handle).expect("handle");
+        let env = handles::get_env(id).expect("env");
+        assert_eq!(*handles::lock(&env.odbc_version), SQL_OV_ODBC2);
+        free_environment(handle);
     }
 }

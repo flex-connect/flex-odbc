@@ -444,4 +444,121 @@ mod tests {
 
         assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
     }
+
+    /// A host-only DBC whose connect failed because its environment could not
+    /// load the driver configuration.
+    fn dbc_with_config_failure() -> (usize, usize) {
+        use crate::odbc::ffi::connection;
+        let env_id = handles::alloc_env();
+        let env = handles::get_env(env_id).expect("env");
+        env.record_config_failure(&crate::error::ConfigError::NotFound { searched: vec![] });
+        let dbc_id = handles::alloc_dbc(env_id, 0).expect("dbc");
+        let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        let (return_code, _) = connection::connect(&dbc, "DSN=missing");
+        assert_eq!(return_code, SQL_ERROR);
+        (env_id, dbc_id)
+    }
+
+    #[test]
+    fn get_diag_rec_reads_config_failure() {
+        let (env_id, dbc_id) = dbc_with_config_failure();
+        let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        let message = dbc.diags.records()[0].message.clone();
+
+        let mut state = [0u8; 6];
+        let mut native: SQLINTEGER = -1;
+        let mut text = [0u8; 128];
+        let mut length: SQLSMALLINT = 0;
+        // SAFETY: buffers are sized and the handle is live.
+        assert_eq!(
+            unsafe {
+                SQLGetDiagRec(
+                    SQL_HANDLE_DBC,
+                    handles::to_handle(dbc_id),
+                    1,
+                    state.as_mut_ptr(),
+                    &mut native,
+                    text.as_mut_ptr(),
+                    text.len() as SQLSMALLINT,
+                    &mut length,
+                )
+            },
+            SQL_SUCCESS
+        );
+        assert_eq!(&state[..5], b"IM002");
+        assert_eq!(native, 0);
+        assert_eq!(length as usize, message.len());
+        assert!(message.contains("could not find driver.properties"));
+
+        // SAFETY: a record past the end writes nothing.
+        assert_eq!(
+            unsafe {
+                SQLGetDiagRec(
+                    SQL_HANDLE_DBC,
+                    handles::to_handle(dbc_id),
+                    2,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_NO_DATA
+        );
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id)),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn get_diag_recw_reads_config_failure() {
+        let (env_id, dbc_id) = dbc_with_config_failure();
+        let dbc = handles::get_dbc(dbc_id).expect("dbc");
+        let message = dbc.diags.records()[0].message.clone();
+
+        let mut state = [0u16; 6];
+        let mut native: SQLINTEGER = -1;
+        let mut text = [0u16; 128];
+        let mut length: SQLSMALLINT = 0;
+        // SAFETY: buffers are sized and the handle is live.
+        assert_eq!(
+            unsafe {
+                SQLGetDiagRecW(
+                    SQL_HANDLE_DBC,
+                    handles::to_handle(dbc_id),
+                    1,
+                    state.as_mut_ptr(),
+                    &mut native,
+                    text.as_mut_ptr(),
+                    text.len() as SQLSMALLINT,
+                    &mut length,
+                )
+            },
+            SQL_SUCCESS
+        );
+        let state: String = state[..5]
+            .iter()
+            .map(|unit| char::from_u32(u32::from(*unit)).unwrap_or('\u{fffd}'))
+            .collect();
+        assert_eq!(state, "IM002");
+        assert_eq!(native, 0);
+        let text = String::from_utf16(&text[..length as usize]).expect("UTF-16");
+        assert_eq!(text, message);
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id)),
+            SQL_SUCCESS
+        );
+    }
 }
