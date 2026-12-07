@@ -17,6 +17,23 @@ use super::strings::{
     write_wide_output_string, write_wide_output_string_bytes,
 };
 
+#[cfg(windows)]
+use std::collections::BTreeMap;
+
+#[cfg(windows)]
+use crate::config::{DriverConfig, select_driver_identifier};
+#[cfg(windows)]
+use crate::setup::dialog::Win32Dialog;
+#[cfg(windows)]
+use crate::setup::dsn::{self, ConnectionString};
+#[cfg(windows)]
+use crate::setup::engine::{
+    EngineError, Mode, Outcome, RunOptions, SetupEngine, install_scripted_dialog,
+    take_scripted_dialog,
+};
+#[cfg(windows)]
+use crate::setup::registry::{OdbcIni, Scope};
+
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLConnect(
     connection_handle: SQLHDBC,
@@ -164,13 +181,13 @@ pub unsafe extern "system" fn SQLConnectW(
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLDriverConnect(
     connection_handle: SQLHDBC,
-    _window_handle: SQLHWND,
+    window_handle: SQLHWND,
     in_connection_string: *mut SQLCHAR,
     string_length_1: SQLSMALLINT,
     out_connection_string: *mut SQLCHAR,
     string_length_2: SQLSMALLINT,
     string_length_2_ptr: *mut SQLSMALLINT,
-    _driver_completion: SQLUSMALLINT,
+    driver_completion: SQLUSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         let Some(dbc_id) = handles::from_handle(connection_handle) else {
@@ -180,6 +197,19 @@ pub unsafe extern "system" fn SQLDriverConnect(
             return SQL_INVALID_HANDLE;
         };
         dbc.diags.clear();
+
+        if !driver_completion_is_valid(driver_completion) {
+            dbc.diags.set("HY110", 0, "Invalid driver completion value");
+            return SQL_ERROR;
+        }
+        if driver_completion != SQL_DRIVER_NOPROMPT && window_handle.is_null() {
+            dbc.diags.set(
+                "IM008",
+                0,
+                "Dialog failed: a prompting mode requires a window handle",
+            );
+            return SQL_ERROR;
+        }
 
         // SAFETY: the caller guarantees the pointer/length pair is valid.
         let connection_string =
@@ -195,9 +225,19 @@ pub unsafe extern "system" fn SQLDriverConnect(
                 }
             };
 
-        // A resolved DSN yields the completed string to echo; without one the
-        // input is echoed unchanged.
-        let (return_code, completed) = connect(&dbc, &connection_string);
+        let plan = match plan_connect(&dbc, &connection_string, driver_completion, window_handle) {
+            Ok(plan) => plan,
+            Err(return_code) => return return_code,
+        };
+
+        let (return_code, completed) = match plan {
+            ConnectPlan::Cancel => return SQL_NO_DATA,
+            ConnectPlan::Raw => connect(&dbc, &connection_string),
+            ConnectPlan::Completed(completed) => {
+                let return_code = connect_forwarded(&dbc, &completed);
+                (return_code, Some(completed))
+            }
+        };
         if return_code != SQL_SUCCESS {
             return return_code;
         }
@@ -222,20 +262,20 @@ pub unsafe extern "system" fn SQLDriverConnect(
 /// `SQLDriverConnectW`: the wide form of `SQLDriverConnect`.
 ///
 /// The connection string arrives as UTF-16LE and is decoded to a Rust `String`
-/// for the shared `connect` path; a resolved DSN completes it, and the echo is
-/// re-encoded as UTF-16LE. Length arguments and `BufferLength` are `SQLWCHAR`
-/// (16-bit unit) counts. The `WindowHandle` and `DriverCompletion` arguments are
-/// ignored, as in the ANSI entrypoint.
+/// for the shared `connect` path; a resolved DSN or a completed prompt provides
+/// the echo, re-encoded as UTF-16LE. Length arguments and `BufferLength` are
+/// `SQLWCHAR` (16-bit unit) counts. The completion and window-handle rules are
+/// identical to the ANSI entrypoint.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLDriverConnectW(
     connection_handle: SQLHDBC,
-    _window_handle: SQLHWND,
+    window_handle: SQLHWND,
     in_connection_string: *mut SQLWCHAR,
     string_length_1: SQLSMALLINT,
     out_connection_string: *mut SQLWCHAR,
     string_length_2: SQLSMALLINT,
     string_length_2_ptr: *mut SQLSMALLINT,
-    _driver_completion: SQLUSMALLINT,
+    driver_completion: SQLUSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_DBC, connection_handle, || {
         let Some(dbc_id) = handles::from_handle(connection_handle) else {
@@ -245,6 +285,19 @@ pub unsafe extern "system" fn SQLDriverConnectW(
             return SQL_INVALID_HANDLE;
         };
         dbc.diags.clear();
+
+        if !driver_completion_is_valid(driver_completion) {
+            dbc.diags.set("HY110", 0, "Invalid driver completion value");
+            return SQL_ERROR;
+        }
+        if driver_completion != SQL_DRIVER_NOPROMPT && window_handle.is_null() {
+            dbc.diags.set(
+                "IM008",
+                0,
+                "Dialog failed: a prompting mode requires a window handle",
+            );
+            return SQL_ERROR;
+        }
 
         // SAFETY: the caller guarantees the pointer/length pair is valid.
         let connection_string =
@@ -260,9 +313,19 @@ pub unsafe extern "system" fn SQLDriverConnectW(
                 }
             };
 
-        // A resolved DSN yields the completed string to echo; without one the
-        // input is echoed unchanged.
-        let (return_code, completed) = connect(&dbc, &connection_string);
+        let plan = match plan_connect(&dbc, &connection_string, driver_completion, window_handle) {
+            Ok(plan) => plan,
+            Err(return_code) => return return_code,
+        };
+
+        let (return_code, completed) = match plan {
+            ConnectPlan::Cancel => return SQL_NO_DATA,
+            ConnectPlan::Raw => connect(&dbc, &connection_string),
+            ConnectPlan::Completed(completed) => {
+                let return_code = connect_forwarded(&dbc, &completed);
+                (return_code, Some(completed))
+            }
+        };
         if return_code != SQL_SUCCESS {
             return return_code;
         }
@@ -688,17 +751,8 @@ fn report_config_failure(dbc: &Connection) -> bool {
 /// string (`None` when the input was forwarded unchanged). A sidecar rejection
 /// is mapped through the operation reply without re-resolving.
 pub(super) fn connect(dbc: &Connection, connection_string: &str) -> (SQLRETURN, Option<String>) {
-    if report_config_failure(dbc) {
-        return (SQL_ERROR, None);
-    }
-
-    if dbc.connected.load(Ordering::Acquire) {
-        dbc.diags.set(
-            "08002",
-            0,
-            "Connection name in use: the connection is already open",
-        );
-        return (SQL_ERROR, None);
+    if let Some(return_code) = connect_precheck(dbc) {
+        return (return_code, None);
     }
 
     if connection_string.trim().is_empty() {
@@ -706,19 +760,47 @@ pub(super) fn connect(dbc: &Connection, connection_string: &str) -> (SQLRETURN, 
         return (SQL_ERROR, None);
     }
 
+    let completed = resolved_connection_string(connection_string);
+    let forwarded = completed.as_deref().unwrap_or(connection_string);
+    let return_code = connect_forwarded(dbc, forwarded);
+    (return_code, completed)
+}
+
+/// The checks that must precede a prompt or a forwarded request: a stored
+/// configuration failure, an already-open connection, and a missing
+/// environment.
+fn connect_precheck(dbc: &Connection) -> Option<SQLRETURN> {
+    if report_config_failure(dbc) {
+        return Some(SQL_ERROR);
+    }
+    if dbc.connected.load(Ordering::Acquire) {
+        dbc.diags.set(
+            "08002",
+            0,
+            "Connection name in use: the connection is already open",
+        );
+        return Some(SQL_ERROR);
+    }
+    if handles::get_env(dbc.env).is_none() {
+        dbc.diags
+            .set("08001", 0, "The environment is not available");
+        return Some(SQL_ERROR);
+    }
+    None
+}
+
+/// Send a `connect` request with the final connection string.
+fn connect_forwarded(dbc: &Connection, forwarded: &str) -> SQLRETURN {
     let Some(env) = handles::get_env(dbc.env) else {
         dbc.diags
             .set("08001", 0, "The environment is not available");
-        return (SQL_ERROR, None);
+        return SQL_ERROR;
     };
-
-    let completed = resolved_connection_string(connection_string);
-    let forwarded = completed.as_deref().unwrap_or(connection_string);
     let request = request::Body::Connect(ConnectRequest {
         connection_id: dbc.connection_id,
         connection_string: forwarded.to_owned(),
     });
-    let return_code = match env.request(request) {
+    match env.request(request) {
         Ok(response::Body::Operation(operation)) if operation.success => {
             dbc.connected.store(true, Ordering::Release);
             SQL_SUCCESS
@@ -738,8 +820,259 @@ pub(super) fn connect(dbc: &Connection, connection_string: &str) -> (SQLRETURN, 
             env.shutdown();
             SQL_ERROR
         }
+    }
+}
+
+/// Whether a `DriverCompletion` value is one of the four ODBC 3.x values.
+fn driver_completion_is_valid(driver_completion: SQLUSMALLINT) -> bool {
+    matches!(
+        driver_completion,
+        SQL_DRIVER_NOPROMPT
+            | SQL_DRIVER_COMPLETE
+            | SQL_DRIVER_PROMPT
+            | SQL_DRIVER_COMPLETE_REQUIRED
+    )
+}
+
+/// What the completion mode decided before the connection is opened.
+enum ConnectPlan {
+    /// Forward the application string and echo the phase-3a completion.
+    Raw,
+    /// Forward and echo this completed prompt string.
+    Completed(String),
+    /// The user cancelled a prompt.
+    Cancel,
+}
+
+/// Resolve the completion mode against the setup schema.
+///
+/// `NOPROMPT` fails `08001` when a schema-required value is missing. `COMPLETE`
+/// and `COMPLETE_REQUIRED` prompt only in that case; `PROMPT` always prompts.
+/// A prompt is cancelled with `SQL_NO_DATA`. The engine is loaded lazily: a
+/// mode that cannot need a prompt does not parse the schema.
+#[cfg(windows)]
+fn plan_connect(
+    dbc: &Connection,
+    input: &str,
+    driver_completion: SQLUSMALLINT,
+    window_handle: SQLHWND,
+) -> Result<ConnectPlan, SQLRETURN> {
+    if let Some(return_code) = connect_precheck(dbc) {
+        return Err(return_code);
+    }
+
+    let prompting = driver_completion != SQL_DRIVER_NOPROMPT;
+    let Ok(explicit) = ConnectionString::parse(input) else {
+        if prompting {
+            dbc.diags
+                .set("08001", 0, "The connection string could not be parsed");
+            return Err(SQL_ERROR);
+        }
+        return Ok(ConnectPlan::Raw);
     };
-    (return_code, completed)
+
+    let ini = OdbcIni::from_env();
+    let dsn_name = explicit
+        .dsn_name()
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_owned);
+    let stored = match dsn_name.as_deref() {
+        Some(name) => match ini.read_dsn(name) {
+            Ok(entry) => entry,
+            Err(error) => {
+                if prompting {
+                    dbc.diags.set(
+                        "08001",
+                        0,
+                        format!("Could not read the data source: {error}"),
+                    );
+                    return Err(SQL_ERROR);
+                }
+                None
+            }
+        },
+        None => None,
+    };
+
+    let identity = select_driver_identifier(
+        explicit.get("DRIVER"),
+        stored.as_ref().and_then(|entry| entry.driver()),
+    )
+    .unwrap_or("flex-odbc");
+
+    let Some(engine) = load_setup_engine(identity).ok() else {
+        return if driver_completion == SQL_DRIVER_PROMPT {
+            dbc.diags
+                .set("IM008", 0, "Dialog failed: no setup schema is configured");
+            Err(SQL_ERROR)
+        } else {
+            Ok(ConnectPlan::Raw)
+        };
+    };
+
+    let stored_values: Vec<(String, String)> = stored
+        .as_ref()
+        .map(|entry| {
+            entry
+                .values()
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let registry_values: BTreeMap<String, String> = stored_values.iter().cloned().collect();
+    let explicit_values: BTreeMap<String, String> = explicit
+        .iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+    let prefilled = engine.prefill(Mode::ConnectPrompt, &registry_values, &explicit_values);
+    let completed = engine.complete(&prefilled);
+
+    let needs_prompt = match driver_completion {
+        SQL_DRIVER_NOPROMPT => {
+            if !completed.is_complete() {
+                dbc.diags.set(
+                    "08001",
+                    0,
+                    missing_required_message(&completed.missing_required),
+                );
+                return Err(SQL_ERROR);
+            }
+            false
+        }
+        SQL_DRIVER_COMPLETE | SQL_DRIVER_COMPLETE_REQUIRED => !completed.is_complete(),
+        SQL_DRIVER_PROMPT => true,
+        _ => unreachable!("the completion value was validated by the caller"),
+    };
+    if !needs_prompt {
+        return Ok(ConnectPlan::Raw);
+    }
+
+    let required_only = driver_completion == SQL_DRIVER_COMPLETE_REQUIRED;
+    let outcome = run_prompt(
+        &engine,
+        &ini,
+        dsn_name.as_deref(),
+        &explicit_values,
+        window_handle,
+        required_only,
+    )
+    .map_err(|error| {
+        let (state, message) = prompt_error(&error);
+        dbc.diags.set(state, 0, message);
+        SQL_ERROR
+    })?;
+
+    match outcome {
+        Outcome::Connected { values, .. } => {
+            let prompted = ordered_values(&engine, &values);
+            let completed_string = dsn::complete_prompted_connection_string(
+                &explicit,
+                stored_values
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.as_str())),
+                &prompted,
+            );
+            Ok(ConnectPlan::Completed(completed_string))
+        }
+        Outcome::Cancelled => Ok(ConnectPlan::Cancel),
+        Outcome::Invalid { .. } | Outcome::InvalidDsn { .. } | Outcome::DsnNotFound { .. } => {
+            dbc.diags
+                .set("08001", 0, "The connection values are invalid");
+            Err(SQL_ERROR)
+        }
+        Outcome::Saved { .. } | Outcome::Removed { .. } => {
+            unreachable!("connect prompt never persists")
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn plan_connect(
+    _dbc: &Connection,
+    _input: &str,
+    _driver_completion: SQLUSMALLINT,
+    _window_handle: SQLHWND,
+) -> Result<ConnectPlan, SQLRETURN> {
+    Ok(ConnectPlan::Raw)
+}
+
+/// Run the shared setup engine in `Mode::ConnectPrompt`.
+///
+/// A configured provider takes precedence inside the engine. Without one, the
+/// installed scripted dialog (a test seam) or the built-in Win32 dialog
+/// parented to `window_handle` runs.
+#[cfg(windows)]
+fn run_prompt(
+    engine: &SetupEngine,
+    ini: &OdbcIni,
+    dsn: Option<&str>,
+    explicit: &BTreeMap<String, String>,
+    window_handle: SQLHWND,
+    required_only: bool,
+) -> Result<Outcome, EngineError> {
+    let mut options = RunOptions::new(Mode::ConnectPrompt, Scope::User);
+    options.dsn = dsn.map(str::to_owned);
+    options.explicit = explicit.clone();
+    options.hwnd = Some((window_handle as usize).to_string());
+    options.required_only = required_only;
+
+    if let Some(mut dialog) = take_scripted_dialog() {
+        let outcome = engine.run(ini, &options, Some(&mut dialog));
+        install_scripted_dialog(dialog);
+        outcome
+    } else {
+        let mut dialog = Win32Dialog::new(window_handle as isize);
+        engine.run(ini, &options, Some(&mut dialog))
+    }
+}
+
+/// Load the setup engine for a driver identity, or `MissingSchema` when the
+/// configuration cannot supply one.
+#[cfg(windows)]
+fn load_setup_engine(identity: &str) -> Result<SetupEngine, EngineError> {
+    let loaded =
+        DriverConfig::load_for_driver(Some(identity)).map_err(|_| EngineError::MissingSchema)?;
+    SetupEngine::from_config(identity, &loaded.config)
+}
+
+/// Every declared value in schema document order.
+#[cfg(windows)]
+fn ordered_values(
+    engine: &SetupEngine,
+    values: &BTreeMap<String, String>,
+) -> Vec<(String, String)> {
+    engine
+        .schema()
+        .groups
+        .iter()
+        .flat_map(|group| &group.properties)
+        .filter_map(|property| {
+            values
+                .get(&property.key)
+                .map(|value| (property.key.clone(), value.clone()))
+        })
+        .collect()
+}
+
+/// Map an engine failure to its connect-prompt SQLSTATE.
+#[cfg(windows)]
+fn prompt_error(error: &EngineError) -> (&'static str, String) {
+    match error {
+        EngineError::Provider(_) => ("IM008", format!("Dialog failed: {error}")),
+        EngineError::ProviderInvalid { .. } | EngineError::Registry(_) => {
+            ("08001", format!("{error}"))
+        }
+        EngineError::MissingSchema
+        | EngineError::SchemaNotAbsolute { .. }
+        | EngineError::SchemaIo { .. }
+        | EngineError::Schema(_)
+        | EngineError::EmptyDriver => ("IM008", format!("Dialog failed: {error}")),
+    }
+}
+
+/// The `08001` message naming the schema-required keys in document order.
+fn missing_required_message(keys: &[String]) -> String {
+    format!("Missing required connection values: {}", keys.join(", "))
 }
 
 /// Best-effort release of a connection object before the host forgets it.

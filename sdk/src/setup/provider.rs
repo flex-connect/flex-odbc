@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -26,6 +27,22 @@ pub const DEFAULT_PROVIDER_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_PROVIDER_RESPONSE_BYTES: usize = 1024 * 1024;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
+
+/// Test seam: a non-zero override shortens the deadline used by
+/// [`SetupProvider::from_config`] so a conformance test can observe a timeout
+/// without waiting for the production default. Production never sets it.
+static TIMEOUT_OVERRIDE_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Replace the provider deadline used by the next [`SetupProvider::from_config`]
+/// calls. `0` clears the override. This is a test seam.
+pub fn set_provider_timeout_override(ms: u64) {
+    TIMEOUT_OVERRIDE_MS.store(ms, Ordering::Relaxed);
+}
+
+fn timeout_override() -> Option<Duration> {
+    let ms = TIMEOUT_OVERRIDE_MS.load(Ordering::Relaxed);
+    (ms != 0).then(|| Duration::from_millis(ms))
+}
 
 /// The dialog mode a provider runs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +66,9 @@ pub enum SetupScope {
 pub struct SetupFlags {
     #[serde(default)]
     pub test: bool,
+    /// `SQL_DRIVER_COMPLETE_REQUIRED`: only required controls are editable.
+    #[serde(default)]
+    pub required_only: bool,
 }
 
 /// A re-invocation request after the host rejected a returned `ok`.
@@ -170,7 +190,11 @@ impl SetupProvider {
         if raw.trim().is_empty() {
             return Ok(None);
         }
-        Ok(Some(Self::from_command(raw)?))
+        let mut provider = Self::from_command(raw)?;
+        if let Some(timeout) = timeout_override() {
+            provider.timeout = timeout;
+        }
+        Ok(Some(provider))
     }
 
     /// Parse an absolute provider command line with the default timeout.

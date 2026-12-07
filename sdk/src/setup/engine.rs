@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use thiserror::Error;
 
@@ -161,6 +162,8 @@ pub struct DialogPlan {
     pub schema: schema::Schema,
     pub values: BTreeMap<String, String>,
     pub secret_keys: Vec<String>,
+    /// `SQL_DRIVER_COMPLETE_REQUIRED`: non-required controls are disabled.
+    pub required_only: bool,
 }
 
 /// The only UI seam; the generic dialog and the headless script implement it.
@@ -198,6 +201,25 @@ impl SetupDialog for ScriptedDialog {
         self.observed.push(plan.clone());
         self.responses.pop_front().unwrap_or(DialogOutcome::Cancel)
     }
+}
+
+/// Test seam: the headless dialog the connect-prompt path uses instead of the
+/// built-in Win32 dialog. Production never installs one.
+static SCRIPTED_DIALOG: Mutex<Option<ScriptedDialog>> = Mutex::new(None);
+
+/// Install the scripted dialog for the next connect prompt.
+pub fn install_scripted_dialog(dialog: ScriptedDialog) {
+    *SCRIPTED_DIALOG
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(dialog);
+}
+
+/// Remove and return the installed scripted dialog, if any.
+pub fn take_scripted_dialog() -> Option<ScriptedDialog> {
+    SCRIPTED_DIALOG
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
 }
 
 /// The host-owned operation a confirmation guards.
@@ -249,6 +271,8 @@ pub struct RunOptions {
     pub dsn: Option<String>,
     pub explicit: BTreeMap<String, String>,
     pub hwnd: Option<String>,
+    /// `SQL_DRIVER_COMPLETE_REQUIRED`: only required controls are editable.
+    pub required_only: bool,
 }
 
 impl RunOptions {
@@ -259,6 +283,7 @@ impl RunOptions {
             dsn: None,
             explicit: BTreeMap::new(),
             hwnd: None,
+            required_only: false,
         }
     }
 }
@@ -482,6 +507,7 @@ impl SetupEngine {
     }
 
     /// The provider request for a dialog mode, or `None` for remove.
+    #[allow(clippy::too_many_arguments)]
     pub fn provider_request(
         &self,
         mode: Mode,
@@ -490,6 +516,7 @@ impl SetupEngine {
         hwnd: Option<&str>,
         values: &BTreeMap<String, String>,
         retry: Option<provider::SetupRetry>,
+        required_only: bool,
     ) -> Option<provider::SetupRequest> {
         let provider_mode = mode.provider_mode()?;
         let mut request = provider::SetupRequest::new(
@@ -502,6 +529,7 @@ impl SetupEngine {
         request.hwnd = hwnd.map(str::to_owned);
         request.values = values.clone();
         request.secret_keys = self.secret_keys();
+        request.flags.required_only = required_only;
         request.retry = retry;
         Some(request)
     }
@@ -516,6 +544,7 @@ impl SetupEngine {
         dsn: Option<&str>,
         scope: registry::Scope,
         values: &BTreeMap<String, String>,
+        required_only: bool,
     ) -> Option<DialogPlan> {
         let policy = mode.policy();
         if !policy.dialog {
@@ -530,6 +559,7 @@ impl SetupEngine {
             schema: self.schema.clone(),
             values: values.clone(),
             secret_keys: self.secret_keys(),
+            required_only,
         })
     }
 
@@ -617,6 +647,7 @@ impl SetupEngine {
                         options.hwnd.as_deref(),
                         &values,
                         retry.clone(),
+                        options.required_only,
                     )
                     .expect("a dialog mode always builds a provider request");
                 let response = provider.invoke(&request)?;
@@ -645,7 +676,13 @@ impl SetupEngine {
             }
         } else if let Some(dialog) = dialog.as_mut() {
             let plan = self
-                .dialog_plan(mode, options.dsn.as_deref(), options.scope, &prefilled)
+                .dialog_plan(
+                    mode,
+                    options.dsn.as_deref(),
+                    options.scope,
+                    &prefilled,
+                    options.required_only,
+                )
                 .expect("a dialog mode always builds a dialog plan");
             match dialog.run(&plan) {
                 DialogOutcome::Cancel => return Ok(Outcome::Cancelled),
@@ -1349,6 +1386,7 @@ mod tests {
                 Some("0x1234"),
                 &values(&[("Server", "db")]),
                 Some(retry.clone()),
+                false,
             )
             .expect("request");
 
@@ -1373,6 +1411,7 @@ mod tests {
                     None,
                     &BTreeMap::new(),
                     None,
+                    false,
                 )
                 .is_none()
         );
@@ -1403,7 +1442,13 @@ mod tests {
         let engine = engine();
         let prefilled = values(&[("Server", "db")]);
         let plan = engine
-            .dialog_plan(Mode::Configure, Some("Sales"), Scope::User, &prefilled)
+            .dialog_plan(
+                Mode::Configure,
+                Some("Sales"),
+                Scope::User,
+                &prefilled,
+                false,
+            )
             .expect("plan");
 
         assert_eq!(plan.mode, Mode::Configure);
@@ -1417,7 +1462,7 @@ mod tests {
 
         assert!(
             engine
-                .dialog_plan(Mode::Remove, Some("Sales"), Scope::User, &prefilled)
+                .dialog_plan(Mode::Remove, Some("Sales"), Scope::User, &prefilled, false,)
                 .is_none()
         );
     }
@@ -1431,6 +1476,7 @@ mod tests {
                 Some("Sales"),
                 Scope::User,
                 &values(&[("Server", "db")]),
+                false,
             )
             .expect("plan");
         let submit = DialogOutcome::Submit {

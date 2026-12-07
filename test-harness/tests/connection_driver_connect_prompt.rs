@@ -1,0 +1,1329 @@
+//! SDK conformance: `SQLDriverConnect` completion modes and prompting.
+//!
+//! Every test drives the linked SDK against the mock sidecar with a temporary
+//! `driver.properties` that carries an optional setup schema and provider. The
+//! built-in dialog is replaced by the `ScriptedDialog` test seam, so no window
+//! is ever created. `FLEX_ODBC_ODBCINI_ROOT` keeps DSNs out of the real
+//! registry. One test per expectation in
+//! `docs/test-specs/phase-6/sql-driver-connect-prompt-modes.md`.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use flex_odbc::config::DriverConfig;
+use flex_odbc::platform::registry as platform_registry;
+use flex_odbc::setup::dialog::DialogModel;
+use flex_odbc::setup::engine::{
+    DialogOutcome, Mode, ScriptedDialog, SetupEngine, install_scripted_dialog, take_scripted_dialog,
+};
+use flex_odbc::setup::provider::set_provider_timeout_override;
+use flex_odbc::setup::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
+use flex_odbc_test_harness::*;
+
+const STUB: &str = env!("CARGO_BIN_EXE_flex-odbc-stub-provider");
+const MOCK: &str = env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar");
+
+const SCHEMA: &str = r#"{
+  "version": 1,
+  "groups": [{
+    "name": "Connection",
+    "properties": [
+      {"key": "Server", "label": "Server", "type": "string", "required": true},
+      {"key": "Port", "label": "Port", "type": "int", "default": 1433},
+      {"key": "PWD", "label": "Password", "type": "password"}
+    ]
+  }, {
+    "name": "Advanced",
+    "properties": [
+      {"key": "Encrypt", "label": "Encrypt", "type": "bool", "default": true},
+      {"key": "Timeout", "label": "Timeout", "type": "int", "default": 30}
+    ]
+  }]
+}"#;
+
+const REQUIRED_SCHEMA: &str = r#"{
+  "version": 1,
+  "groups": [{
+    "name": "Connection",
+    "properties": [
+      {"key": "Server", "label": "Server", "type": "string", "required": true},
+      {"key": "Port", "label": "Port", "type": "int", "required": true},
+      {"key": "Database", "label": "Database", "type": "string"}
+    ]
+  }]
+}"#;
+
+/// Sets an environment variable and restores the previous value on drop.
+struct EnvGuard {
+    name: &'static str,
+    previous: Option<OsString>,
+}
+
+impl EnvGuard {
+    fn set(name: &'static str, value: &str) -> Self {
+        let previous = std::env::var_os(name);
+        // SAFETY: harness runs are serial (`--test-threads=1`).
+        unsafe { std::env::set_var(name, value) };
+        Self { name, previous }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        // SAFETY: as above.
+        unsafe {
+            match self.previous.take() {
+                Some(value) => std::env::set_var(self.name, value),
+                None => std::env::remove_var(self.name),
+            }
+        }
+    }
+}
+
+/// A unique `HKCU\SOFTWARE\FlexOdbcTests\driver-connect-prompt-...` tree.
+struct TestRoot(String);
+
+impl TestRoot {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        Self(format!(
+            r"SOFTWARE\FlexOdbcTests\driver-connect-prompt-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    fn path(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for TestRoot {
+    fn drop(&mut self) {
+        let _ = platform_registry::delete(platform_registry::Root::CurrentUser, &self.0);
+    }
+}
+
+/// Clears the provider timeout override when the fixture is dropped.
+struct TimeoutGuard;
+
+impl Drop for TimeoutGuard {
+    fn drop(&mut self) {
+        set_provider_timeout_override(0);
+    }
+}
+
+enum SchemaSpec<'a> {
+    None,
+    Valid(&'a str),
+    Missing,
+    Invalid,
+}
+
+/// A mock sidecar plus an optional setup schema and provider.
+struct Fixture {
+    sidecar: SidecarConfig,
+    _root: TestRoot,
+    _root_guard: EnvGuard,
+    _timeout: TimeoutGuard,
+}
+
+impl Fixture {
+    fn new(schema: SchemaSpec<'_>, provider: Option<&str>) -> Self {
+        let sidecar = SidecarConfig::new(Path::new(MOCK));
+        let directory = sidecar.config.parent().expect("the config directory");
+        let mut extra = String::new();
+        match schema {
+            SchemaSpec::None => {}
+            SchemaSpec::Valid(text) => {
+                let path = directory.join("setup-schema.json");
+                std::fs::write(&path, text).expect("write the setup schema");
+                extra.push_str(&format!("setup.schema={}\n", path.display()));
+            }
+            SchemaSpec::Missing => {
+                let path = directory.join("absent-schema.json");
+                extra.push_str(&format!("setup.schema={}\n", path.display()));
+            }
+            SchemaSpec::Invalid => {
+                let path = directory.join("setup-schema.json");
+                std::fs::write(&path, "{not json").expect("write the invalid schema");
+                extra.push_str(&format!("setup.schema={}\n", path.display()));
+            }
+        }
+        if let Some(arguments) = provider {
+            extra.push_str(&format!("setup.provider=\"{STUB}\" {arguments}\n"));
+        }
+        let mut config = std::fs::read_to_string(&sidecar.config).expect("read the config");
+        config.push_str(&extra);
+        std::fs::write(&sidecar.config, config).expect("append the setup config");
+
+        let root = TestRoot::new();
+        let root_guard = EnvGuard::set(ODBCINI_ROOT_ENV, root.path());
+        set_provider_timeout_override(0);
+        let _ = take_scripted_dialog();
+        Self {
+            sidecar,
+            _root: root,
+            _root_guard: root_guard,
+            _timeout: TimeoutGuard,
+        }
+    }
+
+    fn ini(&self) -> OdbcIni {
+        OdbcIni::from_env()
+    }
+
+    fn report(&self) -> String {
+        self.sidecar.reported()
+    }
+
+    fn sent_connect(&self) -> bool {
+        self.report().lines().any(|line| line == "request connect")
+    }
+}
+
+fn seed(ini: &OdbcIni, name: &str, pairs: &[(&str, &str)]) {
+    let values = pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect();
+    ini.write_dsn(Scope::User, name, "flex-odbc", &values)
+        .expect("seed the DSN");
+}
+
+fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+fn submit(pairs: &[(&str, &str)]) -> DialogOutcome {
+    DialogOutcome::Submit {
+        dsn: None,
+        values: values(pairs),
+    }
+}
+
+fn install(responses: impl IntoIterator<Item = DialogOutcome>) {
+    install_scripted_dialog(ScriptedDialog::new(responses));
+}
+
+fn take_dialog() -> ScriptedDialog {
+    take_scripted_dialog().expect("a scripted dialog was installed")
+}
+
+fn window(handle: usize) -> SQLHWND {
+    handle as SQLHWND
+}
+
+fn free_pair(env: SQLHENV, dbc: SQLHDBC) {
+    // SAFETY: both handles are live.
+    unsafe {
+        assert_eq!(SQLFreeHandle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(SQLFreeHandle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+fn free_dbc(dbc: SQLHDBC) {
+    // SAFETY: the handle is live.
+    unsafe { assert_eq!(SQLFreeHandle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS) };
+}
+
+fn free_env(env: SQLHENV) {
+    // SAFETY: the handle is live and has no allocated connections.
+    unsafe { assert_eq!(SQLFreeHandle(SQL_HANDLE_ENV, env), SQL_SUCCESS) };
+}
+
+fn connect_ansi(
+    dbc: SQLHDBC,
+    handle: SQLHWND,
+    input: &str,
+    out: &mut [u8],
+    completion: SQLUSMALLINT,
+) -> (SQLRETURN, SQLSMALLINT) {
+    let mut text = input.as_bytes().to_vec();
+    text.push(0);
+    let mut length: SQLSMALLINT = 0;
+    // SAFETY: the text is NUL-terminated and `out` is writable for its length.
+    let return_code = unsafe {
+        SQLDriverConnect(
+            dbc,
+            handle,
+            text.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+            completion,
+        )
+    };
+    (return_code, length)
+}
+
+fn connect_wide(
+    dbc: SQLHDBC,
+    handle: SQLHWND,
+    input: &str,
+    out: &mut [SQLWCHAR],
+    completion: SQLUSMALLINT,
+) -> (SQLRETURN, SQLSMALLINT) {
+    let mut text: Vec<SQLWCHAR> = input.encode_utf16().chain(Some(0)).collect();
+    let mut length: SQLSMALLINT = 0;
+    // SAFETY: the text is NUL-terminated and `out` is writable for its length.
+    let return_code = unsafe {
+        SQLDriverConnectW(
+            dbc,
+            handle,
+            text.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+            completion,
+        )
+    };
+    (return_code, length)
+}
+
+fn diag_state(dbc: SQLHDBC) -> String {
+    let (_, state) = get_diag_rec(SQL_HANDLE_DBC, dbc, 1);
+    state.expect("a diagnostic record")
+}
+
+fn diag_count(dbc: SQLHDBC) -> i32 {
+    get_diag_field(SQL_HANDLE_DBC, dbc).1
+}
+
+fn text(out: &[u8]) -> String {
+    let end = out.iter().position(|byte| *byte == 0).unwrap_or(out.len());
+    String::from_utf8_lossy(&out[..end]).into_owned()
+}
+
+fn wide_text(out: &[SQLWCHAR]) -> String {
+    let end = out.iter().position(|unit| *unit == 0).unwrap_or(out.len());
+    String::from_utf16_lossy(&out[..end])
+}
+
+fn expect_state(dbc: SQLHDBC, expected: &str) {
+    assert_eq!(
+        diag_state(dbc),
+        expected,
+        "diagnostics: {}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+}
+
+fn assert_null_window_im008(dbc: SQLHDBC, completion: SQLUSMALLINT, wide: bool) {
+    let mut out = [0u8; 64];
+    let mut out_wide = [0u16; 64];
+    let (return_code, length) = if wide {
+        connect_wide(
+            dbc,
+            std::ptr::null_mut(),
+            "Server=db;",
+            &mut out_wide,
+            completion,
+        )
+    } else {
+        connect_ansi(
+            dbc,
+            std::ptr::null_mut(),
+            "Server=db;",
+            &mut out,
+            completion,
+        )
+    };
+    assert_eq!(return_code, SQL_ERROR);
+    assert_eq!(length, 0);
+    expect_state(dbc, "IM008");
+}
+
+// -------------------------------------------------------------------------
+// Matrix and null HWND
+// -------------------------------------------------------------------------
+
+#[test]
+fn driver_connect_noprompt_never_prompts() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), Some("--mode exit-3"));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        std::ptr::null_mut(),
+        "Server=db;",
+        &mut out,
+        SQL_DRIVER_NOPROMPT,
+    );
+
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert!(take_dialog().observed().is_empty());
+    assert!(fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_noprompt_missing_required_08001_names_keys() {
+    let fixture = Fixture::new(SchemaSpec::Valid(REQUIRED_SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0xAAu8; 64];
+
+    let (return_code, _) =
+        connect_ansi(dbc, std::ptr::null_mut(), "", &mut out, SQL_DRIVER_NOPROMPT);
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "08001");
+    let message = diagnostics(SQL_HANDLE_DBC, dbc);
+    assert!(message.contains("Server, Port"), "{message}");
+    assert!(
+        out.iter().all(|byte| *byte == 0xAA),
+        "the output was written"
+    );
+    assert!(!fixture.sent_connect(), "a connect request was sent");
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_noprompt_unknown_dsn_forwards_unchanged() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        std::ptr::null_mut(),
+        "DSN=Absent;Server=db;",
+        &mut out,
+        SQL_DRIVER_NOPROMPT,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert!(
+        fixture
+            .report()
+            .lines()
+            .any(|line| line == "DSN=Absent;Server=db;"),
+        "the raw input was not forwarded"
+    );
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_connects_when_no_required_missing() {
+    {
+        let _fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        install([DialogOutcome::Cancel]);
+        let mut out = [0u8; 256];
+        let (return_code, _) = connect_ansi(
+            dbc,
+            window(1234),
+            "Server=db;",
+            &mut out,
+            SQL_DRIVER_COMPLETE,
+        );
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert!(take_dialog().observed().is_empty());
+        free_pair(env, dbc);
+    }
+    {
+        let _fixture = Fixture::new(SchemaSpec::None, None);
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        install([DialogOutcome::Cancel]);
+        let mut out = [0u8; 256];
+        let (return_code, _) = connect_ansi(
+            dbc,
+            window(1234),
+            "Server=db;",
+            &mut out,
+            SQL_DRIVER_COMPLETE,
+        );
+        assert_eq!(return_code, SQL_SUCCESS);
+        assert!(take_dialog().observed().is_empty());
+        free_pair(env, dbc);
+    }
+}
+
+#[test]
+fn driver_connect_complete_prompts_when_required_missing() {
+    let _fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[("Server", "db")])]);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "Port=1234;",
+        &mut out,
+        SQL_DRIVER_COMPLETE,
+    );
+
+    assert_eq!(return_code, SQL_SUCCESS);
+    let dialog = take_dialog();
+    assert_eq!(dialog.observed().len(), 1);
+    assert_eq!(dialog.observed()[0].mode, Mode::ConnectPrompt);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_unknown_dsn_without_schema_connects() {
+    let _fixture = Fixture::new(SchemaSpec::None, None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "DSN=Absent;Server=db;",
+        &mut out,
+        SQL_DRIVER_COMPLETE,
+    );
+
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert!(take_dialog().observed().is_empty());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_required_connects_when_no_required_missing() {
+    let _fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "Server=db;",
+        &mut out,
+        SQL_DRIVER_COMPLETE_REQUIRED,
+    );
+
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert!(take_dialog().observed().is_empty());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_required_prompts_with_non_required_disabled() {
+    let _fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[("Server", "db")])]);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "Port=9999;",
+        &mut out,
+        SQL_DRIVER_COMPLETE_REQUIRED,
+    );
+    assert_eq!(return_code, SQL_SUCCESS);
+
+    let dialog = take_dialog();
+    let plan = dialog.observed()[0].clone();
+    assert!(plan.required_only);
+    let model = DialogModel::new(&plan);
+    let fields: Vec<_> = model
+        .tabs()
+        .into_iter()
+        .flat_map(|tab| tab.fields)
+        .collect();
+    let field = |key: &str| fields.iter().find(|field| field.key == key).expect(key);
+    assert!(!field("Server").disabled, "a required field was disabled");
+    assert!(field("Port").disabled);
+    assert!(field("PWD").disabled);
+    assert!(field("Encrypt").disabled);
+    assert!(field("Timeout").disabled);
+    assert_eq!(field("Port").text, "9999", "required prefill was lost");
+
+    let config = DriverConfig::load().expect("config").config;
+    let engine = SetupEngine::from_config("flex-odbc", &config).expect("engine");
+    let request = engine
+        .provider_request(
+            Mode::ConnectPrompt,
+            None,
+            Scope::User,
+            Some("1234"),
+            &BTreeMap::new(),
+            None,
+            true,
+        )
+        .expect("request");
+    assert!(request.flags.required_only);
+
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_always_prompts_even_when_complete() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    seed(
+        &fixture.ini(),
+        "Sales",
+        &[("Server", "dsn-server"), ("Port", "1111")],
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[("Server", "dialog")])]);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "DSN=Sales;Server=explicit;",
+        &mut out,
+        SQL_DRIVER_PROMPT,
+    );
+
+    assert_eq!(return_code, SQL_SUCCESS);
+    let dialog = take_dialog();
+    let plan = &dialog.observed()[0];
+    assert_eq!(
+        plan.values.get("Server").map(String::as_str),
+        Some("explicit")
+    );
+    assert_eq!(plan.values.get("Port").map(String::as_str), Some("1111"));
+    assert_eq!(plan.values.get("Encrypt").map(String::as_str), Some("true"));
+    assert_eq!(plan.values.get("Timeout").map(String::as_str), Some("30"));
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_unknown_dsn_uses_driver_identity() {
+    let _fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[("Server", "db")])]);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "DSN=Absent;DRIVER=Custom Driver;Server=db;",
+        &mut out,
+        SQL_DRIVER_PROMPT,
+    );
+
+    assert_eq!(return_code, SQL_SUCCESS);
+    let dialog = take_dialog();
+    let plan = &dialog.observed()[0];
+    assert_eq!(plan.driver, "Custom Driver");
+    assert_eq!(plan.values.get("Port").map(String::as_str), Some("1433"));
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_null_window_im008() {
+    let _fixture = Fixture::new(SchemaSpec::None, None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_null_window_im008(dbc, SQL_DRIVER_COMPLETE, false);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_required_null_window_im008() {
+    let _fixture = Fixture::new(SchemaSpec::None, None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_null_window_im008(dbc, SQL_DRIVER_COMPLETE_REQUIRED, false);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_null_window_im008() {
+    let _fixture = Fixture::new(SchemaSpec::None, None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_null_window_im008(dbc, SQL_DRIVER_PROMPT, false);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_w_complete_null_window_im008() {
+    let _fixture = Fixture::new(SchemaSpec::None, None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_null_window_im008(dbc, SQL_DRIVER_COMPLETE, true);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_w_complete_required_null_window_im008() {
+    let _fixture = Fixture::new(SchemaSpec::None, None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_null_window_im008(dbc, SQL_DRIVER_COMPLETE_REQUIRED, true);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_w_prompt_null_window_im008() {
+    let _fixture = Fixture::new(SchemaSpec::None, None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_null_window_im008(dbc, SQL_DRIVER_PROMPT, true);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_invalid_completion_hy110() {
+    let fixture = Fixture::new(SchemaSpec::None, None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0xAAu8; 64];
+
+    let (return_code, _) = connect_ansi(dbc, std::ptr::null_mut(), "Server=db;", &mut out, 4);
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "HY110");
+    assert!(out.iter().all(|byte| *byte == 0xAA));
+    assert!(!fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_w_invalid_completion_hy110() {
+    let fixture = Fixture::new(SchemaSpec::None, None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0xAAAAu16; 64];
+
+    let (return_code, _) = connect_wide(dbc, std::ptr::null_mut(), "Server=db;", &mut out, 4);
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "HY110");
+    assert!(out.iter().all(|unit| *unit == 0xAAAA));
+    assert!(!fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+// -------------------------------------------------------------------------
+// Prompt path, cancel, and diagnostics
+// -------------------------------------------------------------------------
+
+#[test]
+fn driver_connect_prompt_provider_configured_used() {
+    let _fixture = Fixture::new(
+        SchemaSpec::Valid(SCHEMA),
+        Some("--mode ok --expect-hwnd 1234"),
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) =
+        connect_ansi(dbc, window(1234), "Server=db;", &mut out, SQL_DRIVER_PROMPT);
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert!(take_dialog().observed().is_empty(), "the dialog ran");
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_builtin_dialog_used_when_no_provider() {
+    let _fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[("Server", "db")])]);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) =
+        connect_ansi(dbc, window(1234), "Server=db;", &mut out, SQL_DRIVER_PROMPT);
+
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(take_dialog().observed().len(), 1);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_provider_cancel_no_data() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), Some("--mode cancel"));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0xAAu8; 64];
+    let mut length: SQLSMALLINT = 12345;
+
+    let return_code = unsafe {
+        let mut text = b"Server=db;\0".to_vec();
+        SQLDriverConnect(
+            dbc,
+            window(1234),
+            text.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+            SQL_DRIVER_PROMPT,
+        )
+    };
+
+    assert_eq!(return_code, SQL_NO_DATA);
+    assert_eq!(length, 12345);
+    assert!(out.iter().all(|byte| *byte == 0xAA));
+    assert_eq!(diag_count(dbc), 0);
+    assert!(!fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_dialog_cancel_no_data() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0xAAu8; 64];
+    let mut length: SQLSMALLINT = 12345;
+
+    let return_code = unsafe {
+        let mut text = b"Server=db;\0".to_vec();
+        SQLDriverConnect(
+            dbc,
+            window(1234),
+            text.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+            SQL_DRIVER_PROMPT,
+        )
+    };
+
+    assert_eq!(return_code, SQL_NO_DATA);
+    assert_eq!(length, 12345);
+    assert!(out.iter().all(|byte| *byte == 0xAA));
+    assert_eq!(diag_count(dbc), 0);
+    assert!(!fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_w_prompt_cancel_no_data() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0xAAAAu16; 64];
+    let mut length: SQLSMALLINT = 12345;
+
+    let return_code = unsafe {
+        let mut text: Vec<u16> = "Server=db;\0".encode_utf16().collect();
+        SQLDriverConnectW(
+            dbc,
+            window(1234),
+            text.as_mut_ptr(),
+            SQL_NTS_LEN,
+            out.as_mut_ptr(),
+            out.len() as SQLSMALLINT,
+            &mut length,
+            SQL_DRIVER_PROMPT,
+        )
+    };
+
+    assert_eq!(return_code, SQL_NO_DATA);
+    assert_eq!(length, 12345);
+    assert!(out.iter().all(|unit| *unit == 0xAAAA));
+    assert_eq!(diag_count(dbc), 0);
+    assert!(!fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_without_schema_im008() {
+    let fixture = Fixture::new(SchemaSpec::None, None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0u8; 64];
+
+    let (return_code, _) =
+        connect_ansi(dbc, window(1234), "Server=db;", &mut out, SQL_DRIVER_PROMPT);
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "IM008");
+    assert!(!fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_schema_io_error_im008() {
+    let fixture = Fixture::new(SchemaSpec::Missing, None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0u8; 64];
+
+    let (return_code, _) =
+        connect_ansi(dbc, window(1234), "Server=db;", &mut out, SQL_DRIVER_PROMPT);
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "IM008");
+    assert!(!fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_schema_parse_error_im008() {
+    let fixture = Fixture::new(SchemaSpec::Invalid, None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0u8; 64];
+
+    let (return_code, _) =
+        connect_ansi(dbc, window(1234), "Server=db;", &mut out, SQL_DRIVER_PROMPT);
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "IM008");
+    assert!(!fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_provider_crash_im008() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), Some("--mode exit-3"));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0u8; 64];
+
+    let (return_code, _) =
+        connect_ansi(dbc, window(1234), "Server=db;", &mut out, SQL_DRIVER_PROMPT);
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "IM008");
+    assert!(!fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_provider_malformed_im008() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), Some("--mode malformed"));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0u8; 64];
+
+    let (return_code, _) =
+        connect_ansi(dbc, window(1234), "Server=db;", &mut out, SQL_DRIVER_PROMPT);
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "IM008");
+    assert!(!fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_provider_timeout_im008() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), Some("--mode slow"));
+    set_provider_timeout_override(50);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0u8; 64];
+
+    let (return_code, _) =
+        connect_ansi(dbc, window(1234), "Server=db;", &mut out, SQL_DRIVER_PROMPT);
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "IM008");
+    assert!(!fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_provider_contract_error_im008() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), Some("--mode wrong-contract"));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0u8; 64];
+
+    let (return_code, _) =
+        connect_ansi(dbc, window(1234), "Server=db;", &mut out, SQL_DRIVER_PROMPT);
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "IM008");
+    assert!(!fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_validation_retry_exhausted_08001() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), Some("--mode always-invalid"));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0u8; 64];
+
+    let (return_code, _) =
+        connect_ansi(dbc, window(1234), "Server=db;", &mut out, SQL_DRIVER_PROMPT);
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "08001");
+    assert!(!fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_registry_read_error_08001() {
+    let _fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    // A key component longer than the registry's limit makes the read fail
+    // instead of returning a missing key.
+    let invalid_root = "a".repeat(300);
+    let _bad_root = EnvGuard::set(ODBCINI_ROOT_ENV, &invalid_root);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0u8; 64];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "DSN=Failing;",
+        &mut out,
+        SQL_DRIVER_PROMPT,
+    );
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "08001");
+    assert!(!_fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_no_sidecar_spawn() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let pid = fixture.sidecar.read_pid();
+    install([DialogOutcome::Cancel]);
+    let mut out = [0u8; 64];
+
+    let (return_code, _) =
+        connect_ansi(dbc, window(1234), "Server=db;", &mut out, SQL_DRIVER_PROMPT);
+
+    assert_eq!(return_code, SQL_NO_DATA);
+    assert_eq!(
+        fixture.sidecar.read_pid(),
+        pid,
+        "the prompt spawned a sidecar"
+    );
+    assert!(!fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_engine_loaded_lazily() {
+    let _fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), Some("--mode exit-3"));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([DialogOutcome::Cancel]);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) = connect_ansi(
+        dbc,
+        std::ptr::null_mut(),
+        "Server=db;",
+        &mut out,
+        SQL_DRIVER_NOPROMPT,
+    );
+
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert!(take_dialog().observed().is_empty());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_sidecar_rejection_does_not_reprompt() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    fixture.sidecar.set_mode("fail");
+    let _state = EnvGuard::set("MOCK_SIDECAR_SQLSTATE", "08001");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[("Server", "db")])]);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) =
+        connect_ansi(dbc, window(1234), "Port=1234;", &mut out, SQL_DRIVER_PROMPT);
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "08001");
+    assert_eq!(take_dialog().observed().len(), 1, "the dialog re-ran");
+    assert_eq!(
+        fixture
+            .report()
+            .lines()
+            .filter(|line| *line == "request connect")
+            .count(),
+        1,
+        "the connect request was not exactly once"
+    );
+    free_pair(env, dbc);
+}
+
+// -------------------------------------------------------------------------
+// Completed OutConnectionString and wide form
+// -------------------------------------------------------------------------
+
+#[test]
+fn driver_connect_prompt_completed_string_merge_order_and_quoting() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    seed(
+        &fixture.ini(),
+        "Sales",
+        &[
+            ("Server", "dsn-server"),
+            ("Port", "1111"),
+            ("Region", "west"),
+        ],
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[("Server", "dialog;value"), ("PWD", "secret")])]);
+    let mut out = [0u8; 512];
+
+    let (return_code, length) = connect_ansi(
+        dbc,
+        window(1234),
+        "dsn=Sales;Server=explicit;uid=app;Encrypt=false;Custom={a;b};",
+        &mut out,
+        SQL_DRIVER_PROMPT,
+    );
+
+    let expected = "DSN=Sales;DRIVER=flex-odbc;Server={dialog;value};UID=app;Encrypt=true;Custom={a;b};Port=1433;Region=west;PWD=secret;Timeout=30;";
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(text(&out), expected);
+    assert_eq!(length, expected.len() as SQLSMALLINT);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_pwd_only_when_entered() {
+    let _fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    let env = alloc_env();
+    let dbc_without = alloc_connect(env);
+    let dbc_with = alloc_connect(env);
+    install([
+        submit(&[("Server", "db")]),
+        submit(&[("Server", "db"), ("PWD", "secret")]),
+    ]);
+    let mut out_without = [0u8; 256];
+    let mut out_with = [0u8; 256];
+
+    let (first, _) = connect_ansi(
+        dbc_without,
+        window(1234),
+        "Server=db;",
+        &mut out_without,
+        SQL_DRIVER_PROMPT,
+    );
+    let (second, _) = connect_ansi(
+        dbc_with,
+        window(1234),
+        "Server=db;",
+        &mut out_with,
+        SQL_DRIVER_PROMPT,
+    );
+
+    assert_eq!((first, second), (SQL_SUCCESS, SQL_SUCCESS));
+    assert!(!text(&out_without).contains("PWD="));
+    assert!(text(&out_with).contains("PWD=secret;"));
+    free_dbc(dbc_without);
+    free_dbc(dbc_with);
+    free_env(env);
+}
+
+#[test]
+fn driver_connect_prompt_does_not_persist() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    seed(
+        &fixture.ini(),
+        "Sales",
+        &[("Server", "dsn-server"), ("Port", "1111")],
+    );
+    let before: Vec<(String, String)> = fixture
+        .ini()
+        .read_dsn_in(Scope::User, "Sales")
+        .expect("read")
+        .expect("present")
+        .values()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+    let sources_before = fixture.ini().data_sources(Scope::User).expect("sources");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[("Server", "dialog"), ("PWD", "secret")])]);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) =
+        connect_ansi(dbc, window(1234), "DSN=Sales;", &mut out, SQL_DRIVER_PROMPT);
+
+    assert_eq!(return_code, SQL_SUCCESS);
+    let entry = fixture
+        .ini()
+        .read_dsn_in(Scope::User, "Sales")
+        .expect("read")
+        .expect("present");
+    let after: Vec<(String, String)> = entry
+        .values()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+    assert_eq!(before, after, "the prompt changed the registry entry");
+    assert_eq!(
+        fixture.ini().data_sources(Scope::User).expect("sources"),
+        sources_before
+    );
+    assert_eq!(entry.get("PWD"), None);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_truncation_01004() {
+    let _fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[("Server", "db")])]);
+    let mut out = [0xAAu8; 8];
+
+    let (return_code, length) =
+        connect_ansi(dbc, window(1234), "Server=db;", &mut out, SQL_DRIVER_PROMPT);
+
+    assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+    expect_state(dbc, "01004");
+    assert_eq!(&out[..7], b"Server=");
+    assert_eq!(out[7], 0);
+    assert_eq!(length, 44);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_null_output_length_only() {
+    let _fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[("Server", "db")])]);
+    let mut length: SQLSMALLINT = 0;
+
+    let return_code = unsafe {
+        let mut text = b"Server=db;\0".to_vec();
+        SQLDriverConnect(
+            dbc,
+            window(1234),
+            text.as_mut_ptr(),
+            SQL_NTS_LEN,
+            std::ptr::null_mut(),
+            0,
+            &mut length,
+            SQL_DRIVER_PROMPT,
+        )
+    };
+
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(length, 44);
+    assert_eq!(diag_count(dbc), 0);
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_prompt_w_mirrors_ansi() {
+    let _fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    let env = alloc_env();
+    let dbc_ansi = alloc_connect(env);
+    let dbc_wide = alloc_connect(env);
+    install([submit(&[("Server", "db")]), submit(&[("Server", "db")])]);
+    let mut out = [0u8; 256];
+    let mut out_wide = [0u16; 256];
+
+    let (ansi_code, ansi_length) = connect_ansi(
+        dbc_ansi,
+        window(1234),
+        "Server=db;",
+        &mut out,
+        SQL_DRIVER_PROMPT,
+    );
+    let (wide_code, wide_length) = connect_wide(
+        dbc_wide,
+        window(1234),
+        "Server=db;",
+        &mut out_wide,
+        SQL_DRIVER_PROMPT,
+    );
+
+    assert_eq!((ansi_code, wide_code), (SQL_SUCCESS, SQL_SUCCESS));
+    let ansi = text(&out);
+    assert_eq!(wide_text(&out_wide), ansi);
+    assert_eq!(ansi_length, ansi.len() as SQLSMALLINT);
+    assert_eq!(wide_length, ansi.encode_utf16().count() as SQLSMALLINT);
+    free_dbc(dbc_ansi);
+    free_dbc(dbc_wide);
+    free_env(env);
+}
+
+#[test]
+fn driver_connect_prompt_w_pair_safe_truncation() {
+    let _fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    let env = alloc_env();
+    let dbc_full = alloc_connect(env);
+    let dbc_short = alloc_connect(env);
+    install([
+        submit(&[("Server", "\u{1F600}\u{1F600}")]),
+        submit(&[("Server", "\u{1F600}\u{1F600}")]),
+    ]);
+    let mut full = [0u16; 256];
+
+    let (full_code, full_length) = connect_wide(
+        dbc_full,
+        window(1234),
+        "Server=db;",
+        &mut full,
+        SQL_DRIVER_PROMPT,
+    );
+    assert_eq!(full_code, SQL_SUCCESS);
+
+    let high = full
+        .iter()
+        .position(|unit| (0xD800..=0xDBFF).contains(unit))
+        .expect("a surrogate pair");
+    let mut short = [0u16; 256];
+    let (short_code, short_length) = connect_wide(
+        dbc_short,
+        window(1234),
+        "Server=db;",
+        &mut short[..high + 2],
+        SQL_DRIVER_PROMPT,
+    );
+
+    assert_eq!(short_code, SQL_SUCCESS_WITH_INFO);
+    expect_state(dbc_short, "01004");
+    assert_eq!(short_length, full_length);
+    let copied = short.iter().position(|unit| *unit == 0).expect("a NUL");
+    assert_eq!(copied, high, "the surrogate pair was split");
+    assert_eq!(&short[..high], &full[..high]);
+    free_dbc(dbc_full);
+    free_dbc(dbc_short);
+    free_env(env);
+}
