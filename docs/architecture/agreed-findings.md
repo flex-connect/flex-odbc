@@ -165,6 +165,11 @@ Fix them through the normal roles (`odbc-coder` for code, architect for docs).
 
 ### F11 — low — unbounded fetch loops
 
+- **Resolved:** `feat/fetch-loop-bounds` — each of the four listed loops caps at
+  `MAX_FETCH_ROWS = 2 * 100 + 1` (two host pages plus one) and panics if a
+  `SQL_SUCCESS` arrives past the cap, so a success-forever sidecar fails instead
+  of hanging. The sibling catalog test files named in `docs/deferred.md` keep
+  the pattern and are a follow-up.
 - Evidence: `test-harness/tests/statement_columns.rs:123-133`,
   `statement_tables.rs:87-97`, `statement_row_count.rs:64-70`,
   `statement_get_type_info.rs:109-119`.

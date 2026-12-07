@@ -12,6 +12,11 @@ use flex_odbc_test_harness::*;
 
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 
+/// Two host pages (`PAGE_SIZE` is 100) plus one row, above the largest
+/// expected result. A sidecar that returns `SQL_SUCCESS` forever instead of
+/// `SQL_NO_DATA` fails the test instead of looping unbounded.
+const MAX_FETCH_ROWS: usize = 2 * 100 + 1;
+
 const CUSTOMER_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
 const EMPTY_QUERY: &[u8] = b"select customer_id from customers where 1 = 0\0";
 const NON_QUERY: &[u8] = b"set nocount on\0";
@@ -61,9 +66,16 @@ fn statement_row_count() {
     // not change the count cached at execute time.
     execute(stmt, CUSTOMER_QUERY);
     assert_eq!(row_count(stmt), (SQL_SUCCESS, -1));
+    let mut fetched = 0;
     loop {
         match fetch(stmt) {
-            SQL_SUCCESS => {}
+            SQL_SUCCESS => {
+                fetched += 1;
+                assert!(
+                    fetched <= MAX_FETCH_ROWS,
+                    "SQLFetch returned more than {MAX_FETCH_ROWS} rows without SQL_NO_DATA"
+                );
+            }
             SQL_NO_DATA => break,
             other => panic!("fetch returned {other}"),
         }

@@ -2451,3 +2451,18 @@ driver behavior to resolve an item silently.
 - Needed: a follow-up test-only PR. F10's stated scope was the ABI tests and the
   harness library.
 
+## Fetch loop bounds (F11)
+
+### 2026-12-07 — Sibling catalog tests keep unbounded fetch loops — open
+- Found by: coder, while implementing `5-fetch-loop-bounds` (F11)
+- Observed: F11 listed four loops, which now cap at `MAX_FETCH_ROWS = 201`.
+  Six more test files still loop on `SQLFetch` until `SQL_NO_DATA` with no cap:
+  `test-harness/tests/statement_column_privileges.rs:89`,
+  `statement_foreign_keys.rs:136`, `statement_procedure_columns.rs:111`,
+  `statement_procedures.rs:83`, `statement_statistics.rs:108`, and
+  `statement_table_privileges.rs:81`. They were added after F11 was written and
+  are outside its listed scope.
+- Expected: the same `MAX_FETCH_ROWS` bound and overflow panic as the four F11
+  sites.
+- Needed: a follow-up test-only PR.
+
