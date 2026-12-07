@@ -986,22 +986,27 @@ driver behavior to resolve an item silently.
 
 ## SQLBindCol (Phase 2)
 
-### 2026-12-02 — SQLBindCol before execute and the ARD field API are not captured — open
+### 2026-12-02 — SQLBindCol before execute and the ARD field API are not captured — partially resolved (pre-execute capture open)
 - Found by: coder, while implementing `SQLBindCol` (Phase 2)
 - Observed: the host accepts a bind before the statement is executed and defers
   the column-number check to the first fetch; a binding to a column past the
   eventual result therefore fails that fetch with `07009`.
   `SQLGetDescField`/`SQLSetDescField` and
-  `SQL_ATTR_ROW_BIND_OFFSET_PTR` do not exist, and `SQLSetStmtAttr`/
-  `SQLGetStmtAttr` reject row-wise and offset behavior with `HYC00`, so an
-  application cannot adjust the ARD or use row-wise binding, arrays, or offsets.
+  `SQL_ATTR_ROW_BIND_OFFSET_PTR` did not exist, and `SQLSetStmtAttr`/
+  `SQLGetStmtAttr` rejected row-wise and offset behavior with `HYC00`, so an
+  application could not adjust the ARD or use row-wise binding, arrays, or
+  offsets.
 - Expected: the
   [SQLBindCol reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17)
   allows binding at any time; descriptor fields and row-wise/array binding are
   ADR 0003 sequencing step 3's `SQLSetStmtAttr`/descriptor work.
+- Resolved (2026-12-07, task `5-row-wise-binding`): the descriptor field API
+  landed in Phase 5, and `SQL_ATTR_ROW_BIND_TYPE`/`SQL_ATTR_ROW_BIND_OFFSET_PTR`
+  now store the ARD `SQL_DESC_BIND_TYPE`/`SQL_DESC_BIND_OFFSET_PTR` headers that
+  `SQLFetch` applies in row-wise mode. Only the pre-execute bind capture
+  remains open.
 - Needed: capture pre-execute binding (including a column outside the eventual
-  result) and the descriptor field API before pinning the deferred check's
-  fetch-time behavior; keep this slice column-wise and single-row.
+  result) before pinning the deferred check's fetch-time behavior.
 
 ### 2026-12-02 — SQLBindCol column out of range: reference 07009 vs capture SQL_SUCCESS — resolved
 - Found by: tester, while capturing `SQLBindCol` (Phase 2)
@@ -1043,7 +1048,7 @@ driver behavior to resolve an item silently.
   behavior.
 - Needed: none.
 
-### 2026-12-02 — Row-wise and array binding are not captured — open
+### 2026-12-02 — Array binding is not captured — open (row-wise binding resolved)
 - Found by: tester, while capturing `SQLBindCol` (Phase 2)
 - Observed: the fixture covers column-wise, single-row binding only.
   The `SQLSetStmtAttr`/`SQLGetStmtAttr` exports exist but reject
@@ -1056,8 +1061,15 @@ driver behavior to resolve an item silently.
   "Binding Offsets", "Binding Arrays", "Column-Wise Binding", and "Row-Wise
   Binding" sections; ADR 0003 sequencing step 3 assigns them to the
   `SQLSetStmtAttr`/descriptor work.
-- Needed: capture row-wise/array behavior from SQL Server before implementing
-  it; keep this slice column-wise and single-row.
+- Resolved (2026-12-07, task `5-row-wise-binding`): row-wise binding and bind
+  offsets are reference-derived, not captured (the queue record mandates no SQL
+  Server capture). `SQL_ATTR_ROW_BIND_TYPE` and `SQL_ATTR_ROW_BIND_OFFSET_PTR`
+  store the ARD headers, and `SQLFetch` applies the offset to the data and
+  indicator addresses in row-wise mode only; `SQL_ATTR_ROW_ARRAY_SIZE` stays 1.
+  Spec: `docs/test-specs/phase-5/sql-row-wise-binding.md`.
+- Needed: capture array binding (`SQL_ATTR_ROW_ARRAY_SIZE` above 1), the
+  row-status/rows-fetched pointers, and the element-size term from SQL Server
+  before implementing them.
 
 ### 2026-12-02 — SQLBindCol deferred C targets are captured only at bind time — open
 - Found by: tester, while capturing `SQLBindCol` (Phase 2)

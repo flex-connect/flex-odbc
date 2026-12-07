@@ -544,7 +544,8 @@ The host's accepted attribute sets (`sdk/src/odbc/attributes.rs`) contain
 exactly one character-valued attribute: `SQL_ATTR_CURRENT_CATALOG`, on the
 connection. Every accepted statement attribute is an integer or pointer
 (`MAX_ROWS`, `NOSCAN`, `RETRIEVE_DATA`, `QUERY_TIMEOUT`, `ROW_ARRAY_SIZE`,
-`ROW_BIND_TYPE`, `USE_BOOKMARKS`, `ASYNC_ENABLE`, `CURSOR_TYPE`,
+`ROW_BIND_TYPE`, `ROW_BIND_OFFSET_PTR`, `USE_BOOKMARKS`, `ASYNC_ENABLE`,
+`CURSOR_TYPE`,
 `CONCURRENCY`, `CURSOR_SCROLLABLE`, `CURSOR_SENSITIVITY`, `ENABLE_AUTO_IPD`,
 `ROW_NUMBER`). Confirmed against the ANSI spec's statement table
 (`docs/test-specs/phase-5/sql-attributes.md` lines 49-67). Therefore
