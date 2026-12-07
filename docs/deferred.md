@@ -1413,12 +1413,24 @@ driver behavior to resolve an item silently.
   for fractional truncation, `01004` only for right truncation of character
   data. `get_data_double_targets` pins `01S07`.
 
-### 2026-12-02 — SQL_C_WCHAR part reads can split a surrogate pair — open
+### 2026-12-02 — SQL_C_WCHAR part reads can split a surrogate pair — resolved
 - Found by: reviewer, while reviewing the `SQLGetData` C conversions (Phase 2)
 - Observed: `get_data` encodes to UTF-16LE and copies whole 2-byte units, so a
   non-BMP character can be split across calls. No capture covers one.
 - Expected: truncate on whole code points, like the CP_ACP DBCS case below.
-- Needed: make wide truncation code-point-aware or capture a non-BMP value.
+- Resolved: the `SQL_C_WCHAR` part-read path holds a high surrogate that would
+  end the copied units when the value continues, so no lone surrogate is
+  written; the next call completes the pair. `StrLen_or_IndPtr` (bytes remaining
+  at the start of the call), the NUL terminator, and `01004` are unchanged. The
+  reference truncates in bytes and is silent on surrogate boundaries, so the
+  pair hold is the host's documented choice, not a capture. The one-shot
+  bound-column (`SQLFetch`/`SQLBindCol`) truncation and ANSI/`CP_ACP` part reads
+  keep their behavior. Pinned by
+  `docs/test-specs/phase-2/sql-get-data-c-data-types.md` ("SQL_C_WCHAR
+  part-read pair safety") and the ABI tests `get_data_wchar_pair_part_read`,
+  `get_data_wchar_pair_exact_fit`, and
+  `get_data_wchar_pair_insufficient_buffer`. The ANSI/`CP_ACP` DBCS part-read
+  item below remains open.
 
 ### 2026-12-02 — SQLGetData argument-validation deviations — open
 - Found by: reviewer, while reviewing the `SQLGetData` C conversions (Phase 2)
