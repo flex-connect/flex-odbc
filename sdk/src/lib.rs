@@ -24,6 +24,6 @@ pub mod error;
 pub mod ipc;
 pub mod odbc;
 pub mod platform;
-pub mod session;
+pub(crate) mod session;
 pub mod setup;
 pub mod sidecar;
