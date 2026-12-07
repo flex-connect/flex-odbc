@@ -15,13 +15,15 @@ odbc-tester. The oracle is the roadmap's DM section, the deferred item's
 acceptance (`docs/deferred.md`), the existing `scripts/test-dm.ps1`
 provisioning/cleanup contract, and the frozen decisions below.
 
-## Decision: hosted runner, user-scope provisioning
+## Decision: hosted runner, system-scope driver and user-scope DSN
 
 Use a GitHub-hosted `windows-latest` runner with `.\scripts\test-dm.ps1
--Provision`. Do not add a self-hosted runner, a pre-provisioned DSN, or an HKLM
-registration: `-Provision` writes only HKCU user-scope keys (no administrator
-rights), removes exactly what it created, and an ephemeral runner makes the run
-reproducible. Record this choice in the task notes.
+-Provision`. The runner is elevated, so `-Provision` writes the driver key and
+`ODBC Drivers` value under `HKLM:\SOFTWARE\ODBC\ODBCINST.INI` (the Driver
+Manager resolves driver names from HKLM, not HKCU) and the test DSN as a user
+DSN under `HKCU:\SOFTWARE\ODBC\ODBC.INI`. It removes exactly what it created,
+and an ephemeral runner makes the run reproducible. Do not add a self-hosted
+runner or a pre-provisioned DSN. Record this choice in the task notes.
 
 ## Frozen decisions
 
@@ -44,9 +46,9 @@ reproducible. Record this choice in the task notes.
 3. Cache Cargo with the existing
    `${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}` key and restore
    prefix.
-4. Precondition: fail when an HKCU registration for `flex-odbc` or the
-   `flex-odbc Test` DSN already exists (driver key, `ODBC Drivers` value,
-   `ODBC Data Sources` value, DSN key). The run must exercise `-Provision`
+4. Precondition: assert the runner is elevated, then fail when an ODBC
+   registration already exists (HKLM driver key and `ODBC Drivers` value; HKCU
+   `ODBC Data Sources` value and DSN key). The run must exercise `-Provision`
    against the staged DLL, not a pre-existing registration.
 5. `.\scripts\build-sdk.ps1`: release driver DLL, setup DLL, debug Rust sample
    sidecar, and the staged `target\release\config\driver.properties`.
@@ -75,9 +77,10 @@ reproducible. Record this choice in the task notes.
 
 - `DEVELOPMENT.md`: the harness section and the Running block describe the
   required `dm-tier` job and its check name, the `build-sdk.ps1` →
-  `test-dm.ps1 -Provision -RequireRun -VerifyCleanup` sequence, HKCU-only
-  provisioning (no administrator rights, no HKLM), the hosted `windows-latest`
-  runner, and that `scripts/test.ps1` remains the hermetic local gate.
+  `test-dm.ps1 -Provision -RequireRun -VerifyCleanup` sequence, elevated
+  system-scope driver registration (HKLM) with a user-scope DSN (HKCU), the
+  hosted `windows-latest` runner, and that `scripts/test.ps1` remains the
+  hermetic local gate.
 - `docs/deferred.md`: the "No CI job runs the DM lifecycle" item is resolved by
   this task; the diagnostics/cleanup "provisioned run is pending" item records
   that the required CI job is the confirming run, whose first result is the

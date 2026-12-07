@@ -105,12 +105,19 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - name: Check for a pre-existing HKCU registration
+      - name: Check for pre-existing ODBC registrations
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $driverKey = "HKCU:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc"
-          $driverListKey = "HKCU:\SOFTWARE\ODBC\ODBCINST.INI\ODBC Drivers"
+
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+          if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+              throw "the dm-tier job requires an elevated runner to register the driver in HKLM"
+          }
+
+          $driverKey = "HKLM:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc"
+          $driverListKey = "HKLM:\SOFTWARE\ODBC\ODBCINST.INI\ODBC Drivers"
           $sourcesKey = "HKCU:\SOFTWARE\ODBC\ODBC.INI\ODBC Data Sources"
           $dsnKey = "HKCU:\SOFTWARE\ODBC\ODBC.INI\flex-odbc Test"
 
@@ -126,7 +133,7 @@ jobs:
               }
           }
           if ($leftovers) {
-              throw "a pre-existing HKCU registration exists: $($leftovers -join ', ')"
+              throw "a pre-existing ODBC registration exists: $($leftovers -join ', ')"
           }
 
       - name: Build SDK

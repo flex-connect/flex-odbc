@@ -592,8 +592,8 @@ driver behavior to resolve an item silently.
 - Expected: `docs/roadmap.md`'s required Driver Manager end-to-end tier.
 - Needed: add a Windows CI job that runs `.\scripts\build-sdk.ps1` and then
   `.\scripts\test-dm.ps1 -Provision`, requiring exit 0 and the absence of
-  leftover HKCU keys. Keep `scripts/test.ps1` unchanged so the default gate
-  stays hermetic. The same invocation now covers the query flow
+  leftover driver/DSN keys. Keep `scripts/test.ps1` unchanged so the default
+  gate stays hermetic. The same invocation now covers the query flow
   (`SQLExecDirect`, result metadata, mixed `SQLBindCol`/`SQLFetch`/`SQLGetData`,
   NULL, and truncation) through the Driver Manager on the lifecycle's
   connection; the bound-column `SQLGetData` `07009` screening is expected and
@@ -606,14 +606,19 @@ driver behavior to resolve an item silently.
   blocked `test-dm.ps1 -Provision`), so the provisioned runtime run remains
   with this CI item. Follow-up `6-dm-harness-diagnostics` extends the same
   tier.
-- Resolved (task `6-dm-ci`): `.github/workflows/ci.yml` adds the required
-  `dm-tier` job (`CI / Driver Manager tier (provisioned)`). On every push to
-  `main` and every pull request it runs `.\scripts\build-sdk.ps1` then
+- Resolved (task `6-dm-ci`; corrected 2026-12-07): `.github/workflows/ci.yml`
+  adds the required `dm-tier` job (`CI / Driver Manager tier (provisioned)`).
+  On every push to `main` and every pull request it runs
+  `.\scripts\build-sdk.ps1` then
   `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on a
-  GitHub-hosted `windows-latest` runner. The job fails when an HKCU registration
-  already exists, provisions only user-scope keys, requires the run to pass,
-  and verifies that the cleanup removed what it created. `scripts/test.ps1`
-  stays hermetic and DM-free.
+  GitHub-hosted `windows-latest` runner. The job asserts an elevated runner,
+  fails when an ODBC registration already exists, provisions the driver key and
+  `ODBC Drivers` value under HKLM `ODBCINST.INI` and the test DSN as a user DSN
+  under HKCU, requires the run to pass, and verifies that the cleanup removed
+  what it created. The original HKCU-only provisioning made `SQLConnectW`
+  return IM002 because the Driver Manager resolves driver names from HKLM; the
+  fix PR's own `dm-tier` check is the confirming run. `scripts/test.ps1` stays
+  hermetic and DM-free.
 
 ### 2026-12-07 — DM diagnostics and cleanup coverage is implemented; the provisioned run is pending — open
 - Found by: architect, while implementing `6-dm-harness-diagnostics`
