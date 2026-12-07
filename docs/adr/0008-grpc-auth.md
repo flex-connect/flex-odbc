@@ -368,7 +368,13 @@ implement the host client:
   validates a configured bearer token on every call (including cancel) before
   dispatch, requires a client certificate when a client CA is configured, and
   never logs the token or key material. The Rust sample `--grpc` mode uses it.
+- **End-to-end conformance, landed (`7-grpc-conformance`).** The harness
+  proves the client contract end to end: a wrong token is an establish failure
+  (`08001`), a missing loopback credential is `IM001`, mutual TLS without a
+  client certificate is `08001`, and the in-process CSV session runs the
+  lifecycle and golden tiers. The ADR 0008 §6 five-second `ABORT_GRACE`
+  channel-teardown backstop is not implemented in v1 (see
+  `docs/deferred.md`).
 - **Queued:** `7-grpc-server-sdks-csharp-java` implements the same server
-  contract in the other languages; `7-grpc-conformance` adds the end-to-end
-  harness path. ADR 0007 remains the parent decision for selector, framing,
-  session fate, and the security model.
+  contract in the other languages. ADR 0007 remains the parent decision for
+  selector, framing, session fate, and the security model.

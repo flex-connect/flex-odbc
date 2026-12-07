@@ -140,7 +140,9 @@ fn exec_direct(
         Err(error) => {
             stmt.diags
                 .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            env.shutdown();
+            if !error.transport_applied_fate() {
+                env.shutdown();
+            }
             SQL_ERROR
         }
     }
@@ -312,7 +314,9 @@ fn prepare(
         Err(error) => {
             stmt.diags
                 .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            env.shutdown();
+            if !error.transport_applied_fate() {
+                env.shutdown();
+            }
             SQL_ERROR
         }
     }
@@ -623,7 +627,9 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
             Err(error) => {
                 stmt.diags
                     .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-                env.shutdown();
+                if !error.transport_applied_fate() {
+                    env.shutdown();
+                }
                 SQL_ERROR
             }
         }
@@ -952,7 +958,9 @@ pub unsafe extern "system" fn SQLDescribeParam(
             Err(error) => {
                 stmt.diags
                     .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-                env.shutdown();
+                if !error.transport_applied_fate() {
+                    env.shutdown();
+                }
                 return SQL_ERROR;
             }
         };
@@ -1190,7 +1198,9 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
                 Err(error) => {
                     stmt.diags
                         .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-                    env.shutdown();
+                    if !error.transport_applied_fate() {
+                        env.shutdown();
+                    }
                     return SQL_ERROR;
                 }
             };
@@ -2157,7 +2167,9 @@ unsafe fn tables(
         Err(error) => {
             stmt.diags
                 .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            env.shutdown();
+            if !error.transport_applied_fate() {
+                env.shutdown();
+            }
             SQL_ERROR
         }
     }
@@ -2358,7 +2370,9 @@ unsafe fn columns(
         Err(error) => {
             stmt.diags
                 .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            env.shutdown();
+            if !error.transport_applied_fate() {
+                env.shutdown();
+            }
             SQL_ERROR
         }
     }
@@ -2595,7 +2609,9 @@ unsafe fn primary_keys(
         Err(error) => {
             stmt.diags
                 .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            env.shutdown();
+            if !error.transport_applied_fate() {
+                env.shutdown();
+            }
             SQL_ERROR
         }
     }
@@ -2817,7 +2833,9 @@ unsafe fn statistics(
         Err(error) => {
             stmt.diags
                 .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            env.shutdown();
+            if !error.transport_applied_fate() {
+                env.shutdown();
+            }
             SQL_ERROR
         }
     }
@@ -3048,7 +3066,9 @@ unsafe fn foreign_keys(
         Err(error) => {
             stmt.diags
                 .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            env.shutdown();
+            if !error.transport_applied_fate() {
+                env.shutdown();
+            }
             SQL_ERROR
         }
     }
@@ -3266,7 +3286,9 @@ unsafe fn procedures(
         Err(error) => {
             stmt.diags
                 .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            env.shutdown();
+            if !error.transport_applied_fate() {
+                env.shutdown();
+            }
             SQL_ERROR
         }
     }
@@ -3473,7 +3495,9 @@ unsafe fn table_privileges(
         Err(error) => {
             stmt.diags
                 .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            env.shutdown();
+            if !error.transport_applied_fate() {
+                env.shutdown();
+            }
             SQL_ERROR
         }
     }
@@ -3708,7 +3732,9 @@ unsafe fn column_privileges(
         Err(error) => {
             stmt.diags
                 .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            env.shutdown();
+            if !error.transport_applied_fate() {
+                env.shutdown();
+            }
             SQL_ERROR
         }
     }
@@ -3927,7 +3953,9 @@ unsafe fn procedure_columns(
         Err(error) => {
             stmt.diags
                 .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            env.shutdown();
+            if !error.transport_applied_fate() {
+                env.shutdown();
+            }
             SQL_ERROR
         }
     }

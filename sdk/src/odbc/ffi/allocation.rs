@@ -110,7 +110,9 @@ pub unsafe extern "system" fn SQLAllocHandle(
                             0,
                             format!("Sidecar communication failed: {error}"),
                         );
-                        env.shutdown();
+                        if !error.transport_applied_fate() {
+                            env.shutdown();
+                        }
                         SQL_ERROR
                     }
                 }

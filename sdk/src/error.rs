@@ -217,6 +217,17 @@ impl IpcError {
     pub fn is_auth_failure(&self) -> bool {
         matches!(self, Self::Unauthenticated)
     }
+
+    /// Whether the transport already applied this error's session fate.
+    ///
+    /// A missed deadline follows the transport's own policy (the pipe kills
+    /// and reaps the sidecar; gRPC cancels the in-flight RPC and keeps the
+    /// session), and `Aborted` is the gRPC per-request sentinel. A caller must
+    /// not tear the session down again for either; every other error remains
+    /// fatal and shuts the sidecar down.
+    pub fn transport_applied_fate(&self) -> bool {
+        matches!(self, Self::Timeout { .. } | Self::Aborted)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

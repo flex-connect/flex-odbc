@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+#[cfg(feature = "grpc")]
+use flex_odbc_test_harness::grpc_conformance;
 use flex_odbc_test_harness::{
     DriverMode, SIDECAR_COMMANDS_ENV, SidecarConfig, configured_sidecar_commands, dm,
     function_baseline_replay, function_baselines, query_baseline_replay, query_baselines,
@@ -24,6 +26,7 @@ fn run() -> Result<bool, String> {
     let mut explicit_sidecar = false;
     let mut dsn: Option<String> = None;
     let mut do_dm = false;
+    let mut do_grpc = false;
     let mut do_replay = false;
     let mut do_queries = false;
     let mut args = std::env::args().skip(1);
@@ -41,6 +44,7 @@ fn run() -> Result<bool, String> {
                 explicit_sidecar = true;
             }
             "--dm" => do_dm = true,
+            "--grpc" => do_grpc = true,
             "--dsn" => dsn = Some(args.next().ok_or("--dsn needs a name")?),
             "--replay" => do_replay = true,
             "--queries" => do_queries = true,
@@ -49,6 +53,45 @@ fn run() -> Result<bool, String> {
                 return Ok(true);
             }
             other => return Err(format!("unknown argument '{other}'\n\n{}", usage())),
+        }
+    }
+
+    if do_grpc {
+        #[cfg(not(feature = "grpc"))]
+        {
+            return Err(format!(
+                "--grpc requires a build with the `grpc` feature\n\n{}",
+                usage()
+            ));
+        }
+        #[cfg(feature = "grpc")]
+        {
+            if explicit_sidecar {
+                return Err(format!(
+                    "--grpc cannot be combined with --sidecar; the in-process server replaces it\n\n{}",
+                    usage()
+                ));
+            }
+            if do_dm {
+                return Err(format!(
+                    "--grpc cannot be combined with --dm\n\n{}",
+                    usage()
+                ));
+            }
+            if dsn.is_some() {
+                return Err(format!(
+                    "--grpc cannot be combined with --dsn\n\n{}",
+                    usage()
+                ));
+            }
+            let Some(mode) = mode else {
+                return Err(format!(
+                    "--grpc needs --library or --dll <path>\n\n{}",
+                    usage()
+                ));
+            };
+            println!("mode: {mode:?}");
+            return grpc_conformance::run_cli(&mode, do_replay, do_queries);
         }
     }
 
@@ -233,6 +276,7 @@ fn newest_driver_dll() -> Option<PathBuf> {
 
 fn usage() -> &'static str {
     "Usage: flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries] [--sidecar <command>]...
+       flex-odbc-test-harness [--library | --dll <path>] --grpc [--replay] [--queries]
        flex-odbc-test-harness --dm --dsn <name>
 
 Runs the SDK conformance lifecycle (connect, reconnect, disconnect, SQLConnect,
@@ -243,7 +287,9 @@ against the captured query baselines. Both flags may be combined. With --dm,
 runs the environment/connection lifecycle, the execute/fetch/get-data query
 coverage, and the diagnostics and disconnect/cleanup coverage through the
 Windows Driver Manager against an already-registered driver and DSN; it is
-opt-in and not part of scripts/test.ps1.
+opt-in and not part of scripts/test.ps1. With --grpc, runs the same lifecycle,
+--replay, and --queries tiers against an in-process CSV server over the gRPC
+transport instead of spawning sidecars.
 
   --library            Use the SDK library linked into this harness.
   --dll <path>         Load a built flex_odbc DLL (default: target/release/flex_odbc.dll
@@ -254,6 +300,10 @@ opt-in and not part of scripts/test.ps1.
   --sidecar <command>  Sidecar command line; repeat for multiple implementations.
                        If omitted, reads newline-separated commands from
                        FLEX_ODBC_CONFORMANCE_SIDECARS.
+  --grpc               Run against the in-process gRPC TLS server (one CSV
+                       session per channel). Requires --library or --dll and a
+                       build with the `grpc` feature; cannot be combined with
+                       --sidecar, --dm, or --dsn. Honors --replay and --queries.
   --dm                 Run the Driver Manager lifecycle through odbc32.dll:
                        allocate the environment, set SQL_ATTR_ODBC_VERSION,
                        allocate and connect the DBC with SQLConnectW, then run
@@ -272,6 +322,7 @@ opt-in and not part of scripts/test.ps1.
 
 Example:
   flex-odbc-test-harness --dll target/release/flex_odbc.dll --sidecar \"my-sidecar --flag\"
+  flex-odbc-test-harness --library --grpc --queries
   flex-odbc-test-harness --dm --dsn \"flex-odbc Test\""
 }
 

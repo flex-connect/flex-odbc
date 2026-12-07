@@ -239,6 +239,8 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/setup_config_dsn.rs` | 35 | `ConfigDSN` add/configure/remove, scope, request precedence, provider modes, secrets, `flags.test`, and the non-null-`HWND` dialog with scripted overwrite/remove confirmations |
 | SDK conformance | `test-harness/tests/setup_connection_tester.rs` | 5 | The dialog's `HostConnectionTester` against the mock: one spawn per Test, reaping on success/failure, inline discovery/spawn failures, and the no-write guarantee |
 | SDK conformance | `test-harness/tests/dm_cli.rs` | 5 | Hermetic `--dm`/`--dsn` usage validation; no Driver Manager load and no registry access |
+| gRPC end-to-end | `test-harness/tests/grpc_conformance.rs` | 13 | Feature build: in-process TLS CSV and stub sessions, establish/auth failures, timeout fate, cancel, server shutdown, and the `--grpc` CLI |
+| gRPC CLI usage (default build) | `test-harness/tests/cli_usage.rs` | 1 | `--grpc` names the missing feature instead of falling back to pipe |
 | Client simulator | `tools/client-simulator/src/**` | 32 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
 | C# sample | `samples/csharp-sample/test` | 88 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
@@ -246,6 +248,17 @@ The test tiers are:
 
 `docs/conformance-matrix.md` maps each of the 83 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
+
+The gRPC end-to-end tier is feature-gated because it needs the server SDK,
+tonic, and `rcgen`: `test-harness/tests/grpc_conformance.rs` runs only with
+`--features grpc` (always `--test-threads=1`, since `GrpcConfig` mutates
+`FLEX_ODBC_CONFIG` and `FLEX_ODBC_SAMPLE_DATA`). It starts a real TLS listener
+on loopback with minted PKI and either a CSV session that routes through the
+Rust sample's unchanged `RequestRouter` or a stub session with delay, block,
+mismatched-id, wrong-body, and oversize faults, then drives the same
+`DriverApi` lifecycle, query, and function-replay tiers. The default-build
+half of the CLI usage scenario is the ungated `test-harness/tests/cli_usage.rs`;
+the feature-build half is in the gated file.
 
 The setup tiers are added by ADR 0005: unit tests under `sdk/src/setup/**`
 (schema, DSN registry, merge/normalize, provider contract, the engine's mode

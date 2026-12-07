@@ -1,7 +1,10 @@
 //! Inter-process transport abstraction.
 //!
-//! `ipc.mode` selects the pipe transport only. A socket or gRPC transport is
-//! not an `ipc.mode`: it needs its own ADR and security model (ADR 0002 §7).
+//! `transport.type` selects the message channel: `pipe` (the default) or the
+//! gRPC remote transport (ADR 0007; `sdk/src/ipc/grpc.rs`, behind the `grpc`
+//! feature). `ipc.mode` is the pipe's own setting and is not a transport
+//! switch. Security for a network endpoint is part of the gRPC transport
+//! (ADR 0008).
 //!
 //! ## The session seam
 //!

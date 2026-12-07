@@ -369,8 +369,17 @@ For gRPC:
   close, exactly-once session cleanup, and stderr-only logging. The Rust sample
   serves its unchanged `CsvBackend` + `RequestRouter` through it with
   `--grpc`. The crate's default build compiles no tonic.
-- **Not implemented:** the C# and Java server SDKs (`7-grpc-server-sdks-*`),
-  the end-to-end gRPC conformance path (`7-grpc-conformance`), and
-  deployment. This ADR records the decisions they must follow; it does not
-  implement them. The authentication-material contract is recorded in ADR
-  0008.
+- **End-to-end conformance, landed (`7-grpc-conformance`):**
+  `test-harness/tests/grpc_conformance.rs` (feature `grpc`) starts an in-process
+  TLS server with minted PKI and drives the same `DriverApi` lifecycle, query,
+  and function-replay tiers over the remote transport, including the
+  `transport_applied_fate` host rule: a missed deadline loses the request, not
+  the session. The harness CLI's `--grpc` path runs the lifecycle and golden
+  tiers against the in-process CSV session, and a new CI `grpc-conformance`
+  job keeps the feature build green.
+- **Not implemented:** the C# and Java server SDKs
+  (`7-grpc-server-sdks-csharp-java`) and deployment. There is no remote
+  endpoint provisioning, certificate rotation, or server-side idle session
+  policy beyond the bounded close. This ADR records the decisions they must
+  follow; it does not implement them. The authentication-material contract is
+  recorded in ADR 0008.

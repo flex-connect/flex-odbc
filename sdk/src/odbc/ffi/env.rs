@@ -312,7 +312,9 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                             0,
                             format!("Sidecar communication failed: {error}"),
                         );
-                        env.shutdown();
+                        if !error.transport_applied_fate() {
+                            env.shutdown();
+                        }
                         SQL_ERROR
                     }
                 }
@@ -372,6 +374,10 @@ mod tests {
 
     #[cfg(feature = "grpc")]
     use crate::ipc::grpc::test_support::{TestServer, WAIT};
+    #[cfg(feature = "grpc")]
+    use crate::odbc::ffi::connection::SQLDriverConnect;
+    #[cfg(feature = "grpc")]
+    use crate::odbc::ffi::statement::SQLExecDirect;
     #[cfg(feature = "grpc")]
     use crate::test_certs::TlsIdentity;
 
@@ -635,14 +641,28 @@ mod tests {
     /// file) beside its `driver.properties`.
     #[cfg(feature = "grpc")]
     fn grpc_tls_config(dir: &Path, endpoint: &str, identity: &TlsIdentity) -> PathBuf {
+        grpc_tls_config_with_timeout(dir, endpoint, identity, None)
+    }
+
+    /// Like [`grpc_tls_config`], with an optional `ipc.timeout.ms`.
+    #[cfg(feature = "grpc")]
+    fn grpc_tls_config_with_timeout(
+        dir: &Path,
+        endpoint: &str,
+        identity: &TlsIdentity,
+        timeout_ms: Option<u64>,
+    ) -> PathBuf {
         let ca = write_material(dir, "ca.pem", identity.ca_cert.as_bytes());
         let token = write_material(dir, "token", b"env-token\n");
+        let timeout = timeout_ms
+            .map(|timeout_ms| format!("ipc.timeout.ms={timeout_ms}\n"))
+            .unwrap_or_default();
         write_config(
             dir,
             &format!(
                 "transport.type=grpc\ntransport.endpoint={endpoint}\nprotocol.type=protobuf\n\
                  transport.tls.ca={}\ntransport.tls.server_name=localhost\n\
-                 transport.token.file={}\n",
+                 transport.token.file={}\n{timeout}",
                 ca.display(),
                 token.display()
             ),
@@ -896,6 +916,153 @@ mod tests {
 
         assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
         free_environment(env_handle);
+    }
+
+    /// Answers every call successfully, but holds the first `exec_direct` for
+    /// 600 ms and reports when that handler finishes. A host deadline of 200 ms
+    /// misses while the handler keeps running on its blocking task.
+    #[cfg(feature = "grpc")]
+    struct DelayedExecServer {
+        delayed: AtomicBool,
+        completed: std::sync::mpsc::Sender<()>,
+    }
+
+    #[cfg(feature = "grpc")]
+    #[async_trait]
+    impl SidecarService for DelayedExecServer {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, Status> {
+            let request = request.into_inner();
+            let request_id = request.request_id;
+            let body = match request.body {
+                Some(request::Body::Hello(_)) => response::Body::Hello(HelloResponse {
+                    version: PROTOCOL_VERSION,
+                    implementation: "test".to_owned(),
+                    supports_cancel: true,
+                }),
+                Some(request::Body::ExecDirect(_))
+                    if !self.delayed.swap(true, Ordering::SeqCst) =>
+                {
+                    let completed = self.completed.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        std::thread::sleep(Duration::from_millis(600));
+                        let _ = completed.send(());
+                    })
+                    .await;
+                    response::Body::Operation(OperationResponse {
+                        success: true,
+                        ..Default::default()
+                    })
+                }
+                _ => response::Body::Operation(OperationResponse {
+                    success: true,
+                    connection_id: 1,
+                    ..Default::default()
+                }),
+            };
+            Ok(TonicResponse::new(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id,
+                body: Some(body),
+            }))
+        }
+    }
+
+    #[cfg(feature = "grpc")]
+    #[test]
+    fn established_timeout_keeps_the_session_alive() {
+        let identity = TlsIdentity::generate();
+        let (completed_tx, completed_rx) = std::sync::mpsc::channel();
+        let server = TestServer::start_tls(
+            DelayedExecServer {
+                delayed: AtomicBool::new(false),
+                completed: completed_tx,
+            },
+            &identity,
+            false,
+        );
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path =
+            grpc_tls_config_with_timeout(temp.path(), server.endpoint(), &identity, Some(200));
+        let _config = ConfigGuard::set(&path);
+
+        let env_handle = allocate_environment();
+        let env_id = handles::from_handle(env_handle).expect("handle");
+        let env = handles::get_env(env_id).expect("env");
+
+        let mut dbc: SQLHANDLE = std::ptr::null_mut();
+        // SAFETY: `dbc` is writable and the environment handle is live.
+        assert_eq!(
+            unsafe { SQLAllocHandle(SQL_HANDLE_DBC, env_handle, &mut dbc) },
+            SQL_SUCCESS
+        );
+        let mut input = b"DSN=test;\0".to_vec();
+        let mut output = [0u8; 128];
+        // SAFETY: the input is NUL-terminated and the output is writable.
+        assert_eq!(
+            unsafe {
+                SQLDriverConnect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    SQL_NTS,
+                    output.as_mut_ptr(),
+                    output.len() as SQLSMALLINT,
+                    std::ptr::null_mut(),
+                    SQL_DRIVER_NOPROMPT,
+                )
+            },
+            SQL_SUCCESS,
+            "the connection establishes before the delayed call"
+        );
+
+        let mut stmt: SQLHANDLE = std::ptr::null_mut();
+        // SAFETY: `stmt` is writable and `dbc` is a connected handle.
+        assert_eq!(
+            unsafe { SQLAllocHandle(SQL_HANDLE_STMT, dbc, &mut stmt) },
+            SQL_SUCCESS
+        );
+
+        let mut sql = b"select 1\0".to_vec();
+        // SAFETY: the statement is live and the text is NUL-terminated.
+        assert_eq!(
+            unsafe { SQLExecDirect(stmt, sql.as_mut_ptr(), SQL_NTS.into()) },
+            SQL_ERROR,
+            "the delayed call misses the 200 ms deadline"
+        );
+        let stmt_id = handles::from_handle(stmt).expect("stmt handle");
+        let statement = handles::get_stmt(stmt_id).expect("stmt");
+        assert_eq!(statement.diags.records()[0].state_str(), "08S01");
+
+        let sidecar = handles::lock(&env.sidecar)
+            .as_ref()
+            .cloned()
+            .expect("the session survives the timeout");
+        assert!(
+            !sidecar.session_is_dead(),
+            "a per-request timeout must not kill the gRPC session"
+        );
+        assert_eq!(server.live_connections(), 1, "the channel stays open");
+
+        completed_rx
+            .recv_timeout(WAIT)
+            .expect("the delayed handler finishes");
+
+        // SAFETY: the statement is live and the text is NUL-terminated.
+        assert_eq!(
+            unsafe { SQLExecDirect(stmt, sql.as_mut_ptr(), SQL_NTS.into()) },
+            SQL_SUCCESS,
+            "a later call succeeds on the same session"
+        );
+        assert_eq!(server.live_connections(), 1);
+
+        assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_STMT, stmt) }, SQL_SUCCESS);
+        assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
+        free_environment(env_handle);
+        wait_for_live(&server, 0);
     }
 
     #[test]

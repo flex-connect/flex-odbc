@@ -1,0 +1,566 @@
+//! End-to-end gRPC conformance (Phase 7; ADR 0007, ADR 0008).
+//!
+//! These scenarios need a real loopback listener, minted TLS material, and a
+//! per-channel CSV session, so they live in the feature-gated harness module.
+//! Every test installs a `GrpcConfig` that mutates process-global environment
+//! variables; the file must run with `--test-threads=1`.
+
+#![cfg(feature = "grpc")]
+
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use flex_odbc_test_harness::grpc_conformance::{
+    GrpcConfig, GrpcConfigOptions, Pki, StubCall, StubFactory, WAIT, start_csv_server,
+    wait_for_live,
+};
+use flex_odbc_test_harness::{
+    DriverApi, LibraryDriver, SQL_ATTR_ODBC_VERSION, SQL_C_CHAR, SQL_ERROR, SQL_HANDLE_DBC,
+    SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NTS, SQL_NULL_DATA, SQL_OV_ODBC3, SQL_SUCCESS,
+    function_baseline_replay, function_baselines, query_baseline_replay, query_baselines,
+};
+
+const TOKEN: &str = "matrix-token";
+
+fn options<'a>(ca_pem: &'a str, token: Option<&'a str>) -> GrpcConfigOptions<'a> {
+    GrpcConfigOptions {
+        ca_pem,
+        token,
+        client: None,
+        timeout_ms: None,
+    }
+}
+
+fn driver() -> LibraryDriver {
+    LibraryDriver::default()
+}
+
+fn allocate_env(driver: &dyn DriverApi) -> flex_odbc_test_harness::SQLHANDLE {
+    let (return_code, env) = driver.alloc_handle(SQL_HANDLE_ENV, std::ptr::null_mut());
+    assert_eq!(return_code, SQL_SUCCESS, "SQLAllocHandle(ENV)");
+    assert!(!env.is_null());
+    env
+}
+
+fn allocate_dbc(
+    driver: &dyn DriverApi,
+    env: flex_odbc_test_harness::SQLHANDLE,
+) -> flex_odbc_test_harness::SQLHANDLE {
+    let (return_code, dbc) = driver.alloc_handle(SQL_HANDLE_DBC, env);
+    assert_eq!(return_code, SQL_SUCCESS, "SQLAllocHandle(DBC)");
+    assert!(!dbc.is_null());
+    dbc
+}
+
+fn connect(
+    driver: &dyn DriverApi,
+    dbc: flex_odbc_test_harness::SQLHANDLE,
+) -> flex_odbc_test_harness::SQLRETURN {
+    let mut input = b"DSN=grpc;\0".to_vec();
+    let mut output = [0u8; 128];
+    driver.driver_connect(dbc, &mut input, &mut output).0
+}
+
+fn allocate_and_connect(
+    driver: &dyn DriverApi,
+) -> (
+    flex_odbc_test_harness::SQLHANDLE,
+    flex_odbc_test_harness::SQLHANDLE,
+) {
+    let env = allocate_env(driver);
+    assert_eq!(
+        driver.set_env_attr(
+            env,
+            SQL_ATTR_ODBC_VERSION,
+            SQL_OV_ODBC3 as flex_odbc_test_harness::SQLLEN
+        ),
+        SQL_SUCCESS
+    );
+    let dbc = allocate_dbc(driver, env);
+    assert_eq!(
+        connect(driver, dbc),
+        SQL_SUCCESS,
+        "SQLDriverConnect: {}",
+        driver.diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    (env, dbc)
+}
+
+fn allocate_stmt(
+    driver: &dyn DriverApi,
+    dbc: flex_odbc_test_harness::SQLHANDLE,
+) -> flex_odbc_test_harness::SQLHANDLE {
+    let (return_code, stmt) = driver.alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(return_code, SQL_SUCCESS, "SQLAllocHandle(STMT)");
+    assert!(!stmt.is_null());
+    stmt
+}
+
+fn exec_query(
+    driver: &dyn DriverApi,
+    stmt: flex_odbc_test_harness::SQLHANDLE,
+    sql: &str,
+) -> flex_odbc_test_harness::SQLRETURN {
+    let mut text = sql.as_bytes().to_vec();
+    text.push(0);
+    driver.exec_direct(
+        stmt,
+        Some(text.as_mut_slice()),
+        SQL_NTS as flex_odbc_test_harness::SQLINTEGER,
+    )
+}
+
+fn free_quietly(
+    driver: &dyn DriverApi,
+    handle_type: flex_odbc_test_harness::SQLSMALLINT,
+    handle: flex_odbc_test_harness::SQLHANDLE,
+) {
+    if !handle.is_null() {
+        let _ = driver.free_handle(handle_type, handle);
+    }
+}
+
+#[test]
+fn grpc_lifecycle_and_free_env_close() {
+    let pki = Pki::generate();
+    let server = start_csv_server(&pki, Some(TOKEN), None);
+    let config = GrpcConfig::new(server.local_addr(), options(&pki.server_cert, Some(TOKEN)));
+
+    let driver = driver();
+    let env = allocate_env(&driver);
+    assert_eq!(
+        driver.set_env_attr(
+            env,
+            SQL_ATTR_ODBC_VERSION,
+            SQL_OV_ODBC3 as flex_odbc_test_harness::SQLLEN
+        ),
+        SQL_SUCCESS
+    );
+    let dbc = allocate_dbc(&driver, env);
+    assert_eq!(
+        connect(&driver, dbc),
+        SQL_SUCCESS,
+        "{}",
+        driver.diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let stmt = allocate_stmt(&driver, dbc);
+    assert_eq!(
+        exec_query(
+            &driver,
+            stmt,
+            "select customer_id from customers order by customer_id"
+        ),
+        SQL_SUCCESS,
+        "{}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(driver.fetch(stmt), SQL_SUCCESS);
+    let (return_code, indicator, bytes) = driver.get_data_bytes(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(return_code, SQL_SUCCESS, "SQLGetData");
+    assert_ne!(indicator, SQL_NULL_DATA);
+    assert!(!bytes.is_empty());
+
+    assert_eq!(driver.disconnect(dbc), SQL_SUCCESS);
+    free_quietly(&driver, SQL_HANDLE_STMT, stmt);
+    free_quietly(&driver, SQL_HANDLE_DBC, dbc);
+    assert_eq!(driver.free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    wait_for_live(&server, 0);
+    drop(config);
+}
+
+#[test]
+fn grpc_query_tier_matches_the_captured_baselines() {
+    let pki = Pki::generate();
+    let server = start_csv_server(&pki, Some(TOKEN), None);
+    let _config = GrpcConfig::new(server.local_addr(), options(&pki.server_cert, Some(TOKEN)));
+
+    let driver = driver();
+    let cases = query_baselines::query_cases().expect("query baselines load");
+    let outcomes = query_baseline_replay::run_query_cases(&driver, &cases);
+    let failures: Vec<_> = outcomes
+        .iter()
+        .filter_map(|outcome| {
+            outcome
+                .result
+                .as_ref()
+                .err()
+                .map(|error| format!("{}: {error}", outcome.name))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{failures:#?}");
+    assert_eq!(outcomes.len(), cases.len());
+}
+
+#[test]
+fn grpc_function_replay_runs_against_the_server() {
+    let pki = Pki::generate();
+    let server = start_csv_server(&pki, Some(TOKEN), None);
+    let _config = GrpcConfig::new(server.local_addr(), options(&pki.server_cert, Some(TOKEN)));
+
+    let driver = driver();
+    let document = function_baselines::load(&function_baselines::baselines_path())
+        .expect("function baselines load");
+    let summary = function_baseline_replay::replay_document(&driver, &document);
+    assert!(
+        summary.failed.is_empty(),
+        "replay failures: {:#?}",
+        summary.failed
+    );
+}
+
+#[test]
+fn wrong_token_is_an_establish_failure_with_08001() {
+    let pki = Pki::generate();
+    let server = start_csv_server(&pki, Some("server-token"), None);
+    let _config = GrpcConfig::new(
+        server.local_addr(),
+        options(&pki.server_cert, Some("client-token")),
+    );
+
+    let driver = driver();
+    let env = allocate_env(&driver);
+    wait_for_live(&server, 0);
+
+    let dbc = allocate_dbc(&driver, env);
+    assert_eq!(connect(&driver, dbc), SQL_ERROR);
+    flex_odbc_test_harness::expect_sqlstate(SQL_HANDLE_DBC, dbc, "08001", "wrong token");
+    wait_for_live(&server, 0);
+
+    let started = Instant::now();
+    assert_eq!(connect(&driver, dbc), SQL_ERROR);
+    flex_odbc_test_harness::expect_sqlstate(SQL_HANDLE_DBC, dbc, "08001", "wrong token retry");
+    assert!(
+        started.elapsed() < WAIT,
+        "a host-only environment retries without I/O"
+    );
+
+    free_quietly(&driver, SQL_HANDLE_DBC, dbc);
+    free_quietly(&driver, SQL_HANDLE_ENV, env);
+}
+
+#[test]
+fn missing_credential_is_im001() {
+    let pki = Pki::generate();
+    let server = start_csv_server(&pki, Some(TOKEN), None);
+    let _config = GrpcConfig::new(
+        server.local_addr(),
+        GrpcConfigOptions {
+            ca_pem: &pki.server_cert,
+            token: None,
+            client: None,
+            timeout_ms: None,
+        },
+    );
+
+    let driver = driver();
+    let env = allocate_env(&driver);
+    let dbc = allocate_dbc(&driver, env);
+    assert_eq!(connect(&driver, dbc), SQL_ERROR);
+    flex_odbc_test_harness::expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "IM001",
+        "missing loopback credential",
+    );
+    wait_for_live(&server, 0);
+
+    free_quietly(&driver, SQL_HANDLE_DBC, dbc);
+    free_quietly(&driver, SQL_HANDLE_ENV, env);
+}
+
+#[test]
+fn mutual_tls_requires_a_client_certificate() {
+    let pki = Pki::generate();
+    let server = start_csv_server(&pki, None, Some(&pki.client_cert));
+
+    // A token satisfies local loopback validation, but the server requires a
+    // client certificate, so the TLS handshake is an establish failure.
+    let without_cert = GrpcConfig::new(
+        server.local_addr(),
+        options(&pki.server_cert, Some("unused-token")),
+    );
+    let driver = driver();
+    let env = allocate_env(&driver);
+    let dbc = allocate_dbc(&driver, env);
+    assert_eq!(connect(&driver, dbc), SQL_ERROR);
+    flex_odbc_test_harness::expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08001",
+        "mutual TLS without a client certificate",
+    );
+    wait_for_live(&server, 0);
+    free_quietly(&driver, SQL_HANDLE_DBC, dbc);
+    free_quietly(&driver, SQL_HANDLE_ENV, env);
+    drop(without_cert);
+
+    let with_cert = GrpcConfig::new(
+        server.local_addr(),
+        GrpcConfigOptions {
+            ca_pem: &pki.server_cert,
+            token: None,
+            client: Some((&pki.client_cert, &pki.client_key)),
+            timeout_ms: None,
+        },
+    );
+    let env = allocate_env(&driver);
+    let dbc = allocate_dbc(&driver, env);
+    assert_eq!(
+        connect(&driver, dbc),
+        SQL_SUCCESS,
+        "{}",
+        driver.diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(server.live_connections(), 1);
+    assert_eq!(driver.disconnect(dbc), SQL_SUCCESS);
+    free_quietly(&driver, SQL_HANDLE_DBC, dbc);
+    free_quietly(&driver, SQL_HANDLE_ENV, env);
+    wait_for_live(&server, 0);
+    drop(with_cert);
+}
+
+#[test]
+fn malformed_reply_is_a_transport_failure_and_kills_the_session() {
+    let pki = Pki::generate();
+    let stub = StubFactory::mismatched_request_id(StubCall::ExecDirect);
+    let server = flex_odbc_test_harness::grpc_conformance::GrpcServer::start(
+        flex_odbc_test_harness::grpc_conformance::server_config(&pki, Some(TOKEN), None),
+        stub,
+    );
+    let _config = GrpcConfig::new(
+        server.local_addr(),
+        GrpcConfigOptions {
+            ca_pem: &pki.server_cert,
+            token: Some(TOKEN),
+            client: None,
+            // Bound a dropped echo to a short deadline instead of the default.
+            timeout_ms: Some(200),
+        },
+    );
+
+    let driver = driver();
+    let (env, dbc) = allocate_and_connect(&driver);
+    let stmt = allocate_stmt(&driver, dbc);
+    assert_eq!(exec_query(&driver, stmt, "select 1"), SQL_ERROR);
+    flex_odbc_test_harness::expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "08S01",
+        "echo-mismatched reply",
+    );
+
+    let started = Instant::now();
+    assert_eq!(exec_query(&driver, stmt, "select 1"), SQL_ERROR);
+    flex_odbc_test_harness::expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "08S01",
+        "call after the malformed reply",
+    );
+    assert!(
+        started.elapsed() < WAIT,
+        "the dead session fails fast instead of waiting for another reply"
+    );
+
+    free_quietly(&driver, SQL_HANDLE_STMT, stmt);
+    free_quietly(&driver, SQL_HANDLE_DBC, dbc);
+    free_quietly(&driver, SQL_HANDLE_ENV, env);
+}
+
+#[test]
+fn oversize_reply_is_rejected_without_allocation_panic() {
+    let pki = Pki::generate();
+    let stub = StubFactory::oversize_reply(StubCall::ExecDirect);
+    let server = flex_odbc_test_harness::grpc_conformance::GrpcServer::start(
+        flex_odbc_test_harness::grpc_conformance::server_config(&pki, Some(TOKEN), None),
+        stub,
+    );
+    let _config = GrpcConfig::new(server.local_addr(), options(&pki.server_cert, Some(TOKEN)));
+
+    let driver = driver();
+    let (env, dbc) = allocate_and_connect(&driver);
+    let stmt = allocate_stmt(&driver, dbc);
+    assert_eq!(exec_query(&driver, stmt, "select 1"), SQL_ERROR);
+    flex_odbc_test_harness::expect_sqlstate(SQL_HANDLE_STMT, stmt, "08S01", "oversize reply");
+
+    let started = Instant::now();
+    assert_eq!(exec_query(&driver, stmt, "select 1"), SQL_ERROR);
+    flex_odbc_test_harness::expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "08S01",
+        "call after the oversize reply",
+    );
+    assert!(started.elapsed() < WAIT, "the dead session fails fast");
+
+    free_quietly(&driver, SQL_HANDLE_STMT, stmt);
+    free_quietly(&driver, SQL_HANDLE_DBC, dbc);
+    free_quietly(&driver, SQL_HANDLE_ENV, env);
+}
+
+#[test]
+fn per_request_timeout_keeps_the_session_alive() {
+    let pki = Pki::generate();
+    let (stub, delay) = StubFactory::delay_first(StubCall::ExecDirect, Duration::from_millis(600));
+    let server = flex_odbc_test_harness::grpc_conformance::GrpcServer::start(
+        flex_odbc_test_harness::grpc_conformance::server_config(&pki, Some(TOKEN), None),
+        stub,
+    );
+    let _config = GrpcConfig::new(
+        server.local_addr(),
+        GrpcConfigOptions {
+            ca_pem: &pki.server_cert,
+            token: Some(TOKEN),
+            client: None,
+            timeout_ms: Some(200),
+        },
+    );
+
+    let driver = driver();
+    let (env, dbc) = allocate_and_connect(&driver);
+    let stmt = allocate_stmt(&driver, dbc);
+    assert_eq!(exec_query(&driver, stmt, "select 1"), SQL_ERROR);
+    flex_odbc_test_harness::expect_sqlstate(SQL_HANDLE_STMT, stmt, "08S01", "delayed exec_direct");
+    assert_eq!(server.live_connections(), 1, "the channel stays open");
+
+    delay.wait();
+    assert_eq!(
+        exec_query(&driver, stmt, "select 1"),
+        SQL_SUCCESS,
+        "{}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(server.live_connections(), 1);
+
+    free_quietly(&driver, SQL_HANDLE_STMT, stmt);
+    free_quietly(&driver, SQL_HANDLE_DBC, dbc);
+    free_quietly(&driver, SQL_HANDLE_ENV, env);
+}
+
+#[test]
+fn connection_cancel_reports_hy008_and_the_session_survives() {
+    let pki = Pki::generate();
+    let (stub, mut block) = StubFactory::block_until_released(StubCall::Connect);
+    let server = flex_odbc_test_harness::grpc_conformance::GrpcServer::start(
+        flex_odbc_test_harness::grpc_conformance::server_config(&pki, Some(TOKEN), None),
+        stub,
+    );
+    let mut config_options = options(&pki.server_cert, Some(TOKEN));
+    // Bound the worst-case thread join: a broken cancel would otherwise wait
+    // for the default 30 s `ipc.timeout.ms`.
+    config_options.timeout_ms = Some(2000);
+    let _config = GrpcConfig::new(server.local_addr(), config_options);
+
+    let driver = driver();
+    let env = allocate_env(&driver);
+    let dbc = allocate_dbc(&driver, env);
+    let dbc_token = dbc as usize;
+    let thread = std::thread::spawn(move || {
+        let driver = LibraryDriver::default();
+        connect(&driver, dbc_token as flex_odbc_test_harness::SQLHANDLE)
+    });
+    block.wait_started();
+    assert_eq!(
+        driver.cancel_handle(SQL_HANDLE_DBC, dbc),
+        SQL_SUCCESS,
+        "the cancel is acknowledged"
+    );
+    assert_eq!(
+        thread.join().expect("the connect thread finishes"),
+        SQL_ERROR,
+        "the cancelled connect fails"
+    );
+    flex_odbc_test_harness::expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY008", "cancelled connect");
+
+    block.release();
+    assert_eq!(
+        connect(&driver, dbc),
+        SQL_SUCCESS,
+        "a later connect succeeds: {}",
+        driver.diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(server.live_connections(), 1);
+
+    free_quietly(&driver, SQL_HANDLE_DBC, dbc);
+    free_quietly(&driver, SQL_HANDLE_ENV, env);
+}
+
+#[test]
+fn server_shutdown_is_08s01_and_never_reconnects() {
+    let pki = Pki::generate();
+    let mut server = start_csv_server(&pki, Some(TOKEN), None);
+    let _config = GrpcConfig::new(server.local_addr(), options(&pki.server_cert, Some(TOKEN)));
+
+    let driver = driver();
+    let (env, dbc) = allocate_and_connect(&driver);
+    let stmt = allocate_stmt(&driver, dbc);
+
+    server.stop();
+    assert_eq!(server.live_connections(), 0);
+
+    let started = Instant::now();
+    assert_eq!(exec_query(&driver, stmt, "select 1"), SQL_ERROR);
+    flex_odbc_test_harness::expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "08S01",
+        "exec_direct after server shutdown",
+    );
+    assert!(
+        started.elapsed() < WAIT,
+        "the closed channel fails promptly"
+    );
+
+    let started = Instant::now();
+    assert_eq!(exec_query(&driver, stmt, "select 1"), SQL_ERROR);
+    flex_odbc_test_harness::expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "08S01",
+        "second exec_direct after shutdown",
+    );
+    assert!(
+        started.elapsed() < WAIT,
+        "no reconnect is attempted and the call fails fast"
+    );
+
+    free_quietly(&driver, SQL_HANDLE_STMT, stmt);
+    free_quietly(&driver, SQL_HANDLE_DBC, dbc);
+    free_quietly(&driver, SQL_HANDLE_ENV, env);
+}
+
+fn run_cli(args: &[&str]) -> (bool, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_flex-odbc-test-harness"))
+        .args(args)
+        .output()
+        .expect("spawn the harness");
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn grpc_cli_usage_requires_the_feature_and_rejects_pipe_flags() {
+    // The default-build half of this scenario lives in `tests/cli_usage.rs`.
+    let cases: &[(&[&str], &str)] = &[
+        (&["--grpc", "--sidecar", "sidecar.exe"], "--sidecar"),
+        (&["--grpc", "--dm", "--dsn", "name"], "--dm"),
+        (&["--grpc", "--dsn", "name"], "--dsn"),
+        (&["--grpc"], "--library"),
+    ];
+    for (args, expected) in cases {
+        let (success, stderr) = run_cli(args);
+        assert!(!success, "{args:?} should fail");
+        assert!(
+            stderr.contains(expected),
+            "{args:?} should name {expected}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn grpc_cli_lifecycle_and_query_waves_pass() {
+    let (success, stderr) = run_cli(&["--library", "--grpc", "--queries"]);
+    assert!(success, "the grpc query wave failed: {stderr}");
+}

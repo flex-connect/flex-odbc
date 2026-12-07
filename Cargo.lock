@@ -349,13 +349,17 @@ version = "0.1.0"
 dependencies = [
  "flex-odbc",
  "flex-odbc-proto",
+ "flex-odbc-rust-sample",
+ "flex-odbc-server",
  "flex-odbc-setup",
  "flex-odbc-test-support",
  "libloading",
  "prost",
+ "rcgen",
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
  "windows-sys 0.59.0",
 ]
 

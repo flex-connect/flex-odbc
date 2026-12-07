@@ -527,7 +527,9 @@ unsafe fn get_info(
         Err(InfoError::Transport(error)) => {
             dbc.diags
                 .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            if let Some(env) = handles::get_env(dbc.env) {
+            if let Some(env) = handles::get_env(dbc.env)
+                && !error.transport_applied_fate()
+            {
                 env.shutdown();
             }
             SQL_ERROR
@@ -690,7 +692,9 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                     0,
                     format!("Sidecar communication failed during disconnect: {error}"),
                 );
-                env.shutdown();
+                if !error.transport_applied_fate() {
+                    env.shutdown();
+                }
                 dbc.connected.store(false, Ordering::Release);
                 handles::free_statements(dbc_id);
                 handles::free_descriptors(dbc_id);
@@ -873,7 +877,9 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str) -> SQLRETURN {
                 0,
                 format!("Sidecar communication failed: {error}"),
             );
-            env.shutdown();
+            if !error.transport_applied_fate() {
+                env.shutdown();
+            }
             SQL_ERROR
         }
     }
@@ -1262,7 +1268,9 @@ fn allocate_test_connection(
             "The sidecar returned an unexpected response to alloc_connect",
         )),
         Err(error) => {
-            env.shutdown();
+            if !error.transport_applied_fate() {
+                env.shutdown();
+            }
             Err(test_failed(
                 Some(if error.is_auth_failure() {
                     "08S01"
