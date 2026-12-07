@@ -67,23 +67,24 @@ driver behavior to resolve an item silently.
 
 ## Setup engine
 
-### 2026-12-07 — SQLPostInstallerError: Learn page says RETCODE, SDK header declares BOOL — open (documentation conflict)
+### 2026-12-07 — SQLPostInstallerError: Learn page says RETCODE, SDK header declares BOOL — resolved (G7 corrected)
 - Found by: tester, while authoring `6-setup-installer-bool`
 - Observed: the Microsoft Learn page shows `RETCODE SQLPostInstallerError(DWORD,
   LPSTR)` and Returns "SQL_SUCCESS or SQL_ERROR", while
-  `docs/architecture/design-review.md` G7 and the task record state the SDK
+  `docs/architecture/design-review.md` G7 and the task record claimed the SDK
   `odbcinst.h` declares `BOOL SQLPostInstallerError(DWORD, LPSTR)` (TRUE
-  non-zero, FALSE 0). The installed header could not be read in the queue
-  sandbox (permission denied), so the header claim is not re-verified here.
-- Expected: the header is the ABI source. The function is called through
-  `BOOL`/`i32` and the retry fires on FALSE (0); the Learn wording is a
-  documentation discrepancy. `setup/src/installer.rs` already treats
-  `SQLGetConfigMode` as BOOL.
-- Needed: verify against the installed
-  `Windows Kits\10\Include\<ver>\um\odbcinst.h` in an interactive session. If
-  it says `RETCODE` (16-bit, `SQL_ERROR` -1), revisit the predicate; until
-  then the BOOL reading governs and
-  `docs/test-specs/phase-6/setup-installer-bool.md` records the conflict.
+  non-zero, FALSE 0). A direct probe of the installed 64-bit `odbccp32.dll`
+  through the real setup DLL settled it: code 5 returns `0` and code 24 returns
+  `65535` (`0xFFFF`), i.e. `-1` as a 16-bit return. The BOOL retry-on-0 change
+  regressed the ABI test `invalid_request_posts_an_installer_error`
+  (`left: 1, right: 5`).
+- Expected: the function is a 16-bit `RETCODE` (`SQL_SUCCESS` 0, `SQL_ERROR`
+  -1); the existing `i16` + `result < 0` retry is correct and reachable. The
+  reference page's `RETCODE` wording is right and design-review G7's BOOL
+  premise is corrected.
+- Needed: none. Task `6-setup-installer-bool` keeps `i16`/`< 0`, adds hermetic
+  retry tests, and corrects the comments; see
+  `docs/test-specs/phase-6/setup-installer-bool.md`.
 
 ### 2026-12-06 — PROMPT with a null HWND: capture HY024 vs reference HY092 — resolved (deviation)
 - Found by: tester, while authoring `6-setup-prompt-modes`
