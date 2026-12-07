@@ -233,6 +233,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/setup_engine.rs` | 10 | Mode matrix, completion/validation, provider retry, add-only rename, and registry persistence through the engine |
 | SDK conformance | `test-harness/tests/setup_config_dsn.rs` | 35 | `ConfigDSN` add/configure/remove, scope, request precedence, provider modes, secrets, `flags.test`, and the non-null-`HWND` dialog with scripted overwrite/remove confirmations |
 | SDK conformance | `test-harness/tests/setup_connection_tester.rs` | 5 | The dialog's `HostConnectionTester` against the mock: one spawn per Test, reaping on success/failure, inline discovery/spawn failures, and the no-write guarantee |
+| SDK conformance | `test-harness/tests/dm_cli.rs` | 5 | Hermetic `--dm`/`--dsn` usage validation; no Driver Manager load and no registry access |
 | Client simulator | `tools/client-simulator/src/**` | 26 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
 | C# sample | `samples/csharp-sample/test` | 88 | Envelope routing, `OdbcBackend`, `CsvBackend`, and parameter substitution |
@@ -276,11 +277,23 @@ A manual 64-bit `odbcad32.exe` smoke is documented and opt-in: build with
 `.\scripts\build-sdk.ps1`, register the setup DLL and a driver/DSN, then Add
 (tabs, scrolling, masked secrets), click **Test** and see the inline success,
 Save over the existing name and confirm the overwrite, reopen to Configure, and
-Remove with confirmation. `.\scripts\test-dm.ps1` is the opt-in runner: it skips
-cleanly when the staged DLLs or registry driver key are absent, accepts
-`-Provision` to create HKCU user-scope driver keys only, rejects the 32-bit
-SysWOW64 `odbcad32.exe`, and verifies/cleans only what it provisioned. It is
-never referenced by `scripts/test.ps1` or CI.
+Remove with confirmation.
+
+`.\scripts\test-dm.ps1` is the opt-in Driver Manager tier runner; it is never
+referenced by `scripts/test.ps1` or CI. By default it checks the staged
+DLLs/config and the HKCU driver/DSN keys, skips cleanly (exit 0, with the
+provisioning command) when anything is missing, and otherwise runs the harness
+DM lifecycle (`--dm --dsn <DsnName>`) and propagates its exit code.
+`-Provision` creates only the absent HKCU user-scope keys and values (the
+driver key with Driver/Setup, the `ODBC Drivers` list and `ODBC Data Sources`
+entries, and the DSN key with DSN/Driver), never writes HKLM, never modifies a
+pre-existing driver or DSN key, and removes exactly what that invocation
+created. `-SetupSmoke` keeps the interactive `SystemRoot\System32\odbcad32.exe`
+Test-button flow unchanged; it rejects the 32-bit SysWOW64 administrator and
+verifies that no DSN was left behind. The default hermetic gate stays DM-free:
+the CLI argument validation and the skip/fail SQLSTATE classification are
+ordinary `cargo test --workspace` cases, and a real connect is never attempted
+there.
 
 Unit tests by file: `config.rs` (29), `ipc/frame.rs` (8), `odbc/convert/` (60),
 `setup/` (118: dsn 32, dialog 24, registry 22, schema 12, provider 6, engine 22),
@@ -535,6 +548,21 @@ lifecycle invocation plus a `--replay --queries` invocation. All three sample
 jobs run on Windows; there is no sample-by-mode matrix. `tests/` itself stays
 SDK-only (mock sidecar).
 
+The harness also has an opt-in Driver Manager tier,
+`flex-odbc-test-harness --dm --dsn <name>`, which drives the environment and
+connection lifecycle through `odbc32.dll` against an already-registered driver
+and DSN: `SQLAllocHandle(ENV)`, `SQLSetEnvAttr(SQL_ATTR_ODBC_VERSION,
+SQL_OV_ODBC3)`, `SQLAllocHandle(DBC)`, `SQLConnectW`, `SQLDisconnect`, and both
+frees. It prints `PASS` per step and exits 0, prints `SKIP` with the reason and
+exits 0 when the host or the registration is unavailable, and prints
+`FAIL <step>: <SQLSTATE> <message>` and exits 1 otherwise. Only `IM002`/`IM003`
+from the first `SQLConnectW` diagnostic are skips; `IM004`/`IM005`/`IM006` and
+all driver or transport errors fail. `--dm` conflicts with `--library`, `--dll`,
+`--replay`, `--queries`, and `--sidecar`, `--dsn` requires `--dm`, and the
+Driver Manager path requires no sidecar command because the driver discovers
+its own. `scripts/test-dm.ps1` provisions the HKCU registration and invokes it;
+CI does not run the tier yet (see `docs/deferred.md`).
+
 ### Running
 
 ```powershell
@@ -547,7 +575,9 @@ cargo test -p flex-odbc-test-harness -- --test-threads=1       # harness unit + 
 dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj    # C# sample
 mvn -B -f samples\java-sample\pom.xml test                     # Java sample
 .\scripts\test.ps1                                             # Rust, all samples, replay, queries, exports
-.\scripts\test-dm.ps1                                          # opt-in DM/setup smoke (not CI)
+.\scripts\test-dm.ps1                                          # opt-in DM lifecycle against a provisioned DSN (not CI)
+.\scripts\test-dm.ps1 -Provision                               # create the missing HKCU driver/DSN keys first, run, clean up
+.\scripts\test-dm.ps1 -SetupSmoke                              # interactive odbcad32 Test-button smoke (not CI)
 dotnet run --project tools\sqlserver-baseline -c Release -- all   # re-capture both baselines
 ```
 

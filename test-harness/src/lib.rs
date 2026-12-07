@@ -22,6 +22,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use libloading::Library;
 
+pub mod dm;
 pub mod function_baseline_replay;
 pub mod function_baselines;
 pub mod query_baseline_replay;
