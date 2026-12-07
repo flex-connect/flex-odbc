@@ -48,7 +48,7 @@ $sleep = {
 $utcNow = { $clock.Now }.GetNewClosure()
 $result = Wait-ForCheckRegistration -PrNumber '42' -WaitMinutes 1 -Probe $probe -Sleep $sleep -UtcNow $utcNow
 Assert-CwTrue ($null -ne $result) 'first-probe-registers' 'expected the first probe result'
-Assert-CwTrue (@($result.Output) -match 'build') 'first-probe-registers' 'expected the real check line'
+Assert-CwTrue ([bool](@($result.Output) -match 'build')) 'first-probe-registers' 'expected the real check line'
 Assert-CwEqual $clock.Probes 1 'first-probe-registers' 'probe call count'
 Assert-CwEqual $clock.Sleeps 0 'first-probe-registers' 'Sleep must not be called'
 Write-Host 'PASS first-probe-registers'
@@ -72,7 +72,7 @@ $sleep = {
 $utcNow = { $clock.Now }.GetNewClosure()
 $result = Wait-ForCheckRegistration -PrNumber '42' -WaitMinutes 1 -Probe $probe -Sleep $sleep -UtcNow $utcNow
 Assert-CwTrue ($null -ne $result) 'registration-succeeds-after-retries' 'expected a registered result'
-Assert-CwTrue (@($result.Output) -match 'build') 'registration-succeeds-after-retries' 'expected the third result'
+Assert-CwTrue ([bool](@($result.Output) -match 'build')) 'registration-succeeds-after-retries' 'expected the third result'
 Assert-CwEqual $clock.Probes 3 'registration-succeeds-after-retries' 'probe call count'
 $advance = ($clock.Now - $base).TotalSeconds
 Assert-CwEqual ([int]$advance) 20 'registration-succeeds-after-retries' 'clock advance'
