@@ -1562,7 +1562,7 @@ driver behavior to resolve an item silently.
   record is out of range, so `SQL_NO_DATA` is the return.
 - Needed: none.
 
-### 2026-12-05 — IPD rejects SQL_DESC_ROWS_PROCESSED_PTR and SET on IMP_* is HY017 — open (IPD conflict resolved; IRD/ARD/APD uncaptured)
+### 2026-12-05 — IPD rejects SQL_DESC_ROWS_PROCESSED_PTR and SET on IMP_* is HY017 — resolved (reference-first; capture is a deviation)
 - Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5); corrected
   by odbc-reviewer
 - Observed: SQLSRV32 returns `HY091` for `SQL_DESC_ROWS_PROCESSED_PTR` on the
@@ -1574,13 +1574,17 @@ driver behavior to resolve an item silently.
   conflict, not a reference-consistent answer.
 - Decision (architect): follow the capture for the IPD (the oracle); ADR 0006
   records the conflict. Superseded 2026-12-06: the reference decides, so the
-  captured IPD `HY091` is a documented deviation, not the host expectation;
-  `7-spec-fix-desc-rows-processed-ipd` flips the host. `HY017` for SET on the
-  implicit descriptors is separate and stands.
+  captured IPD `HY091` is a documented deviation, not the host expectation.
+- Resolved 2026-12-06 by `7-spec-fix-desc-rows-processed-ipd`: the host reads
+  `SQL_DESC_ROWS_PROCESSED_PTR` as a null pointer with `SQL_SUCCESS` on an
+  unset IRD and IPD, and keeps the null-pointer success on the ARD, APD, and
+  an explicit descriptor. `get_desc_field_header_defaults` and
+  `get_desc_field_w_header_defaults` are explicit `PENDING_REPLAY` deviations;
+  the baseline is unchanged. `HY017` for SET on the implicit descriptors is
+  separate and stands.
 - Needed: capture `SQL_DESC_ROWS_PROCESSED_PTR` on the IRD, ARD, APD, and an
-  explicit descriptor, then align or defer with `SQLSetDescField`. The host
-  currently accepts it with a null pointer on the ARD, APD, and an explicit
-  descriptor and rejects it on the IRD and IPD; only the IPD is captured.
+  explicit descriptor. Only the IPD is captured; the IRD default is
+  reference-derived and covered by a host unit test.
 
 ### 2026-12-05 — Unknown non-null descriptor handles cannot be captured — open
 - Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)

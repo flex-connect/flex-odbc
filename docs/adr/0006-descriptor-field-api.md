@@ -30,6 +30,17 @@ the task" wording in decision 3 below without rewriting that history.
 Apply this wherever the text below calls a capture the oracle or lets a
 conflict stop the task.
 
+## Superseding note (2026-12-06): IRD/IPD `SQL_DESC_ROWS_PROCESSED_PTR`
+
+Decision 3 recorded the captured SQLSRV32 IPD `HY091` as the oracle for
+`SQL_DESC_ROWS_PROCESSED_PTR`. Under the precedence note above, the reference
+decides: the field is `SQLULEN *` with a null-pointer default and IRD/IPD R/W,
+so an unset IRD or IPD header reads as a null pointer with `SQL_SUCCESS`. The
+captured IPD `HY091` stays in the baseline as a documented deviation
+(`get_desc_field_header_defaults` and `get_desc_field_w_header_defaults`, both
+`PENDING_REPLAY`). The ARD/APD "Unused" behavior (success with a null pointer)
+is unchanged. Landed in `7-spec-fix-desc-rows-processed-ipd`.
+
 ## Context
 
 ADR 0003 introduced `Descriptor` objects, explicit connection-scoped
@@ -104,12 +115,11 @@ whose 0 value is the bookmark record.
   `SQL_DESC_COUNT`, `SQL_DESC_ARRAY_SIZE` (1), `SQL_DESC_BIND_TYPE`
   (`SQL_BIND_BY_COLUMN`), and the null `SQL_DESC_ARRAY_STATUS_PTR`,
   `SQL_DESC_BIND_OFFSET_PTR`, and `SQL_DESC_ROWS_PROCESSED_PTR`. The reference
-  classifies `SQL_DESC_ROWS_PROCESSED_PTR` as IRD/IPD R/W with ARD/APD Unused,
-  but SQLSRV32 rejects it on the IPD with `HY091`
-  (`get_desc_field_header_defaults`); the capture wins as the oracle. The host
-  accepts it with a null pointer on the ARD, APD, and an explicit descriptor
-  and rejects it on the IRD and IPD; the IRD/ARD/APD/explicit cases are
-  uncaptured and recorded in `docs/deferred.md`.
+  classifies `SQL_DESC_ROWS_PROCESSED_PTR` as IRD/IPD R/W with a null default
+  and ARD/APD Unused. SQLSRV32 rejects it on the IPD with `HY091`
+  (`get_desc_field_header_defaults`); the superseding note above makes that
+  capture a documented deviation, and the host reads a null pointer with
+  `SQL_SUCCESS` on every descriptor, including an unset IRD and IPD.
 - **Record fields.** The fields the IRD already exposes through
   `SQLColAttribute` (`CONCISE_TYPE`, `TYPE`, `LENGTH`, `OCTET_LENGTH`,
   `PRECISION`, `SCALE`, `DISPLAY_SIZE`, `NULLABLE`, `UNSIGNED`, `UPDATABLE`,
