@@ -67,6 +67,24 @@ driver behavior to resolve an item silently.
 
 ## Setup engine
 
+### 2026-12-07 — SQLPostInstallerError: Learn page says RETCODE, SDK header declares BOOL — open (documentation conflict)
+- Found by: tester, while authoring `6-setup-installer-bool`
+- Observed: the Microsoft Learn page shows `RETCODE SQLPostInstallerError(DWORD,
+  LPSTR)` and Returns "SQL_SUCCESS or SQL_ERROR", while
+  `docs/architecture/design-review.md` G7 and the task record state the SDK
+  `odbcinst.h` declares `BOOL SQLPostInstallerError(DWORD, LPSTR)` (TRUE
+  non-zero, FALSE 0). The installed header could not be read in the queue
+  sandbox (permission denied), so the header claim is not re-verified here.
+- Expected: the header is the ABI source. The function is called through
+  `BOOL`/`i32` and the retry fires on FALSE (0); the Learn wording is a
+  documentation discrepancy. `setup/src/installer.rs` already treats
+  `SQLGetConfigMode` as BOOL.
+- Needed: verify against the installed
+  `Windows Kits\10\Include\<ver>\um\odbcinst.h` in an interactive session. If
+  it says `RETCODE` (16-bit, `SQL_ERROR` -1), revisit the predicate; until
+  then the BOOL reading governs and
+  `docs/test-specs/phase-6/setup-installer-bool.md` records the conflict.
+
 ### 2026-12-06 — PROMPT with a null HWND: capture HY024 vs reference HY092 — resolved (deviation)
 - Found by: tester, while authoring `6-setup-prompt-modes`
 - Observed: the installed 64-bit Windows Driver Manager returns
