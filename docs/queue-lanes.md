@@ -10,12 +10,28 @@ Every task record carries an integer `queue` field. Its value is `1` or `2`;
 an absent field means lane 1, so older queue files keep working. Assign lanes
 when planning:
 
-- lane 1 — Phase 5 implementation work;
-- lane 2 — Phase 6 setup-dialog and Driver Manager work.
+- lane 1 — implementation work (Phases 5, 7, and 8 code);
+- lane 2 — Phase 6 setup-dialog and Driver Manager work, plus Phase 8
+  documentation and test-spec tasks.
 
 `depends_on` is evaluated against the whole queue, not the lane. A lane-2 task
 whose dependency is an unfinished lane-1 task stays unrunnable until that task
 is `done`.
+
+### Phase 8 auth policy
+
+The Phase 8 data-source authentication chain mixes documentation and code, so
+it is split across lanes by kind:
+
+- lane 2 — `8-auth-adr`, `8-auth-test-spec`, and `8-auth-docs-status` (the
+  ADR, the frozen specs, and the status/docs pass);
+- lane 1 — `8-auth-wire-static`, `8-oauth-engine`, `8-oauth-interactive`, and
+  `8-oauth-host` (proto, `sdk/`, mock sidecar, and sample changes).
+
+The code tasks share `proto/`, `sdk/`, the mock, and the samples, so they run
+sequentially on lane 1. `depends_on` spans the lanes (`8-auth-wire-static`
+depends on `8-auth-test-spec`), so the runner holds the code task until the
+lane-2 spec is `done`.
 
 An out-of-range `queue` value is a queue error: the runner stops with a message
 naming the task, and `-Status` reports it instead of guessing a lane.
@@ -137,10 +153,11 @@ freshly fetched `origin/main`.
 
 ## Planner and architect instructions
 
-The planner assigns `queue: 1` to Phase 5 work and `queue: 2` to Phase 6 setup
-or Driver Manager work. The run-mode architect brief carries the task's lane,
-the branch-from-`origin/main` rule, and the `-Checkpoint` command against the
-absolute queue path.
+The planner assigns `queue: 1` to implementation work (Phases 5, 7, and 8
+code) and `queue: 2` to Phase 6 setup or Driver Manager work and Phase 8
+documentation/test-spec tasks. The run-mode architect brief carries the
+task's lane, the branch-from-`origin/main` rule, and the `-Checkpoint`
+command against the absolute queue path.
 
 `.claude/agents/queue-planner.md` and `.claude/agents/task-architect.md` are
 harness-guarded, so their planned lane edits are recorded in
