@@ -2308,33 +2308,40 @@ driver behavior to resolve an item silently.
   The host serializes data requests per environment by choice; the Driver Manager
   permits out-of-band `SQLCancel` and does not require the host mutex. The first
   cancellation design is same-pipe and single-slot (ADR 0002, #1).
-- **Remote/gRPC sidecars are partially implemented.** The design prerequisites
-  landed: the message-level seam, deadline/abort, the transport-agnostic
-  `Session` and `SessionSupervisor`, the `transport.type` selector (#176, ADR
-  0007), the pipe frame conformance vector, the blocking `SessionTransport`
-  over the unary `Sidecar.Call` (`sdk/src/ipc/grpc.rs`), and the
+- **Remote/gRPC sidecars: the end-to-end path and CI job now exist.** The
+  design prerequisites landed: the message-level seam, deadline/abort, the
+  transport-agnostic `Session` and `SessionSupervisor`, the `transport.type`
+  selector (#176, ADR 0007), the pipe frame conformance vector, the blocking
+  `SessionTransport` over the unary `Sidecar.Call` (`sdk/src/ipc/grpc.rs`), the
   transport-selectable `Sidecar` composition that makes a missed deadline
   cancel the RPC instead of killing the session
-  (`7-grpc-session-composition`, ADR 0007 §3), and the TLS/mTLS/bearer-token
-  client with endpoint classification, credential rules, and the `08001`/`08S01`
-  mapping (`7-grpc-client-auth`, ADR 0008), and the Rust server SDK
-  (`7-grpc-server-sdk-rust`): `crates/flex-odbc-server` (feature `grpc`)
-  serves TLS channels with token and/or mutual-TLS authentication before
-  dispatch, one session per channel, cancel interception with `HY008`, the
-  64 MiB bound, an idle close, and exactly-once cleanup, and the Rust sample
-  serves its pipe backend through `--grpc`. The C#/Java server SDKs, the
-  end-to-end conformance path, and deployment are still queued. The
-  feature-gated server/sample tests run through the branch's explicit
-  `--features grpc` commands; the default `scripts/test.ps1` and CI job do not
-  yet enable the feature (`7-grpc-conformance` adds that path). The transport imposes an
-  internal 1 s connect timeout so an unreachable endpoint fails fast; the
-  eventual timeout and auth policy may revisit the value. A default build has
-  no gRPC transport: `transport.type=grpc` is parsed and validated but
-  environment allocation stores `IM001` and never spawns; with the `grpc`
-  feature it connects `transport.endpoint`. `ipc.mode=pipe` remains the pipe
-  transport's own setting, not a transport switch. A socket or gRPC transport
-  exposes a local endpoint, needs a per-spawn token and TLS/mTLS for remote
-  use, and changes process/lifecycle semantics (ADR 0002, ADR 0007).
+  (`7-grpc-session-composition`, ADR 0007 §3), the TLS/mTLS/bearer-token client
+  with endpoint classification, credential rules, and the `08001`/`08S01`
+  mapping (`7-grpc-client-auth`, ADR 0008), the Rust server SDK
+  (`7-grpc-server-sdk-rust`), and the end-to-end harness
+  (`7-grpc-conformance`): `test-harness/tests/grpc_conformance.rs` (feature
+  `grpc`) runs the lifecycle, query, and function-replay tiers against an
+  in-process TLS listener with minted PKI, and the harness CLI's `--grpc` path
+  runs the same tiers and the feature-on DLL. A new `grpc-conformance` CI job
+  keeps the feature build, tests, and DLL query wave green; `build-test` and
+  `scripts/test.ps1` remain feature-free. The host's mid-operation error arms
+  now skip `env.shutdown()` for `IpcError::Timeout`/`IpcError::Aborted`, because
+  the transport has already applied its fate (pipe: killed and reaped, session
+  dead; gRPC: RPC cancelled, session alive). Remaining work: the C#/Java server
+  SDKs; deployment (remote endpoint provisioning, certificate and token
+  distribution, rotation); and a server-side idle-session policy. The transport
+  imposes an internal 1 s connect timeout so an unreachable endpoint fails
+  fast; the eventual timeout and auth policy may revisit the value. A default
+  build has no gRPC transport: `transport.type=grpc` is parsed and validated
+  but environment allocation stores `IM001` and never connects; with the
+  `grpc` feature it connects `transport.endpoint`. `ipc.mode=pipe` remains the
+  pipe transport's own setting, not a transport switch.
+- **ADR 0008 §6 `ABORT_GRACE` backstop is open.** The gRPC `abort` cancels the
+  in-flight tokens and pushes an `IpcError::Aborted` sentinel, so the blocking
+  `recv` returns deterministically; the five-second grace followed by channel
+  teardown has no deterministic trigger in v1 and no test (a 5 s sleep or a
+  fake transport would be required). A future backend that cannot honor
+  cancellation needs that watchdog.
 - **The Rust sample's gRPC cancel is not an interruptible backend.** The
   server SDK advertises `supports_cancel` on the gRPC hello and answers the
   cancelled call with `HY008` as soon as a cancel arrives, but the sample's

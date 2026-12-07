@@ -11,6 +11,7 @@
 
 use flex_odbc_proto::{GetInfoRequest, get_info_response, request, response};
 
+use crate::error::IpcError;
 use crate::odbc::handles::{self, Connection};
 use crate::odbc::*;
 
@@ -49,8 +50,9 @@ pub enum InfoError {
     /// The sidecar's reply did not carry the value shape the InfoType needs
     /// (`HY000`).
     Malformed,
-    /// The transport failed; the environment shuts down (`08S01`).
-    Transport(String),
+    /// The transport failed (`08S01`); whether the environment shuts down
+    /// depends on the transport's own session fate.
+    Transport(IpcError),
 }
 
 /// Resolve one information type for a connection.
@@ -123,7 +125,7 @@ fn forward(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, InfoE
             message: reply.error_message,
         }),
         Ok(_) => Err(InfoError::Malformed),
-        Err(error) => Err(InfoError::Transport(error.to_string())),
+        Err(error) => Err(InfoError::Transport(error)),
     }
 }
 

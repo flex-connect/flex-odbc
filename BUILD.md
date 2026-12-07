@@ -147,6 +147,26 @@ starting point for a remote sidecar; see `crates/flex-odbc-server/src/lib.rs`.
 The sample's `--grpc` flags are documented in
 `samples/rust-sample/README.md`.
 
+The end-to-end gRPC conformance tier runs the harness against an in-process TLS
+server with minted PKI and the unchanged `DriverApi` lifecycle and golden tiers.
+It also builds the feature-on driver DLL, so the export and DLL-loading paths
+are exercised over the remote transport:
+
+```powershell
+cargo test -p flex-odbc-test-harness --features grpc --test grpc_conformance -- --test-threads=1
+cargo clippy -p flex-odbc-test-harness --features grpc --all-targets -- -D warnings
+cargo build -p flex-odbc-test-harness --features grpc
+cargo build --release -p flex-odbc --features grpc
+target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll --grpc --queries
+```
+
+`--grpc` requires `--library` or `--dll` and a build with the `grpc` feature;
+it cannot be combined with `--sidecar`, `--dm`, or `--dsn`, and it honors
+`--replay` and `--queries`. The default build stays tonic-free, and
+`cargo test -p flex-odbc-test-harness --test cli_usage` asserts that `--grpc`
+fails with a message naming the missing feature rather than falling back to
+the pipe.
+
 ## Testing a sidecar implementation
 
 `test-harness` is a reusable conformance harness for any sidecar implementation,

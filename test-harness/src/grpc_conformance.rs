@@ -1,0 +1,673 @@
+//! End-to-end gRPC conformance helpers (feature `grpc`).
+//!
+//! The pipe tiers spawn a sidecar command and point `FLEX_ODBC_CONFIG` at a
+//! temporary `driver.properties`. The gRPC tiers instead run the Rust server
+//! SDK in-process on a real loopback listener, mint their TLS material with
+//! `rcgen`, and install a `GrpcConfig` environment guard. The same `DriverApi`
+//! and lifecycle body then run unchanged over the remote transport.
+//!
+//! Two handler kinds cover the matrix: a CSV session that routes through the
+//! Rust sample's unchanged `RequestRouter`/`CsvBackend`, and a stub that
+//! answers canned replies and injects delay, block, mismatched-id, wrong-body,
+//! and oversize faults.
+
+use std::net::SocketAddr;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use flex_odbc_proto::{HelloResponse, OperationResponse, Request, Response, request, response};
+use flex_odbc_rust_sample::{Backend, CsvBackend, RequestRouter};
+use flex_odbc_server::{
+    AuthToken, BoundServer, MAX_MESSAGE_SIZE, ServerConfig, ServerError, SessionFactory,
+    SessionHandler, SessionReply, TlsIdentity, bind,
+};
+use flex_odbc_test_support::EnvGuard;
+
+use crate::query_baselines::data_dir;
+use crate::{
+    DriverApi, DriverMode, Expectations, LifecycleConfig, function_baseline_replay,
+    function_baselines, query_baseline_replay, query_baselines, run_ok_path,
+};
+
+/// The protocol version the envelope carries (ADR 0007; no bump for gRPC).
+const PROTOCOL_VERSION: u32 = 1;
+
+/// The configuration override the host reads at environment allocation.
+const CONFIG_PATH_ENV: &str = "FLEX_ODBC_CONFIG";
+
+/// Bound on every test wait, so a regression fails instead of hanging.
+pub const WAIT: Duration = Duration::from_secs(2);
+
+const LOOPBACK_TOKEN: &str = "grpc-conformance-token";
+
+// -------------------------------------------------------------------------
+// PKI
+// -------------------------------------------------------------------------
+
+/// Freshly minted PEM material for one test run. Nothing is checked in.
+pub struct Pki {
+    pub server_cert: String,
+    pub server_key: String,
+    pub client_cert: String,
+    pub client_key: String,
+}
+
+impl Pki {
+    /// A server leaf with the SANs the tests use (`localhost`, `127.0.0.1`)
+    /// and a client leaf. The server trusts the client leaf as its client CA
+    /// when mutual TLS is selected.
+    pub fn generate() -> Self {
+        let (server_cert, server_key) = mint(&["localhost", "127.0.0.1"]);
+        let (client_cert, client_key) = mint(&["localhost"]);
+        Self {
+            server_cert,
+            server_key,
+            client_cert,
+            client_key,
+        }
+    }
+}
+
+fn mint(names: &[&str]) -> (String, String) {
+    let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(names).expect("mint the test certificate");
+    (cert.pem(), signing_key.serialize_pem())
+}
+
+// -------------------------------------------------------------------------
+// Config guard
+// -------------------------------------------------------------------------
+
+/// The optional credentials and tuning a `GrpcConfig` writes.
+pub struct GrpcConfigOptions<'a> {
+    /// The server certificate the host trusts.
+    pub ca_pem: &'a str,
+    /// A bearer token written to a file and presented on every call.
+    pub token: Option<&'a str>,
+    /// A client certificate and key for mutual TLS.
+    pub client: Option<(&'a str, &'a str)>,
+    /// `ipc.timeout.ms`; absent leaves the default.
+    pub timeout_ms: Option<u64>,
+}
+
+/// A temporary `driver.properties`, PEM files, and token file, plus the
+/// process-global `FLEX_ODBC_CONFIG`/`FLEX_ODBC_SAMPLE_DATA` guard.
+pub struct GrpcConfig {
+    _env: EnvGuard,
+    _temp: tempfile::TempDir,
+    pub config: PathBuf,
+}
+
+impl GrpcConfig {
+    pub fn new(endpoint: SocketAddr, options: GrpcConfigOptions<'_>) -> Self {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let ca = write(temp.path(), "ca.pem", options.ca_pem.as_bytes());
+        let mut text = format!(
+            "protocol.type=protobuf\ntransport.type=grpc\n\
+             transport.endpoint=https://127.0.0.1:{}\n\
+             transport.tls.ca={}\ntransport.tls.server_name=localhost\n",
+            endpoint.port(),
+            ca.display()
+        );
+        if let Some(token) = options.token {
+            let path = write(temp.path(), "token", format!("{token}\n").as_bytes());
+            text.push_str(&format!("transport.token.file={}\n", path.display()));
+        }
+        if let Some((cert, key)) = options.client {
+            let cert_path = write(temp.path(), "client.pem", cert.as_bytes());
+            let key_path = write(temp.path(), "client-key.pem", key.as_bytes());
+            text.push_str(&format!(
+                "transport.tls.cert={}\ntransport.tls.key={}\n",
+                cert_path.display(),
+                key_path.display()
+            ));
+        }
+        if let Some(timeout_ms) = options.timeout_ms {
+            text.push_str(&format!("ipc.timeout.ms={timeout_ms}\n"));
+        }
+
+        let config = temp.path().join("driver.properties");
+        std::fs::write(&config, text).expect("write driver.properties");
+
+        let env = EnvGuard::new();
+        env.set(CONFIG_PATH_ENV, &config);
+        env.set(crate::SAMPLE_DATA_ENV, data_dir());
+
+        Self {
+            _env: env,
+            _temp: temp,
+            config,
+        }
+    }
+}
+
+impl LifecycleConfig for GrpcConfig {
+    fn read_pid(&self) -> u32 {
+        0
+    }
+
+    fn reported(&self) -> String {
+        String::new()
+    }
+}
+
+fn write(dir: &Path, name: &str, contents: &[u8]) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, contents).expect("write test material");
+    path
+}
+
+// -------------------------------------------------------------------------
+// In-process server
+// -------------------------------------------------------------------------
+
+/// A TLS listener served on a scoped thread, with a graceful stop that joins.
+pub struct GrpcServer {
+    bound: Arc<BoundServer>,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<JoinHandle<Result<(), ServerError>>>,
+}
+
+impl GrpcServer {
+    pub fn start(config: ServerConfig, factory: impl SessionFactory) -> Self {
+        let bound = Arc::new(bind(config, factory).expect("bind the in-process server"));
+        let serving = Arc::clone(&bound);
+        let (shutdown, receiver) = tokio::sync::oneshot::channel();
+        let thread = std::thread::Builder::new()
+            .name("grpc-conformance-server".to_owned())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .build()
+                    .expect("server runtime");
+                runtime.block_on(serving.serve(async move {
+                    let _ = receiver.await;
+                }))
+            })
+            .expect("spawn the server thread");
+        Self {
+            bound,
+            shutdown: Some(shutdown),
+            thread: Some(thread),
+        }
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.bound.local_addr()
+    }
+
+    /// Accepted channels that are still open.
+    pub fn live_connections(&self) -> usize {
+        self.bound.live_connections()
+    }
+
+    /// Signal shutdown and join the serve thread.
+    pub fn stop(&mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            match thread.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => panic!("the in-process server failed: {error}"),
+                Err(_) => panic!("the in-process server thread panicked"),
+            }
+        }
+    }
+}
+
+impl Drop for GrpcServer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// A validated TLS server configuration on an ephemeral loopback port.
+pub fn server_config(pki: &Pki, token: Option<&str>, client_ca_pem: Option<&str>) -> ServerConfig {
+    ServerConfig {
+        bind: "127.0.0.1:0".parse().expect("loopback address"),
+        tls: TlsIdentity {
+            cert_pem: pki.server_cert.clone().into_bytes(),
+            key_pem: pki.server_key.clone().into_bytes(),
+            client_ca_pem: client_ca_pem.map(|pem| pem.as_bytes().to_vec()),
+        },
+        token: token.map(AuthToken::new),
+        idle_timeout: Duration::ZERO,
+    }
+}
+
+/// Start a CSV-backed server: one `CsvBackend` per channel, routed through the
+/// sample's unchanged `RequestRouter`, released on `free_env`/channel close.
+pub fn start_csv_server(pki: &Pki, token: Option<&str>, client_ca_pem: Option<&str>) -> GrpcServer {
+    GrpcServer::start(server_config(pki, token, client_ca_pem), CsvSessionFactory)
+}
+
+pub struct CsvSessionFactory;
+
+pub struct CsvSession {
+    backend: CsvBackend,
+}
+
+impl SessionFactory for CsvSessionFactory {
+    type Session = CsvSession;
+
+    fn create(&self) -> Result<CsvSession, String> {
+        Ok(CsvSession {
+            backend: CsvBackend::load()?,
+        })
+    }
+}
+
+impl SessionHandler for CsvSession {
+    fn call(&mut self, request: Request) -> SessionReply {
+        let routed = RequestRouter::route(request, &mut self.backend);
+        SessionReply {
+            response: routed.response,
+            close: routed.close,
+        }
+    }
+
+    fn close(&mut self) {
+        self.backend.free_env();
+    }
+}
+
+/// Wait (bounded) for the server's live-connection count to reach `expected`.
+pub fn wait_for_live(server: &GrpcServer, expected: usize) {
+    let deadline = Instant::now() + WAIT;
+    while server.live_connections() != expected && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        server.live_connections(),
+        expected,
+        "the server should have {expected} live connection(s)"
+    );
+}
+
+// -------------------------------------------------------------------------
+// Stub sessions
+// -------------------------------------------------------------------------
+
+/// The envelope calls a stub mode can target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StubCall {
+    Hello,
+    AllocEnv,
+    AllocConnect,
+    Connect,
+    Disconnect,
+    FreeConnect,
+    ExecDirect,
+    FreeEnv,
+}
+
+impl StubCall {
+    fn of(body: &Option<request::Body>) -> Option<Self> {
+        Some(match body {
+            Some(request::Body::Hello(_)) => Self::Hello,
+            Some(request::Body::AllocEnv(_)) => Self::AllocEnv,
+            Some(request::Body::AllocConnect(_)) => Self::AllocConnect,
+            Some(request::Body::Connect(_)) => Self::Connect,
+            Some(request::Body::Disconnect(_)) => Self::Disconnect,
+            Some(request::Body::FreeConnect(_)) => Self::FreeConnect,
+            Some(request::Body::ExecDirect(_)) => Self::ExecDirect,
+            Some(request::Body::FreeEnv(_)) => Self::FreeEnv,
+            _ => return None,
+        })
+    }
+}
+
+enum StubAction {
+    Delay {
+        target: StubCall,
+        duration: Duration,
+        completed: std::sync::mpsc::Sender<()>,
+    },
+    Block {
+        target: StubCall,
+        started: std::sync::mpsc::Sender<()>,
+        release: Receiver<()>,
+    },
+    MismatchedId {
+        target: StubCall,
+    },
+    WrongBody {
+        target: StubCall,
+    },
+    Oversize {
+        target: StubCall,
+    },
+}
+
+impl StubAction {
+    fn target(&self) -> StubCall {
+        match self {
+            Self::Delay { target, .. }
+            | Self::Block { target, .. }
+            | Self::MismatchedId { target }
+            | Self::WrongBody { target }
+            | Self::Oversize { target } => *target,
+        }
+    }
+}
+
+struct StubState {
+    action: Mutex<Option<StubAction>>,
+}
+
+impl StubState {
+    fn take(&self, call: StubCall) -> Option<StubAction> {
+        let mut action = self
+            .action
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if action
+            .as_ref()
+            .is_some_and(|action| action.target() == call)
+        {
+            action.take()
+        } else {
+            None
+        }
+    }
+}
+
+/// A session factory whose replies are canned; at most one injected fault.
+pub struct StubFactory {
+    state: Arc<StubState>,
+}
+
+impl StubFactory {
+    pub fn ok() -> Self {
+        Self::with_action(None)
+    }
+
+    fn with_action(action: Option<StubAction>) -> Self {
+        Self {
+            state: Arc::new(StubState {
+                action: Mutex::new(action),
+            }),
+        }
+    }
+
+    /// Hold the first matching call for `duration`, then report completion.
+    pub fn delay_first(target: StubCall, duration: Duration) -> (Self, DelayControl) {
+        let (completed_tx, completed_rx) = std::sync::mpsc::channel();
+        let factory = Self::with_action(Some(StubAction::Delay {
+            target,
+            duration,
+            completed: completed_tx,
+        }));
+        (
+            factory,
+            DelayControl {
+                completed: completed_rx,
+            },
+        )
+    }
+
+    /// Hold the first matching call until the control releases it.
+    pub fn block_until_released(target: StubCall) -> (Self, BlockControl) {
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let factory = Self::with_action(Some(StubAction::Block {
+            target,
+            started: started_tx,
+            release: release_rx,
+        }));
+        (
+            factory,
+            BlockControl {
+                started: started_rx,
+                release: Some(release_tx),
+            },
+        )
+    }
+
+    /// Answer the first matching call with a different request id.
+    pub fn mismatched_request_id(target: StubCall) -> Self {
+        Self::with_action(Some(StubAction::MismatchedId { target }))
+    }
+
+    /// Answer the first matching call with an unrelated body.
+    pub fn wrong_body(target: StubCall) -> Self {
+        Self::with_action(Some(StubAction::WrongBody { target }))
+    }
+
+    /// Answer the first matching call with a reply over the 64 MiB bound.
+    pub fn oversize_reply(target: StubCall) -> Self {
+        Self::with_action(Some(StubAction::Oversize { target }))
+    }
+}
+
+impl SessionFactory for StubFactory {
+    type Session = StubSession;
+
+    fn create(&self) -> Result<StubSession, String> {
+        Ok(StubSession {
+            state: Arc::clone(&self.state),
+        })
+    }
+}
+
+pub struct StubSession {
+    state: Arc<StubState>,
+}
+
+impl SessionHandler for StubSession {
+    fn call(&mut self, request: Request) -> SessionReply {
+        let call = StubCall::of(&request.body);
+        let action = call.and_then(|call| self.state.take(call));
+
+        let mut request_id = request.request_id;
+        let mut body = match call {
+            Some(StubCall::Hello) => response::Body::Hello(HelloResponse {
+                version: PROTOCOL_VERSION,
+                implementation: "stub".to_owned(),
+                // The server SDK advertises cancel on the hello reply.
+                supports_cancel: true,
+            }),
+            Some(StubCall::AllocConnect) => response::Body::Operation(OperationResponse {
+                success: true,
+                connection_id: 1,
+                ..Default::default()
+            }),
+            _ => response::Body::Operation(OperationResponse {
+                success: true,
+                ..Default::default()
+            }),
+        };
+
+        match action {
+            Some(StubAction::Delay {
+                duration,
+                completed,
+                ..
+            }) => {
+                std::thread::sleep(duration);
+                let _ = completed.send(());
+            }
+            Some(StubAction::Block {
+                started, release, ..
+            }) => {
+                let _ = started.send(());
+                let _ = release.recv();
+            }
+            Some(StubAction::MismatchedId { .. }) => {
+                request_id = request_id.wrapping_add(1);
+            }
+            Some(StubAction::WrongBody { .. }) => {
+                body = response::Body::Hello(HelloResponse {
+                    version: PROTOCOL_VERSION,
+                    implementation: "stub".to_owned(),
+                    supports_cancel: true,
+                });
+            }
+            Some(StubAction::Oversize { .. }) => {
+                body = response::Body::Operation(OperationResponse {
+                    success: false,
+                    sql_state: "HY000".to_owned(),
+                    error_message: "x".repeat(MAX_MESSAGE_SIZE + 1),
+                    ..Default::default()
+                });
+            }
+            None => {}
+        }
+
+        SessionReply {
+            response: Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id,
+                body: Some(body),
+            },
+            close: call == Some(StubCall::FreeEnv),
+        }
+    }
+}
+
+/// Waits for a delayed stub call to finish.
+pub struct DelayControl {
+    completed: Receiver<()>,
+}
+
+impl DelayControl {
+    pub fn wait(&self) {
+        self.completed
+            .recv_timeout(WAIT)
+            .expect("the delayed stub call does not complete");
+    }
+}
+
+/// Releases a blocked stub call and waits for it to start.
+pub struct BlockControl {
+    started: Receiver<()>,
+    release: Option<std::sync::mpsc::Sender<()>>,
+}
+
+impl BlockControl {
+    pub fn wait_started(&self) {
+        self.started
+            .recv_timeout(WAIT)
+            .expect("the blocked stub call does not start");
+    }
+
+    pub fn release(&mut self) {
+        if let Some(release) = self.release.take() {
+            let _ = release.send(());
+        }
+    }
+}
+
+impl Drop for BlockControl {
+    fn drop(&mut self) {
+        // Do not let a panicking test leave the handler (and the server join)
+        // blocked forever.
+        self.release();
+    }
+}
+
+// -------------------------------------------------------------------------
+// Lifecycle and CLI
+// -------------------------------------------------------------------------
+
+/// Run the shared lifecycle body against a CSV server and gRPC config.
+pub fn run_lifecycle(driver: &dyn DriverApi, config: &GrpcConfig) {
+    run_ok_path(
+        driver,
+        config,
+        Expectations {
+            report: false,
+            pidfile: false,
+        },
+    );
+}
+
+/// The CLI `--grpc` path: start one CSV server, install its config, and run
+/// the lifecycle or the requested golden tiers once.
+pub fn run_cli(mode: &DriverMode, do_replay: bool, do_queries: bool) -> Result<bool, String> {
+    let pki = Pki::generate();
+    let server = start_csv_server(&pki, Some(LOOPBACK_TOKEN), None);
+    let config = GrpcConfig::new(
+        server.local_addr(),
+        GrpcConfigOptions {
+            ca_pem: &pki.server_cert,
+            token: Some(LOOPBACK_TOKEN),
+            client: None,
+            timeout_ms: None,
+        },
+    );
+    let driver = mode.driver()?;
+
+    if do_replay || do_queries {
+        let mut all_passed = true;
+        if do_replay {
+            let document = function_baselines::load(&function_baselines::baselines_path())?;
+            let summary = function_baseline_replay::replay_document(driver.as_ref(), &document);
+            for (name, reason) in &summary.pending {
+                println!("PEND  {name}\n      {reason}");
+            }
+            for (name, error) in &summary.failed {
+                println!("FAIL  {name}\n      {error}");
+            }
+            println!(
+                "      {} passed, {} pending, {} failed",
+                summary.passed.len(),
+                summary.pending.len(),
+                summary.failed.len()
+            );
+            all_passed &= summary.failed.is_empty();
+        }
+        if do_queries {
+            let cases = query_baselines::query_cases()?;
+            let outcomes = query_baseline_replay::run_query_cases(driver.as_ref(), &cases);
+            let mut passed = 0;
+            let mut failed = 0;
+            for outcome in outcomes {
+                match outcome.result {
+                    Ok(()) => {
+                        println!("PASS  {}", outcome.name);
+                        passed += 1;
+                    }
+                    Err(error) => {
+                        println!("FAIL  {}\n      {error}", outcome.name);
+                        failed += 1;
+                    }
+                }
+            }
+            println!("      {passed} passed, {failed} failed");
+            all_passed &= failed == 0;
+        }
+        return Ok(all_passed);
+    }
+
+    let outcome = catch_unwind(AssertUnwindSafe(|| run_lifecycle(driver.as_ref(), &config)));
+    match outcome {
+        Ok(()) => {
+            println!("PASS  grpc lifecycle");
+            Ok(true)
+        }
+        Err(payload) => {
+            println!(
+                "FAIL  grpc lifecycle\n      {}",
+                panic_message(payload.as_ref())
+            );
+            Ok(false)
+        }
+    }
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_owned()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "unknown panic".to_owned()
+    }
+}

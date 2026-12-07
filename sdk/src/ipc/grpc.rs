@@ -406,6 +406,13 @@ async fn run_call(mut client: SidecarClient<Channel>, request: Request, shared: 
                     "response for request {request_id} carried protocol version {}, expected {PROTOCOL_VERSION}",
                     response.protocol_version
                 ))));
+            } else if response.request_id != request_id {
+                // The wire contract echoes the request id; a mismatched unary
+                // reply is malformed, not a per-request timeout (ADR 0007 §3).
+                shared.record(Err(IpcError::Protocol(format!(
+                    "sidecar echoed request id {} (expected {request_id})",
+                    response.request_id
+                ))));
             } else {
                 shared.record(Ok(response));
             }

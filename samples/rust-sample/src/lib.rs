@@ -31,6 +31,7 @@ mod test_support;
 use std::io;
 
 pub use backend::{Backend, CsvBackend};
+pub use controller::RequestRouter;
 
 pub(crate) const PROTOCOL_VERSION: u32 = 1;
 

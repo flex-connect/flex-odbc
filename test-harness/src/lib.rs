@@ -26,6 +26,8 @@ use libloading::Library;
 pub mod dm;
 pub mod function_baseline_replay;
 pub mod function_baselines;
+#[cfg(feature = "grpc")]
+pub mod grpc_conformance;
 pub mod query_baseline_replay;
 pub mod query_baselines;
 
@@ -167,6 +169,30 @@ impl SidecarConfig {
 pub struct Expectations {
     pub report: bool,
     pub pidfile: bool,
+}
+
+/// The configuration facts the shared lifecycle body may inspect.
+///
+/// The pipe supplies a [`SidecarConfig`]; the gRPC tier supplies its own
+/// environment guard, so the lifecycle body is transport-agnostic.
+pub trait LifecycleConfig {
+    /// The spawned sidecar's pid. Called only when
+    /// [`Expectations::pidfile`] is set.
+    fn read_pid(&self) -> u32;
+
+    /// The mock's report file. Called only when [`Expectations::report`] is
+    /// set.
+    fn reported(&self) -> String;
+}
+
+impl LifecycleConfig for SidecarConfig {
+    fn read_pid(&self) -> u32 {
+        SidecarConfig::read_pid(self)
+    }
+
+    fn reported(&self) -> String {
+        SidecarConfig::reported(self)
+    }
 }
 
 /// How a `SQLTables` filter argument is shaped: a null pointer, a
@@ -1036,6 +1062,9 @@ pub trait DriverApi {
     /// `SQLFreeHandle`.
     fn free_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN;
 
+    /// `SQLCancelHandle`.
+    fn cancel_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN;
+
     /// The first diagnostic record as `SQLSTATE: message`.
     fn diagnostics(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String;
 
@@ -1696,6 +1725,10 @@ impl DriverApi for LibraryDriver {
         return_code
     }
 
+    fn cancel_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
+        cancel_handle(handle_type, handle)
+    }
+
     fn diagnostics(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String {
         diagnostics(handle_type, handle)
     }
@@ -1716,6 +1749,7 @@ impl DriverApi for LibraryDriver {
 
 type AllocHandleFn = unsafe extern "system" fn(SQLSMALLINT, SQLHANDLE, *mut SQLHANDLE) -> SQLRETURN;
 type FreeHandleFn = unsafe extern "system" fn(SQLSMALLINT, SQLHANDLE) -> SQLRETURN;
+type CancelHandleFn = unsafe extern "system" fn(SQLSMALLINT, SQLHANDLE) -> SQLRETURN;
 type SetEnvAttrFn =
     unsafe extern "system" fn(SQLHENV, SQLINTEGER, SQLPOINTER, SQLINTEGER) -> SQLRETURN;
 type DriverConnectFn = unsafe extern "system" fn(
@@ -2033,6 +2067,7 @@ pub struct DllDriver {
     _library: Library,
     alloc: AllocHandleFn,
     free: FreeHandleFn,
+    cancel_handle: CancelHandleFn,
     set_env_attr: SetEnvAttrFn,
     driver_connect: DriverConnectFn,
     connect: SqlConnectFn,
@@ -2097,6 +2132,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLAllocHandle: {error}"))?;
         let free = *unsafe { library.get::<FreeHandleFn>(b"SQLFreeHandle\0") }
             .map_err(|error| format!("missing SQLFreeHandle: {error}"))?;
+        let cancel_handle = *unsafe { library.get::<CancelHandleFn>(b"SQLCancelHandle\0") }
+            .map_err(|error| format!("missing SQLCancelHandle: {error}"))?;
         let set_env_attr = *unsafe { library.get::<SetEnvAttrFn>(b"SQLSetEnvAttr\0") }
             .map_err(|error| format!("missing SQLSetEnvAttr: {error}"))?;
         let driver_connect = *unsafe { library.get::<DriverConnectFn>(b"SQLDriverConnect\0") }
@@ -2203,6 +2240,7 @@ impl DllDriver {
             _library: library,
             alloc,
             free,
+            cancel_handle,
             set_env_attr,
             driver_connect,
             connect,
@@ -3489,6 +3527,11 @@ impl DriverApi for DllDriver {
             self.bound.remove_statement(handle);
         }
         return_code
+    }
+
+    fn cancel_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
+        // SAFETY: the handle is live.
+        unsafe { (self.cancel_handle)(handle_type, handle) }
     }
 
     fn diagnostics(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String {
@@ -5175,6 +5218,11 @@ pub fn free_handle(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
     unsafe { SQLFreeHandle(handle_type, handle) }
 }
 
+pub fn cancel_handle(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
+    // SAFETY: the handle is live.
+    unsafe { SQLCancelHandle(handle_type, handle) }
+}
+
 /// ODBC 2.x entrypoints the driver retains for back-compat. The Driver Manager
 /// maps most 2.x calls to the 3.x entrypoints; these wrappers exercise the
 /// exports themselves.
@@ -5347,7 +5395,11 @@ pub fn process_exited(_pid: u32) -> bool {
 /// allocates two connections that share the process, connects/disconnects, and
 /// frees everything. Sidecar-specific expectations (report file, pid file) are
 /// opt-in because the demo samples do not implement them.
-pub fn run_ok_path(driver: &dyn DriverApi, config: &SidecarConfig, expectations: Expectations) {
+pub fn run_ok_path<C: LifecycleConfig>(
+    driver: &dyn DriverApi,
+    config: &C,
+    expectations: Expectations,
+) {
     let (alloc_return, env) = driver.alloc_env();
     assert_eq!(
         alloc_return, SQL_SUCCESS,
