@@ -20,6 +20,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+use flex_odbc_test_support::EnvGuard;
 use libloading::Library;
 
 pub mod dm;
@@ -81,6 +82,7 @@ pub fn configured_sidecar_commands() -> Vec<String> {
 
 /// A temporary `driver.properties` plus the mock's report/pid files.
 pub struct SidecarConfig {
+    env: EnvGuard,
     _temp: tempfile::TempDir,
     pub config: PathBuf,
     pub report: PathBuf,
@@ -119,20 +121,19 @@ impl SidecarConfig {
         let report = temp.path().join("report.txt");
         let pidfile = temp.path().join("pid.txt");
 
-        // SAFETY: each harness run is sequential, and spawned sidecars inherit
-        // these variables. The mock ignores the report/pid variables if it does
-        // not write them.
-        unsafe {
-            std::env::set_var("FLEX_ODBC_CONFIG", &config);
-            std::env::set_var("MOCK_SIDECAR_REPORT", &report);
-            std::env::set_var("MOCK_SIDECAR_PIDFILE", &pidfile);
-            std::env::set_var(SAMPLE_DATA_ENV, query_baselines::data_dir());
-            std::env::remove_var("MOCK_SIDECAR_MODE");
-            std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
-            std::env::remove_var("MOCK_SIDECAR_MESSAGE");
-        }
+        // Spawned sidecars inherit these variables. The mock ignores the
+        // report/pid variables if it does not write them.
+        let env = EnvGuard::new();
+        env.set("FLEX_ODBC_CONFIG", &config);
+        env.set("MOCK_SIDECAR_REPORT", &report);
+        env.set("MOCK_SIDECAR_PIDFILE", &pidfile);
+        env.set(SAMPLE_DATA_ENV, query_baselines::data_dir());
+        env.remove("MOCK_SIDECAR_MODE");
+        env.remove("MOCK_SIDECAR_SQLSTATE");
+        env.remove("MOCK_SIDECAR_MESSAGE");
 
         Self {
+            env,
             _temp: temp,
             config,
             report,
@@ -141,13 +142,11 @@ impl SidecarConfig {
     }
 
     pub fn set_mode(&self, mode: &str) {
-        // SAFETY: as above.
-        unsafe { std::env::set_var("MOCK_SIDECAR_MODE", mode) };
+        self.env.set("MOCK_SIDECAR_MODE", mode);
     }
 
     pub fn clear_mode(&self) {
-        // SAFETY: as above.
-        unsafe { std::env::remove_var("MOCK_SIDECAR_MODE") };
+        self.env.remove("MOCK_SIDECAR_MODE");
     }
 
     pub fn read_pid(&self) -> u32 {
@@ -160,22 +159,6 @@ impl SidecarConfig {
 
     pub fn reported(&self) -> String {
         std::fs::read_to_string(&self.report).unwrap_or_default()
-    }
-}
-
-impl Drop for SidecarConfig {
-    fn drop(&mut self) {
-        // SAFETY: harness runs are sequential; clear process-global state so a
-        // reused process does not point at a deleted tempdir.
-        unsafe {
-            std::env::remove_var("FLEX_ODBC_CONFIG");
-            std::env::remove_var("MOCK_SIDECAR_REPORT");
-            std::env::remove_var("MOCK_SIDECAR_PIDFILE");
-            std::env::remove_var(SAMPLE_DATA_ENV);
-            std::env::remove_var("MOCK_SIDECAR_MODE");
-            std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
-            std::env::remove_var("MOCK_SIDECAR_MESSAGE");
-        }
     }
 }
 

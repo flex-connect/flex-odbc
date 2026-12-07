@@ -10,6 +10,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use flex_odbc_test_support::EnvGuard;
 use libloading::{Library, Symbol};
 
 type SqlReturn = i16;
@@ -791,7 +792,8 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -1043,8 +1045,7 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLCancelHandle(SQL_HANDLE_DBC)` during a hung connect.
@@ -1078,24 +1079,10 @@ fn cancel_handle_interrupts_a_hung_connect_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
-    unsafe { std::env::set_var("MOCK_SIDECAR_MODE", "cancel-hang") };
-    unsafe { std::env::set_var("MOCK_SIDECAR_REPORT", &report) };
-
-    // Remove the process-global test variables even if an assertion later
-    // panics, so a leaked mode or config cannot affect a later test.
-    struct EnvVars;
-    impl Drop for EnvVars {
-        fn drop(&mut self) {
-            // SAFETY: `CONFIG_ENV_LOCK` still serializes config-using tests.
-            unsafe {
-                std::env::remove_var("FLEX_ODBC_CONFIG");
-                std::env::remove_var("MOCK_SIDECAR_MODE");
-                std::env::remove_var("MOCK_SIDECAR_REPORT");
-            }
-        }
-    }
-    let _env_vars = EnvVars;
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    env_guard.set("MOCK_SIDECAR_MODE", "cancel-hang");
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
 
@@ -1259,9 +1246,10 @@ fn exec_direct_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
-    unsafe { std::env::set_var("MOCK_SIDECAR_REPORT", &report) };
-    unsafe { std::env::set_var("MOCK_SIDECAR_SQLSTATE", "42S02") };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
+    env_guard.set("MOCK_SIDECAR_SQLSTATE", "42S02");
 
     let library = library();
 
@@ -1570,10 +1558,9 @@ fn exec_direct_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above, still under CONFIG_ENV_LOCK.
-    unsafe { std::env::remove_var("MOCK_SIDECAR_SQLSTATE") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_REPORT") };
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+    env_guard.remove("MOCK_SIDECAR_REPORT");
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLDriverConnectW` through the real DLL: UTF-16 input and echo, WCHAR-counted
@@ -1602,7 +1589,8 @@ fn driver_connect_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -1884,8 +1872,7 @@ fn driver_connect_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLConnectW` through the real DLL: UTF-16 `ServerName`/`UserName`/
@@ -1917,8 +1904,9 @@ fn connect_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
-    unsafe { std::env::set_var("MOCK_SIDECAR_REPORT", &report) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
 
@@ -2240,9 +2228,8 @@ fn connect_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above, still under CONFIG_ENV_LOCK.
-    unsafe { std::env::remove_var("MOCK_SIDECAR_REPORT") };
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("MOCK_SIDECAR_REPORT");
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -2269,7 +2256,8 @@ fn num_result_cols_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -2348,8 +2336,7 @@ fn num_result_cols_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -2376,7 +2363,8 @@ fn row_count_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -2491,8 +2479,7 @@ fn row_count_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -2519,7 +2506,8 @@ fn get_functions_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -2644,8 +2632,7 @@ fn get_functions_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -2672,7 +2659,8 @@ fn describe_col_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -2858,8 +2846,7 @@ fn describe_col_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -2886,7 +2873,8 @@ fn describe_col_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -3491,8 +3479,7 @@ fn describe_col_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -3519,7 +3506,8 @@ fn bind_parameter_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -3688,8 +3676,7 @@ fn bind_parameter_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -3716,7 +3703,8 @@ fn col_attribute_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -3895,8 +3883,7 @@ fn col_attribute_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -3923,7 +3910,8 @@ fn col_attribute_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -4560,8 +4548,7 @@ fn col_attribute_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -4588,7 +4575,8 @@ fn close_cursor_follows_the_captured_states() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -4675,8 +4663,7 @@ fn close_cursor_follows_the_captured_states() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -4703,7 +4690,8 @@ fn descriptor_handles_follow_the_captured_states() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -4798,8 +4786,7 @@ fn descriptor_handles_follow_the_captured_states() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// Column binding through the real DLL: a bound fetch writes the application
@@ -4828,7 +4815,8 @@ fn bind_col_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -4966,8 +4954,7 @@ fn bind_col_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -4994,7 +4981,8 @@ fn get_info_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -5207,8 +5195,7 @@ fn get_info_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLGetInfoW` through the real DLL: UTF-16LE character values with a
@@ -5238,7 +5225,8 @@ fn get_info_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -5661,8 +5649,7 @@ fn get_info_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLPrepare` through the real DLL: input validation, the prepared-state
@@ -5691,7 +5678,8 @@ fn prepare_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -5803,8 +5791,7 @@ fn prepare_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLPrepareW` through the real DLL: UTF-16 text, `SQLWCHAR`-counted
@@ -5835,9 +5822,10 @@ fn prepare_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
-    unsafe { std::env::set_var("MOCK_SIDECAR_REPORT", &report) };
-    unsafe { std::env::set_var("MOCK_SIDECAR_SQLSTATE", "42S02") };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
+    env_guard.set("MOCK_SIDECAR_SQLSTATE", "42S02");
 
     let library = library();
 
@@ -6147,7 +6135,7 @@ fn prepare_w_through_the_dll() {
         // 15. A `prepare-fail` sidecar state maps through handle_operation; the
         // statement is reset to idle before the request. The mock reads the
         // mode at startup, so this needs a second environment.
-        std::env::set_var("MOCK_SIDECAR_MODE", "prepare-fail");
+        env_guard.set("MOCK_SIDECAR_MODE", "prepare-fail");
         let mut fail_env: SqlHandle = std::ptr::null_mut();
         let mut fail_dbc: SqlHandle = std::ptr::null_mut();
         let mut fail_stmt: SqlHandle = std::ptr::null_mut();
@@ -6196,11 +6184,10 @@ fn prepare_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, fail_env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the sets above, still under CONFIG_ENV_LOCK.
-    unsafe { std::env::remove_var("MOCK_SIDECAR_MODE") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_SQLSTATE") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_REPORT") };
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("MOCK_SIDECAR_MODE");
+    env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+    env_guard.remove("MOCK_SIDECAR_REPORT");
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLExecute` through the real DLL: the prepared gate, the open-cursor gate,
@@ -6229,7 +6216,8 @@ fn execute_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -6318,8 +6306,7 @@ fn execute_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLGetTypeInfo` through the real DLL: the host-local catalog, the open
@@ -6348,7 +6335,8 @@ fn get_type_info_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -6542,8 +6530,7 @@ fn get_type_info_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLGetTypeInfoW` through the real DLL: the identical 19-column catalog,
@@ -6574,7 +6561,8 @@ fn get_type_info_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -6958,8 +6946,7 @@ fn get_type_info_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLTables` through the real DLL: the sidecar-backed five-column catalog,
@@ -6988,7 +6975,8 @@ fn tables_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -7179,8 +7167,7 @@ fn tables_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLTablesW` through the real DLL: UTF-16LE filters, `SQLWCHAR`-counted
@@ -7211,8 +7198,9 @@ fn tables_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
-    unsafe { std::env::set_var("MOCK_SIDECAR_REPORT", &report) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
 
@@ -7869,8 +7857,8 @@ fn tables_w_through_the_dll() {
 
         // 14. A `tables-fail` rejection keeps the sidecar's SQLSTATE. The
         // mock reads its mode at spawn, so this needs a fresh environment.
-        std::env::set_var("MOCK_SIDECAR_MODE", "tables-fail");
-        std::env::set_var("MOCK_SIDECAR_SQLSTATE", "HYT00");
+        env_guard.set("MOCK_SIDECAR_MODE", "tables-fail");
+        env_guard.set("MOCK_SIDECAR_SQLSTATE", "HYT00");
         let mut env2: SqlHandle = std::ptr::null_mut();
         let mut dbc2: SqlHandle = std::ptr::null_mut();
         let mut stmt2: SqlHandle = std::ptr::null_mut();
@@ -7922,11 +7910,11 @@ fn tables_w_through_the_dll() {
         assert_eq!(disconnect(dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env2), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
-        std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_SQLSTATE");
 
         // 15. A dead sidecar is 08S01 and is shut down.
-        std::env::set_var("MOCK_SIDECAR_MODE", "die-after-connect");
+        env_guard.set("MOCK_SIDECAR_MODE", "die-after-connect");
         let mut env3: SqlHandle = std::ptr::null_mut();
         let mut dbc3: SqlHandle = std::ptr::null_mut();
         let mut stmt3: SqlHandle = std::ptr::null_mut();
@@ -7977,7 +7965,7 @@ fn tables_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_STMT, stmt3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env3), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
 
         // 16. `SQL_API_SQLTABLES` (54) is shared by the ANSI and wide
         // symbols.
@@ -8051,11 +8039,10 @@ fn tables_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the sets above.
-    unsafe { std::env::remove_var("MOCK_SIDECAR_REPORT") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_MODE") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_SQLSTATE") };
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("MOCK_SIDECAR_REPORT");
+    env_guard.remove("MOCK_SIDECAR_MODE");
+    env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLColumns` through the real DLL: the sidecar-backed 18-column catalog,
@@ -8084,7 +8071,8 @@ fn columns_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -8312,8 +8300,7 @@ fn columns_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLPrimaryKeys` through the real DLL: the six-column catalog, the
@@ -8344,7 +8331,8 @@ fn primary_keys_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -8731,8 +8719,8 @@ fn primary_keys_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
 
         // 10. A `primary-keys-fail` rejection keeps the sidecar's SQLSTATE.
-        std::env::set_var("MOCK_SIDECAR_MODE", "primary-keys-fail");
-        std::env::set_var("MOCK_SIDECAR_SQLSTATE", "HYT00");
+        env_guard.set("MOCK_SIDECAR_MODE", "primary-keys-fail");
+        env_guard.set("MOCK_SIDECAR_SQLSTATE", "HYT00");
         let mut env2: SqlHandle = std::ptr::null_mut();
         let mut dbc2: SqlHandle = std::ptr::null_mut();
         let mut stmt2: SqlHandle = std::ptr::null_mut();
@@ -8782,11 +8770,11 @@ fn primary_keys_through_the_dll() {
         assert_eq!(disconnect(dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env2), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
-        std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_SQLSTATE");
 
         // 11. A dead sidecar is 08S01 and is shut down.
-        std::env::set_var("MOCK_SIDECAR_MODE", "die-after-connect");
+        env_guard.set("MOCK_SIDECAR_MODE", "die-after-connect");
         let mut env3: SqlHandle = std::ptr::null_mut();
         let mut dbc3: SqlHandle = std::ptr::null_mut();
         let mut stmt3: SqlHandle = std::ptr::null_mut();
@@ -8835,12 +8823,11 @@ fn primary_keys_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_STMT, stmt3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env3), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
     }
 
-    // SAFETY: cleanup matches the sets above.
-    unsafe { std::env::remove_var("MOCK_SIDECAR_SQLSTATE") };
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLColumnsW` through the real DLL: UTF-16LE filters, `SQLWCHAR`-counted
@@ -8871,8 +8858,9 @@ fn columns_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
-    unsafe { std::env::set_var("MOCK_SIDECAR_REPORT", &report) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
 
@@ -9587,8 +9575,8 @@ fn columns_w_through_the_dll() {
 
         // 14. A `columns-fail` rejection keeps the sidecar's SQLSTATE. The
         // mock reads its mode at spawn, so this needs a fresh environment.
-        std::env::set_var("MOCK_SIDECAR_MODE", "columns-fail");
-        std::env::set_var("MOCK_SIDECAR_SQLSTATE", "HYT00");
+        env_guard.set("MOCK_SIDECAR_MODE", "columns-fail");
+        env_guard.set("MOCK_SIDECAR_SQLSTATE", "HYT00");
         let mut env2: SqlHandle = std::ptr::null_mut();
         let mut dbc2: SqlHandle = std::ptr::null_mut();
         let mut stmt2: SqlHandle = std::ptr::null_mut();
@@ -9640,11 +9628,11 @@ fn columns_w_through_the_dll() {
         assert_eq!(disconnect(dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env2), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
-        std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_SQLSTATE");
 
         // 15. A dead sidecar is 08S01 and is shut down.
-        std::env::set_var("MOCK_SIDECAR_MODE", "die-after-connect");
+        env_guard.set("MOCK_SIDECAR_MODE", "die-after-connect");
         let mut env3: SqlHandle = std::ptr::null_mut();
         let mut dbc3: SqlHandle = std::ptr::null_mut();
         let mut stmt3: SqlHandle = std::ptr::null_mut();
@@ -9695,7 +9683,7 @@ fn columns_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_STMT, stmt3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env3), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
 
         // 16. `SQL_API_SQLCOLUMNS` (40) is shared by the ANSI and wide
         // symbols.
@@ -9769,11 +9757,10 @@ fn columns_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the sets above.
-    unsafe { std::env::remove_var("MOCK_SIDECAR_REPORT") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_MODE") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_SQLSTATE") };
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("MOCK_SIDECAR_REPORT");
+    env_guard.remove("MOCK_SIDECAR_MODE");
+    env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLStatistics` through the real DLL: the thirteen-column catalog, the
@@ -9804,7 +9791,8 @@ fn statistics_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -10181,8 +10169,7 @@ fn statistics_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLProcedures` through the real DLL: the eight-column catalog, the sample
@@ -10213,7 +10200,8 @@ fn procedures_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -10562,8 +10550,7 @@ fn procedures_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLTablePrivileges` through the real DLL: the seven-column catalog, the
@@ -10594,7 +10581,8 @@ fn table_privileges_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -10885,8 +10873,7 @@ fn table_privileges_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLColumnPrivileges` through the real DLL: the eight-column catalog, the
@@ -10917,7 +10904,8 @@ fn column_privileges_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -11283,8 +11271,7 @@ fn column_privileges_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLColumnPrivilegesW` through the real DLL: UTF-16LE filters,
@@ -11317,8 +11304,9 @@ fn column_privileges_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
-    unsafe { std::env::set_var("MOCK_SIDECAR_REPORT", &report) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
 
@@ -12240,8 +12228,8 @@ fn column_privileges_w_through_the_dll() {
         // 16. A `column-privileges-fail` rejection keeps the sidecar's
         // SQLSTATE. The mock reads its mode at spawn, so this needs a fresh
         // environment.
-        std::env::set_var("MOCK_SIDECAR_MODE", "column-privileges-fail");
-        std::env::set_var("MOCK_SIDECAR_SQLSTATE", "HYT00");
+        env_guard.set("MOCK_SIDECAR_MODE", "column-privileges-fail");
+        env_guard.set("MOCK_SIDECAR_SQLSTATE", "HYT00");
         let mut env2: SqlHandle = std::ptr::null_mut();
         let mut dbc2: SqlHandle = std::ptr::null_mut();
         let mut stmt2: SqlHandle = std::ptr::null_mut();
@@ -12293,11 +12281,11 @@ fn column_privileges_w_through_the_dll() {
         assert_eq!(disconnect(dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env2), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
-        std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_SQLSTATE");
 
         // 17. A dead sidecar is 08S01 and is shut down.
-        std::env::set_var("MOCK_SIDECAR_MODE", "die-after-connect");
+        env_guard.set("MOCK_SIDECAR_MODE", "die-after-connect");
         let mut env3: SqlHandle = std::ptr::null_mut();
         let mut dbc3: SqlHandle = std::ptr::null_mut();
         let mut stmt3: SqlHandle = std::ptr::null_mut();
@@ -12348,7 +12336,7 @@ fn column_privileges_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_STMT, stmt3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env3), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
 
         // 18. `SQL_API_SQLCOLUMNPRIVILEGES` (56) is shared by the ANSI and wide
         // symbols.
@@ -12425,11 +12413,10 @@ fn column_privileges_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the sets above.
-    unsafe { std::env::remove_var("MOCK_SIDECAR_REPORT") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_MODE") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_SQLSTATE") };
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("MOCK_SIDECAR_REPORT");
+    env_guard.remove("MOCK_SIDECAR_MODE");
+    env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLTablePrivilegesW` through the real DLL: UTF-16LE filters,
@@ -12461,8 +12448,9 @@ fn table_privileges_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
-    unsafe { std::env::set_var("MOCK_SIDECAR_REPORT", &report) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
 
@@ -13105,8 +13093,8 @@ fn table_privileges_w_through_the_dll() {
         // 14. A `table-privileges-fail` rejection keeps the sidecar's
         // SQLSTATE. The mock reads its mode at spawn, so this needs a fresh
         // environment.
-        std::env::set_var("MOCK_SIDECAR_MODE", "table-privileges-fail");
-        std::env::set_var("MOCK_SIDECAR_SQLSTATE", "HYT00");
+        env_guard.set("MOCK_SIDECAR_MODE", "table-privileges-fail");
+        env_guard.set("MOCK_SIDECAR_SQLSTATE", "HYT00");
         let mut env2: SqlHandle = std::ptr::null_mut();
         let mut dbc2: SqlHandle = std::ptr::null_mut();
         let mut stmt2: SqlHandle = std::ptr::null_mut();
@@ -13156,11 +13144,11 @@ fn table_privileges_w_through_the_dll() {
         assert_eq!(disconnect(dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env2), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
-        std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_SQLSTATE");
 
         // 15. A dead sidecar is 08S01 and is shut down.
-        std::env::set_var("MOCK_SIDECAR_MODE", "die-after-connect");
+        env_guard.set("MOCK_SIDECAR_MODE", "die-after-connect");
         let mut env3: SqlHandle = std::ptr::null_mut();
         let mut dbc3: SqlHandle = std::ptr::null_mut();
         let mut stmt3: SqlHandle = std::ptr::null_mut();
@@ -13209,7 +13197,7 @@ fn table_privileges_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_STMT, stmt3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env3), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
 
         // 16. `SQL_API_SQLTABLEPRIVILEGES` (70) is shared by the ANSI and wide
         // symbols.
@@ -13278,11 +13266,10 @@ fn table_privileges_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the sets above.
-    unsafe { std::env::remove_var("MOCK_SIDECAR_REPORT") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_MODE") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_SQLSTATE") };
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("MOCK_SIDECAR_REPORT");
+    env_guard.remove("MOCK_SIDECAR_MODE");
+    env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLProcedureColumns` through the real DLL: the nineteen-column catalog,
@@ -13314,7 +13301,8 @@ fn procedure_columns_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -13709,8 +13697,7 @@ fn procedure_columns_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLProcedureColumnsW` through the real DLL: UTF-16LE filters,
@@ -13742,8 +13729,9 @@ fn procedure_columns_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
-    unsafe { std::env::set_var("MOCK_SIDECAR_REPORT", &report) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
 
@@ -14578,8 +14566,8 @@ fn procedure_columns_w_through_the_dll() {
         // 14. A `procedure-columns-fail` rejection keeps the sidecar's
         // SQLSTATE. The mock reads its mode at spawn, so this needs a fresh
         // environment.
-        std::env::set_var("MOCK_SIDECAR_MODE", "procedure-columns-fail");
-        std::env::set_var("MOCK_SIDECAR_SQLSTATE", "HYT00");
+        env_guard.set("MOCK_SIDECAR_MODE", "procedure-columns-fail");
+        env_guard.set("MOCK_SIDECAR_SQLSTATE", "HYT00");
         let mut env2: SqlHandle = std::ptr::null_mut();
         let mut dbc2: SqlHandle = std::ptr::null_mut();
         let mut stmt2: SqlHandle = std::ptr::null_mut();
@@ -14631,11 +14619,11 @@ fn procedure_columns_w_through_the_dll() {
         assert_eq!(disconnect(dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env2), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
-        std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_SQLSTATE");
 
         // 15. A dead sidecar is 08S01 and is shut down.
-        std::env::set_var("MOCK_SIDECAR_MODE", "die-after-connect");
+        env_guard.set("MOCK_SIDECAR_MODE", "die-after-connect");
         let mut env3: SqlHandle = std::ptr::null_mut();
         let mut dbc3: SqlHandle = std::ptr::null_mut();
         let mut stmt3: SqlHandle = std::ptr::null_mut();
@@ -14686,7 +14674,7 @@ fn procedure_columns_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_STMT, stmt3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env3), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
 
         // 16. `SQL_API_SQLPROCEDURECOLUMNS` (66) is shared by the ANSI and wide
         // symbols.
@@ -14763,11 +14751,10 @@ fn procedure_columns_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the sets above.
-    unsafe { std::env::remove_var("MOCK_SIDECAR_REPORT") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_MODE") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_SQLSTATE") };
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("MOCK_SIDECAR_REPORT");
+    env_guard.remove("MOCK_SIDECAR_MODE");
+    env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLProceduresW` through the real DLL: UTF-16LE filters,
@@ -14799,8 +14786,9 @@ fn procedures_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
-    unsafe { std::env::set_var("MOCK_SIDECAR_REPORT", &report) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
 
@@ -15485,8 +15473,8 @@ fn procedures_w_through_the_dll() {
 
         // 13. A `procedures-fail` rejection keeps the sidecar's SQLSTATE. The
         // mock reads its mode at spawn, so this needs a fresh environment.
-        std::env::set_var("MOCK_SIDECAR_MODE", "procedures-fail");
-        std::env::set_var("MOCK_SIDECAR_SQLSTATE", "HYT00");
+        env_guard.set("MOCK_SIDECAR_MODE", "procedures-fail");
+        env_guard.set("MOCK_SIDECAR_SQLSTATE", "HYT00");
         let mut env2: SqlHandle = std::ptr::null_mut();
         let mut dbc2: SqlHandle = std::ptr::null_mut();
         let mut stmt2: SqlHandle = std::ptr::null_mut();
@@ -15536,11 +15524,11 @@ fn procedures_w_through_the_dll() {
         assert_eq!(disconnect(dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env2), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
-        std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_SQLSTATE");
 
         // 14. A dead sidecar is 08S01 and is shut down.
-        std::env::set_var("MOCK_SIDECAR_MODE", "die-after-connect");
+        env_guard.set("MOCK_SIDECAR_MODE", "die-after-connect");
         let mut env3: SqlHandle = std::ptr::null_mut();
         let mut dbc3: SqlHandle = std::ptr::null_mut();
         let mut stmt3: SqlHandle = std::ptr::null_mut();
@@ -15589,7 +15577,7 @@ fn procedures_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_STMT, stmt3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env3), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
 
         // 15. `SQL_API_SQLPROCEDURES` (67) is shared by the ANSI and wide
         // symbols.
@@ -15655,11 +15643,10 @@ fn procedures_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the sets above.
-    unsafe { std::env::remove_var("MOCK_SIDECAR_REPORT") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_MODE") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_SQLSTATE") };
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("MOCK_SIDECAR_REPORT");
+    env_guard.remove("MOCK_SIDECAR_MODE");
+    env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLStatisticsW` through the real DLL: UTF-16LE literal filters,
@@ -15691,8 +15678,9 @@ fn statistics_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
-    unsafe { std::env::set_var("MOCK_SIDECAR_REPORT", &report) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
 
@@ -16551,8 +16539,8 @@ fn statistics_w_through_the_dll() {
 
         // 17. A `statistics-fail` rejection keeps the sidecar's SQLSTATE. The
         // mock reads its mode at spawn, so this needs a fresh environment.
-        std::env::set_var("MOCK_SIDECAR_MODE", "statistics-fail");
-        std::env::set_var("MOCK_SIDECAR_SQLSTATE", "HYT00");
+        env_guard.set("MOCK_SIDECAR_MODE", "statistics-fail");
+        env_guard.set("MOCK_SIDECAR_SQLSTATE", "HYT00");
         let mut env2: SqlHandle = std::ptr::null_mut();
         let mut dbc2: SqlHandle = std::ptr::null_mut();
         let mut stmt2: SqlHandle = std::ptr::null_mut();
@@ -16604,11 +16592,11 @@ fn statistics_w_through_the_dll() {
         assert_eq!(disconnect(dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env2), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
-        std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_SQLSTATE");
 
         // 18. A dead sidecar is 08S01 and is shut down.
-        std::env::set_var("MOCK_SIDECAR_MODE", "die-after-connect");
+        env_guard.set("MOCK_SIDECAR_MODE", "die-after-connect");
         let mut env3: SqlHandle = std::ptr::null_mut();
         let mut dbc3: SqlHandle = std::ptr::null_mut();
         let mut stmt3: SqlHandle = std::ptr::null_mut();
@@ -16659,7 +16647,7 @@ fn statistics_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_STMT, stmt3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env3), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
 
         // 19. `SQL_API_SQLSTATISTICS` (53) is shared by the ANSI and wide
         // symbols.
@@ -16733,11 +16721,10 @@ fn statistics_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the sets above.
-    unsafe { std::env::remove_var("MOCK_SIDECAR_REPORT") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_MODE") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_SQLSTATE") };
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("MOCK_SIDECAR_REPORT");
+    env_guard.remove("MOCK_SIDECAR_MODE");
+    env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLPrimaryKeysW` through the real DLL: UTF-16LE literal filters,
@@ -16769,8 +16756,9 @@ fn primary_keys_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
-    unsafe { std::env::set_var("MOCK_SIDECAR_REPORT", &report) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
 
@@ -17488,8 +17476,8 @@ fn primary_keys_w_through_the_dll() {
 
         // 15. A `primary-keys-fail` rejection keeps the sidecar's SQLSTATE.
         // The mock reads its mode at spawn, so this needs a fresh environment.
-        std::env::set_var("MOCK_SIDECAR_MODE", "primary-keys-fail");
-        std::env::set_var("MOCK_SIDECAR_SQLSTATE", "HYT00");
+        env_guard.set("MOCK_SIDECAR_MODE", "primary-keys-fail");
+        env_guard.set("MOCK_SIDECAR_SQLSTATE", "HYT00");
         let mut env2: SqlHandle = std::ptr::null_mut();
         let mut dbc2: SqlHandle = std::ptr::null_mut();
         let mut stmt2: SqlHandle = std::ptr::null_mut();
@@ -17539,11 +17527,11 @@ fn primary_keys_w_through_the_dll() {
         assert_eq!(disconnect(dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env2), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
-        std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_SQLSTATE");
 
         // 16. A dead sidecar is 08S01 and is shut down.
-        std::env::set_var("MOCK_SIDECAR_MODE", "die-after-connect");
+        env_guard.set("MOCK_SIDECAR_MODE", "die-after-connect");
         let mut env3: SqlHandle = std::ptr::null_mut();
         let mut dbc3: SqlHandle = std::ptr::null_mut();
         let mut stmt3: SqlHandle = std::ptr::null_mut();
@@ -17592,7 +17580,7 @@ fn primary_keys_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_STMT, stmt3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env3), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
 
         // 17. `SQL_API_SQLPRIMARYKEYS` (65) is shared by the ANSI and wide
         // symbols.
@@ -17658,11 +17646,10 @@ fn primary_keys_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the sets above.
-    unsafe { std::env::remove_var("MOCK_SIDECAR_REPORT") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_MODE") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_SQLSTATE") };
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("MOCK_SIDECAR_REPORT");
+    env_guard.remove("MOCK_SIDECAR_MODE");
+    env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLForeignKeysW` mirrors the ANSI catalog function at the boundary: the six
@@ -17692,8 +17679,9 @@ fn foreign_keys_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
-    unsafe { std::env::set_var("MOCK_SIDECAR_REPORT", &report) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
 
@@ -18698,8 +18686,8 @@ fn foreign_keys_w_through_the_dll() {
 
         // 16. A `foreign-keys-fail` rejection keeps the sidecar's SQLSTATE.
         // The mock reads its mode at spawn, so this needs a fresh environment.
-        std::env::set_var("MOCK_SIDECAR_MODE", "foreign-keys-fail");
-        std::env::set_var("MOCK_SIDECAR_SQLSTATE", "HYT00");
+        env_guard.set("MOCK_SIDECAR_MODE", "foreign-keys-fail");
+        env_guard.set("MOCK_SIDECAR_SQLSTATE", "HYT00");
         let mut env2: SqlHandle = std::ptr::null_mut();
         let mut dbc2: SqlHandle = std::ptr::null_mut();
         let mut stmt2: SqlHandle = std::ptr::null_mut();
@@ -18755,11 +18743,11 @@ fn foreign_keys_w_through_the_dll() {
         assert_eq!(disconnect(dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc2), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env2), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
-        std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_SQLSTATE");
 
         // 17. A dead sidecar is 08S01 and is shut down.
-        std::env::set_var("MOCK_SIDECAR_MODE", "die-after-connect");
+        env_guard.set("MOCK_SIDECAR_MODE", "die-after-connect");
         let mut env3: SqlHandle = std::ptr::null_mut();
         let mut dbc3: SqlHandle = std::ptr::null_mut();
         let mut stmt3: SqlHandle = std::ptr::null_mut();
@@ -18814,7 +18802,7 @@ fn foreign_keys_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_STMT, stmt3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc3), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env3), SQL_SUCCESS);
-        std::env::remove_var("MOCK_SIDECAR_MODE");
+        env_guard.remove("MOCK_SIDECAR_MODE");
 
         // 18. `SQL_API_SQLFOREIGNKEYS` (60) is shared by the ANSI and wide
         // symbols.
@@ -18904,11 +18892,10 @@ fn foreign_keys_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the sets above.
-    unsafe { std::env::remove_var("MOCK_SIDECAR_REPORT") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_MODE") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_SQLSTATE") };
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("MOCK_SIDECAR_REPORT");
+    env_guard.remove("MOCK_SIDECAR_MODE");
+    env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// The `SQL_FUNC_EXISTS` macro over a 250-word ODBC3 bitmap.
@@ -18936,7 +18923,8 @@ fn attributes_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -19231,7 +19219,8 @@ fn wide_attributes_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -20028,8 +20017,7 @@ fn wide_attributes_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above, still under CONFIG_ENV_LOCK.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLGetDiagRecW` through the real DLL: UTF-16LE state and message, `SQLWCHAR`
@@ -20059,10 +20047,11 @@ fn get_diag_rec_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
     // The sidecar reads these at spawn, before SQLAllocHandle(ENV).
-    unsafe { std::env::set_var("MOCK_SIDECAR_SQLSTATE", "42S02") };
-    unsafe { std::env::set_var("MOCK_SIDECAR_MESSAGE", "ab😀cd") };
+    env_guard.set("MOCK_SIDECAR_SQLSTATE", "42S02");
+    env_guard.set("MOCK_SIDECAR_MESSAGE", "ab😀cd");
 
     let library = library();
 
@@ -20715,10 +20704,9 @@ fn get_diag_rec_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the sets above, still under CONFIG_ENV_LOCK.
-    unsafe { std::env::remove_var("MOCK_SIDECAR_SQLSTATE") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_MESSAGE") };
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+    env_guard.remove("MOCK_SIDECAR_MESSAGE");
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLGetDiagFieldW` through the real DLL: UTF-16LE character fields whose
@@ -20748,10 +20736,11 @@ fn get_diag_field_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
     // The sidecar reads these at spawn, before SQLAllocHandle(ENV).
-    unsafe { std::env::set_var("MOCK_SIDECAR_SQLSTATE", "42S02") };
-    unsafe { std::env::set_var("MOCK_SIDECAR_MESSAGE", "ab😀cd") };
+    env_guard.set("MOCK_SIDECAR_SQLSTATE", "42S02");
+    env_guard.set("MOCK_SIDECAR_MESSAGE", "ab😀cd");
 
     let library = library();
 
@@ -21822,10 +21811,9 @@ fn get_diag_field_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the sets above, still under CONFIG_ENV_LOCK.
-    unsafe { std::env::remove_var("MOCK_SIDECAR_SQLSTATE") };
-    unsafe { std::env::remove_var("MOCK_SIDECAR_MESSAGE") };
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+    env_guard.remove("MOCK_SIDECAR_MESSAGE");
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// Call `SQLSetCursorName` with a NUL-terminated (or explicitly sized) buffer.
@@ -21867,7 +21855,8 @@ fn set_cursor_name_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -22091,8 +22080,7 @@ fn set_cursor_name_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// Call `SQLSetCursorNameW` with a NUL-terminated (or explicitly sized) UTF-16
@@ -22133,7 +22121,8 @@ fn set_cursor_name_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -22391,8 +22380,7 @@ fn set_cursor_name_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// Call `SQLGetCursorName` with a sized output buffer.
@@ -22438,7 +22426,8 @@ fn get_cursor_name_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -22657,8 +22646,7 @@ fn get_cursor_name_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the sets above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// Call `SQLGetCursorNameW` with a sized unit buffer.
@@ -22705,7 +22693,8 @@ fn get_cursor_name_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -22952,8 +22941,7 @@ fn get_cursor_name_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the sets above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// Encode a `&str` as UTF-16LE and append the terminating NUL unit.
@@ -22999,7 +22987,8 @@ fn native_sql_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -23290,8 +23279,7 @@ fn native_sql_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLNativeSqlW` through the real DLL: the host-local passthrough counts
@@ -23325,7 +23313,8 @@ fn native_sql_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -23675,8 +23664,7 @@ fn native_sql_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// The SQLSTATE of the first diagnostic record.
@@ -23755,7 +23743,8 @@ fn get_desc_field_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -24259,8 +24248,7 @@ fn get_desc_field_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLGetDescRec` through the real DLL: the seven record fields, the
@@ -24290,7 +24278,8 @@ fn get_desc_rec_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -24651,8 +24640,7 @@ fn get_desc_rec_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLGetDescRecW` through the real DLL: a UTF-16LE name counted in
@@ -24682,7 +24670,8 @@ fn get_desc_rec_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -25089,8 +25078,7 @@ fn get_desc_rec_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLSetDescRec` through the real DLL: the fields it writes in one call,
@@ -25120,7 +25108,8 @@ fn set_desc_rec_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -25390,8 +25379,7 @@ fn set_desc_rec_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLCopyDesc` through the real DLL: header and record fields replace the
@@ -25422,7 +25410,8 @@ fn copy_desc_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -25630,8 +25619,7 @@ fn copy_desc_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLGetDescFieldW` through the real DLL: UTF-16LE output, byte-counted
@@ -25661,7 +25649,8 @@ fn get_desc_field_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -25838,8 +25827,7 @@ fn get_desc_field_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLSetDescFieldW` through the real DLL: integer fields keep the value in
@@ -25871,7 +25859,8 @@ fn set_desc_field_w_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -26238,8 +26227,7 @@ fn set_desc_field_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// C target types through the real DLL: the conversion matrix, fixed
@@ -26269,7 +26257,8 @@ fn get_data_c_targets_through_the_dll() {
     let _env_lock = CONFIG_ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &config) };
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -26584,16 +26573,17 @@ fn get_data_c_targets_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 
-    // SAFETY: cleanup matches the set above.
-    unsafe { std::env::remove_var("FLEX_ODBC_CONFIG") };
+    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// Sets `FLEX_ODBC_CONFIG` under `CONFIG_ENV_LOCK` for the lifetime of the
 /// guard and restores the previous value on drop, so a panic cannot leak the
 /// process-global variable.
 struct ConfigOverride {
+    // Declared before `_lock` so the environment is restored while the lock is
+    // still held.
+    _env: EnvGuard,
     _lock: std::sync::MutexGuard<'static, ()>,
-    previous: Option<std::ffi::OsString>,
 }
 
 impl ConfigOverride {
@@ -26601,24 +26591,11 @@ impl ConfigOverride {
         let lock = CONFIG_ENV_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let previous = std::env::var_os("FLEX_ODBC_CONFIG");
-        // SAFETY: the lock serializes every config-using test.
-        unsafe { std::env::set_var("FLEX_ODBC_CONFIG", path) };
+        let env = EnvGuard::new();
+        env.set("FLEX_ODBC_CONFIG", path);
         Self {
+            _env: env,
             _lock: lock,
-            previous,
-        }
-    }
-}
-
-impl Drop for ConfigOverride {
-    fn drop(&mut self) {
-        // SAFETY: still under the lock.
-        unsafe {
-            match self.previous.take() {
-                Some(value) => std::env::set_var("FLEX_ODBC_CONFIG", value),
-                None => std::env::remove_var("FLEX_ODBC_CONFIG"),
-            }
         }
     }
 }

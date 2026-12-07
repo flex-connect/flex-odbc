@@ -26,6 +26,7 @@ path = "src/bin/stub_setup_provider.rs"
 [dependencies]
 flex-odbc = { path = "../sdk" }
 flex-odbc-proto = { path = "../crates/flex-odbc-proto" }
+flex-odbc-test-support = { path = "../crates/flex-odbc-test-support" }
 prost.workspace = true
 libloading.workspace = true
 tempfile.workspace = true

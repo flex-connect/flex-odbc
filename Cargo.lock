@@ -98,6 +98,7 @@ name = "flex-odbc-abi-tests"
 version = "0.1.0"
 dependencies = [
  "flex-odbc-setup",
+ "flex-odbc-test-support",
  "libloading",
  "tempfile",
 ]
@@ -137,6 +138,7 @@ dependencies = [
  "flex-odbc",
  "flex-odbc-proto",
  "flex-odbc-setup",
+ "flex-odbc-test-support",
  "libloading",
  "prost",
  "serde",
@@ -144,6 +146,10 @@ dependencies = [
  "tempfile",
  "windows-sys 0.59.0",
 ]
+
+[[package]]
+name = "flex-odbc-test-support"
+version = "0.1.0"
 
 [[package]]
 name = "getrandom"
