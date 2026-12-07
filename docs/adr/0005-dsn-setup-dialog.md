@@ -7,7 +7,8 @@
 - **Deciders:** project owner
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (IPC
   concurrency/cancellation), ADR 0003 (object model), issue #3,
-  `docs/setup-dialog-plan.md`, `docs/roadmap.md`, `docs/deferred.md`
+  `docs/setup-dialog-plan.md`, `docs/roadmap.md`, `docs/deferred.md`,
+  `docs/architecture/design-review.md`
 - **Wire impact:** none in v1. Database/schema enumeration would add a future
   probe request (deferred).
 
@@ -231,8 +232,8 @@ adapters beside the setup engine instead of moving them into `platform.rs`:
 `sdk/src/platform.rs` stays the home for OS abstractions the host core uses
 directly: the registry root, the process Job Object, ANSI/UTF-16 conversion, and
 the module path. This is an explicit exception, not a second convention: the
-setup engine is linked into both DLLs, the UI adapters are reachable only when a
-live `HWND` exists, and the dialog's window procedure holds no behavior beyond
+setup engine is linked into both DLLs, the UI adapters are reached only from a
+prompting surface, and the dialog's window procedure holds no behavior beyond
 moving controls and forwarding edits to `DialogModel`.
 
 Rationale: the generic dialog is a UI adapter, not host-core platform code, and
