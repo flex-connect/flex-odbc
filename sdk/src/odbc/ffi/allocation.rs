@@ -100,8 +100,16 @@ pub unsafe extern "system" fn SQLAllocHandle(
                         SQL_ERROR
                     }
                     Err(error) => {
-                        env.diags
-                            .set("08001", 0, format!("Sidecar communication failed: {error}"));
+                        let sql_state = if error.is_auth_failure() {
+                            "08S01"
+                        } else {
+                            "08001"
+                        };
+                        env.diags.set(
+                            sql_state,
+                            0,
+                            format!("Sidecar communication failed: {error}"),
+                        );
                         env.shutdown();
                         SQL_ERROR
                     }

@@ -111,11 +111,25 @@ impl SessionSupervisor {
         Self::start(transport, SessionFate::KillsSession, session)
     }
 
-    /// Connect to a gRPC sidecar endpoint and supervise its channel session.
+    /// Connect to the gRPC sidecar the plan names and supervise its channel
+    /// session.
     #[cfg(feature = "grpc")]
-    pub(crate) fn grpc(endpoint: &str, session: Arc<Session>) -> Result<Self, SidecarError> {
-        let transport =
-            crate::ipc::grpc::GrpcTransport::connect(endpoint).map_err(SidecarError::Connect)?;
+    pub(crate) fn grpc(
+        plan: &crate::transport::GrpcClientPlan,
+        session: Arc<Session>,
+    ) -> Result<Self, SidecarError> {
+        let transport = crate::ipc::grpc::GrpcTransport::connect(plan)?;
+        Self::start(Box::new(transport), SessionFate::AbortsRequest, session)
+    }
+
+    /// A plaintext channel for the transport tests.
+    #[cfg(all(test, feature = "grpc"))]
+    pub(crate) fn grpc_plaintext(
+        endpoint: &str,
+        session: Arc<Session>,
+    ) -> Result<Self, SidecarError> {
+        let transport = crate::ipc::grpc::GrpcTransport::connect_plaintext(endpoint)
+            .map_err(SidecarError::Connect)?;
         Self::start(Box::new(transport), SessionFate::AbortsRequest, session)
     }
 
@@ -323,7 +337,12 @@ fn read_loop(mut receiver: Box<dyn SessionReceiver>, session: Arc<Session>) {
         match receiver.recv() {
             Ok(response) => session.dispatch(response),
             Err(IpcError::Aborted) => continue,
-            Err(_) => break,
+            Err(error) => {
+                if error.is_auth_failure() {
+                    session.mark_auth_failure();
+                }
+                break;
+            }
         }
     }
 

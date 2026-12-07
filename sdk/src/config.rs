@@ -31,6 +31,8 @@ use std::time::Duration;
 
 use crate::error::ConfigError;
 use crate::platform;
+use crate::secret::Secret;
+use crate::transport::TransportEndpoint;
 
 pub const CONFIG_FILE: &str = "driver.properties";
 pub const CONFIG_PATH_ENV: &str = "FLEX_ODBC_CONFIG";
@@ -49,6 +51,25 @@ pub const PROPERTY_SETUP_SCHEMA: &str = "setup.schema";
 pub const PROPERTY_SETUP_PROVIDER: &str = "setup.provider";
 pub const PROPERTY_TRANSPORT_TYPE: &str = "transport.type";
 pub const PROPERTY_TRANSPORT_ENDPOINT: &str = "transport.endpoint";
+pub const PROPERTY_TRANSPORT_TLS_CA: &str = "transport.tls.ca";
+pub const PROPERTY_TRANSPORT_TLS_CERT: &str = "transport.tls.cert";
+pub const PROPERTY_TRANSPORT_TLS_KEY: &str = "transport.tls.key";
+pub const PROPERTY_TRANSPORT_TLS_SERVER_NAME: &str = "transport.tls.server_name";
+pub const PROPERTY_TRANSPORT_TOKEN: &str = "transport.token";
+pub const PROPERTY_TRANSPORT_TOKEN_FILE: &str = "transport.token.file";
+pub const PROPERTY_TRANSPORT_TOKEN_ENV: &str = "transport.token.env";
+
+/// The authentication keys, in the order they are documented. Each is
+/// property-file only and valid only with `transport.type=grpc`.
+pub const TRANSPORT_AUTH_PROPERTIES: [&str; 7] = [
+    PROPERTY_TRANSPORT_TLS_CA,
+    PROPERTY_TRANSPORT_TLS_CERT,
+    PROPERTY_TRANSPORT_TLS_KEY,
+    PROPERTY_TRANSPORT_TLS_SERVER_NAME,
+    PROPERTY_TRANSPORT_TOKEN,
+    PROPERTY_TRANSPORT_TOKEN_FILE,
+    PROPERTY_TRANSPORT_TOKEN_ENV,
+];
 
 /// The `ODBCINST.INI` base key, in production under `HKLM`.
 const ODBCINST_INI: &str = r"SOFTWARE\ODBC\ODBCINST.INI";
@@ -62,8 +83,54 @@ pub const DEFAULT_IPC_TIMEOUT_MS: u64 = 30_000;
 pub enum TransportType {
     /// A local sidecar process over anonymous pipes.
     Pipe,
-    /// A remote endpoint. Parsed and validated; not implemented yet.
+    /// A remote endpoint over TLS.
     Grpc,
+}
+
+/// The raw gRPC authentication keys from the property file.
+///
+/// Resolution into TLS material and a token happens at
+/// `SQLAllocHandle(ENV)`, because a file or environment value is read once
+/// then (ADR 0008 decision 2). Empty values are absent and never stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GrpcAuthKeys {
+    /// PEM trust-root file; the system store when absent.
+    pub ca: Option<PathBuf>,
+    /// PEM client certificate chain file.
+    pub cert: Option<PathBuf>,
+    /// PEM unencrypted client private-key file.
+    pub key: Option<PathBuf>,
+    /// Verification and SNI name override.
+    pub server_name: Option<String>,
+    /// Token file path.
+    pub token_file: Option<PathBuf>,
+    /// Name of the environment variable holding the token.
+    pub token_env: Option<String>,
+    /// Literal token value.
+    pub token: Option<Secret<String>>,
+}
+
+/// The highest-precedence configured token source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenSource {
+    File,
+    Env,
+    Literal,
+}
+
+impl GrpcAuthKeys {
+    /// The highest-precedence non-empty token source, without resolving it.
+    pub fn token_source(&self) -> Option<TokenSource> {
+        if self.token_file.is_some() {
+            Some(TokenSource::File)
+        } else if self.token_env.is_some() {
+            Some(TokenSource::Env)
+        } else if self.token.is_some() {
+            Some(TokenSource::Literal)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,7 +144,9 @@ pub struct DriverConfig {
     /// Pipe transport setting; `Some` only for `Pipe`.
     pub ipc_mode: Option<String>,
     /// Remote endpoint; `Some` only for `Grpc`.
-    pub transport_endpoint: Option<String>,
+    pub transport_endpoint: Option<TransportEndpoint>,
+    /// Raw gRPC authentication keys; empty for `Pipe`.
+    pub grpc_auth: GrpcAuthKeys,
     /// Per-request deadline in milliseconds; `0` disables it.
     pub ipc_timeout_ms: u64,
     /// Raw `SetupSchema` registry value or `setup.schema` property file value.
@@ -91,6 +160,18 @@ impl DriverConfig {
     /// The per-request deadline, or `None` when `ipc.timeout.ms=0`.
     pub fn ipc_timeout(&self) -> Option<Duration> {
         (self.ipc_timeout_ms != 0).then(|| Duration::from_millis(self.ipc_timeout_ms))
+    }
+
+    /// Resolve the endpoint classification, credentials, and TLS/token
+    /// material. `base` is the directory of the property file that was
+    /// consulted (or the DLL directory for a registry-only configuration);
+    /// relative material paths resolve against it.
+    #[cfg(feature = "grpc")]
+    pub fn grpc_client_plan(
+        &self,
+        base: &Path,
+    ) -> Result<crate::transport::GrpcClientPlan, ConfigError> {
+        crate::transport::build_grpc_client_plan(self, base)
     }
 }
 
@@ -405,6 +486,16 @@ impl DriverConfig {
                     .map_err(|_| ConfigError::InvalidIpcTimeout(value.to_owned()))?,
             };
 
+        let grpc_auth = GrpcAuthKeys {
+            ca: file_value(PROPERTY_TRANSPORT_TLS_CA).map(PathBuf::from),
+            cert: file_value(PROPERTY_TRANSPORT_TLS_CERT).map(PathBuf::from),
+            key: file_value(PROPERTY_TRANSPORT_TLS_KEY).map(PathBuf::from),
+            server_name: file_value(PROPERTY_TRANSPORT_TLS_SERVER_NAME).map(str::to_owned),
+            token_file: file_value(PROPERTY_TRANSPORT_TOKEN_FILE).map(PathBuf::from),
+            token_env: file_value(PROPERTY_TRANSPORT_TOKEN_ENV).map(str::to_owned),
+            token: file_value(PROPERTY_TRANSPORT_TOKEN).map(|value| Secret::new(value.to_owned())),
+        };
+
         let (implementation_cmd, protocol_type, ipc_mode, transport_endpoint) = match transport_type
         {
             TransportType::Pipe => {
@@ -413,6 +504,18 @@ impl DriverConfig {
                         PROPERTY_TRANSPORT_ENDPOINT,
                         endpoint.to_owned(),
                     ));
+                }
+                for property in TRANSPORT_AUTH_PROPERTIES {
+                    if let Some(value) = file_value(property) {
+                        // A literal token is secret material and must not be
+                        // copied into the error.
+                        let value = if property == PROPERTY_TRANSPORT_TOKEN {
+                            "***".to_owned()
+                        } else {
+                            value.to_owned()
+                        };
+                        return Err(inapplicable(property, value));
+                    }
                 }
                 let command = required(
                     registry_value(&registry.sidecar_command),
@@ -427,6 +530,10 @@ impl DriverConfig {
                 let endpoint = file_value(PROPERTY_TRANSPORT_ENDPOINT)
                     .map(str::to_owned)
                     .ok_or(ConfigError::MissingProperty(PROPERTY_TRANSPORT_ENDPOINT))?;
+                let endpoint = TransportEndpoint::parse(&endpoint)?;
+                if grpc_auth.cert.is_some() != grpc_auth.key.is_some() {
+                    return Err(ConfigError::IncompleteTlsIdentity);
+                }
                 if let Some(command) = registry_value(&registry.sidecar_command)
                     .or_else(|| file_value("implementation.cmd"))
                 {
@@ -447,6 +554,7 @@ impl DriverConfig {
             protocol_type,
             ipc_mode,
             transport_endpoint,
+            grpc_auth,
             ipc_timeout_ms,
             setup_schema: registry_value(&registry.setup_schema)
                 .or_else(|| file_value(PROPERTY_SETUP_SCHEMA))
@@ -882,8 +990,8 @@ mod tests {
         assert_eq!(config.implementation_cmd, None);
         assert_eq!(config.ipc_mode, None);
         assert_eq!(
-            config.transport_endpoint.as_deref(),
-            Some("https://host:443")
+            config.transport_endpoint,
+            Some(crate::transport::TransportEndpoint::parse("https://host:443").expect("parse"))
         );
         assert_eq!(config.protocol_type, "protobuf");
         assert_eq!(config.ipc_timeout_ms, DEFAULT_IPC_TIMEOUT_MS);
@@ -977,6 +1085,120 @@ mod tests {
             DriverConfig::parse(text),
             Err(ConfigError::MissingProperty("protocol.type"))
         ));
+    }
+
+    const GRPC_WITH_AUTH: &str =
+        "transport.type=grpc\ntransport.endpoint=https://host:443\nprotocol.type=protobuf\n";
+
+    #[test]
+    fn each_auth_key_is_inapplicable_to_pipe() {
+        for (key, value) in [
+            (PROPERTY_TRANSPORT_TLS_CA, "ca.pem"),
+            (PROPERTY_TRANSPORT_TLS_CERT, "cert.pem"),
+            (PROPERTY_TRANSPORT_TLS_KEY, "key.pem"),
+            (PROPERTY_TRANSPORT_TLS_SERVER_NAME, "server.example"),
+            (PROPERTY_TRANSPORT_TOKEN, "literal-secret"),
+            (PROPERTY_TRANSPORT_TOKEN_FILE, "token"),
+            (PROPERTY_TRANSPORT_TOKEN_ENV, "FLEX_TOKEN"),
+        ] {
+            let text = format!("{VALID}{key}={value}\n");
+            let error = DriverConfig::parse(&text).expect_err("inapplicable auth key");
+            match &error {
+                ConfigError::InapplicableTransportProperty { property, .. } => {
+                    assert_eq!(*property, key);
+                }
+                other => panic!("unexpected error for {key}: {other}"),
+            }
+            assert_eq!(error.sql_state(), "IM001");
+            assert!(!error.to_string().contains("literal-secret"), "{error}");
+
+            let empty = format!("{VALID}{key}=\n");
+            DriverConfig::parse(&empty).expect("an empty value counts as absent");
+        }
+    }
+
+    #[test]
+    fn tls_cert_and_key_must_be_set_together() {
+        for text in [
+            format!("{GRPC_WITH_AUTH}transport.tls.cert=cert.pem\n"),
+            format!("{GRPC_WITH_AUTH}transport.tls.key=key.pem\n"),
+        ] {
+            let error = DriverConfig::parse(&text).expect_err("incomplete identity");
+            assert!(matches!(error, ConfigError::IncompleteTlsIdentity));
+            assert_eq!(error.sql_state(), "IM001");
+        }
+
+        let both =
+            format!("{GRPC_WITH_AUTH}transport.tls.cert=cert.pem\ntransport.tls.key=key.pem\n");
+        let config = DriverConfig::parse(&both).expect("cert and key together");
+        assert_eq!(config.grpc_auth.cert, Some(PathBuf::from("cert.pem")));
+        assert_eq!(config.grpc_auth.key, Some(PathBuf::from("key.pem")));
+
+        DriverConfig::parse(GRPC_WITH_AUTH).expect("neither");
+    }
+
+    #[test]
+    fn auth_values_empty_count_as_absent() {
+        let text = format!(
+            "{GRPC_WITH_AUTH}transport.tls.ca=\ntransport.tls.cert=\ntransport.tls.key=\n\
+             transport.tls.server_name=\ntransport.token=\ntransport.token.file=\n\
+             transport.token.env=\n"
+        );
+        let config = DriverConfig::parse(&text).expect("empty auth values");
+        assert_eq!(config.grpc_auth, GrpcAuthKeys::default());
+        assert_eq!(config.grpc_auth.token_source(), None);
+    }
+
+    #[test]
+    fn driver_config_debug_redacts_the_token() {
+        let text = format!("{GRPC_WITH_AUTH}transport.token=top-secret-token\n");
+        let config = DriverConfig::parse(&text).expect("parse");
+        let rendered = format!("{config:?}");
+        assert!(!rendered.contains("top-secret-token"), "{rendered}");
+        assert!(rendered.contains("Secret(***)"), "{rendered}");
+    }
+
+    #[test]
+    fn token_precedence_selects_the_highest_source() {
+        let all = format!(
+            "{GRPC_WITH_AUTH}transport.token.file=token\ntransport.token.env=FLEX_TOKEN\n\
+             transport.token=literal\n"
+        );
+        assert_eq!(
+            DriverConfig::parse(&all)
+                .expect("all")
+                .grpc_auth
+                .token_source(),
+            Some(TokenSource::File)
+        );
+
+        let file_and_literal =
+            format!("{GRPC_WITH_AUTH}transport.token.file=token\ntransport.token=literal\n");
+        assert_eq!(
+            DriverConfig::parse(&file_and_literal)
+                .expect("file and literal")
+                .grpc_auth
+                .token_source(),
+            Some(TokenSource::File)
+        );
+
+        let env_and_literal =
+            format!("{GRPC_WITH_AUTH}transport.token.env=FLEX_TOKEN\ntransport.token=literal\n");
+        assert_eq!(
+            DriverConfig::parse(&env_and_literal)
+                .expect("env and literal")
+                .grpc_auth
+                .token_source(),
+            Some(TokenSource::Env)
+        );
+
+        assert_eq!(
+            DriverConfig::parse(GRPC_WITH_AUTH)
+                .expect("none")
+                .grpc_auth
+                .token_source(),
+            None
+        );
     }
 
     #[test]

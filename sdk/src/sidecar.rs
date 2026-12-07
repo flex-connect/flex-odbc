@@ -37,12 +37,33 @@ impl Sidecar {
         Ok(Self { session, transport })
     }
 
-    /// Connect to a gRPC sidecar endpoint for an environment.
+    /// Connect to the gRPC sidecar the plan names for an environment.
     #[cfg(feature = "grpc")]
-    pub fn connect_grpc(endpoint: &str, timeout: Option<Duration>) -> Result<Self, SidecarError> {
+    pub fn connect_grpc(
+        plan: &crate::transport::GrpcClientPlan,
+        timeout: Option<Duration>,
+    ) -> Result<Self, SidecarError> {
         let session = Arc::new(Session::new_remote(timeout));
-        let transport = SessionSupervisor::grpc(endpoint, Arc::clone(&session))?;
+        let transport = SessionSupervisor::grpc(plan, Arc::clone(&session))?;
         Ok(Self { session, transport })
+    }
+
+    /// A plaintext channel for the transport tests. Production constructors
+    /// never accept plaintext.
+    #[cfg(all(test, feature = "grpc"))]
+    pub(crate) fn connect_grpc_plaintext(
+        endpoint: &str,
+        timeout: Option<Duration>,
+    ) -> Result<Self, SidecarError> {
+        let session = Arc::new(Session::new_remote(timeout));
+        let transport = SessionSupervisor::grpc_plaintext(endpoint, Arc::clone(&session))?;
+        Ok(Self { session, transport })
+    }
+
+    /// Whether the session was marked dead, for the transport tests.
+    #[cfg(all(test, feature = "grpc"))]
+    pub(crate) fn session_is_dead(&self) -> bool {
+        self.session.is_dead()
     }
 
     /// Record the capability the handshake reply advertised.
@@ -101,6 +122,12 @@ impl Sidecar {
                     // The transport's fate decides whether this loses the
                     // session (pipe) or only the request (gRPC).
                     self.transport.deadline_missed(&self.session);
+                }
+                // A fatal authentication rejection wakes the waiter through
+                // the closed-session path; report the specific cause so the
+                // entrypoints can post `08S01` rather than a generic failure.
+                if self.session.auth_failed() && matches!(error, IpcError::Closed) {
+                    return Err(IpcError::Unauthenticated);
                 }
                 return Err(error);
             }
@@ -404,8 +431,9 @@ mod grpc_tests {
             started,
             dropped: Arc::clone(&dropped),
         });
-        let sidecar = Sidecar::connect_grpc(server.endpoint(), Some(Duration::from_millis(300)))
-            .expect("connect");
+        let sidecar =
+            Sidecar::connect_grpc_plaintext(server.endpoint(), Some(Duration::from_millis(300)))
+                .expect("connect");
 
         let error = sidecar
             .request(1, connect_body(7))
@@ -451,7 +479,8 @@ mod grpc_tests {
     #[test]
     fn grpc_abort_during_recv_does_not_end_the_session() {
         let server = TestServer::start(AlwaysOk);
-        let sidecar = Sidecar::connect_grpc(server.endpoint(), Some(WAIT)).expect("connect");
+        let sidecar =
+            Sidecar::connect_grpc_plaintext(server.endpoint(), Some(WAIT)).expect("connect");
 
         // The reader is blocked in `recv` with no request in flight.
         sidecar.abort_request();
@@ -496,8 +525,9 @@ mod grpc_tests {
     fn grpc_cancel_ack_timeout_keeps_the_session_alive() {
         let (started, started_rx) = mpsc::channel();
         let server = TestServer::start(CancelNeverAcked { started });
-        let sidecar = Sidecar::connect_grpc(server.endpoint(), Some(Duration::from_millis(300)))
-            .expect("connect");
+        let sidecar =
+            Sidecar::connect_grpc_plaintext(server.endpoint(), Some(Duration::from_millis(300)))
+                .expect("connect");
         sidecar.set_supports_cancel(true);
 
         let data_error = std::thread::scope(|scope| {
@@ -534,7 +564,7 @@ mod grpc_tests {
         let result = std::thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
             scope.spawn(move || {
-                let _ = tx.send(Sidecar::connect_grpc(&endpoint, Some(WAIT)));
+                let _ = tx.send(Sidecar::connect_grpc_plaintext(&endpoint, Some(WAIT)));
             });
             rx.recv_timeout(WAIT)
                 .expect("connect did not return within the bound")

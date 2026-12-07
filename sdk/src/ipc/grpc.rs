@@ -12,13 +12,17 @@
 //! outside async context.
 
 use std::collections::HashMap;
+use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use flex_odbc_proto::grpc::sidecar_client::SidecarClient;
-use flex_odbc_proto::tonic::transport::{Channel, Endpoint};
+use flex_odbc_proto::tonic::metadata::AsciiMetadataValue;
+use flex_odbc_proto::tonic::transport::{
+    Certificate, Channel, ClientTlsConfig, Endpoint, Identity,
+};
 use flex_odbc_proto::tonic::{Code, Status};
 use flex_odbc_proto::{Request, Response};
 use prost::Message;
@@ -26,10 +30,11 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::error::IpcError;
+use crate::error::{ConfigError, IpcError, SidecarError};
 use crate::ipc::{
     PROTOCOL_VERSION, SessionAbort, SessionParts, SessionReceiver, SessionSender, SessionTransport,
 };
+use crate::transport::GrpcClientPlan;
 
 /// The maximum encoded message size accepted in either direction: 64 MiB.
 ///
@@ -52,18 +57,33 @@ pub struct GrpcTransport {
 }
 
 impl GrpcTransport {
-    /// Connect eagerly to `endpoint`, failing with [`IpcError::Closed`] when the
-    /// endpoint is unreachable.
-    pub fn connect(endpoint: &str) -> Result<Self, IpcError> {
+    /// Connect eagerly to the plan's endpoint over TLS.
+    ///
+    /// A local material defect is [`SidecarError::Config`]; a failed channel or
+    /// TLS handshake is [`SidecarError::Connect`] (ADR 0008 §5).
+    pub fn connect(plan: &GrpcClientPlan) -> Result<Self, SidecarError> {
+        let endpoint = tls_endpoint(plan)?;
+        let token = token_metadata(plan)?;
+        Self::start(endpoint, token).map_err(SidecarError::Connect)
+    }
+
+    /// A plaintext in-process channel for the transport tests. Production
+    /// constructors never accept plaintext.
+    #[cfg(all(test, feature = "grpc"))]
+    pub(crate) fn connect_plaintext(endpoint: &str) -> Result<Self, IpcError> {
+        let endpoint = Endpoint::from_shared(endpoint.to_owned())
+            .map_err(|error| IpcError::Protocol(format!("invalid gRPC endpoint: {error}")))?
+            .connect_timeout(CONNECT_TIMEOUT);
+        Self::start(endpoint, None)
+    }
+
+    fn start(endpoint: Endpoint, token: Option<AsciiMetadataValue>) -> Result<Self, IpcError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .thread_name("flex-odbc-grpc")
             .build()
             .map_err(|_| IpcError::Closed)?;
 
-        let endpoint = Endpoint::from_shared(endpoint.to_owned())
-            .map_err(|error| IpcError::Protocol(format!("invalid gRPC endpoint: {error}")))?
-            .connect_timeout(CONNECT_TIMEOUT);
         let channel = runtime
             .block_on(endpoint.connect())
             .map_err(|_| IpcError::Closed)?;
@@ -80,19 +100,86 @@ impl GrpcTransport {
             close_sent: AtomicBool::new(false),
             in_flight: Mutex::new(HashMap::new()),
             results_tx,
+            token,
         });
-
-        runtime.spawn(dispatch_loop(request_rx, client, Arc::clone(&shared)));
+        // The runtime is deliberately not reachable from `Shared`: the
+        // dispatch task holds an `Arc<Shared>`, so putting the runtime there
+        // would make the last `Arc<Shared>` drop (and the runtime with it) on a
+        // runtime worker thread.
+        let runtime = Arc::new(Mutex::new(Some(runtime)));
+        lock(&runtime)
+            .as_ref()
+            .expect("the runtime is present at construction")
+            .spawn(dispatch_loop(request_rx, client, Arc::clone(&shared)));
 
         Ok(Self {
             state: Arc::new(TransportState {
                 request_tx,
                 results_rx: Mutex::new(results_rx),
                 shared,
-                _runtime: runtime,
+                runtime,
             }),
         })
     }
+}
+
+/// Build the TLS endpoint from the resolved plan.
+fn tls_endpoint(plan: &GrpcClientPlan) -> Result<Endpoint, SidecarError> {
+    let host = if plan.uri_host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{}]", plan.uri_host)
+    } else {
+        plan.uri_host.clone()
+    };
+    let endpoint = Endpoint::from_shared(format!("https://{host}:{}", plan.port))
+        .map_err(|error| {
+            SidecarError::Connect(IpcError::Protocol(format!(
+                "invalid gRPC endpoint: {error}"
+            )))
+        })?
+        .connect_timeout(CONNECT_TIMEOUT);
+    let tls = tls_config(plan)?;
+    endpoint.tls_config(tls).map_err(|error| {
+        SidecarError::Connect(IpcError::Protocol(format!(
+            "invalid gRPC TLS configuration: {error}"
+        )))
+    })
+}
+
+/// Build the client TLS configuration. TLS is mandatory; there is no plaintext
+/// production path.
+fn tls_config(plan: &GrpcClientPlan) -> Result<ClientTlsConfig, SidecarError> {
+    let tls = match &plan.ca_pem {
+        Some(ca) => ClientTlsConfig::new().ca_certificate(Certificate::from_pem(ca.expose())),
+        // The platform trust store is the root set when no CA file is
+        // configured; the two are never combined. Load it once here so an
+        // unusable store is a local configuration error rather than a later
+        // connect failure.
+        None => {
+            let roots = rustls_native_certs::load_native_certs();
+            if roots.certs.is_empty() {
+                return Err(SidecarError::Config(ConfigError::SystemTrustRoots));
+            }
+            ClientTlsConfig::new().with_native_roots()
+        }
+    };
+    let tls = match (&plan.cert_pem, &plan.key_pem) {
+        (Some(cert), Some(key)) => tls.identity(Identity::from_pem(cert.expose(), key.expose())),
+        _ => tls,
+    };
+    Ok(tls.domain_name(plan.server_name.clone()))
+}
+
+/// The `authorization: Bearer <token>` metadata built once at connect.
+fn token_metadata(plan: &GrpcClientPlan) -> Result<Option<AsciiMetadataValue>, SidecarError> {
+    let Some(token) = &plan.token else {
+        return Ok(None);
+    };
+    let value = format!("Bearer {}", token.expose());
+    AsciiMetadataValue::from_str(&value).map(Some).map_err(|_| {
+        SidecarError::Config(ConfigError::InvalidTokenValue {
+            property: plan.token_property.unwrap_or("transport.token"),
+        })
+    })
 }
 
 impl SessionTransport for GrpcTransport {
@@ -105,21 +192,26 @@ impl SessionTransport for GrpcTransport {
             receiver: Box::new(GrpcReceiver {
                 state: Arc::clone(&state),
             }),
-            abort: Box::new(GrpcAbort { state }),
+            abort: Box::new(GrpcAbort {
+                runtime: Arc::clone(&state.runtime),
+                state,
+            }),
         }
     }
 }
 
 /// State owned by the split halves and the abort action.
 ///
-/// The runtime is held here so the last of those parts drops it on an OS
-/// thread. It is declared last so the request channel closes before the
-/// runtime shuts down.
+/// The runtime lives in [`Shared`] so the terminal close can shut the channel
+/// down while a split half still exists. When no close ran, dropping the last
+/// part drops it normally.
 struct TransportState {
     request_tx: tokio_mpsc::UnboundedSender<Request>,
     results_rx: Mutex<Receiver<Result<Response, IpcError>>>,
     shared: Arc<Shared>,
-    _runtime: Runtime,
+    /// The channel's runtime. The terminal close takes and shuts it down so
+    /// the channel closes before `free_env` returns.
+    runtime: Arc<Mutex<Option<Runtime>>>,
 }
 
 /// State shared with the dispatch and per-call tasks.
@@ -131,6 +223,9 @@ struct Shared {
     close_sent: AtomicBool,
     in_flight: Mutex<HashMap<u64, CancellationToken>>,
     results_tx: Sender<Result<Response, IpcError>>,
+    /// `authorization: Bearer <token>`, inserted on every unary call, including
+    /// the out-of-band cancel.
+    token: Option<AsciiMetadataValue>,
 }
 
 impl Shared {
@@ -197,7 +292,9 @@ impl SessionReceiver for GrpcReceiver {
 
         match results.recv() {
             Ok(result) => {
-                if let Err(IpcError::Closed | IpcError::Protocol(_)) = &result {
+                if let Err(IpcError::Closed | IpcError::Protocol(_) | IpcError::Unauthenticated) =
+                    &result
+                {
                     shared.dead.store(true, Ordering::Release);
                 }
                 result
@@ -213,6 +310,7 @@ impl SessionReceiver for GrpcReceiver {
 /// The abort action: cancel every in-flight call and unblock `recv`.
 struct GrpcAbort {
     state: Arc<TransportState>,
+    runtime: Arc<Mutex<Option<Runtime>>>,
 }
 
 impl SessionAbort for GrpcAbort {
@@ -242,6 +340,12 @@ impl SessionAbort for GrpcAbort {
         shared.abort_sent.store(true, Ordering::Release);
         cancel_in_flight(shared);
         let _ = shared.results_tx.send(Err(IpcError::Closed));
+
+        // Drop the runtime and with it the channel, so the peer observes the
+        // connection close before `SQLFreeHandle(ENV)` returns.
+        if let Some(runtime) = lock(&self.runtime).take() {
+            runtime.shutdown_timeout(Duration::from_millis(100));
+        }
     }
 }
 
@@ -279,10 +383,15 @@ async fn run_call(mut client: SidecarClient<Channel>, request: Request, shared: 
         token.cancel();
     }
 
+    let mut tonic_request = flex_odbc_proto::tonic::Request::new(request);
+    if let Some(value) = shared.token.clone() {
+        tonic_request.metadata_mut().insert("authorization", value);
+    }
+
     let outcome = tokio::select! {
         biased;
         _ = token.cancelled() => None,
-        result = client.call(request) => Some(result),
+        result = client.call(tonic_request) => Some(result),
     };
 
     lock(&shared.in_flight).remove(&request_id);
@@ -314,13 +423,18 @@ fn map_status(status: Status) -> IpcError {
     match status.code() {
         Code::Cancelled => IpcError::Aborted,
         Code::Unavailable => IpcError::Closed,
+        Code::Unauthenticated | Code::PermissionDenied => IpcError::Unauthenticated,
         code => IpcError::Protocol(format!("gRPC {:?}: {}", code, status.message())),
     }
 }
 
-/// A `Closed` or `Protocol` result is unrecoverable for the transport.
+/// A `Closed`, `Protocol`, or authentication result is unrecoverable for the
+/// transport.
 fn is_fatal(error: &IpcError) -> bool {
-    matches!(error, IpcError::Closed | IpcError::Protocol(_))
+    matches!(
+        error,
+        IpcError::Closed | IpcError::Protocol(_) | IpcError::Unauthenticated
+    )
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -333,13 +447,24 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// environment tests.
 #[cfg(all(test, feature = "grpc"))]
 pub(crate) mod test_support {
+    use std::io;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
+    use std::task::{Context, Poll};
     use std::time::Duration;
 
     use flex_odbc_proto::grpc::sidecar_server::{Sidecar, SidecarServer};
-    use flex_odbc_proto::tonic::transport::Server;
+    use flex_odbc_proto::tonic::transport::server::Connected;
+    use flex_odbc_proto::tonic::transport::{Certificate, Identity, Server, ServerTlsConfig};
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
     use tokio::net::TcpListener as TokioTcpListener;
+    use tokio::net::TcpStream;
+    use tokio_stream::StreamExt;
     use tokio_stream::wrappers::TcpListenerStream;
+
+    use crate::test_certs::TlsIdentity;
 
     use super::MAX_MESSAGE_SIZE;
 
@@ -349,33 +474,74 @@ pub(crate) mod test_support {
     /// A tonic server on its own runtime, listening on loopback.
     pub(crate) struct TestServer {
         endpoint: String,
+        live: Arc<AtomicUsize>,
         shutdown: Option<tokio::sync::oneshot::Sender<()>>,
         runtime: Option<tokio::runtime::Runtime>,
     }
 
     impl TestServer {
+        /// Start a plaintext server. Only tests use this; the production
+        /// constructor is TLS-only.
         pub(crate) fn start<S: Sidecar>(service: S) -> Self {
+            Self::start_inner(service, None, false)
+        }
+
+        /// Start a TLS server. When `require_client_cert` is set, the listener
+        /// demands a client certificate signed by the identity's CA.
+        pub(crate) fn start_tls<S: Sidecar>(
+            service: S,
+            identity: &TlsIdentity,
+            require_client_cert: bool,
+        ) -> Self {
+            let mut tls = ServerTlsConfig::new().identity(Identity::from_pem(
+                identity.server_cert.as_bytes(),
+                identity.server_key.as_bytes(),
+            ));
+            if require_client_cert {
+                tls = tls
+                    .client_ca_root(Certificate::from_pem(identity.ca_cert.as_bytes()))
+                    .client_auth_optional(false);
+            }
+            Self::start_inner(service, Some(tls), true)
+        }
+
+        fn start_inner<S: Sidecar>(service: S, tls: Option<ServerTlsConfig>, secure: bool) -> Self {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
                 .expect("server runtime");
             let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
             let (address_tx, address_rx) = mpsc::channel();
+            let live = Arc::new(AtomicUsize::new(0));
+            let live_for_listener = Arc::clone(&live);
 
             runtime.spawn(async move {
                 let listener = TokioTcpListener::bind("127.0.0.1:0")
                     .await
                     .expect("bind loopback listener");
                 let address = listener.local_addr().expect("listener address");
+                let scheme = if secure { "https" } else { "http" };
                 address_tx
-                    .send(format!("http://{address}"))
+                    .send(format!("{scheme}://{address}"))
                     .expect("report listener address");
 
                 let service = SidecarServer::new(service)
                     .max_decoding_message_size(MAX_MESSAGE_SIZE)
                     .max_encoding_message_size(MAX_MESSAGE_SIZE);
-                let incoming = TcpListenerStream::new(listener);
-                Server::builder()
+                let incoming = TcpListenerStream::new(listener).map(move |item| {
+                    item.map(|inner| {
+                        live_for_listener.fetch_add(1, Ordering::SeqCst);
+                        CountingStream {
+                            inner,
+                            live: Arc::clone(&live_for_listener),
+                        }
+                    })
+                });
+                let mut builder = Server::builder();
+                if let Some(tls) = tls {
+                    builder = builder.tls_config(tls).expect("server TLS config");
+                }
+                builder
                     .add_service(service)
                     .serve_with_incoming_shutdown(incoming, async {
                         let _ = shutdown_rx.await;
@@ -389,6 +555,7 @@ pub(crate) mod test_support {
                 .expect("server did not report an address");
             Self {
                 endpoint,
+                live,
                 shutdown: Some(shutdown_tx),
                 runtime: Some(runtime),
             }
@@ -396,6 +563,11 @@ pub(crate) mod test_support {
 
         pub(crate) fn endpoint(&self) -> &str {
             &self.endpoint
+        }
+
+        /// Accepted connections that are still open.
+        pub(crate) fn live_connections(&self) -> usize {
+            self.live.load(Ordering::SeqCst)
         }
 
         /// Stop the listener and forcibly close its remaining connections.
@@ -418,6 +590,53 @@ pub(crate) mod test_support {
             self.stop();
         }
     }
+
+    /// A `TcpStream` that decrements the listener's live count when the server
+    /// drops it.
+    struct CountingStream {
+        inner: TcpStream,
+        live: Arc<AtomicUsize>,
+    }
+
+    impl Drop for CountingStream {
+        fn drop(&mut self) {
+            self.live.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    impl AsyncRead for CountingStream {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            context: &mut Context<'_>,
+            buffer: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.get_mut().inner).poll_read(context, buffer)
+        }
+    }
+
+    impl AsyncWrite for CountingStream {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            context: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Pin::new(&mut self.get_mut().inner).poll_write(context, bytes)
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.get_mut().inner).poll_flush(context)
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.get_mut().inner).poll_shutdown(context)
+        }
+    }
+
+    impl Connected for CountingStream {
+        type ConnectInfo = ();
+
+        fn connect_info(&self) -> Self::ConnectInfo {}
+    }
 }
 
 #[cfg(all(test, feature = "grpc"))]
@@ -425,15 +644,24 @@ mod tests {
     use super::*;
 
     use std::net::TcpListener;
+    use std::path::Path;
+    use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
     use std::time::{Duration, Instant};
 
     use flex_odbc_proto::grpc::sidecar_server::Sidecar;
     use flex_odbc_proto::tonic::codegen::async_trait;
     use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse};
-    use flex_odbc_proto::{ConnectRequest, request};
+    use flex_odbc_proto::{
+        CancelResponse, ConnectRequest, HelloRequest, HelloResponse, request, response,
+    };
 
     use super::test_support::{TestServer, WAIT};
+    use crate::config::DriverConfig;
+    use crate::error::SidecarError;
+    use crate::sidecar::{CancelOutcome, CancelTarget, Sidecar as Session};
+    use crate::test_certs::TlsIdentity;
+    use crate::transport::GrpcClientPlan;
 
     /// Echo the request id with protocol version 1.
     struct Echo;
@@ -551,7 +779,7 @@ mod tests {
         Box<dyn SessionAbort>,
     ) {
         let transport: Box<dyn SessionTransport> =
-            Box::new(GrpcTransport::connect(endpoint).expect("transport should connect"));
+            Box::new(GrpcTransport::connect_plaintext(endpoint).expect("transport should connect"));
         let SessionParts {
             sender,
             receiver,
@@ -683,7 +911,7 @@ mod tests {
         let result = std::thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
             scope.spawn(move || {
-                let _ = tx.send(GrpcTransport::connect(&endpoint));
+                let _ = tx.send(GrpcTransport::connect_plaintext(&endpoint));
             });
             rx.recv_timeout(WAIT)
                 .expect("connect did not return within the bound")
@@ -722,6 +950,344 @@ mod tests {
         );
     }
 
+    fn write(dir: &Path, name: &str, contents: &[u8]) -> std::path::PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, contents).expect("write test material");
+        path
+    }
+
+    fn hello_body() -> request::Body {
+        request::Body::Hello(HelloRequest {
+            min_version: PROTOCOL_VERSION,
+            max_version: PROTOCOL_VERSION,
+            supports_cancel: true,
+        })
+    }
+
+    fn connect_body(connection_id: u64) -> request::Body {
+        request::Body::Connect(ConnectRequest {
+            connection_string: String::new(),
+            connection_id,
+        })
+    }
+
+    fn hello_reply(request_id: u64) -> TonicResponse<Response> {
+        TonicResponse::new(Response {
+            protocol_version: PROTOCOL_VERSION,
+            request_id,
+            body: Some(response::Body::Hello(HelloResponse {
+                version: PROTOCOL_VERSION,
+                implementation: "test".to_owned(),
+                supports_cancel: true,
+            })),
+        })
+    }
+
+    fn cancel_reply(request_id: u64, target_request_id: u64) -> TonicResponse<Response> {
+        TonicResponse::new(Response {
+            protocol_version: PROTOCOL_VERSION,
+            request_id,
+            body: Some(response::Body::Cancel(CancelResponse {
+                target_request_id,
+                accepted: true,
+                success: true,
+                sql_state: String::new(),
+                error_message: String::new(),
+            })),
+        })
+    }
+
+    fn plan_for(endpoint: &str, dir: &Path, extra: &str) -> GrpcClientPlan {
+        let text = format!(
+            "transport.type=grpc\ntransport.endpoint={endpoint}\nprotocol.type=protobuf\n{extra}"
+        );
+        DriverConfig::parse(&text)
+            .unwrap_or_else(|error| panic!("parse: {error}"))
+            .grpc_client_plan(dir)
+            .unwrap_or_else(|error| panic!("plan: {error}"))
+    }
+
+    fn wait_for_live(server: &TestServer, expected: usize) {
+        let deadline = Instant::now() + WAIT;
+        while server.live_connections() != expected && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            server.live_connections(),
+            expected,
+            "the server should have {expected} live connection(s)"
+        );
+    }
+
+    /// Record the `authorization` metadata of every call and answer `hello`;
+    /// a data call blocks until the sidecar is shut down.
+    struct RecordingAuth {
+        seen: Arc<Mutex<Vec<String>>>,
+        started: mpsc::Sender<()>,
+    }
+
+    #[async_trait]
+    impl Sidecar for RecordingAuth {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, Status> {
+            let value = request
+                .metadata()
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            self.seen.lock().expect("auth log").push(value);
+
+            let request = request.into_inner();
+            match request.body {
+                Some(request::Body::Hello(_)) => Ok(hello_reply(request.request_id)),
+                Some(request::Body::Cancel(cancel)) => {
+                    Ok(cancel_reply(request.request_id, cancel.target_request_id))
+                }
+                _ => {
+                    let _ = self.started.send(());
+                    std::future::pending::<()>().await;
+                    unreachable!("the pending future never resolves")
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn token_is_sent_on_every_call_including_cancel() {
+        let identity = TlsIdentity::generate();
+        let (started_tx, started_rx) = mpsc::channel();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let server = TestServer::start_tls(
+            RecordingAuth {
+                seen: Arc::clone(&seen),
+                started: started_tx,
+            },
+            &identity,
+            false,
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ca = write(dir.path(), "ca.pem", identity.ca_cert.as_bytes());
+        let token = write(dir.path(), "token", b"test-token\n");
+        let extra = format!(
+            "transport.tls.ca={}\ntransport.tls.server_name=localhost\n\
+             transport.token.file={}\n",
+            ca.display(),
+            token.display()
+        );
+        let plan = plan_for(server.endpoint(), dir.path(), &extra);
+        let session = Session::connect_grpc(&plan, Some(WAIT)).expect("connect");
+        session.set_supports_cancel(true);
+
+        session.request(0, hello_body()).expect("hello");
+        let data_error = std::thread::scope(|scope| {
+            let handle = scope.spawn(|| session.request(1, connect_body(7)));
+            started_rx
+                .recv_timeout(WAIT)
+                .expect("the data handler did not start");
+            let outcome = session.cancel(100, CancelTarget::Connection(7));
+            assert_eq!(outcome, CancelOutcome::Accepted);
+
+            let deadline = Instant::now() + WAIT;
+            while seen.lock().expect("auth log").len() < 3 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            session.shutdown();
+            handle.join().expect("data request thread")
+        });
+        assert!(
+            data_error.is_err(),
+            "the shutdown ends the blocked data request"
+        );
+
+        let seen = seen.lock().expect("auth log").clone();
+        assert_eq!(seen.len(), 3, "hello, data, and cancel calls");
+        for value in seen {
+            assert_eq!(value, "Bearer test-token");
+        }
+    }
+
+    #[test]
+    fn tls_with_configured_ca_and_server_name_opens_a_channel() {
+        let identity = TlsIdentity::generate();
+        let server = TestServer::start_tls(Echo, &identity, false);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ca = write(dir.path(), "ca.pem", identity.ca_cert.as_bytes());
+        let token = write(dir.path(), "token", b"tls-token\n");
+        let extra = format!(
+            "transport.tls.ca={}\ntransport.tls.server_name=localhost\n\
+             transport.token.file={}\n",
+            ca.display(),
+            token.display()
+        );
+        let plan = plan_for(server.endpoint(), dir.path(), &extra);
+
+        let transport: Box<dyn SessionTransport> =
+            Box::new(GrpcTransport::connect(&plan).expect("TLS connect"));
+        let SessionParts {
+            mut sender,
+            mut receiver,
+            abort: _abort,
+        } = transport.into_split();
+        sender.send(&request(21)).expect("send");
+        let response = recv_bounded(receiver.as_mut(), WAIT).expect("recv");
+        assert_eq!(response.request_id, 21);
+    }
+
+    #[test]
+    fn untrusted_or_mismatched_server_certificate_is_an_establish_failure() {
+        let identity = TlsIdentity::generate();
+        let server = TestServer::start_tls(Echo, &identity, false);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let token = write(dir.path(), "token", b"tls-token\n");
+        let without_ca = format!(
+            "transport.tls.server_name=localhost\ntransport.token.file={}\n",
+            token.display()
+        );
+        let plan = plan_for(server.endpoint(), dir.path(), &without_ca);
+        assert!(
+            matches!(GrpcTransport::connect(&plan), Err(SidecarError::Connect(_))),
+            "an untrusted certificate is an establish failure"
+        );
+
+        // A certificate that names only `localhost`, reached by IP without an
+        // override, fails hostname verification.
+        let mismatched = TlsIdentity::generate_with(&["localhost"]);
+        let mismatched_server = TestServer::start_tls(Echo, &mismatched, false);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ca = write(dir.path(), "ca.pem", mismatched.ca_cert.as_bytes());
+        let token = write(dir.path(), "token", b"tls-token\n");
+        let mismatched_extra = format!(
+            "transport.tls.ca={}\ntransport.token.file={}\n",
+            ca.display(),
+            token.display()
+        );
+        let plan = plan_for(mismatched_server.endpoint(), dir.path(), &mismatched_extra);
+        assert!(
+            matches!(GrpcTransport::connect(&plan), Err(SidecarError::Connect(_))),
+            "a hostname mismatch is an establish failure"
+        );
+    }
+
+    #[test]
+    fn mutual_tls_presents_the_client_certificate() {
+        let identity = TlsIdentity::generate();
+        let server = TestServer::start_tls(Echo, &identity, true);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ca = write(dir.path(), "ca.pem", identity.ca_cert.as_bytes());
+        let client_cert = write(dir.path(), "client.pem", identity.client_cert.as_bytes());
+        let client_key = write(dir.path(), "client.key", identity.client_key.as_bytes());
+        let token = write(dir.path(), "token", b"tls-token\n");
+
+        let with_cert = format!(
+            "transport.tls.ca={}\ntransport.tls.server_name=localhost\n\
+             transport.tls.cert={}\ntransport.tls.key={}\n",
+            ca.display(),
+            client_cert.display(),
+            client_key.display()
+        );
+        let plan = plan_for(server.endpoint(), dir.path(), &with_cert);
+        GrpcTransport::connect(&plan).expect("mTLS connect");
+
+        // A loopback token satisfies the credential rule, but the server still
+        // requires the client certificate, so the handshake fails.
+        let without_cert = format!(
+            "transport.tls.ca={}\ntransport.tls.server_name=localhost\n\
+             transport.token.file={}\n",
+            ca.display(),
+            token.display()
+        );
+        let plan = plan_for(server.endpoint(), dir.path(), &without_cert);
+        assert!(
+            plan.cert_pem.is_none(),
+            "the plan must not present a client certificate"
+        );
+        // TLS 1.3 lets the client finish its side of the handshake before the
+        // server has validated a client certificate, so the rejection may
+        // surface on the first call rather than in `connect`; either way the
+        // transport never completes a call without the credential.
+        match GrpcTransport::connect(&plan) {
+            Err(SidecarError::Connect(_)) => {}
+            Ok(transport) => {
+                let mut parts = Box::new(transport).into_split();
+                parts.sender.send(&request(1)).expect("enqueue");
+                let error = recv_bounded(parts.receiver.as_mut(), WAIT)
+                    .expect_err("the call must fail without a client certificate");
+                assert!(
+                    matches!(
+                        error,
+                        IpcError::Protocol(_)
+                            | IpcError::Closed
+                            | IpcError::Unauthenticated
+                            | IpcError::Aborted
+                    ),
+                    "got {error:?}"
+                );
+            }
+            Err(other) => panic!("unexpected error: {other}"),
+        }
+    }
+
+    /// Reject every call but `hello` with `Unauthenticated`.
+    struct RejectAfterHello;
+
+    #[async_trait]
+    impl Sidecar for RejectAfterHello {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, Status> {
+            let request = request.into_inner();
+            match request.body {
+                Some(request::Body::Hello(_)) => Ok(hello_reply(request.request_id)),
+                _ => Err(Status::unauthenticated("rejected")),
+            }
+        }
+    }
+
+    #[test]
+    fn mid_session_authentication_rejection_is_fatal() {
+        let server = TestServer::start(RejectAfterHello);
+        let session =
+            Session::connect_grpc_plaintext(server.endpoint(), Some(WAIT)).expect("connect");
+        session.request(0, hello_body()).expect("hello");
+
+        let error = session
+            .request(1, connect_body(7))
+            .expect_err("the rejected call fails");
+        assert!(matches!(error, IpcError::Unauthenticated), "got {error:?}");
+        assert!(session.session_is_dead(), "the session is dead");
+
+        let started = Instant::now();
+        let error = session
+            .request(2, connect_body(7))
+            .expect_err("a later call fails fast");
+        assert!(matches!(error, IpcError::Closed), "got {error:?}");
+        assert!(started.elapsed() < WAIT);
+    }
+
+    #[test]
+    fn channel_closes_on_shutdown() {
+        let server = TestServer::start(Echo);
+        let session =
+            Session::connect_grpc_plaintext(server.endpoint(), Some(WAIT)).expect("connect");
+        wait_for_live(&server, 1);
+
+        session.shutdown();
+        wait_for_live(&server, 0);
+
+        let error = session
+            .request(3, connect_body(7))
+            .expect_err("a request after shutdown fails fast");
+        assert!(matches!(error, IpcError::Closed), "got {error:?}");
+    }
+
     #[test]
     fn status_mapping_is_explicit() {
         assert!(matches!(
@@ -732,6 +1298,18 @@ mod tests {
             map_status(Status::unavailable("unavailable")),
             IpcError::Closed
         ));
+        assert!(matches!(
+            map_status(Status::unauthenticated("no token")),
+            IpcError::Unauthenticated
+        ));
+        assert!(matches!(
+            map_status(Status::permission_denied("forbidden")),
+            IpcError::Unauthenticated
+        ));
+        assert_eq!(
+            map_status(Status::unauthenticated("no token")).to_string(),
+            "the sidecar rejected the client credentials"
+        );
 
         match map_status(Status::invalid_argument("bad argument")) {
             IpcError::Protocol(message) => {

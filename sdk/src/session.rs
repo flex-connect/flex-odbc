@@ -247,6 +247,10 @@ pub(crate) struct Session {
     cancel_slot: Mutex<()>,
     /// Whether the sidecar advertised `HelloResponse.supports_cancel`.
     supports_cancel: AtomicBool,
+    /// Set when a peer rejected the client's credentials. The fatal transport
+    /// error is reported to the in-flight waiter as `Unauthenticated` instead
+    /// of the generic closed-session error.
+    auth_failed: AtomicBool,
     /// Per-request deadline; `None` waits unbounded.
     timeout: Option<Duration>,
     /// Whether responses arrive in request order. The pipe answers in order and
@@ -277,6 +281,7 @@ impl Session {
             in_flight: Mutex::new(None),
             cancel_slot: Mutex::new(()),
             supports_cancel: AtomicBool::new(false),
+            auth_failed: AtomicBool::new(false),
             timeout,
             ordered,
         }
@@ -365,6 +370,15 @@ impl Session {
 
     pub(crate) fn mark_dead(&self) {
         self.dead.store(true, Ordering::SeqCst);
+    }
+
+    /// Remember that the peer rejected the client's credentials.
+    pub(crate) fn mark_auth_failure(&self) {
+        self.auth_failed.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn auth_failed(&self) -> bool {
+        self.auth_failed.load(Ordering::Acquire)
     }
 
     /// Wake every waiter so it observes the closed session.

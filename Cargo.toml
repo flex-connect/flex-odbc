@@ -31,6 +31,8 @@ libloading = "0.8"
 tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+zeroize = "1"
+rustls-pemfile = "2"
 
 [profile.release]
 # catch_unwind at the ODBC FFI boundary requires unwinding: a panic must become
