@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "description": "Conformance vector for the 4-byte little-endian length-prefixed pipe frame codec, protocol version 1.",
+  "cases": [
+    {
+      "name": "length",
+      "description": "A two-byte payload encodes its length as a little-endian u32 and round-trips through the codec.",
+      "payload_hex": "6162",
+      "wire_hex": "020000006162",
+      "expect": "roundtrip"
+    },
+    {
+      "name": "endianness",
+      "description": "A 256-byte payload encodes its length as a little-endian u32, so a big-endian reader would see 65536 instead of 256.",
+      "payload_hex": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+      "wire_hex": "00010000abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+      "expect": "roundtrip"
+    },
+    {
+      "name": "empty-frame",
+      "description": "A zero length prefix is rejected as an empty frame.",
+      "wire_hex": "00000000",
+      "expect": "reject-empty"
+    },
+    {
+      "name": "64-mib-oversize",
+      "description": "A length prefix of 64 MiB plus one is rejected before any payload is read.",
+      "wire_hex": "01000004",
+      "expect": "reject-too-large"
+    },
+    {
+      "name": "truncated-frame",
+      "description": "A length prefix that claims more bytes than the stream contains is rejected as truncated.",
+      "wire_hex": "0a00000073686f7274",
+      "expect": "reject-truncated"
+    }
+  ]
+}
