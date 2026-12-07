@@ -156,6 +156,9 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
  "windows-sys 0.59.0",
 ]
 
