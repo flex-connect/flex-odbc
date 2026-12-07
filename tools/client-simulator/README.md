@@ -151,7 +151,7 @@ replay dispatches only the four it normalizes to ANSI.
   marked `direct` in the export list and records the thunk in the report.
 - A call in the checked-in export list that is not marked `direct` is PENDING
   with the reason "in the checked-in flex-odbc export list but not dispatched
-  by direct replay", including exported wide forms such as
+  by this replay backend", including exported wide forms such as
   `SQLSetConnectAttrW` and `SQLTablesW`.
 - A wide call whose W form is absent from the export list but whose ANSI base
   is present is PENDING with the reason "W entrypoint not in the checked-in

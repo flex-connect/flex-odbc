@@ -91,7 +91,8 @@ the catalog calls. The replay filters the list through
 `supports_call`, so `SQLTablesW`/`SQLColumnsW`/`SQLGetTypeInfo` still report as
 missing even though the driver implements them.
 
-Finishing it needs more than adding names to `DISPATCH_CALLS`:
+Finishing it needs more than marking names `direct` in
+`sdk/abi-tests/exported-symbols.txt`:
 
 - `fixture::StepArgs` has no catalog filter fields (its `column` is a column
   *number* for `SQLGetData`/`SQLColAttribute`), so `SQLTables`/`SQLColumns`

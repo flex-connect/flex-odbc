@@ -182,7 +182,7 @@ fn pending_reason(call: &str) -> String {
     let wide = direct::ansi_name(call) != call;
     if direct::is_exported(call) {
         format!(
-            "in the checked-in flex-odbc export list but not dispatched by direct replay: {call}"
+            "in the checked-in flex-odbc export list but not dispatched by this replay backend: {call}"
         )
     } else if wide && direct::is_exported(direct::ansi_name(call)) {
         let ansi = direct::ansi_name(call);

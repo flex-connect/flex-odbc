@@ -103,6 +103,11 @@ Fix them through the normal roles (`odbc-coder` for code, architect for docs).
 
 ### F5 — medium — client-simulator export list drifted
 
+- **Resolved:** `feat/client-sim-exports` — the simulator derives its ANSI and
+  direct sets from the checked-in `sdk/abi-tests/exported-symbols.txt`, the
+  pending reasons report against that list, and the fixture's
+  `knownMissingFunctions` drops the now-dispatched calls. Wiring the ABI test
+  and `scripts/test.ps1` to the shared list is `5-export-check-bidirectional`.
 - Evidence: `tools/client-simulator/src/direct.rs:21-46` omits landed ANSI
   exports; `replay.rs:181-191` reports them as "not exported"; the checked-in
   `test-data/power-bi/import/power-bi-import.json` still lists exported calls as

@@ -170,7 +170,7 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
     );
 
     // The fixture records the functions direct replay still does not dispatch;
-    // calls that have since landed (SQLGetFunctions, SQLGetInfoW) were removed.
+    // a call direct replay dispatches must not be listed.
     for function in [
         "SQLColumnsW",
         "SQLForeignKeysW",
