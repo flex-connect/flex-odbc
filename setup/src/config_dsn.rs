@@ -113,17 +113,25 @@ pub fn config_dsn_with(
 ) -> Result<(), ConfigDsnError> {
     let mode = request_mode(request)?;
 
-    let Some(name) = attributes
+    // An add with a window may start without a name: the generic dialog
+    // collects it and the engine validates the final name after the dialog.
+    let name = match attributes
         .get(DSN_KEY)
         .filter(|name| !name.chars().all(is_blank_char))
-    else {
-        return Err(ConfigDsnError::new(
-            ODBC_ERROR_REQUEST_FAILED,
-            "the DSN attribute is missing or blank",
-        ));
+    {
+        Some(name) => name,
+        None if mode == Mode::Add && hwnd.is_some() => "",
+        None => {
+            return Err(ConfigDsnError::new(
+                ODBC_ERROR_REQUEST_FAILED,
+                "the DSN attribute is missing or blank",
+            ));
+        }
     };
 
-    if let Err(source) = dsn::validate_dsn_name(name) {
+    if !name.is_empty()
+        && let Err(source) = dsn::validate_dsn_name(name)
+    {
         return Err(ConfigDsnError::new(
             ODBC_ERROR_INVALID_DSN,
             source.to_string(),
@@ -268,4 +276,181 @@ pub fn config_dsn_with(
 
 fn is_blank_char(character: char) -> bool {
     matches!(character, ' ' | '\t')
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use flex_odbc::platform::registry as platform_registry;
+    use flex_odbc::setup::engine::{DialogOutcome, ScriptedDialog};
+    use flex_odbc::setup::registry::{ODBCINI_ROOT_ENV, Scope};
+
+    use super::*;
+    use crate::scope::CONFIG_MODE_ENV;
+
+    const CONFIG_ENV: &str = "FLEX_ODBC_CONFIG";
+
+    const SCHEMA: &str = r#"{
+  "version": 1,
+  "groups": [{
+    "name": "Connection",
+    "properties": [
+      {"key": "Server", "label": "Server", "type": "string", "required": true},
+      {"key": "Port", "label": "Port", "type": "int", "default": 1433}
+    ]
+  }]
+}"#;
+
+    /// Sets an environment variable and restores the previous value on drop.
+    struct EnvGuard {
+        name: &'static str,
+        previous: Option<OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(name: &'static str, value: &str) -> Self {
+            let previous = std::env::var_os(name);
+            // SAFETY: these tests run serially (`--test-threads=1`).
+            unsafe { std::env::set_var(name, value) };
+            Self { name, previous }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            // SAFETY: as above.
+            unsafe {
+                match self.previous.take() {
+                    Some(value) => std::env::set_var(self.name, value),
+                    None => std::env::remove_var(self.name),
+                }
+            }
+        }
+    }
+
+    /// A unique `HKCU\SOFTWARE\FlexOdbcTests\configdsn-add-...` tree.
+    struct TestRoot(String);
+
+    impl TestRoot {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            Self(format!(
+                r"SOFTWARE\FlexOdbcTests\configdsn-add-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ))
+        }
+    }
+
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = platform_registry::delete(platform_registry::Root::CurrentUser, &self.0);
+        }
+    }
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        _root: TestRoot,
+        _config: EnvGuard,
+        _mode: EnvGuard,
+        _root_guard: EnvGuard,
+        ini: OdbcIni,
+    }
+
+    fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().expect("a temp directory");
+        let schema = dir.path().join("setup-schema.json");
+        std::fs::write(&schema, SCHEMA).expect("write the setup schema");
+        let config = dir.path().join("driver.properties");
+        let properties = format!(
+            "implementation.cmd=C:\\unused\\sidecar.exe\n\
+             protocol.type=protobuf\n\
+             ipc.mode=pipe\n\
+             setup.schema={}\n",
+            schema.display()
+        );
+        std::fs::write(&config, properties).expect("write driver.properties");
+
+        let config_guard = EnvGuard::set(CONFIG_ENV, &config.to_string_lossy());
+        let mode_guard = EnvGuard::set(CONFIG_MODE_ENV, "user");
+        let root = TestRoot::new();
+        let root_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root.0);
+        let ini = OdbcIni::from_env();
+
+        Fixture {
+            _dir: dir,
+            _root: root,
+            _config: config_guard,
+            _mode: mode_guard,
+            _root_guard: root_guard,
+            ini,
+        }
+    }
+
+    fn attrs(pairs: &[(&str, &str)]) -> Attributes {
+        let mut input = Vec::new();
+        for (key, value) in pairs {
+            input.extend_from_slice(key.as_bytes());
+            input.push(b'=');
+            input.extend_from_slice(value.as_bytes());
+            input.push(0);
+        }
+        input.push(0);
+        Attributes::parse_ansi(&input).expect("test attributes")
+    }
+
+    #[test]
+    fn add_with_a_window_lets_the_dialog_collect_the_name() {
+        let fixture = fixture();
+        let attributes = attrs(&[("Server", "db")]);
+        let mut dialog = ScriptedDialog::new([DialogOutcome::Submit {
+            dsn: Some("Dialog Named DSN".to_owned()),
+            values: BTreeMap::from([("Server".to_owned(), "db".to_owned())]),
+        }]);
+
+        config_dsn_with(
+            Some(1234),
+            ODBC_ADD_DSN,
+            Some("flex-odbc"),
+            &attributes,
+            Some(&mut dialog),
+            None,
+        )
+        .expect("add");
+
+        let entry = fixture
+            .ini
+            .read_dsn_in(Scope::User, "Dialog Named DSN")
+            .expect("read")
+            .expect("present");
+        assert_eq!(entry.get("Server"), Some("db"));
+        assert_eq!(entry.get("Port"), Some("1433"));
+    }
+
+    #[test]
+    fn headless_add_without_a_name_still_fails() {
+        let fixture = fixture();
+        let attributes = attrs(&[("Server", "db")]);
+
+        let error = config_dsn_with(
+            None,
+            ODBC_ADD_DSN,
+            Some("flex-odbc"),
+            &attributes,
+            None,
+            None,
+        )
+        .unwrap_err();
+
+        assert_eq!(error.installer_code(), ODBC_ERROR_REQUEST_FAILED);
+        assert!(
+            fixture
+                .ini
+                .data_sources(Scope::User)
+                .expect("sources")
+                .is_empty()
+        );
+    }
 }
