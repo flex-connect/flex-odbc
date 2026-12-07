@@ -371,6 +371,12 @@ const SQL_ATTR_CONCURRENCY: i32 = 7;
 const SQL_ATTR_ROW_BIND_TYPE: i32 = 5;
 const SQL_ATTR_ROW_BIND_OFFSET_PTR: i32 = 23;
 const SQL_ATTR_ROW_ARRAY_SIZE: i32 = 27;
+const SQL_ATTR_ROW_STATUS_PTR: i32 = 25;
+const SQL_ATTR_ROWS_FETCHED_PTR: i32 = 26;
+const SQL_ROW_SUCCESS: u16 = 0;
+const SQL_ROW_SUCCESS_WITH_INFO: u16 = 1;
+const SQL_ROW_ERROR: u16 = 2;
+const SQL_ROW_NOROW: u16 = 3;
 const SQL_ATTR_APP_ROW_DESC: i32 = 10010;
 const SQL_ATTR_APP_PARAM_DESC: i32 = 10011;
 const SQL_ATTR_IMP_ROW_DESC: i32 = 10012;
@@ -387,6 +393,8 @@ const SQL_C_NUMERIC: i16 = 2;
 const SQL_C_WCHAR: i16 = -8;
 const SQL_C_BIT: i16 = -7;
 const SQL_C_SLONG: i16 = -16;
+const SQL_C_STINYINT: i16 = -26;
+const SQL_GETDATA_EXTENSIONS: u16 = 81;
 const SQL_C_DOUBLE: i16 = 8;
 const SQL_C_TYPE_DATE: i16 = 91;
 const SQL_C_TYPE_TIMESTAMP: i16 = 93;
@@ -690,6 +698,57 @@ fn library() -> Library {
     // ABI below.
     unsafe { Library::new(&path) }
         .unwrap_or_else(|error| panic!("could not load {}: {error}", path.display()))
+}
+
+/// Run `body` against the real DLL with the mock sidecar as its
+/// implementation, holding the process-global config lock for the duration.
+fn with_mock(body: impl FnOnce(&Library)) {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("driver.properties");
+    std::fs::write(
+        &config,
+        format!(
+            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
+            mock.display()
+        ),
+    )
+    .expect("write driver.properties");
+
+    let _env_lock = CONFIG_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let env_guard = EnvGuard::new();
+    env_guard.set("FLEX_ODBC_CONFIG", &config);
+
+    let library = library();
+    body(&library);
+
+    env_guard.remove("FLEX_ODBC_CONFIG");
+}
+
+/// Read a `SQLULEN`-width statement attribute through the real DLL.
+fn get_stmt_ulen(get: GetAttrFn, stmt: SqlHandle, attribute: i32) -> (SqlReturn, usize) {
+    let mut value: usize = 0;
+    let mut length: i32 = 0;
+    // SAFETY: the caller passes a live statement handle and the output buffer
+    // is a SQLULEN.
+    let return_code = unsafe {
+        get(
+            stmt,
+            attribute,
+            std::ptr::addr_of_mut!(value).cast(),
+            std::mem::size_of::<usize>() as i32,
+            &mut length,
+        )
+    };
+    (return_code, value)
 }
 
 /// Read a `SQLUINTEGER`-width statement attribute through the real DLL.
@@ -21152,11 +21211,7 @@ fn wide_attributes_through_the_dll() {
         );
         assert_eq!(
             set_stmt_attr_w(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 2usize as *mut c_void, 0),
-            SQL_SUCCESS_WITH_INFO
-        );
-        assert_eq!(
-            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
-            *b"01S02"
+            SQL_SUCCESS
         );
         let mut row_array_size: usize = 0;
         assert_eq!(
@@ -21169,7 +21224,7 @@ fn wide_attributes_through_the_dll() {
             ),
             SQL_SUCCESS
         );
-        assert_eq!(row_array_size, 1);
+        assert_eq!(row_array_size, 2);
         assert_eq!(
             set_stmt_attr_w(stmt, SQL_ATTR_QUERY_TIMEOUT, 5usize as *mut c_void, 0),
             SQL_ERROR
@@ -22490,9 +22545,9 @@ fn get_diag_field_w_through_the_dll() {
         assert_eq!(length, -7);
 
         // Step 3b: a warning-only success records SQL_SUCCESS_WITH_INFO, not
-        // SQL_ERROR. A substituted row-array size warns 01S02.
+        // SQL_ERROR. A substituted cursor type warns 01S02.
         assert_eq!(
-            set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 2usize as *mut c_void, 0),
+            set_stmt_attr(stmt, SQL_ATTR_CURSOR_TYPE, 3usize as *mut c_void, 0),
             SQL_SUCCESS_WITH_INFO
         );
         let mut return_code: i16 = -1;
@@ -25074,6 +25129,1254 @@ fn native_sql_w_through_the_dll() {
     }
 
     env_guard.remove("FLEX_ODBC_CONFIG");
+}
+
+/// `SQL_ATTR_ROW_ARRAY_SIZE` reads and writes `SQLULEN`; every value at or
+/// above 1 is honored, and 0, null, or a negative native value is `HY024`.
+#[test]
+fn set_stmt_attr_row_array_size_through_the_dll() {
+    with_mock(|library| {
+        // SAFETY: symbols resolved with the signatures the driver exports.
+        let alloc: Symbol<'_, AllocHandleFn> =
+            unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+        let free: Symbol<'_, FreeHandleFn> =
+            unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+        let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+            unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+        let driver_connect: Symbol<'_, DriverConnectFn> =
+            unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+        let disconnect: Symbol<'_, DisconnectFn> =
+            unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+        let prepare: Symbol<'_, PrepareFn> =
+            unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+        let execute: Symbol<'_, ExecuteFn> =
+            unsafe { library.get(b"SQLExecute\0") }.expect("SQLExecute");
+        let set_stmt_attr: Symbol<'_, SetAttrFn> =
+            unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+        let get_stmt_attr: Symbol<'_, GetAttrFn> =
+            unsafe { library.get(b"SQLGetStmtAttr\0") }.expect("SQLGetStmtAttr");
+        let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+            unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+
+        let mut env: SqlHandle = std::ptr::null_mut();
+        let mut dbc: SqlHandle = std::ptr::null_mut();
+        let mut stmt: SqlHandle = std::ptr::null_mut();
+        // SAFETY: the driver owns whatever it allocates and the handles are
+        // freed below.
+        unsafe {
+            assert_eq!(
+                alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+            let mut input = b"DSN=mock;\0".to_vec();
+            let mut output = [0u8; 128];
+            let mut output_length: i16 = 0;
+            assert_eq!(
+                driver_connect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    -3,
+                    output.as_mut_ptr(),
+                    output.len() as i16,
+                    &mut output_length,
+                    0,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        }
+
+        let get = |stmt: SqlHandle| get_stmt_ulen(*get_stmt_attr, stmt, SQL_ATTR_ROW_ARRAY_SIZE);
+        assert_eq!(get(stmt), (SQL_SUCCESS, 1));
+
+        // SAFETY: the statement is live and integer attributes are passed by
+        // value in ValuePtr.
+        unsafe {
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 4usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(get(stmt), (SQL_SUCCESS, 4));
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 1000usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(get(stmt), (SQL_SUCCESS, 1000));
+
+            // 0, a null ValuePtr, and -1 are HY024 and leave the value alone.
+            // 0 and a null ValuePtr are the same null address, and -1 is a
+            // negative native value: all are HY024 and leave the value alone.
+            for invalid in [std::ptr::null_mut(), (-1isize) as *mut c_void] {
+                assert_eq!(
+                    set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, invalid, 0),
+                    SQL_ERROR
+                );
+                assert_eq!(
+                    diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                    *b"HY024"
+                );
+                assert_eq!(get(stmt), (SQL_SUCCESS, 1000));
+            }
+
+            // No prepared or open-cursor gate.
+            let mut query = b"select name from customers order by customer_id\0".to_vec();
+            assert_eq!(prepare(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 4usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(execute(stmt), SQL_SUCCESS);
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 5usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(get(stmt), (SQL_SUCCESS, 5));
+
+            // A null output pointer writes nothing and succeeds.
+            let mut length: i32 = 0;
+            assert_eq!(
+                get_stmt_attr(
+                    stmt,
+                    SQL_ATTR_ROW_ARRAY_SIZE,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut length,
+                ),
+                SQL_SUCCESS
+            );
+
+            // A freed statement is SQL_INVALID_HANDLE for set and get.
+            let mut freed: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut freed), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_STMT, freed), SQL_SUCCESS);
+            assert_eq!(
+                set_stmt_attr(freed, SQL_ATTR_ROW_ARRAY_SIZE, 4usize as *mut c_void, 0),
+                SQL_INVALID_HANDLE
+            );
+            assert_eq!(get(freed).0, SQL_INVALID_HANDLE);
+
+            // A disconnected connection invalidates its live statement handle.
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 4usize as *mut c_void, 0),
+                SQL_INVALID_HANDLE
+            );
+            assert_eq!(get(stmt).0, SQL_INVALID_HANDLE);
+
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_INVALID_HANDLE);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+    });
+}
+
+/// `SQL_ATTR_ROW_STATUS_PTR` and `SQL_ATTR_ROWS_FETCHED_PTR` store any pointer,
+/// including null, and are read back at `SQLPOINTER` width without a
+/// dereference.
+#[test]
+fn set_stmt_attr_row_status_and_rows_fetched_ptr_through_the_dll() {
+    with_mock(|library| {
+        // SAFETY: symbols resolved with the signatures the driver exports.
+        let alloc: Symbol<'_, AllocHandleFn> =
+            unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+        let free: Symbol<'_, FreeHandleFn> =
+            unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+        let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+            unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+        let driver_connect: Symbol<'_, DriverConnectFn> =
+            unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+        let disconnect: Symbol<'_, DisconnectFn> =
+            unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+        let prepare: Symbol<'_, PrepareFn> =
+            unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+        let execute: Symbol<'_, ExecuteFn> =
+            unsafe { library.get(b"SQLExecute\0") }.expect("SQLExecute");
+        let set_stmt_attr: Symbol<'_, SetAttrFn> =
+            unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+        let get_stmt_attr: Symbol<'_, GetAttrFn> =
+            unsafe { library.get(b"SQLGetStmtAttr\0") }.expect("SQLGetStmtAttr");
+
+        let mut env: SqlHandle = std::ptr::null_mut();
+        let mut dbc: SqlHandle = std::ptr::null_mut();
+        let mut stmt: SqlHandle = std::ptr::null_mut();
+        // SAFETY: the driver owns whatever it allocates and the handles are
+        // freed below.
+        unsafe {
+            assert_eq!(
+                alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+            let mut input = b"DSN=mock;\0".to_vec();
+            let mut output = [0u8; 128];
+            let mut output_length: i16 = 0;
+            assert_eq!(
+                driver_connect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    -3,
+                    output.as_mut_ptr(),
+                    output.len() as i16,
+                    &mut output_length,
+                    0,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        }
+
+        for attribute in [SQL_ATTR_ROW_STATUS_PTR, SQL_ATTR_ROWS_FETCHED_PTR] {
+            assert_eq!(
+                get_stmt_pointer(*get_stmt_attr, stmt, attribute),
+                (SQL_SUCCESS, std::ptr::null_mut())
+            );
+        }
+
+        let mut status_cell = [0u16; 3];
+        let status_pointer = status_cell.as_mut_ptr().cast::<c_void>();
+        let mut fetched_cell: usize = 0;
+        let fetched_pointer = std::ptr::addr_of_mut!(fetched_cell).cast::<c_void>();
+        // SAFETY: the statement is live and the pointer values are stored, not
+        // dereferenced, by set/get.
+        unsafe {
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_STATUS_PTR, status_pointer, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                get_stmt_pointer(*get_stmt_attr, stmt, SQL_ATTR_ROW_STATUS_PTR),
+                (SQL_SUCCESS, status_pointer)
+            );
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROWS_FETCHED_PTR, fetched_pointer, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                get_stmt_pointer(*get_stmt_attr, stmt, SQL_ATTR_ROWS_FETCHED_PTR),
+                (SQL_SUCCESS, fetched_pointer)
+            );
+
+            // An arbitrary non-null pointer round-trips without a dereference.
+            let arbitrary = std::ptr::dangling_mut::<c_void>();
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_STATUS_PTR, arbitrary, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                get_stmt_pointer(*get_stmt_attr, stmt, SQL_ATTR_ROW_STATUS_PTR),
+                (SQL_SUCCESS, arbitrary)
+            );
+
+            // A null pointer clears each attribute.
+            for attribute in [SQL_ATTR_ROW_STATUS_PTR, SQL_ATTR_ROWS_FETCHED_PTR] {
+                assert_eq!(
+                    set_stmt_attr(stmt, attribute, std::ptr::null_mut(), 0),
+                    SQL_SUCCESS
+                );
+                assert_eq!(
+                    get_stmt_pointer(*get_stmt_attr, stmt, attribute),
+                    (SQL_SUCCESS, std::ptr::null_mut())
+                );
+            }
+
+            // No prepared or open-cursor gate.
+            let mut query = b"select name from customers order by customer_id\0".to_vec();
+            assert_eq!(prepare(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_STATUS_PTR, status_pointer, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(execute(stmt), SQL_SUCCESS);
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROWS_FETCHED_PTR, fetched_pointer, 0),
+                SQL_SUCCESS
+            );
+
+            // A null output pointer writes nothing and succeeds.
+            let mut length: i32 = 0;
+            for attribute in [SQL_ATTR_ROW_STATUS_PTR, SQL_ATTR_ROWS_FETCHED_PTR] {
+                assert_eq!(
+                    get_stmt_attr(stmt, attribute, std::ptr::null_mut(), 0, &mut length),
+                    SQL_SUCCESS
+                );
+            }
+
+            let mut freed: SqlHandle = std::ptr::null_mut();
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut freed), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_STMT, freed), SQL_SUCCESS);
+            for attribute in [SQL_ATTR_ROW_STATUS_PTR, SQL_ATTR_ROWS_FETCHED_PTR] {
+                assert_eq!(
+                    set_stmt_attr(freed, attribute, std::ptr::null_mut(), 0),
+                    SQL_INVALID_HANDLE
+                );
+                assert_eq!(
+                    get_stmt_pointer(*get_stmt_attr, freed, attribute).0,
+                    SQL_INVALID_HANDLE
+                );
+            }
+
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            for attribute in [SQL_ATTR_ROW_STATUS_PTR, SQL_ATTR_ROWS_FETCHED_PTR] {
+                assert_eq!(
+                    set_stmt_attr(stmt, attribute, std::ptr::null_mut(), 0),
+                    SQL_INVALID_HANDLE
+                );
+                assert_eq!(
+                    get_stmt_pointer(*get_stmt_attr, stmt, attribute).0,
+                    SQL_INVALID_HANDLE
+                );
+            }
+
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_INVALID_HANDLE);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+    });
+}
+
+/// Column-wise and row-wise block fetch address arithmetic, the bind offset,
+/// a NULL cell, and a no-bindings fetch.
+#[test]
+fn fetch_block_rowset_through_the_dll() {
+    with_mock(|library| {
+        // SAFETY: symbols resolved with the signatures the driver exports.
+        let alloc: Symbol<'_, AllocHandleFn> =
+            unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+        let free: Symbol<'_, FreeHandleFn> =
+            unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+        let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+            unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+        let driver_connect: Symbol<'_, DriverConnectFn> =
+            unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+        let disconnect: Symbol<'_, DisconnectFn> =
+            unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+        let exec_direct: Symbol<'_, ExecDirectFn> =
+            unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+        let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+        let bind_col: Symbol<'_, BindColFn> =
+            unsafe { library.get(b"SQLBindCol\0") }.expect("SQLBindCol");
+        let close_cursor: Symbol<'_, CloseCursorFn> =
+            unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+        let set_stmt_attr: Symbol<'_, SetAttrFn> =
+            unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+
+        let mut env: SqlHandle = std::ptr::null_mut();
+        let mut dbc: SqlHandle = std::ptr::null_mut();
+        let mut stmt: SqlHandle = std::ptr::null_mut();
+        // SAFETY: the driver owns whatever it allocates and the handles are
+        // freed below.
+        unsafe {
+            assert_eq!(
+                alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+            let mut input = b"DSN=mock;\0".to_vec();
+            let mut output = [0u8; 128];
+            let mut output_length: i16 = 0;
+            assert_eq!(
+                driver_connect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    -3,
+                    output.as_mut_ptr(),
+                    output.len() as i16,
+                    &mut output_length,
+                    0,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        }
+
+        let mut query = b"select name from customers order by customer_id\0".to_vec();
+        let mut statuses = [0xFFFFu16; 3];
+        let status_pointer = statuses.as_mut_ptr().cast::<c_void>();
+        let mut fetched: usize = 99;
+        let fetched_pointer = std::ptr::addr_of_mut!(fetched).cast::<c_void>();
+
+        // --- Column-wise: data stride is BufferLength, indicator stride 8 ---
+        // SAFETY: the statement is live and every buffer is sized for its use.
+        unsafe {
+            assert_eq!(exec_direct(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_STATUS_PTR, status_pointer, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROWS_FETCHED_PTR, fetched_pointer, 0),
+                SQL_SUCCESS
+            );
+            // A column-wise binding ignores the offset cell.
+            let mut offset: isize = 8;
+            assert_eq!(
+                set_stmt_attr(
+                    stmt,
+                    SQL_ATTR_ROW_BIND_OFFSET_PTR,
+                    std::ptr::addr_of_mut!(offset).cast(),
+                    0
+                ),
+                SQL_SUCCESS
+            );
+            let mut data = [0xFFu8; 48];
+            let mut indicators = [7isize; 3];
+            assert_eq!(
+                bind_col(
+                    stmt,
+                    1,
+                    SQL_C_CHAR,
+                    data.as_mut_ptr().cast(),
+                    16,
+                    indicators.as_mut_ptr(),
+                ),
+                SQL_SUCCESS
+            );
+            statuses = [0xFFFF; 3];
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!(fetched, 3);
+            assert_eq!(statuses, [SQL_ROW_SUCCESS; 3]);
+            assert_eq!(&data[..6], b"Alice\0");
+            assert_eq!(&data[16..20], b"Bob\0");
+            assert_eq!(&data[32..38], b"Carol\0");
+            assert_eq!(indicators, [5, 3, 5]);
+
+            // --- Row-wise: data and indicator stride are the bind type ---
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(exec_direct(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_TYPE, 32usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, std::ptr::null_mut(), 0),
+                SQL_SUCCESS
+            );
+            let mut data = [0xFFu8; 128];
+            let mut indicators = [7isize; 12];
+            assert_eq!(
+                bind_col(
+                    stmt,
+                    1,
+                    SQL_C_CHAR,
+                    data.as_mut_ptr().add(8).cast(),
+                    16,
+                    indicators.as_mut_ptr().add(1),
+                ),
+                SQL_SUCCESS
+            );
+            statuses = [0xFFFF; 3];
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!(fetched, 3);
+            assert_eq!(statuses, [SQL_ROW_SUCCESS; 3]);
+            assert_eq!(&data[8..14], b"Alice\0");
+            assert_eq!(&data[40..44], b"Bob\0");
+            assert_eq!(&data[72..78], b"Carol\0");
+            assert_eq!([indicators[1], indicators[5], indicators[9]], [5, 3, 5]);
+
+            // --- Row-wise offset: bound + offset + index * bind type ---
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(exec_direct(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_TYPE, 64usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            let mut offset: isize = 8;
+            assert_eq!(
+                set_stmt_attr(
+                    stmt,
+                    SQL_ATTR_ROW_BIND_OFFSET_PTR,
+                    std::ptr::addr_of_mut!(offset).cast(),
+                    0
+                ),
+                SQL_SUCCESS
+            );
+            let mut data = [0xFFu8; 256];
+            let mut indicators = [7isize; 24];
+            assert_eq!(
+                bind_col(
+                    stmt,
+                    1,
+                    SQL_C_CHAR,
+                    data.as_mut_ptr().cast(),
+                    16,
+                    indicators.as_mut_ptr(),
+                ),
+                SQL_SUCCESS
+            );
+            statuses = [0xFFFF; 3];
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!(fetched, 3);
+            assert_eq!(statuses, [SQL_ROW_SUCCESS; 3]);
+            assert_eq!(&data[8..14], b"Alice\0");
+            assert_eq!(&data[72..76], b"Bob\0");
+            assert_eq!(&data[136..142], b"Carol\0");
+            assert_eq!([indicators[1], indicators[9], indicators[17]], [5, 3, 5]);
+
+            // --- A NULL cell writes SQL_NULL_DATA in that row's indicator ---
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            let mut null_query = b"select cast(null as int) as nullable_value\0".to_vec();
+            assert_eq!(exec_direct(stmt, null_query.as_mut_ptr(), -3), SQL_SUCCESS);
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_BIND_TYPE, std::ptr::null_mut(), 0),
+                SQL_SUCCESS
+            );
+            let mut data = [0xAAu8; 4];
+            let mut indicators = [7isize; 3];
+            assert_eq!(
+                bind_col(
+                    stmt,
+                    1,
+                    SQL_C_SLONG,
+                    data.as_mut_ptr().cast(),
+                    0,
+                    indicators.as_mut_ptr(),
+                ),
+                SQL_SUCCESS
+            );
+            statuses = [0xFFFF; 3];
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!(fetched, 1);
+            assert_eq!(statuses, [SQL_ROW_SUCCESS, SQL_ROW_NOROW, SQL_ROW_NOROW]);
+            assert_eq!(indicators[0], SQL_NULL_DATA);
+            assert_eq!(data, [0xAA; 4]);
+
+            // --- No bindings still advances the rowset and writes statuses ---
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(exec_direct(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                bind_col(
+                    stmt,
+                    1,
+                    SQL_C_CHAR,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+            statuses = [0xFFFF; 3];
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!(fetched, 3);
+            assert_eq!(statuses, [SQL_ROW_SUCCESS; 3]);
+
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+    });
+}
+
+/// Partial rowsets, end of result, `SQL_ATTR_MAX_ROWS`, a changed array size,
+/// and null output pointers.
+#[test]
+fn fetch_block_rowset_end_and_max_rows_through_the_dll() {
+    with_mock(|library| {
+        // SAFETY: symbols resolved with the signatures the driver exports.
+        let alloc: Symbol<'_, AllocHandleFn> =
+            unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+        let free: Symbol<'_, FreeHandleFn> =
+            unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+        let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+            unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+        let driver_connect: Symbol<'_, DriverConnectFn> =
+            unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+        let disconnect: Symbol<'_, DisconnectFn> =
+            unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+        let exec_direct: Symbol<'_, ExecDirectFn> =
+            unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+        let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+        let close_cursor: Symbol<'_, CloseCursorFn> =
+            unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+        let set_stmt_attr: Symbol<'_, SetAttrFn> =
+            unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+
+        let mut env: SqlHandle = std::ptr::null_mut();
+        let mut dbc: SqlHandle = std::ptr::null_mut();
+        let mut stmt: SqlHandle = std::ptr::null_mut();
+        // SAFETY: the driver owns whatever it allocates and the handles are
+        // freed below.
+        unsafe {
+            assert_eq!(
+                alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+            let mut input = b"DSN=mock;\0".to_vec();
+            let mut output = [0u8; 128];
+            let mut output_length: i16 = 0;
+            assert_eq!(
+                driver_connect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    -3,
+                    output.as_mut_ptr(),
+                    output.len() as i16,
+                    &mut output_length,
+                    0,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        }
+
+        let mut statuses = [0xFFFFu16; 3];
+        let status_pointer = statuses.as_mut_ptr().cast::<c_void>();
+        let mut fetched: usize = 99;
+        let fetched_pointer = std::ptr::addr_of_mut!(fetched).cast::<c_void>();
+        let mut revenue = b"select revenue from orders order by order_id\0".to_vec();
+        let mut names = b"select name from customers order by customer_id\0".to_vec();
+
+        // SAFETY: the statement is live and the buffers outlive the calls.
+        unsafe {
+            // --- Seven-row result: the third rowset is partial ---
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_STATUS_PTR, status_pointer, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROWS_FETCHED_PTR, fetched_pointer, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(exec_direct(stmt, revenue.as_mut_ptr(), -3), SQL_SUCCESS);
+            statuses = [0xFFFF; 3];
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!((fetched, statuses), (3, [SQL_ROW_SUCCESS; 3]));
+            statuses = [0xFFFF; 3];
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!((fetched, statuses), (3, [SQL_ROW_SUCCESS; 3]));
+            statuses = [0xFFFF; 3];
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!(
+                (fetched, statuses),
+                (1, [SQL_ROW_SUCCESS, SQL_ROW_NOROW, SQL_ROW_NOROW])
+            );
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_NO_DATA);
+            assert_eq!(fetched, 0);
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_NO_DATA);
+            assert_eq!(fetched, 0);
+
+            // --- Six-row result: the fetch after the exact multiple is NoData ---
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(exec_direct(stmt, names.as_mut_ptr(), -3), SQL_SUCCESS);
+            for _ in 0..2 {
+                statuses = [0xFFFF; 3];
+                fetched = 99;
+                assert_eq!(fetch(stmt), SQL_SUCCESS);
+                assert_eq!((fetched, statuses), (3, [SQL_ROW_SUCCESS; 3]));
+            }
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_NO_DATA);
+            assert_eq!(fetched, 0);
+
+            // --- MAX_ROWS caps the rowset and the next fetch is NoData ---
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_MAX_ROWS, 5usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(exec_direct(stmt, names.as_mut_ptr(), -3), SQL_SUCCESS);
+            statuses = [0xFFFF; 3];
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!((fetched, statuses), (3, [SQL_ROW_SUCCESS; 3]));
+            statuses = [0xFFFF; 3];
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!(
+                (fetched, statuses),
+                (2, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS, SQL_ROW_NOROW])
+            );
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_NO_DATA);
+            assert_eq!(fetched, 0);
+            assert_eq!(fetch(stmt), SQL_NO_DATA);
+
+            // --- A changed array size sizes the next rowset ---
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_MAX_ROWS, std::ptr::null_mut(), 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 2usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(exec_direct(stmt, names.as_mut_ptr(), -3), SQL_SUCCESS);
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!(fetched, 2);
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            statuses = [0xFFFF; 3];
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!((fetched, statuses), (3, [SQL_ROW_SUCCESS; 3]));
+            statuses = [0xFFFF; 3];
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!(
+                (fetched, statuses),
+                (1, [SQL_ROW_SUCCESS, SQL_ROW_NOROW, SQL_ROW_NOROW])
+            );
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_NO_DATA);
+            assert_eq!(fetched, 0);
+
+            // --- Null status and rows-fetched pointers suppress the writes ---
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_STATUS_PTR, std::ptr::null_mut(), 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROWS_FETCHED_PTR, std::ptr::null_mut(), 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(exec_direct(stmt, names.as_mut_ptr(), -3), SQL_SUCCESS);
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+    });
+}
+
+/// Per-row warnings and errors: `01004`, `22002`, and `22003`, including the
+/// all-error `SQL_ERROR` rule and the single-row case.
+#[test]
+fn fetch_block_rowset_row_errors_through_the_dll() {
+    with_mock(|library| {
+        // SAFETY: symbols resolved with the signatures the driver exports.
+        let alloc: Symbol<'_, AllocHandleFn> =
+            unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+        let free: Symbol<'_, FreeHandleFn> =
+            unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+        let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+            unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+        let driver_connect: Symbol<'_, DriverConnectFn> =
+            unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+        let disconnect: Symbol<'_, DisconnectFn> =
+            unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+        let exec_direct: Symbol<'_, ExecDirectFn> =
+            unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+        let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+        let bind_col: Symbol<'_, BindColFn> =
+            unsafe { library.get(b"SQLBindCol\0") }.expect("SQLBindCol");
+        let close_cursor: Symbol<'_, CloseCursorFn> =
+            unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+        let set_stmt_attr: Symbol<'_, SetAttrFn> =
+            unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+        let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+            unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+
+        let mut env: SqlHandle = std::ptr::null_mut();
+        let mut dbc: SqlHandle = std::ptr::null_mut();
+        let mut stmt: SqlHandle = std::ptr::null_mut();
+        // SAFETY: the driver owns whatever it allocates and the handles are
+        // freed below.
+        unsafe {
+            assert_eq!(
+                alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+            let mut input = b"DSN=mock;\0".to_vec();
+            let mut output = [0u8; 128];
+            let mut output_length: i16 = 0;
+            assert_eq!(
+                driver_connect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    -3,
+                    output.as_mut_ptr(),
+                    output.len() as i16,
+                    &mut output_length,
+                    0,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        }
+
+        let mut statuses = [0xFFFFu16; 3];
+        let status_pointer = statuses.as_mut_ptr().cast::<c_void>();
+        let mut fetched: usize = 99;
+        let fetched_pointer = std::ptr::addr_of_mut!(fetched).cast::<c_void>();
+        let mut names = b"select name from customers order by customer_id\0".to_vec();
+        let mut null_query = b"select cast(null as int) as nullable_value\0".to_vec();
+        let mut credit = b"select credit_limit from customers order by customer_id\0".to_vec();
+
+        // SAFETY: the statement is live and the buffers outlive the calls.
+        unsafe {
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_STATUS_PTR, status_pointer, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROWS_FETCHED_PTR, fetched_pointer, 0),
+                SQL_SUCCESS
+            );
+
+            // --- 01004: a short character target warns on every row ---
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(exec_direct(stmt, names.as_mut_ptr(), -3), SQL_SUCCESS);
+            let mut data = [0xAAu8; 9];
+            let mut indicators = [7isize; 3];
+            assert_eq!(
+                bind_col(
+                    stmt,
+                    1,
+                    SQL_C_CHAR,
+                    data.as_mut_ptr().cast(),
+                    3,
+                    indicators.as_mut_ptr(),
+                ),
+                SQL_SUCCESS
+            );
+            statuses = [0xFFFF; 3];
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_SUCCESS_WITH_INFO);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                *b"01004"
+            );
+            assert_eq!(fetched, 3);
+            assert_eq!(statuses, [SQL_ROW_SUCCESS_WITH_INFO; 3]);
+            assert_eq!(&data[..3], b"Al\0");
+            assert_eq!(&data[3..6], b"Bo\0");
+            assert_eq!(&data[6..9], b"Ca\0");
+            assert_eq!(indicators, [5, 3, 5]);
+
+            // --- 22002: NULL with no indicator is a row error ---
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(exec_direct(stmt, null_query.as_mut_ptr(), -3), SQL_SUCCESS);
+            let mut data = [0xAAu8; 4];
+            assert_eq!(
+                bind_col(
+                    stmt,
+                    1,
+                    SQL_C_SLONG,
+                    data.as_mut_ptr().cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+            statuses = [0xFFFF; 3];
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                *b"22002"
+            );
+            assert_eq!(fetched, 1);
+            assert_eq!(statuses, [SQL_ROW_ERROR, SQL_ROW_NOROW, SQL_ROW_NOROW]);
+            assert_eq!(data, [0xAA; 4]);
+
+            // --- 22003: all real rows error, then a mixed rowset ---
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(exec_direct(stmt, credit.as_mut_ptr(), -3), SQL_SUCCESS);
+            let mut data = [0u8; 3];
+            let mut indicators = [7isize; 3];
+            assert_eq!(
+                bind_col(
+                    stmt,
+                    1,
+                    SQL_C_STINYINT,
+                    data.as_mut_ptr().cast(),
+                    0,
+                    indicators.as_mut_ptr(),
+                ),
+                SQL_SUCCESS
+            );
+            statuses = [0xFFFF; 3];
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                *b"22003"
+            );
+            assert_eq!(fetched, 3);
+            assert_eq!(statuses, [SQL_ROW_ERROR; 3]);
+            statuses = [0xFFFF; 3];
+            fetched = 99;
+            assert_eq!(fetch(stmt), SQL_SUCCESS_WITH_INFO);
+            assert_eq!(fetched, 3);
+            assert_eq!(statuses, [SQL_ROW_ERROR, SQL_ROW_ERROR, SQL_ROW_SUCCESS]);
+
+            // --- R = 1 with an error row stays SQL_ERROR ---
+            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+            assert_eq!(
+                set_stmt_attr(
+                    stmt,
+                    SQL_ATTR_ROW_ARRAY_SIZE,
+                    std::ptr::without_provenance_mut(1),
+                    0
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(exec_direct(stmt, credit.as_mut_ptr(), -3), SQL_SUCCESS);
+            let mut statuses = [0xFFFFu16; 1];
+            let status_pointer = statuses.as_mut_ptr().cast::<c_void>();
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_STATUS_PTR, status_pointer, 0),
+                SQL_SUCCESS
+            );
+            let mut fetched: usize = 99;
+            let fetched_pointer = std::ptr::addr_of_mut!(fetched).cast::<c_void>();
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROWS_FETCHED_PTR, fetched_pointer, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(fetch(stmt), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                *b"22003"
+            );
+            assert_eq!(fetched, 1);
+            assert_eq!(statuses, [SQL_ROW_ERROR]);
+
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+    });
+}
+
+/// The current row after a block fetch is the first row of the rowset, the
+/// `SQLGetData` `HY109` gate, and the rowset size back at 1.
+#[test]
+fn fetch_block_rowset_getdata_and_row_number_through_the_dll() {
+    with_mock(|library| {
+        // SAFETY: symbols resolved with the signatures the driver exports.
+        let alloc: Symbol<'_, AllocHandleFn> =
+            unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+        let free: Symbol<'_, FreeHandleFn> =
+            unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+        let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+            unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+        let driver_connect: Symbol<'_, DriverConnectFn> =
+            unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+        let disconnect: Symbol<'_, DisconnectFn> =
+            unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+        let exec_direct: Symbol<'_, ExecDirectFn> =
+            unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+        let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+        let get_data: Symbol<'_, GetDataFn> =
+            unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
+        let get_info: Symbol<'_, GetInfoFn> =
+            unsafe { library.get(b"SQLGetInfo\0") }.expect("SQLGetInfo");
+        let set_stmt_attr: Symbol<'_, SetAttrFn> =
+            unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+        let get_stmt_attr: Symbol<'_, GetAttrFn> =
+            unsafe { library.get(b"SQLGetStmtAttr\0") }.expect("SQLGetStmtAttr");
+        let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+            unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+
+        let mut env: SqlHandle = std::ptr::null_mut();
+        let mut dbc: SqlHandle = std::ptr::null_mut();
+        let mut stmt: SqlHandle = std::ptr::null_mut();
+        // SAFETY: the driver owns whatever it allocates and the handles are
+        // freed below.
+        unsafe {
+            assert_eq!(
+                alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+            let mut input = b"DSN=mock;\0".to_vec();
+            let mut output = [0u8; 128];
+            let mut output_length: i16 = 0;
+            assert_eq!(
+                driver_connect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    -3,
+                    output.as_mut_ptr(),
+                    output.len() as i16,
+                    &mut output_length,
+                    0,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        }
+
+        let mut query = b"select name from customers order by customer_id\0".to_vec();
+        let row_number = |stmt: SqlHandle| get_stmt_ulen(*get_stmt_attr, stmt, SQL_ATTR_ROW_NUMBER);
+
+        // SAFETY: the statement is live and the buffers outlive the calls.
+        unsafe {
+            assert_eq!(exec_direct(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!(row_number(stmt), (SQL_SUCCESS, 1));
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!(row_number(stmt), (SQL_SUCCESS, 4));
+
+            // The gate precedes the column and C-type checks.
+            let mut data = [0u8; 64];
+            let mut indicator: isize = 0;
+            for (column, target_type) in [(1u16, SQL_C_CHAR), (99, SQL_C_CHAR), (1, 4)] {
+                assert_eq!(
+                    get_data(
+                        stmt,
+                        column,
+                        target_type,
+                        data.as_mut_ptr().cast(),
+                        data.len() as isize,
+                        &mut indicator,
+                    ),
+                    SQL_ERROR
+                );
+                assert_eq!(
+                    diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                    *b"HY109"
+                );
+            }
+
+            // Back at 1, SQLGetData reads the first row of the last rowset.
+            assert_eq!(
+                set_stmt_attr(
+                    stmt,
+                    SQL_ATTR_ROW_ARRAY_SIZE,
+                    std::ptr::without_provenance_mut(1),
+                    0
+                ),
+                SQL_SUCCESS
+            );
+            let mut data = [0u8; 64];
+            let mut indicator: isize = 0;
+            assert_eq!(
+                get_data(
+                    stmt,
+                    1,
+                    SQL_C_CHAR,
+                    data.as_mut_ptr().cast(),
+                    data.len() as isize,
+                    &mut indicator,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(indicator, 3);
+            assert_eq!(&data[..4], b"Dan\0");
+
+            // Past the end, SQL_ATTR_ROW_NUMBER is 24000.
+            assert_eq!(fetch(stmt), SQL_NO_DATA);
+            assert_eq!(row_number(stmt).0, SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                *b"24000"
+            );
+
+            // SQL_GETDATA_EXTENSIONS stays ANY_COLUMN | ANY_ORDER.
+            let mut mask: u32 = 0;
+            let mut length: i16 = 0;
+            assert_eq!(
+                get_info(
+                    dbc,
+                    SQL_GETDATA_EXTENSIONS,
+                    (&mut mask as *mut u32).cast(),
+                    std::mem::size_of::<u32>() as i16,
+                    &mut length,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(mask, 3);
+
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+    });
+}
+
+/// The wide statement-attribute forms share the ANSI rowset store.
+#[test]
+fn wide_stmt_attr_block_attributes_through_the_dll() {
+    with_mock(|library| {
+        // SAFETY: symbols resolved with the signatures the driver exports.
+        let alloc: Symbol<'_, AllocHandleFn> =
+            unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+        let free: Symbol<'_, FreeHandleFn> =
+            unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+        let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+            unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+        let driver_connect: Symbol<'_, DriverConnectFn> =
+            unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+        let set_stmt_attr_w: Symbol<'_, SetAttrFn> =
+            unsafe { library.get(b"SQLSetStmtAttrW\0") }.expect("SQLSetStmtAttrW");
+        let get_stmt_attr_w: Symbol<'_, GetAttrFn> =
+            unsafe { library.get(b"SQLGetStmtAttrW\0") }.expect("SQLGetStmtAttrW");
+        let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+            unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+
+        let mut env: SqlHandle = std::ptr::null_mut();
+        let mut dbc: SqlHandle = std::ptr::null_mut();
+        let mut stmt: SqlHandle = std::ptr::null_mut();
+        // SAFETY: the driver owns whatever it allocates and the handles are
+        // freed below.
+        unsafe {
+            assert_eq!(
+                alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+            let mut input = b"DSN=mock;\0".to_vec();
+            let mut output = [0u8; 128];
+            let mut output_length: i16 = 0;
+            assert_eq!(
+                driver_connect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    -3,
+                    output.as_mut_ptr(),
+                    output.len() as i16,
+                    &mut output_length,
+                    0,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        }
+
+        let get = |stmt: SqlHandle| get_stmt_ulen(*get_stmt_attr_w, stmt, SQL_ATTR_ROW_ARRAY_SIZE);
+        assert_eq!(get(stmt), (SQL_SUCCESS, 1));
+
+        // SAFETY: the statement is live and integer attributes are passed by
+        // value in ValuePtr.
+        unsafe {
+            assert_eq!(
+                set_stmt_attr_w(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 4usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(get(stmt), (SQL_SUCCESS, 4));
+            assert_eq!(
+                set_stmt_attr_w(stmt, SQL_ATTR_ROW_ARRAY_SIZE, std::ptr::null_mut(), 0),
+                SQL_ERROR
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                *b"HY024"
+            );
+            assert_eq!(get(stmt), (SQL_SUCCESS, 4));
+
+            let mut status_cell = [0u16; 3];
+            let status_pointer = status_cell.as_mut_ptr().cast::<c_void>();
+            let mut fetched_cell: usize = 0;
+            let fetched_pointer = std::ptr::addr_of_mut!(fetched_cell).cast::<c_void>();
+            for (attribute, pointer) in [
+                (SQL_ATTR_ROW_STATUS_PTR, status_pointer),
+                (SQL_ATTR_ROWS_FETCHED_PTR, fetched_pointer),
+            ] {
+                assert_eq!(
+                    get_stmt_pointer(*get_stmt_attr_w, stmt, attribute),
+                    (SQL_SUCCESS, std::ptr::null_mut())
+                );
+                assert_eq!(set_stmt_attr_w(stmt, attribute, pointer, 0), SQL_SUCCESS);
+                assert_eq!(
+                    get_stmt_pointer(*get_stmt_attr_w, stmt, attribute),
+                    (SQL_SUCCESS, pointer)
+                );
+                assert_eq!(
+                    set_stmt_attr_w(stmt, attribute, std::ptr::null_mut(), 0),
+                    SQL_SUCCESS
+                );
+                assert_eq!(
+                    get_stmt_pointer(*get_stmt_attr_w, stmt, attribute),
+                    (SQL_SUCCESS, std::ptr::null_mut())
+                );
+            }
+
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+    });
 }
 
 /// The SQLSTATE of the first diagnostic record.
