@@ -592,7 +592,14 @@ impl SetupEngine {
         let mode = options.mode;
         let requested = options.dsn.as_deref().unwrap_or("");
 
-        let name_required = matches!(mode, Mode::Add | Mode::Configure | Mode::Remove);
+        // The generic dialog is the only UI that can collect a missing add name;
+        // a provider request, a headless run, and every other mode require it.
+        let generic_dialog = dialog.is_some() && self.provider.is_none();
+        let name_required = match mode {
+            Mode::Add => !generic_dialog,
+            Mode::Configure | Mode::Remove => true,
+            Mode::ConnectPrompt => false,
+        };
         if (name_required || !requested.is_empty())
             && let Err(source) = dsn::validate_dsn_name(requested)
         {
@@ -1661,6 +1668,54 @@ mod tests {
                 .expect("read")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn run_add_scripted_dialog_collects_a_missing_dsn() {
+        let (ini, _root, _env) = fixture();
+        let engine = engine();
+        let options = RunOptions::new(Mode::Add, Scope::User);
+
+        let submitted = values(&[
+            ("Server", "db"),
+            ("Port", "1234"),
+            ("Encrypt", "false"),
+            ("Authentication", "windows"),
+        ]);
+        let mut dialog = ScriptedDialog::new([DialogOutcome::Submit {
+            dsn: Some("Dialog Named DSN".to_owned()),
+            values: submitted.clone(),
+        }]);
+        let outcome = engine.run(&ini, &options, Some(&mut dialog)).expect("run");
+        let Outcome::Saved {
+            dsn, values: saved, ..
+        } = outcome
+        else {
+            panic!("expected Saved");
+        };
+        assert_eq!(dsn, "Dialog Named DSN");
+        assert_eq!(saved, submitted);
+        let entry = ini
+            .read_dsn_in(Scope::User, "Dialog Named DSN")
+            .expect("read")
+            .expect("present");
+        for (key, value) in &submitted {
+            assert_eq!(entry.get(key), Some(value.as_str()), "{key}");
+        }
+    }
+
+    #[test]
+    fn run_add_without_a_dialog_requires_a_name() {
+        let (ini, _root, _env) = fixture();
+        let engine = engine();
+        let options = RunOptions::new(Mode::Add, Scope::User);
+
+        let outcome = engine.run(&ini, &options, None).expect("run");
+        let Outcome::InvalidDsn { name, .. } = outcome else {
+            panic!("expected InvalidDsn");
+        };
+        assert_eq!(name, "");
+        assert!(ini.data_sources(Scope::User).expect("sources").is_empty());
     }
 
     #[test]
