@@ -7,7 +7,8 @@
 - **Deciders:** project owner
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (IPC
   concurrency/cancellation), ADR 0003 (object model), issue #3,
-  `docs/setup-dialog-plan.md`, `docs/roadmap.md`, `docs/deferred.md`
+  `docs/setup-dialog-plan.md`, `docs/roadmap.md`, `docs/deferred.md`,
+  `docs/architecture/design-review.md`
 - **Wire impact:** none in v1. Database/schema enumeration would add a future
   probe request (deferred).
 
@@ -214,6 +215,32 @@ Recorded in `docs/deferred.md`:
 - `ConfigDriver`, file DSNs/`FILEDSN`/`SAVEFILE`, and save-password.
 - The `.claude/rules/odbc-behavior.md` update lands with implementation, not
   with this design.
+
+### 13. Win32 adapter placement
+
+The host-core rule that OS-specific code lives in `sdk/src/platform.rs` and
+`sdk/src/ipc/` applies to the driver core. The setup surfaces keep their Win32
+adapters beside the setup engine instead of moving them into `platform.rs`:
+
+- `sdk/src/setup/dialog.rs` — `Win32Dialog` and its `win32` submodule (window
+  class registration, `CreateWindowExW`, the message loop, controls, owner-draw),
+  beside the OS-independent `DialogModel` they render.
+- `setup/src/confirm.rs` — `Win32Confirm`, the `MessageBoxW` Yes/No adapter.
+- `setup/src/installer.rs` — the dynamically resolved `odbccp32.dll` loader and
+  installer error posting.
+
+`sdk/src/platform.rs` stays the home for OS abstractions the host core uses
+directly: the registry root, the process Job Object, ANSI/UTF-16 conversion, and
+the module path. This is an explicit exception, not a second convention: the
+setup engine is linked into both DLLs, the UI adapters are reached only from a
+prompting surface, and the dialog's window procedure holds no behavior beyond
+moving controls and forwarding edits to `DialogModel`.
+
+Rationale: the generic dialog is a UI adapter, not host-core platform code, and
+`Win32Confirm` and the installer loader already live in the `setup` crate. A
+mechanical move into `sdk/src/platform/win32/` would separate the adapter from
+the model it mirrors without changing behavior. This decision resolves finding
+G9 in `docs/architecture/design-review.md`; `CLAUDE.md` states the exception.
 
 ## Security
 

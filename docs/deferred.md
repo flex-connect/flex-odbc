@@ -28,6 +28,17 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-07 — `.claude/agents/architecture-evaluator.md` quotes the pre-G9 OS-code rule — open
+- Found by: reviewer, while reviewing `6-setup-dialog-placement` (G9)
+- Observed: `.claude/agents/architecture-evaluator.md:27` still says
+  "CLAUDE.md's \"OS-specific code stays in sdk/src/platform.rs\"". ADR 0005
+  decision 13 and `CLAUDE.md` now record the setup-surface exception
+  (`sdk/src/setup/dialog.rs`, `setup/src/confirm.rs`, `setup/src/installer.rs`).
+  The queue brief forbids writes under `.claude/`, so the agent file could not
+  be updated in this PR.
+- Expected: update the evaluator's placement rule to match `CLAUDE.md`.
+- Needed: an interactive session outside the queue.
+
 ### 2026-12-06 — Spec-precedence rule in `.claude/` agent files not updated — open
 - Found by: architect, while queue task `7-spec-precedence`
 - Observed: the queue brief forbids writes under `.claude/` (the harness guards
