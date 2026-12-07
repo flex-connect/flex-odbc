@@ -127,6 +127,8 @@ fn count(report: &str, line: &str) -> usize {
 #[test]
 fn a_successful_test_spawns_connects_and_reaps_one_sidecar() {
     let config = SidecarConfig::new(Path::new(MOCK));
+    let root = TestRoot::new();
+    let _root_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root.0);
 
     let outcome = HostConnectionTester::new().test(&request());
 
@@ -146,6 +148,8 @@ fn a_successful_test_spawns_connects_and_reaps_one_sidecar() {
 fn a_connect_failure_maps_the_sqlstate_and_still_reaps() {
     let config = SidecarConfig::new(Path::new(MOCK));
     config.set_mode("fail");
+    let root = TestRoot::new();
+    let _root_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root.0);
     let _state = EnvGuard::set(SQLSTATE_ENV, "08001");
     let _message = EnvGuard::set(MESSAGE_ENV, "test connect failed");
 
@@ -171,6 +175,8 @@ fn a_connect_failure_maps_the_sqlstate_and_still_reaps() {
 #[test]
 fn a_discovery_or_spawn_failure_is_an_inline_failure() {
     let directory = tempfile::tempdir().expect("tempdir");
+    let root = TestRoot::new();
+    let _root_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root.0);
 
     // Missing configuration: discovery fails, the environment is host-only,
     // and the connect path reports the stored failure.
@@ -202,6 +208,8 @@ fn a_discovery_or_spawn_failure_is_an_inline_failure() {
 #[test]
 fn one_click_spawns_exactly_one_sidecar() {
     let config = SidecarConfig::new(Path::new(MOCK));
+    let root = TestRoot::new();
+    let _root_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root.0);
     let mut tester = HostConnectionTester::new();
 
     assert_eq!(tester.test(&request()), TestOutcome::Success);

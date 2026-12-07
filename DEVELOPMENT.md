@@ -281,7 +281,7 @@ SysWOW64 `odbcad32.exe`, and verifies/cleans only what it provisioned. It is
 never referenced by `scripts/test.ps1` or CI.
 
 Unit tests by file: `config.rs` (29), `ipc/frame.rs` (8), `odbc/convert/` (60),
-`setup/` (102: dsn 24, dialog 24, registry 14, schema 12, provider 6, engine 22),
+`setup/` (118: dsn 32, dialog 24, registry 22, schema 12, provider 6, engine 22),
 `odbc/attributes.rs` (9), `odbc/descriptor.rs` (16), `odbc/diag.rs` (3),
 `odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/parameters.rs` (6),
 `odbc/type_info.rs` (6), `odbc/ffi/` (32: common 2, diagnostics 2, env 2,
