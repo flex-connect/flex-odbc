@@ -48,7 +48,8 @@
 //! Dispatch is by `request_id`: a sidecar reader thread routes each response to
 //! the waiter registered for that id. One data request is outstanding per
 //! environment at a time, and a request that misses its `ipc.timeout.ms`
-//! deadline kills the sidecar (ADR 0002).
+//! deadline is aborted: the pipe kills and reaps the sidecar (ADR 0002), while
+//! a remote transport cancels the RPC.
 //!
 //! Cancellation is capability-negotiated in the handshake: the host sends a
 //! `CancelRequest` only when `HelloResponse.supports_cancel` is set, and the
