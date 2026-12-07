@@ -61,6 +61,10 @@ pub unsafe extern "system" fn SQLConnect(
             return SQL_ERROR;
         };
 
+        if report_config_failure(&dbc) {
+            return SQL_ERROR;
+        }
+
         if server.trim().is_empty() {
             dbc.diags.set("IM002", 0, "The data source name is empty");
             return SQL_ERROR;
@@ -131,6 +135,10 @@ pub unsafe extern "system" fn SQLConnectW(
         let Some(auth) = read(authentication, name_length_3, "authentication") else {
             return SQL_ERROR;
         };
+
+        if report_config_failure(&dbc) {
+            return SQL_ERROR;
+        }
 
         if server.trim().is_empty() {
             dbc.diags.set("IM002", 0, "The data source name is empty");
@@ -657,6 +665,22 @@ fn resolved_connection_string(_connection_string: &str) -> Option<String> {
     None
 }
 
+/// Post the environment's stored configuration failure on `dbc`, returning
+/// whether there was one. A config-failed environment never spawned a sidecar,
+/// so this check precedes every request and DSN resolution.
+fn report_config_failure(dbc: &Connection) -> bool {
+    let Some(env) = handles::get_env(dbc.env) else {
+        return false;
+    };
+    match env.config_failure() {
+        Some(failure) => {
+            dbc.diags.set(failure.sql_state, 0, failure.message);
+            true
+        }
+        None => false,
+    }
+}
+
 /// Open the data source on an allocated connection object.
 ///
 /// A resolvable `DSN` is merged with the application's keywords and the
@@ -664,6 +688,10 @@ fn resolved_connection_string(_connection_string: &str) -> Option<String> {
 /// string (`None` when the input was forwarded unchanged). A sidecar rejection
 /// is mapped through the operation reply without re-resolving.
 pub(super) fn connect(dbc: &Connection, connection_string: &str) -> (SQLRETURN, Option<String>) {
+    if report_config_failure(dbc) {
+        return (SQL_ERROR, None);
+    }
+
     if dbc.connected.load(Ordering::Acquire) {
         dbc.diags.set(
             "08002",
@@ -715,7 +743,13 @@ pub(super) fn connect(dbc: &Connection, connection_string: &str) -> (SQLRETURN, 
 }
 
 /// Best-effort release of a connection object before the host forgets it.
+///
+/// A host-only connection (connection id 0, from a config-failed environment)
+/// has no sidecar session, so nothing is sent.
 pub(super) fn release_connection(dbc: &Connection) {
+    if dbc.connection_id == 0 {
+        return;
+    }
     let Some(env) = handles::get_env(dbc.env) else {
         return;
     };
@@ -1201,4 +1235,392 @@ pub unsafe extern "system" fn SQLNativeSqlW(
             SQL_SUCCESS
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::ffi::OsString;
+
+    use crate::config::CONFIG_PATH_ENV;
+    use crate::odbc::ffi::allocation::{SQLAllocHandle, SQLFreeHandle};
+    use crate::odbc::ffi::diagnostics::SQLGetDiagRec;
+    use crate::setup::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
+
+    /// Sets, clears, or restores one process-global environment variable.
+    struct EnvGuard {
+        name: &'static str,
+        previous: Option<OsString>,
+    }
+
+    impl EnvGuard {
+        fn set(name: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+            let previous = std::env::var_os(name);
+            // SAFETY: the SDK tests run with --test-threads=1.
+            unsafe { std::env::set_var(name, value) };
+            Self { name, previous }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            // SAFETY: as above.
+            unsafe {
+                match self.previous.take() {
+                    Some(value) => std::env::set_var(self.name, value),
+                    None => std::env::remove_var(self.name),
+                }
+            }
+        }
+    }
+
+    fn ansi(text: &str) -> Vec<u8> {
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.push(0);
+        bytes
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// An environment whose configuration discovery failed, plus a host-only
+    /// DBC. `unusable` chooses `IM001` (a file missing `protocol.type`) over
+    /// `IM002` (a missing file).
+    fn config_failed_dbc(unusable: bool) -> (tempfile::TempDir, SQLHANDLE, SQLHANDLE) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = if unusable {
+            let path = temp.path().join("driver.properties");
+            std::fs::write(&path, "implementation.cmd=sidecar.exe\nipc.mode=pipe\n")
+                .expect("write driver.properties");
+            path
+        } else {
+            temp.path().join("missing.properties")
+        };
+        let _config = EnvGuard::set(CONFIG_PATH_ENV, &path);
+
+        let mut env: SQLHANDLE = std::ptr::null_mut();
+        // SAFETY: `env` is writable and the input handle is null.
+        assert_eq!(
+            unsafe { SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &mut env) },
+            SQL_SUCCESS
+        );
+        let mut dbc: SQLHANDLE = std::ptr::null_mut();
+        // SAFETY: `dbc` is writable and `env` is live.
+        assert_eq!(
+            unsafe { SQLAllocHandle(SQL_HANDLE_DBC, env, &mut dbc) },
+            SQL_SUCCESS
+        );
+        (temp, env, dbc)
+    }
+
+    fn dbc_object(handle: SQLHANDLE) -> std::sync::Arc<Connection> {
+        let id = handles::from_handle(handle).expect("handle");
+        handles::get_dbc(id).expect("dbc")
+    }
+
+    fn free_pair(env: SQLHANDLE, dbc: SQLHANDLE) {
+        // SAFETY: both handles are live.
+        assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
+        assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_ENV, env) }, SQL_SUCCESS);
+    }
+
+    #[test]
+    fn connect_config_failed_dbc_returns_im002() {
+        let (_temp, env, dbc) = config_failed_dbc(false);
+        let mut server = ansi("mock");
+        let mut user = ansi("user");
+        let mut auth = ansi("secret");
+        // SAFETY: the arguments are valid NUL-terminated buffers and the
+        // handle is live.
+        assert_eq!(
+            unsafe {
+                SQLConnect(
+                    dbc,
+                    server.as_mut_ptr(),
+                    SQL_NTS,
+                    user.as_mut_ptr(),
+                    SQL_NTS,
+                    auth.as_mut_ptr(),
+                    SQL_NTS,
+                )
+            },
+            SQL_ERROR
+        );
+        let connection = dbc_object(dbc);
+        let records = connection.diags.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state_str(), "IM002");
+        assert_eq!(records[0].native_error, 0);
+        assert!(records[0].message.contains("could not read"));
+        assert!(!connection.connected.load(Ordering::Acquire));
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn connect_config_failed_dbc_returns_im001() {
+        let (_temp, env, dbc) = config_failed_dbc(true);
+        let mut server = ansi("mock");
+        // SAFETY: valid NUL-terminated buffer and live handle.
+        assert_eq!(
+            unsafe {
+                SQLConnect(
+                    dbc,
+                    server.as_mut_ptr(),
+                    SQL_NTS,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            SQL_ERROR
+        );
+        let connection = dbc_object(dbc);
+        let records = connection.diags.records();
+        assert_eq!(records[0].state_str(), "IM001");
+        assert!(records[0].message.contains("protocol.type"));
+        assert!(!connection.connected.load(Ordering::Acquire));
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn connectw_config_failed_dbc_returns_im002() {
+        let (_temp, env, dbc) = config_failed_dbc(false);
+        let mut server = wide("mock");
+        // SAFETY: valid UTF-16 buffer and live handle.
+        assert_eq!(
+            unsafe {
+                SQLConnectW(
+                    dbc,
+                    server.as_mut_ptr(),
+                    SQL_NTS,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            SQL_ERROR
+        );
+        let connection = dbc_object(dbc);
+        assert_eq!(connection.diags.records()[0].state_str(), "IM002");
+        assert!(!connection.connected.load(Ordering::Acquire));
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn driver_connect_config_failed_dbc_returns_im002() {
+        let (_temp, env, dbc) = config_failed_dbc(false);
+        let mut input = ansi("DSN=mock;");
+        // SAFETY: valid input buffer and live handle; output is null.
+        assert_eq!(
+            unsafe {
+                SQLDriverConnect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    SQL_NTS,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            SQL_ERROR
+        );
+        let connection = dbc_object(dbc);
+        assert_eq!(connection.diags.records()[0].state_str(), "IM002");
+        assert!(!connection.connected.load(Ordering::Acquire));
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn driver_connectw_config_failed_dbc_returns_im001() {
+        let (_temp, env, dbc) = config_failed_dbc(true);
+        let mut input = wide("DSN=mock;");
+        // SAFETY: valid input buffer and live handle; output is null.
+        assert_eq!(
+            unsafe {
+                SQLDriverConnectW(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    SQL_NTS,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            SQL_ERROR
+        );
+        let connection = dbc_object(dbc);
+        assert_eq!(connection.diags.records()[0].state_str(), "IM001");
+        assert!(!connection.connected.load(Ordering::Acquire));
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn connect_empty_server_on_config_failed_dbc_returns_stored_state() {
+        let (_temp, env, dbc) = config_failed_dbc(true);
+        // SAFETY: null arguments are empty strings and the handle is live.
+        assert_eq!(
+            unsafe {
+                SQLConnect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            SQL_ERROR
+        );
+        assert_eq!(dbc_object(dbc).diags.records()[0].state_str(), "IM001");
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn driver_connect_empty_string_on_config_failed_dbc_is_im002() {
+        let (_temp, env, dbc) = config_failed_dbc(false);
+        // SAFETY: the null input is an empty string and the handle is live.
+        assert_eq!(
+            unsafe {
+                SQLDriverConnect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            SQL_ERROR
+        );
+        assert_eq!(dbc_object(dbc).diags.records()[0].state_str(), "IM002");
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn driver_connect_argument_error_precedes_config_failure() {
+        let (_temp, env, dbc) = config_failed_dbc(true);
+        let mut input = ansi("DSN=mock;");
+        // SAFETY: the buffer is readable; only the length is invalid.
+        assert_eq!(
+            unsafe {
+                SQLDriverConnect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    -2,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            SQL_ERROR
+        );
+        assert_eq!(dbc_object(dbc).diags.records()[0].state_str(), "HY090");
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn config_failed_dbc_has_no_record_before_connect() {
+        let (_temp, env, dbc) = config_failed_dbc(false);
+        let mut state = [0u8; 6];
+        // SAFETY: the buffers are sized and the handle is live.
+        assert_eq!(
+            unsafe {
+                SQLGetDiagRec(
+                    SQL_HANDLE_DBC,
+                    dbc,
+                    1,
+                    state.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_NO_DATA
+        );
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn repeated_connect_on_config_failed_dbc_is_idempotent() {
+        let (_temp, env, dbc) = config_failed_dbc(false);
+        let mut input = ansi("DSN=mock;");
+        for _ in 0..2 {
+            // SAFETY: valid buffer and live handle; output is null.
+            assert_eq!(
+                unsafe {
+                    SQLDriverConnect(
+                        dbc,
+                        std::ptr::null_mut(),
+                        input.as_mut_ptr(),
+                        SQL_NTS,
+                        std::ptr::null_mut(),
+                        0,
+                        std::ptr::null_mut(),
+                        0,
+                    )
+                },
+                SQL_ERROR
+            );
+            let records = dbc_object(dbc).diags.records();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].state_str(), "IM002");
+            assert!(records[0].message.contains("could not read"));
+        }
+        assert!(!dbc_object(dbc).connected.load(Ordering::Acquire));
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn config_failure_precedes_dsn_resolution() {
+        let root = format!(
+            r"SOFTWARE\FlexOdbcTests\connect-config-{}",
+            std::process::id()
+        );
+        let _ini_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root);
+        let ini = OdbcIni::from_env();
+        ini.write_dsn(Scope::User, "seeded", "flex-odbc", &BTreeMap::new())
+            .expect("write DSN");
+
+        let (_temp, env, dbc) = config_failed_dbc(false);
+        let mut input = ansi("DSN=seeded;");
+        // SAFETY: valid buffer and live handle; output is null.
+        assert_eq!(
+            unsafe {
+                SQLDriverConnect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    SQL_NTS,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            SQL_ERROR
+        );
+        let connection = dbc_object(dbc);
+        assert_eq!(connection.diags.records()[0].state_str(), "IM002");
+        assert!(!connection.connected.load(Ordering::Acquire));
+        let env_object = handles::get_env(connection.env).expect("env");
+        assert!(handles::lock(&env_object.sidecar).is_none());
+
+        let _ =
+            crate::platform::registry::delete(crate::platform::registry::Root::CurrentUser, &root);
+        free_pair(env, dbc);
+    }
 }

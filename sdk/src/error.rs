@@ -55,6 +55,33 @@ pub enum ConfigError {
     },
 }
 
+impl ConfigError {
+    /// The SQLSTATE the connect entrypoints post when configuration discovery
+    /// failed. `IM002` means no usable data source/configuration was found;
+    /// `IM001` means it was found but cannot be used.
+    ///
+    /// The match is exhaustive so a new variant must be classified explicitly.
+    pub fn sql_state(&self) -> &'static str {
+        match self {
+            ConfigError::NotFound { .. } => "IM002",
+            ConfigError::Io { source, .. } => {
+                if source.kind() == std::io::ErrorKind::NotFound {
+                    "IM002"
+                } else {
+                    "IM001"
+                }
+            }
+            ConfigError::MissingProperty(_)
+            | ConfigError::MissingPropertyFromSources { .. }
+            | ConfigError::InvalidIpcTimeout(_)
+            | ConfigError::RegistryOpen { .. }
+            | ConfigError::RegistryEnum { .. }
+            | ConfigError::RegistryRead { .. }
+            | ConfigError::RegistryType { .. } => "IM001",
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PlatformError {
     #[error("could not parse the sidecar command line: {0}")]
@@ -119,4 +146,115 @@ pub enum DriverError {
 
     #[error("string exceeds the maximum allowed length")]
     StringTooLong,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Error, ErrorKind};
+
+    fn io_error(kind: ErrorKind) -> ConfigError {
+        ConfigError::Io {
+            path: PathBuf::from(r"C:\missing\driver.properties"),
+            source: Error::from(kind),
+        }
+    }
+
+    #[test]
+    fn not_found_classifies_as_im002() {
+        assert_eq!(
+            ConfigError::NotFound { searched: vec![] }.sql_state(),
+            "IM002"
+        );
+    }
+
+    #[test]
+    fn io_not_found_classifies_as_im002() {
+        assert_eq!(io_error(ErrorKind::NotFound).sql_state(), "IM002");
+    }
+
+    #[test]
+    fn io_other_kind_classifies_as_im001() {
+        assert_eq!(io_error(ErrorKind::PermissionDenied).sql_state(), "IM001");
+        assert_eq!(io_error(ErrorKind::InvalidData).sql_state(), "IM001");
+    }
+
+    #[test]
+    fn missing_property_classifies_as_im001() {
+        assert_eq!(
+            ConfigError::MissingProperty("protocol.type").sql_state(),
+            "IM001"
+        );
+    }
+
+    #[test]
+    fn missing_property_from_sources_classifies_as_im001() {
+        assert_eq!(
+            ConfigError::MissingPropertyFromSources {
+                property: "protocol.type",
+                registry: r"HKCU\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc".to_owned(),
+                files: vec![],
+            }
+            .sql_state(),
+            "IM001"
+        );
+    }
+
+    #[test]
+    fn invalid_ipc_timeout_classifies_as_im001() {
+        assert_eq!(
+            ConfigError::InvalidIpcTimeout("soon".to_owned()).sql_state(),
+            "IM001"
+        );
+    }
+
+    #[test]
+    fn registry_open_classifies_as_im001() {
+        assert_eq!(
+            ConfigError::RegistryOpen {
+                key: r"HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc".to_owned(),
+                code: 5,
+            }
+            .sql_state(),
+            "IM001"
+        );
+    }
+
+    #[test]
+    fn registry_enum_classifies_as_im001() {
+        assert_eq!(
+            ConfigError::RegistryEnum {
+                key: r"HKLM\SOFTWARE\ODBC\ODBCINST.INI".to_owned(),
+                code: 5,
+            }
+            .sql_state(),
+            "IM001"
+        );
+    }
+
+    #[test]
+    fn registry_read_classifies_as_im001() {
+        assert_eq!(
+            ConfigError::RegistryRead {
+                key: r"HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc".to_owned(),
+                value: "SidecarCommand",
+                code: 5,
+            }
+            .sql_state(),
+            "IM001"
+        );
+    }
+
+    #[test]
+    fn registry_type_classifies_as_im001() {
+        assert_eq!(
+            ConfigError::RegistryType {
+                key: r"HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc".to_owned(),
+                value: "SidecarCommand",
+                kind: 4,
+            }
+            .sql_state(),
+            "IM001"
+        );
+    }
 }

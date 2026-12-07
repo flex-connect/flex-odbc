@@ -203,6 +203,29 @@ behavior to resolve an item silently.
 
 ## Configuration (issue #3)
 
+### 2026-12-06 — The DM path for a config-failure diagnostic is untested — open
+- Found by: architect, while implementing `6-config-bad-driver-diagnostic`
+- Observed: the ABI tests cover only a direct-FFI caller. With the driver entry
+  missing or unusable, `SQLAllocHandle(ENV)` now returns a host-only ENV and the
+  four connect entrypoints report `IM002`/`IM001` on the DBC; whether
+  `odbc32.dll` passes that record through or substitutes its own `IM004` (it
+  allocates the ENV itself) is untested because the DM tier is not provisioned
+  yet.
+- Expected: the opt-in DM tier (`6-dm-harness-*`) records the observed DM
+  behavior; the direct-FFI contract is the oracle until then.
+- Needed: capture the DM behavior in the DM tier and record it here; do not
+  change the direct-FFI states to match an unverified DM substitution.
+
+### 2026-12-06 — `.claude/rules/odbc-behavior.md` is stale after the config-failure change — open
+- Found by: architect, while implementing `6-config-bad-driver-diagnostic`
+- Observed: the connection bullet still says `SQLAllocEnv` fails when the
+  configuration fails, with details on stderr because there is no handle yet. A
+  discovery failure now returns a host-only ENV and surfaces `IM002`/`IM001` on
+  the DBC at connect; only spawn/handshake failures keep the stderr path.
+- Expected: the rule files track the landed behavior (architect-owned writes
+  under `.claude/` are guarded in this harness).
+- Needed: update the connection bullet when `.claude/` writes are permitted.
+
 ### 2026-12-05 — Database/schema enumeration needs a wire probe — open
 - Found by: architect, while designing the setup dialog
 - Observed: the dialog can offer a Test button now, but listing databases or
@@ -232,7 +255,7 @@ behavior to resolve an item silently.
   connect (`SQLConnect`/`SQLDriverConnect`), so no sidecar-spawn deferral is
   needed; implementation is phase 3 of `docs/setup-dialog-plan.md`.
 
-### 2026-12-04 — IM002/IM001 for a bad driver entry are deferred — open
+### 2026-12-04 — IM002/IM001 for a bad driver entry are deferred — resolved
 - Found by: coder, while implementing driver-level ODBCINST.INI discovery
 - Observed: a missing or invalid driver entry returns `SQL_ERROR` with a stderr
   message, because environment allocation has no returned handle to carry a
@@ -242,6 +265,12 @@ behavior to resolve an item silently.
   handle.
 - Needed: a handle-bearing configuration failure path; depends on the same
   lifecycle change as the DSN overrides.
+- Resolved: `6-config-bad-driver-diagnostic`, fixture 04253c0 / implementation
+  2ddf137. A discovery failure stores an exhaustive `ConfigError`→SQLSTATE
+  classification on the environment (`IM002` for a missing configuration,
+  `IM001` for a present-but-unusable one); a host-only DBC is allocated and the
+  four connect entrypoints report the state on it before DSN resolution or any
+  request. The DM observation remains open above.
 
 ## SQLGetInfo (Phase 4)
 

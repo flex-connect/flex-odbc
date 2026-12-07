@@ -64,6 +64,14 @@ configuration. The loader takes an injectable registry root: production passes
 `HKLM`, while the unit tests create a throwaway
 `HKCU\SOFTWARE\FlexOdbcTests\<unique>` key that is deleted on drop.
 
+A discovery failure does not fail `SQLAllocHandle(SQL_HANDLE_ENV)`: the
+environment is returned host-only (`SQL_SUCCESS`, no sidecar) with the failure
+stored. The four connect entrypoints then report it on the DBC as `IM002` when
+no configuration was found (`ConfigError::NotFound`, or an `Io` error with
+`ErrorKind::NotFound`) and `IM001` when it was found but is unusable, before DSN
+resolution and any request. Failures after a valid load (spawn, handshake,
+`alloc_env`) still return `SQL_ERROR` with details on stderr.
+
 The setup engine persists DSNs with `sdk/src/setup/registry.rs`: user scope
 `HKCU\SOFTWARE\ODBC\ODBC.INI`, system scope the `HKLM` counterpart, with
 `[ODBC Data Sources]` and `Driver=` bookkeeping. Its injectable test root

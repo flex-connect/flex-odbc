@@ -1131,4 +1131,75 @@ mod tests {
             Err(ConfigError::NotFound { .. })
         ));
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_typed_required_value_classifies_as_im001() {
+        let _env = EnvGuard::clear();
+        let key = TestKey::create();
+        platform::registry::write_u32(
+            key.key.as_ref().expect("the test key is open"),
+            REGISTRY_SIDECAR_COMMAND,
+            7,
+        )
+        .expect("write dword");
+
+        let error = DriverConfig::load_for_driver_in(key.base(), None).expect_err("non-string");
+        assert!(matches!(error, ConfigError::RegistryType { .. }));
+        assert_eq!(error.sql_state(), "IM001");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_partial_without_file_classifies_as_im001() {
+        let _env = EnvGuard::clear();
+        let key = TestKey::create();
+        key.set(REGISTRY_SIDECAR_COMMAND, "registry-sidecar.exe");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let candidate = dir.path().join(CONFIG_FILE);
+        let error = DriverConfig::load_with(key.location(), std::slice::from_ref(&candidate))
+            .expect_err("missing");
+        assert!(matches!(
+            error,
+            ConfigError::MissingPropertyFromSources { .. }
+        ));
+        assert_eq!(error.sql_state(), "IM001");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_only_complete_entry_has_no_failure() {
+        let _env = EnvGuard::clear();
+        let key = TestKey::create();
+        key.set(REGISTRY_SIDECAR_COMMAND, "sidecar.exe");
+        key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+        key.set(REGISTRY_IPC_MODE, "pipe");
+
+        let loaded = DriverConfig::load_for_driver_in(key.base(), None).expect("load");
+        assert_eq!(loaded.config.implementation_cmd, "sidecar.exe");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn flex_odbc_config_missing_file_with_complete_registry_is_im002() {
+        let _env = EnvGuard::clear();
+        let key = TestKey::create();
+        key.set(REGISTRY_SIDECAR_COMMAND, "registry-sidecar.exe");
+        key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+        key.set(REGISTRY_IPC_MODE, "pipe");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing.properties");
+        // SAFETY: configuration tests are serialized by --test-threads=1.
+        unsafe { std::env::set_var(CONFIG_PATH_ENV, &missing) };
+
+        let error = DriverConfig::load_for_driver_in(key.base(), None).expect_err("missing file");
+        assert!(matches!(
+            error,
+            ConfigError::Io { ref source, .. }
+                if source.kind() == std::io::ErrorKind::NotFound
+        ));
+        assert_eq!(error.sql_state(), "IM002");
+    }
 }
