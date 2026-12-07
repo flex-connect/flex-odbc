@@ -45,18 +45,22 @@ impl SidecarService {
     }
 
     async fn dispatch(&self, request: Request) -> Result<Response, Status> {
-        if let Some(request::Body::Cancel(cancel)) = &request.body {
-            return Ok(self.cancel(request.request_id, cancel.target_request_id));
-        }
-
         if self.slot.is_closed() {
             return Err(Status::failed_precondition("the sidecar session is closed"));
+        }
+
+        if let Some(request::Body::Cancel(cancel)) = &request.body {
+            return Ok(self.cancel(request.request_id, cancel.target_request_id));
         }
 
         let request_id = request.request_id;
         let is_hello = matches!(request.body, Some(request::Body::Hello(_)));
         let shape = reply_shape(&request);
-        let (guard, signal) = self.slot.begin_call(request_id);
+        let Some((guard, signal)) = self.slot.begin_call(request_id) else {
+            return Err(Status::failed_precondition(
+                "the request id is already in flight",
+            ));
+        };
         self.slot.touch();
 
         let slot = Arc::clone(&self.slot);

@@ -354,6 +354,11 @@ fn free_env_reply_closes_the_session_once() {
                 .expect_err("a later call on the closed session fails");
             assert_eq!(error.code(), Code::FailedPrecondition);
 
+            let error = call(&mut client, cancel(3, 2), Some(TOKEN))
+                .await
+                .expect_err("a cancel after close is rejected");
+            assert_eq!(error.code(), Code::FailedPrecondition);
+
             drop(client);
             wait_live(&bound, 0).await;
         });
@@ -441,6 +446,61 @@ fn cancel_for_a_completed_request_is_hy008_not_accepted() {
             assert!(cancel.accepted);
             assert!(!cancel.success);
             assert_eq!(cancel.sql_state, "HY008");
+
+            let later = call(&mut client, alloc_env(3), Some(TOKEN))
+                .await
+                .expect("the session stays usable");
+            assert!(operation(&later).success);
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn duplicate_in_flight_request_id_is_rejected() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let gate = Gate::new();
+    let bound = bind(
+        config(&pki, Some(TOKEN), Duration::ZERO),
+        Factory::with_gate(&metrics, Mode::BlockOperations, &gate),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            call(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello");
+
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            gate.watch(started_tx);
+            let mut worker = client.clone();
+            let original =
+                tokio::spawn(async move { call(&mut worker, alloc_env(2), Some(TOKEN)).await });
+            started_rx
+                .recv_timeout(WAIT)
+                .expect("the handler did not start");
+
+            let duplicate = call(&mut client, alloc_env(2), Some(TOKEN))
+                .await
+                .expect_err("a duplicate in-flight id is rejected");
+            assert_eq!(duplicate.code(), Code::FailedPrecondition);
+            assert_eq!(
+                metrics.calls.load(Ordering::SeqCst),
+                2,
+                "the duplicate must not reach the handler"
+            );
+
+            gate.release();
+            let original = original
+                .await
+                .expect("the original call task")
+                .expect("the first call still answers");
+            assert!(operation(&original).success);
 
             let later = call(&mut client, alloc_env(3), Some(TOKEN))
                 .await

@@ -203,7 +203,8 @@ async fn serve_connection(
     }
 }
 
-/// Runs a channel's cleanup exactly once, whichever trigger arrives first.
+/// Runs a channel's cleanup exactly once, on the blocking task that follows
+/// the generated server, whichever trigger signalled the shutdown first.
 struct ConnectionCleanup {
     done: AtomicBool,
     close: watch::Sender<bool>,
@@ -231,7 +232,11 @@ struct TrackedStream {
 
 impl Drop for TrackedStream {
     fn drop(&mut self) {
-        self.cleanup.run();
+        // Only signal the connection's shutdown. The blocking cleanup (the
+        // session's close and the live-count decrement) runs on a blocking
+        // task after the generated server returns, so dropping this stream on
+        // an async worker never takes the handler mutex.
+        let _ = self.cleanup.close.send(true);
     }
 }
 

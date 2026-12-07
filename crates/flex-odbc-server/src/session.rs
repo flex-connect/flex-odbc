@@ -77,17 +77,22 @@ impl SessionSlot {
     }
 
     /// Register an in-flight request id and its cancellation signal. The
-    /// returned guard removes the entry when it is dropped.
-    pub(crate) fn begin_call(&self, request_id: u64) -> (InFlightGuard<'_>, CancelSignal) {
+    /// returned guard removes the entry when it is dropped. A duplicate
+    /// in-flight id is rejected instead of overwriting the earlier entry.
+    pub(crate) fn begin_call(&self, request_id: u64) -> Option<(InFlightGuard<'_>, CancelSignal)> {
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        lock(&self.in_flight).insert(request_id, sender);
-        (
+        let mut in_flight = lock(&self.in_flight);
+        if in_flight.contains_key(&request_id) {
+            return None;
+        }
+        in_flight.insert(request_id, sender);
+        Some((
             InFlightGuard {
                 slot: self,
                 request_id,
             },
             CancelSignal { receiver },
-        )
+        ))
     }
 
     /// Fire the in-flight target's cancellation signal. Returns whether the

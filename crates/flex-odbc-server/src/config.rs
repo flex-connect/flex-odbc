@@ -4,6 +4,7 @@ use std::fmt;
 use std::time::Duration;
 
 use flex_odbc_proto::tonic::transport::{Certificate, Identity, ServerTlsConfig};
+use zeroize::Zeroize;
 
 /// The maximum encoded message size accepted in either direction: 64 MiB,
 /// the same bound the pipe codec and the gRPC client enforce.
@@ -34,6 +35,13 @@ impl fmt::Debug for TlsIdentity {
             .field("key_pem", &"***")
             .field("client_ca_pem", &client_ca)
             .finish()
+    }
+}
+
+impl Drop for TlsIdentity {
+    fn drop(&mut self) {
+        // Best-effort zeroization of the private key (ADR 0008 §7).
+        self.key_pem.zeroize();
     }
 }
 
@@ -93,6 +101,13 @@ impl fmt::Debug for AuthToken {
 impl fmt::Display for AuthToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("AuthToken(***)")
+    }
+}
+
+impl Drop for AuthToken {
+    fn drop(&mut self) {
+        // Best-effort zeroization of the token buffer (ADR 0008 §7).
+        self.0.zeroize();
     }
 }
 

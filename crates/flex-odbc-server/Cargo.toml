@@ -24,6 +24,7 @@ grpc = [
     "dep:tokio",
     "dep:tokio-stream",
     "dep:tonic",
+    "dep:zeroize",
     "tokio/macros",
     "tokio/net",
     "tokio/rt-multi-thread",
@@ -39,6 +40,7 @@ thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 tokio-stream = { workspace = true, features = ["net"], optional = true }
 tonic = { workspace = true, features = ["transport"], optional = true }
+zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 rcgen = "0.14"
