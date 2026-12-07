@@ -4781,6 +4781,169 @@
       ]
     },
     {
+      "name": "driver_connect_invalid_driver_completion",
+      "phase": 6,
+      "replay": "flex",
+      "portability": "dm",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "assert",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "driverCompletion": 4,
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY110",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC Driver Manager] Invalid driver completion",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY110",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC Driver Manager] Invalid driver completion"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "driver_connect_noprompt_missing_required",
+      "phase": 6,
+      "replay": "capture-only",
+      "portability": "server",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "assert",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "given",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "08001",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC SQL Server Driver]Neither DSN nor SERVER keyword supplied",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "08001",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC SQL Server Driver]Neither DSN nor SERVER keyword supplied"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "free_env_with_live_dbc",
       "phase": 0,
       "replay": "flex",

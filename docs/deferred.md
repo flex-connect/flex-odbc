@@ -67,6 +67,22 @@ driver behavior to resolve an item silently.
 
 ## Setup engine
 
+### 2026-12-06 — PROMPT with a null HWND: capture HY024 vs reference HY092 — resolved (deviation)
+- Found by: tester, while authoring `6-setup-prompt-modes`
+- Observed: the installed 64-bit Windows Driver Manager returns
+  `SQL_ERROR`/`HY024` ("[Microsoft][ODBC Driver Manager] Invalid argument
+  value") for `SQLDriverConnect` with `SQL_DRIVER_PROMPT` and a null
+  `WindowHandle`, reproducing with a complete and a DRIVER-only string. The
+  SQLDriverConnect reference documents `HY092` for that case.
+- Expected: `HY092` is a (DM) check that never reaches the driver, and the
+  reference is authoritative over the capture, so the capture is not a host
+  expectation. The `driver_connect_prompt_null_window` baseline scenario is
+  dropped. Flex's driver-side rule is unchanged: a null `WindowHandle` in any
+  non-NOPROMPT mode is `SQL_ERROR`/`IM008` (ADR 0005 §7), covered by host
+  tests (`driver_connect_prompt_null_window_im008` and siblings).
+- Needed: none. The scenario is dropped and the reference governs; no driver
+  behavior change. Cite task `6-setup-prompt-modes`.
+
 ### 2026-12-06 — Direct-FFI and conformance connect tests read the real ODBC.INI — open
 - Found by: coder, while implementing `6-setup-dsn-resolution`
 - Observed: `sdk/abi-tests/tests/exports.rs` and the mock-conformance tests

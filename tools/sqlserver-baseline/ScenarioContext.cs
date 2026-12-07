@@ -214,40 +214,56 @@ internal sealed class ScenarioContext
             connection);
     }
 
+    /// <summary>
+    /// Call SQLDriverConnect. <paramref name="driverCompletion"/> is one of the
+    /// four Windows SDK values, or any other value to capture the DM's HY110;
+    /// <paramref name="windowHandle"/> is the parent HWND (normally null).
+    /// The completion mode and a non-null window are recorded in the step args
+    /// only when they differ from the historical NOPROMPT/null defaults, so the
+    /// existing captures are unchanged.
+    /// </summary>
     internal short Connect(
         IntPtr connection,
         string? text = null,
         short outputLength = 1024,
         string role = "setup",
         string[]? match = null,
-        DiagnosticSelection diagnosticSelection = DiagnosticSelection.First)
+        DiagnosticSelection diagnosticSelection = DiagnosticSelection.First,
+        ushort driverCompletion = Odbc.SQL_DRIVER_NOPROMPT,
+        IntPtr windowHandle = default)
     {
         byte[] input = Ansi(text ?? connectionString);
         IntPtr output = Marshal.AllocHGlobal(outputLength);
+        Dictionary<string, object?> args = Args(
+            ("kind", "driver_connect"),
+            ("dbc", "dbc"),
+            ("input", text is null ? "default" : text.Length == 0 ? "empty" : "given"),
+            ("outputLength", (int)outputLength));
+        if (driverCompletion != Odbc.SQL_DRIVER_NOPROMPT)
+        {
+            args["driverCompletion"] = DriverCompletionName(driverCompletion);
+        }
+        if (windowHandle != IntPtr.Zero)
+        {
+            args["windowHandle"] = "given";
+        }
         try
         {
             return Run(
                 "connect",
                 "SQLDriverConnect",
-                // Record the input kind and output length, never the
-                // connection string itself: it carries credentials, and the
-                // replay runner supplies its own string.
-                Args(
-                    ("kind", "driver_connect"),
-                    ("dbc", "dbc"),
-                    ("input", text is null ? "default" : text.Length == 0 ? "empty" : "given"),
-                    ("outputLength", (int)outputLength)),
+                args,
                 role,
                 match ?? ["return"],
                 () => Odbc.SQLDriverConnect(
                     connection,
-                    IntPtr.Zero,
+                    windowHandle,
                     input,
                     Odbc.SQL_NTS,
                     output,
                     outputLength,
                     out _,
-                    Odbc.SQL_DRIVER_NOPROMPT),
+                    driverCompletion),
                 Odbc.SQL_HANDLE_DBC,
                 connection,
                 customize: null,
@@ -391,6 +407,18 @@ internal sealed class ScenarioContext
             builder.Append("Pwd=").Append(Braced(password)).Append(';');
         }
         return builder.ToString();
+    }
+
+    /// <summary>
+    /// The configured connection string reduced to its DRIVER keyword, so the
+    /// driver receives a valid request with no data source, server, or
+    /// credentials. A NOPROMPT call with it captures the installed driver's
+    /// "not enough information, dialog prohibited" response without a dialog.
+    /// </summary>
+    internal string DriverOnlyConnectString()
+    {
+        Dictionary<string, string> values = ParseConnectionString(connectionString);
+        return "Driver=" + Braced(values["Driver"]) + ";";
     }
 
     internal short SqlConnect(IntPtr connection, string server)
@@ -5376,6 +5404,19 @@ internal sealed class ScenarioContext
         byte[] bytes = new byte[available];
         Marshal.Copy(buffer, bytes, 0, available);
         return AnsiString(bytes, available);
+    }
+
+    private static object DriverCompletionName(ushort driverCompletion)
+    {
+        return driverCompletion switch
+        {
+            Odbc.SQL_DRIVER_NOPROMPT => "SQL_DRIVER_NOPROMPT",
+            Odbc.SQL_DRIVER_COMPLETE => "SQL_DRIVER_COMPLETE",
+            Odbc.SQL_DRIVER_PROMPT => "SQL_DRIVER_PROMPT",
+            Odbc.SQL_DRIVER_COMPLETE_REQUIRED => "SQL_DRIVER_COMPLETE_REQUIRED",
+            // An undefined value is the HY110 probe; keep the raw number.
+            _ => (int)driverCompletion,
+        };
     }
 
     private static string HandleTypeName(short handleType)
