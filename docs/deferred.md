@@ -1880,16 +1880,26 @@ driver behavior to resolve an item silently.
   `set_desc_field_rows_processed_ptr_ipd` stays green and gets a host unit
   test for the record-0 rule. The fixture is frozen and coding proceeds.
 
-### 2026-12-06 — SQLSetDescField does not enforce `22001` for an over-long IPD `SQL_DESC_NAME` — open
+### 2026-12-06 — SQLSetDescField does not enforce `22001` for an over-long IPD `SQL_DESC_NAME` — resolved (reference-derived)
 - Found by: odbc-reviewer, while reviewing `SQLSetDescField` (Phase 5)
 - Observed: the reference's SQLSTATE table returns `22001` when
   `FieldIdentifier` is `SQL_DESC_NAME` and `BufferLength` exceeds the driver's
-  `SQL_MAX_IDENTIFIER_LEN`. The host stores any accepted name and does not
-  model an identifier length; no capture or scenario exercises the
-  over-length case (`SQLGetInfo` does not advertise
-  `SQL_MAX_IDENTIFIER_LEN`).
-- Needed: define the driver's identifier limit and enforce `22001`, or capture
-  the case first. Deferred until a fixture covers it; no behavior change now.
+  `SQL_MAX_IDENTIFIER_LEN`, but the host stored any accepted name and modeled
+  no identifier length. No capture or scenario exercises the over-length case
+  (SQLSRV32 returns `HY092` for every IPD `SQL_DESC_NAME` write).
+- Resolved (task `5-sql-set-desc-field-22001`): the driver's declared maximum
+  identifier length is 128 characters (`MAX_IDENTIFIER_LEN`, naming
+  `SQL_MAX_IDENTIFIER_LEN`). The ANSI `SQLSetDescField` now returns
+  `SQL_ERROR`/`22001` for an IPD `SQL_DESC_NAME` write with an explicit
+  `BufferLength` above 128, checked before the text is read; 128 is accepted,
+  `SQL_NTS` is exempt, and a negative length other than `SQL_NTS` stays
+  `HY090`. Field-validity errors keep precedence (`HY091` on ARD/APD, `HY016`
+  on the IRD, `07009` for `RecNumber <= 0`). `SQLSetDescFieldW` is unchanged.
+  Spec: `docs/test-specs/phase-5/sql-set-desc-field.md`; the ABI test
+  `set_desc_field_identifier_length_through_the_dll` covers the boundary.
+- Residual: `SQLGetInfo` still answers `SQL_ERROR`/`HYC00` for the
+  `SQL_MAX_IDENTIFIER_LEN` InfoType (D18 keeps that entrypoint out of this
+  change); 128 is the value a later implementation must report.
 
 ### 2026-12-06 — SQLSetDescField accepts only the captured field set — open
 - Found by: odbc-coder, while implementing `SQLSetDescField` (Phase 5)

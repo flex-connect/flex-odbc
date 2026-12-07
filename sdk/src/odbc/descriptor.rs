@@ -44,8 +44,14 @@ use crate::odbc::{
     SQL_DESC_OCTET_LENGTH_PTR, SQL_DESC_PARAMETER_TYPE, SQL_DESC_PRECISION,
     SQL_DESC_ROWS_PROCESSED_PTR, SQL_DESC_SCALE, SQL_DESC_SCHEMA_NAME, SQL_DESC_SEARCHABLE,
     SQL_DESC_TABLE_NAME, SQL_DESC_TYPE, SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED, SQL_DESC_UNSIGNED,
-    SQL_DESC_UPDATABLE, SQL_NULLABLE, SQLLEN, SQLSMALLINT, SQLUSMALLINT,
+    SQL_DESC_UPDATABLE, SQL_NTS, SQL_NULLABLE, SQLINTEGER, SQLLEN, SQLSMALLINT, SQLUSMALLINT,
 };
+
+/// `SQL_MAX_IDENTIFIER_LEN`: the maximum identifier length this driver
+/// declares, in characters. `SQLGetInfo` does not report it yet; the ANSI
+/// `SQLSetDescField` write of an IPD `SQL_DESC_NAME` is the only place the
+/// limit is enforced.
+pub const MAX_IDENTIFIER_LEN: SQLINTEGER = 128;
 
 /// The role a descriptor plays. Only the four implicit statement descriptors
 /// have a role; an explicitly allocated descriptor is assigned one when it is
@@ -915,6 +921,34 @@ impl Descriptor {
             .collect()
     }
 
+    /// The ANSI `SQL_DESC_NAME` gate for a text write, applied before the text
+    /// is read.
+    ///
+    /// Field validity outranks the identifier-length rule: an IRD is `HY016`, a
+    /// descriptor that is not an IPD is `HY091`, and a record below 1 is
+    /// `07009`. On a valid IPD record, an explicit `BufferLength` above
+    /// `MAX_IDENTIFIER_LEN` is `22001`; the limit itself is accepted, and
+    /// `SQL_NTS` is exempt because the length is not known before the scan.
+    pub fn check_name_field(
+        &self,
+        rec_number: i32,
+        buffer_length: SQLINTEGER,
+    ) -> Result<(), DescriptorSetError> {
+        if self.kind == Some(DescriptorKind::Ird) {
+            return Err(DescriptorSetError::ImplementationRow);
+        }
+        if rec_number <= 0 {
+            return Err(DescriptorSetError::InvalidIndex);
+        }
+        if self.kind != Some(DescriptorKind::Ipd) {
+            return Err(DescriptorSetError::InvalidIdentifier);
+        }
+        if buffer_length != SQLINTEGER::from(SQL_NTS) && buffer_length > MAX_IDENTIFIER_LEN {
+            return Err(DescriptorSetError::StringRightTruncated);
+        }
+        Ok(())
+    }
+
     /// `SQLSetDescField`: write one header or record field.
     ///
     /// The `RecNumber` argument is ignored for header fields. Record fields use
@@ -1208,6 +1242,9 @@ pub enum DescriptorSetError {
     /// `HY016`: any field of an implementation row descriptor other than its
     /// two pointer headers.
     ImplementationRow,
+    /// `22001`: an ANSI `SQL_DESC_NAME` write whose explicit `BufferLength`
+    /// exceeds `MAX_IDENTIFIER_LEN`.
+    StringRightTruncated,
 }
 
 impl DescriptorSetError {
@@ -1216,6 +1253,7 @@ impl DescriptorSetError {
             Self::InvalidIndex => "07009",
             Self::ReadOnly | Self::InvalidIdentifier => "HY091",
             Self::ImplementationRow => "HY016",
+            Self::StringRightTruncated => "22001",
         }
     }
 
@@ -1224,6 +1262,7 @@ impl DescriptorSetError {
             Self::InvalidIndex => "Invalid descriptor index",
             Self::ReadOnly | Self::InvalidIdentifier => "Invalid descriptor field identifier",
             Self::ImplementationRow => "Cannot modify an implementation row descriptor",
+            Self::StringRightTruncated => "String data, right truncated",
         }
     }
 }
@@ -1360,6 +1399,7 @@ mod tests {
 
     use super::{
         ColumnBinding, Descriptor, DescriptorFieldValue, DescriptorKind, DescriptorSetError,
+        MAX_IDENTIFIER_LEN,
     };
     use crate::odbc::convert::types::{
         SQL_C_DEFAULT, SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP, SQL_DATETIME,
@@ -1963,6 +2003,47 @@ mod tests {
         assert_eq!(
             record.character_attribute(SQL_DESC_NAME).as_deref(),
             Some("param")
+        );
+    }
+
+    #[test]
+    fn name_field_validity_outranks_the_identifier_length() {
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        assert_eq!(MAX_IDENTIFIER_LEN, 128);
+        assert_eq!(ipd.check_name_field(1, 128), Ok(()));
+        assert_eq!(
+            ipd.check_name_field(1, 129),
+            Err(DescriptorSetError::StringRightTruncated)
+        );
+        // `SQL_NTS` is exempt: the length is not known before the scan.
+        assert_eq!(ipd.check_name_field(1, SQLINTEGER::from(SQL_NTS)), Ok(()));
+        // The record check precedes the length rule.
+        assert_eq!(
+            ipd.check_name_field(0, 129),
+            Err(DescriptorSetError::InvalidIndex)
+        );
+        assert_eq!(
+            ipd.check_name_field(-1, 128),
+            Err(DescriptorSetError::InvalidIndex)
+        );
+        // An over-long write elsewhere keeps the field-validity outcome.
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 1);
+        let apd = Descriptor::implicit(DescriptorKind::Apd, 1);
+        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        let explicit = Descriptor::explicit(1);
+        for descriptor in [&ard, &apd] {
+            assert_eq!(
+                descriptor.check_name_field(1, 129),
+                Err(DescriptorSetError::InvalidIdentifier)
+            );
+        }
+        assert_eq!(
+            ird.check_name_field(1, 129),
+            Err(DescriptorSetError::ImplementationRow)
+        );
+        assert_eq!(
+            explicit.check_name_field(1, 129),
+            Err(DescriptorSetError::InvalidIdentifier)
         );
     }
 
