@@ -104,5 +104,16 @@ pub trait SessionReceiver: Send + 'static {
 /// which closes the pipe; a remote transport cancels the RPC or trips its
 /// cancellation token. Idempotent and safe to call concurrently.
 pub trait SessionAbort: Send + Sync + 'static {
+    /// The per-request action: cancel the work a deadline abandoned, leaving
+    /// the session usable where the transport allows it.
     fn abort(&self);
+
+    /// The terminal action: stop the transport for good and wake a blocked
+    /// [`SessionReceiver::recv`] with `IpcError::Closed`, so the reader thread
+    /// exits and `join` completes.
+    ///
+    /// The default kills the transport, which is what the pipe's `abort` does.
+    fn close(&self) {
+        self.abort();
+    }
 }

@@ -13,16 +13,17 @@ use crate::sidecar::Sidecar;
 
 use super::common::{guard, guard_with_handle, handle_operation};
 
-/// Spawn the sidecar for an environment and run the handshake and `alloc_env`.
+/// Spawn or connect the sidecar for an environment and run the handshake and
+/// `alloc_env`.
 ///
 /// A configuration discovery failure does not fail the allocation: the
 /// environment is returned host-only with the failure stored for the connect
 /// entrypoints. A configuration that loaded but cannot be used also returns a
 /// host-only environment with a stored `IM001`: an unsupported `ipc.mode` or
-/// `protocol.type` for the pipe transport, or the not-yet-implemented `grpc`
-/// transport. For `grpc`, `protocol.type` is validated first and no command is
-/// parsed and no process is spawned. Failures after a valid pipe configuration
-/// (command parse, spawn, handshake, `alloc_env`) are errors with no handle.
+/// `protocol.type`, or a `grpc` transport when the `grpc` feature is off. For
+/// `grpc`, `protocol.type` is validated first and no command is parsed and no
+/// process is spawned. Failures after a valid configuration (command parse,
+/// spawn or connect, handshake, `alloc_env`) are errors with no handle.
 pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
     let loaded = match DriverConfig::load() {
         Ok(loaded) => loaded,
@@ -43,11 +44,25 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
             );
             return Ok(());
         }
-        env.record_config_state(
-            "IM001",
-            "Unsupported transport.type 'grpc': not implemented".to_owned(),
-        );
-        return Ok(());
+        #[cfg(feature = "grpc")]
+        {
+            let endpoint = loaded
+                .config
+                .transport_endpoint
+                .as_deref()
+                .unwrap_or_default();
+            let sidecar = Sidecar::connect_grpc(endpoint, loaded.config.ipc_timeout())
+                .map_err(|error| format!("Cannot connect to the sidecar: {error}"))?;
+            return finish_alloc_env(sidecar, env);
+        }
+        #[cfg(not(feature = "grpc"))]
+        {
+            env.record_config_state(
+                "IM001",
+                "Unsupported transport.type 'grpc': not implemented".to_owned(),
+            );
+            return Ok(());
+        }
     }
 
     let ipc_mode = loaded.config.ipc_mode.as_deref().unwrap_or_default();
@@ -80,6 +95,14 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
     let sidecar = Sidecar::spawn(&spec, timeout)
         .map_err(|error| format!("Cannot spawn the sidecar: {error}"))?;
 
+    finish_alloc_env(sidecar, env)
+}
+
+/// Run the `hello` and `alloc_env` handshake and install the session.
+///
+/// Shared by both transports: a handshake or `alloc_env` failure shuts the
+/// session down and is reported as an allocation error with no handle.
+fn finish_alloc_env(sidecar: Sidecar, env: &Environment) -> Result<(), String> {
     let hello = sidecar.request(
         0,
         request::Body::Hello(HelloRequest {
@@ -250,6 +273,21 @@ mod tests {
     use crate::config::CONFIG_PATH_ENV;
     use crate::odbc::ffi::allocation::{SQLAllocHandle, SQLFreeHandle};
 
+    #[cfg(feature = "grpc")]
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[cfg(feature = "grpc")]
+    use flex_odbc_proto::grpc::sidecar_server::Sidecar as SidecarService;
+    #[cfg(feature = "grpc")]
+    use flex_odbc_proto::tonic::codegen::async_trait;
+    #[cfg(feature = "grpc")]
+    use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse, Status};
+    #[cfg(feature = "grpc")]
+    use flex_odbc_proto::{HelloResponse, OperationResponse, Request, Response};
+
+    #[cfg(feature = "grpc")]
+    use crate::ipc::grpc::test_support::TestServer;
+
     /// Sets or clears the process-global `FLEX_ODBC_CONFIG` for a test and
     /// restores it on drop, so a panic does not leak it into the next test.
     struct ConfigGuard;
@@ -396,6 +434,7 @@ mod tests {
         free_environment(handle);
     }
 
+    #[cfg(not(feature = "grpc"))]
     #[test]
     fn grpc_config_allocates_host_only_env_with_stored_im001() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -420,6 +459,7 @@ mod tests {
         free_environment(handle);
     }
 
+    #[cfg(not(feature = "grpc"))]
     #[test]
     fn grpc_config_connect_reports_stored_im001() {
         use std::sync::atomic::Ordering;
@@ -495,6 +535,78 @@ mod tests {
         );
         assert!(!failure.message.contains("not implemented"));
         free_environment(handle);
+    }
+
+    #[cfg(feature = "grpc")]
+    struct HandshakeServer {
+        free_env: std::sync::Arc<AtomicBool>,
+    }
+
+    #[cfg(feature = "grpc")]
+    #[async_trait]
+    impl SidecarService for HandshakeServer {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, Status> {
+            let request = request.into_inner();
+            let request_id = request.request_id;
+            let body = match request.body {
+                Some(request::Body::Hello(_)) => response::Body::Hello(HelloResponse {
+                    version: PROTOCOL_VERSION,
+                    implementation: "test".to_owned(),
+                    supports_cancel: true,
+                }),
+                Some(request::Body::FreeEnv(_)) => {
+                    self.free_env.store(true, Ordering::SeqCst);
+                    response::Body::Operation(OperationResponse {
+                        success: true,
+                        ..Default::default()
+                    })
+                }
+                _ => response::Body::Operation(OperationResponse {
+                    success: true,
+                    ..Default::default()
+                }),
+            };
+            Ok(TonicResponse::new(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id,
+                body: Some(body),
+            }))
+        }
+    }
+
+    #[cfg(feature = "grpc")]
+    #[test]
+    fn grpc_config_connects_and_installs_the_sidecar() {
+        let free_env = std::sync::Arc::new(AtomicBool::new(false));
+        let server = TestServer::start(HandshakeServer {
+            free_env: std::sync::Arc::clone(&free_env),
+        });
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = write_config(
+            temp.path(),
+            &format!(
+                "transport.type=grpc\ntransport.endpoint={}\nprotocol.type=protobuf\n",
+                server.endpoint()
+            ),
+        );
+        let _config = ConfigGuard::set(&path);
+
+        let handle = allocate_environment();
+        let id = handles::from_handle(handle).expect("handle");
+        let env = handles::get_env(id).expect("env");
+        assert!(handles::lock(&env.sidecar).is_some());
+        assert!(stored_state(handle).is_none());
+
+        free_environment(handle);
+        assert!(
+            free_env.load(Ordering::SeqCst),
+            "free_env must reach the server"
+        );
+        assert!(handles::get_env(id).is_none(), "the handle is freed");
     }
 
     #[test]

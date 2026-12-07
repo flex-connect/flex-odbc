@@ -1,10 +1,10 @@
 # ADR 0007: gRPC/remote transport — selection, framing contract, and session fate
 
 - **Status:** Accepted (design). The design prerequisites, the config/frame
-  follow-ups, and the unary service definition are landed; the gRPC transport,
-  sidecar SDKs, and authentication work are queued and not implemented.
-  ADR 0008 fixes the authentication material and its configuration shape
-  (decision 4 below).
+  follow-ups, the unary service definition, the blocking transport client, and
+  the session composition are landed; TLS/token authentication, sidecar SDKs,
+  and deployment are queued and not implemented. ADR 0008 fixes the
+  authentication material and its configuration shape (decision 4 below).
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `7-grpc-adr`)
@@ -346,11 +346,22 @@ For gRPC:
   transport-owned tokio runtime, one unary task per request, the 64 MiB
   encode/decode bound, explicit tonic-status to `IpcError` mapping, abort
   cancelling in-flight calls and unblocking `recv`, and fail-fast after an
-  unrecoverable transport failure. It is not composed into `Sidecar` yet, and
-  it does not select session fate. Its tests run only with the feature:
+  unrecoverable transport failure. Its tests run only with the feature:
   `cargo test -p flex-odbc --features grpc --lib`.
-- **Not implemented:** session composition and per-request timeout fate, TLS
-  and token authentication, sidecar SDKs, and deployment. The Phase 7 queue
-  carries them as separate tasks. This ADR records the decisions they must
-  follow; it does not implement them. The authentication-material contract is
-  recorded in ADR 0008.
+- **Session composition, landed (`7-grpc-session-composition`):** `Sidecar`
+  is transport-selectable through `SessionSupervisor`: `Sidecar::spawn` keeps
+  the pipe, and the feature-gated `Sidecar::connect_grpc` opens one channel to
+  `transport.endpoint` and reuses `Session` dispatch unchanged. `alloc_env`
+  selects the transport and shares the `hello` → `alloc_env` handshake and
+  capacity negotiation. A missed deadline follows a per-transport
+  `SessionFate`: the pipe still kills and reaps the child, while gRPC cancels
+  the in-flight RPC and keeps the session alive (decision 3);
+  `SessionAbort::close` is the terminal action that unblocks the reader so
+  teardown joins without detaching a thread. A default build still compiles no
+  tonic and stores `IM001` for a `grpc` configuration until authentication
+  makes the path deployable.
+- **Not implemented:** TLS and token authentication, endpoint scheme
+  validation (`7-grpc-client-auth`), sidecar SDKs, and deployment. The Phase 7
+  queue carries them as separate tasks. This ADR records the decisions they
+  must follow; it does not implement them. The authentication-material
+  contract is recorded in ADR 0008.

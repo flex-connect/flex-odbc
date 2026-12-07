@@ -2274,20 +2274,24 @@ driver behavior to resolve an item silently.
   The host serializes data requests per environment by choice; the Driver Manager
   permits out-of-band `SQLCancel` and does not require the host mutex. The first
   cancellation design is same-pipe and single-slot (ADR 0002, #1).
-- **Remote/gRPC sidecars are future work.** The design prerequisites landed:
-  the message-level seam, deadline/abort, the transport-agnostic `Session` and
-  `ProcessSupervisor`, the `transport.type` selector (#176, ADR 0007), the
-  pipe frame conformance vector, and the blocking `SessionTransport` over the
-  unary `Sidecar.Call` (`sdk/src/ipc/grpc.rs`, behind the `flex-odbc` `grpc`
-  feature; not yet composed into `Sidecar`, with TLS/auth and the timeout-fate
-  split still queued). That transport imposes an internal 1 s connect timeout
-  so an unreachable endpoint fails fast; the eventual timeout and auth policy
-  may revisit the value. `transport.type=grpc` is parsed and validated but not
-  implemented: environment allocation stores `IM001` and never spawns.
-  `ipc.mode=pipe` remains the pipe transport's own setting, not a transport
-  switch. A socket or gRPC transport exposes a local endpoint, needs a
-  per-spawn token and TLS/mTLS for remote use, and changes process/lifecycle
-  semantics (ADR 0002, ADR 0007).
+- **Remote/gRPC sidecars are partially implemented.** The design prerequisites
+  landed: the message-level seam, deadline/abort, the transport-agnostic
+  `Session` and `SessionSupervisor`, the `transport.type` selector (#176, ADR
+  0007), the pipe frame conformance vector, the blocking `SessionTransport`
+  over the unary `Sidecar.Call` (`sdk/src/ipc/grpc.rs`), and the
+  transport-selectable `Sidecar` composition that makes a missed deadline
+  cancel the RPC instead of killing the session
+  (`7-grpc-session-composition`, ADR 0007 §3), all behind the `flex-odbc`
+  `grpc` feature. TLS/token authentication, endpoint scheme validation, the
+  Rust server SDK, and deployment are still queued. The transport imposes an
+  internal 1 s connect timeout so an unreachable endpoint fails fast; the
+  eventual timeout and auth policy may revisit the value. A default build has
+  no gRPC transport: `transport.type=grpc` is parsed and validated but
+  environment allocation stores `IM001` and never spawns; with the `grpc`
+  feature it connects `transport.endpoint`. `ipc.mode=pipe` remains the pipe
+  transport's own setting, not a transport switch. A socket or gRPC transport
+  exposes a local endpoint, needs a per-spawn token and TLS/mTLS for remote
+  use, and changes process/lifecycle semantics (ADR 0002, ADR 0007).
 - **ODBC asynchronous execution is out of scope.** `SQL_ATTR_ASYNC_ENABLE`,
   `SQL_STILL_EXECUTING`, `SQLCompleteAsync`, and polling are not implemented; the
   Driver Manager's per-handle rules are recorded in ADR 0002.

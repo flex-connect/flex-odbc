@@ -5,12 +5,14 @@ process per ODBC environment and talks to it over length-prefixed protobuf
 frames on stdin/stdout.
 
 `transport.type` selects the transport: `pipe` (the default when absent) or
-`grpc`. Only the pipe transport is implemented; a `grpc` configuration is
-parsed and validated but environment allocation stores `IM001` until that
-transport lands (ADR 0007). `ipc.mode=pipe` is the pipe transport's own
-setting, not a transport switch. `ipc.timeout.ms` (default 30000, `0` = no
-deadline) bounds the wait for a response to every pipe request; on expiry the
-host kills and reaps the sidecar.
+`grpc`. A default build compiles the pipe only; a `grpc` configuration
+connects `transport.endpoint` when the `flex-odbc` crate is built with the
+`grpc` feature, and otherwise parses and validates but stores `IM001` at
+environment allocation (ADR 0007). `ipc.mode=pipe` is the pipe transport's
+own setting, not a transport switch. `ipc.timeout.ms` (default 30000, `0` =
+no deadline) bounds the wait for a response to every request: on expiry the
+pipe kills and reaps the sidecar, while gRPC cancels the in-flight RPC and
+keeps the session alive (ADR 0007 §3).
 
 ## Prerequisites
 
