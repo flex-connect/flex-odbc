@@ -1,6 +1,8 @@
 # ODBCINST.INI configuration — scope (issue #3)
 
-Status: in progress (2026-12-05). Contract: issue #3 and this file.
+Status: in progress (2026-12-05). Contract: issue #3 and this file. The
+`IM002`/`IM001` diagnostic follow-up landed as `6-config-bad-driver-diagnostic`
+(2026-12-06).
 
 ## Architecture constraint (read first)
 
@@ -8,18 +10,22 @@ The driver resolves its configuration during `SQLAllocHandle(SQL_HANDLE_ENV)`,
 because that call spawns the sidecar (`sdk/src/odbc/ffi/env.rs::alloc_env`).
 Two consequences bound this slice:
 
-1. **No SQLSTATE for a config failure.** Environment allocation has no returned
-   handle to carry a diagnostic (the documented behaviour is `SQL_ERROR` plus a
-   stderr message, `allocation.rs`). A stable `IM002`/`IM001` needs a DBC or
-   statement handle, which does not exist yet.
-2. **No DSN-level override.** The DSN arrives with `SQLConnect`/
-   `SQLDriverConnect`, after the sidecar is already running. Honouring
-   `ODBC.INI\<DSN>` would require deferring the spawn to first connect — an
-   ADR 0001/0002 spine change, not a config change.
+1. **Config discovery failures are handle-bearing at connect.** A missing or
+   unusable driver entry does not fail `SQLAllocHandle(SQL_HANDLE_ENV)`: the ENV
+   handle is returned host-only (`SQL_SUCCESS`, no sidecar) with a classified
+   `IM002`/`IM001` stored, a host-only DBC allocates under it, and the four
+   connect entrypoints report the state on the DBC. Spawn, handshake, and
+   `alloc_env` failures after a valid load keep the `SQL_ERROR` + stderr path,
+   because there is no handle to carry them.
+2. **No DSN-level override at environment allocation.** The DSN arrives with
+   `SQLConnect`/`SQLDriverConnect`, after the sidecar is already running.
+   `ODBC.INI\<DSN>` values are per-connection configuration applied at connect;
+   ADR 0005 settles this as host-side, connection-level resolution
+   (`docs/setup-dialog-plan.md` phase 3).
 
-So this slice does **driver-level** `ODBCINST.INI` discovery only. DSN overrides
-and SQLSTATE diagnostics are deferred (see "Deferred" below); both would need a
-separate architectural change.
+So this slice did driver-level `ODBCINST.INI` discovery; the SQLSTATE
+diagnostics landed in a separate follow-up, and DSN overrides are implemented at
+connect.
 
 ## Decisions
 
@@ -38,8 +44,12 @@ separate architectural change.
   value, fall through to `driver.properties` for that value rather than failing;
   if neither source supplies it, allocation fails with the existing missing-
   property error on stderr.
-- **Errors:** keep `SQL_ERROR` + a stderr message naming the source and the
-  missing/invalid value. No SQLSTATE (no handle).
+- **Errors:** discovery failures classify exhaustively as `IM002` (configuration
+  absent: `NotFound`, or `Io` with `ErrorKind::NotFound`) or `IM001`
+  (configuration present but unusable: every other `ConfigError` and an
+  unsupported `ipc.mode`/`protocol.type`). They are stored on the host-only
+  environment and reported by the four connect entrypoints on the DBC. Spawn and
+  handshake failures after a valid load stay `SQL_ERROR` + a stderr message.
 
 ## Testability
 
@@ -70,8 +80,10 @@ still rejected.
 
 - **DSN-level `ODBC.INI` overrides.** Needs the sidecar spawn deferred to first
   connect, which changes the environment lifecycle (ADR 0001) — out of scope.
-- **`IM002`/`IM001` SQLSTATE for a bad registry entry.** Needs a handle; the
-  current `SQLAllocHandle(ENV)` contract is `SQL_ERROR` + stderr.
+- **`IM002`/`IM001` SQLSTATE for a bad registry entry.** Resolved by
+  `6-config-bad-driver-diagnostic` (fixture 04253c0 / implementation 2ddf137):
+  see `docs/test-specs/phase-6/config-bad-driver-diagnostic.md`. DM observation
+  stays open in `docs/deferred.md`.
 - **Setup/installer DLL registration.** Separate follow-up; this slice only
   reads what such an installer would write.
 
