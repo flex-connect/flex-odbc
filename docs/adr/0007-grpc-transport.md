@@ -211,8 +211,9 @@ is not. The security model is part of the transport, not an optional layer:
   owns the listener and its configuration. The host connects to
   `transport.endpoint` at `SQLAllocHandle(ENV)`.
 - **No anonymous mode.** Every call is authenticated before it is dispatched:
-  TLS and mutual TLS complete before the first request, and a bearer token,
-  when configured, accompanies every call and is validated before dispatch.
+  TLS completes before the first request (with mutual TLS when a client
+  certificate is configured), and a bearer token, when configured, accompanies
+  every call and is validated before dispatch.
   A `hello` or `alloc_env` request is never processed on an unauthenticated
   channel. A failed authentication is a transport failure: the environment is
   returned without a session and records the failure for the connect

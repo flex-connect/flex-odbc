@@ -137,11 +137,14 @@ file is not silently overridden by an ambient variable.
 **Loopback restriction.** For a loopback endpoint a bearer token may come only
 from `transport.token.file` (a dedicated file with deployment ACLs) or the
 deferred private bootstrap. `transport.token.env` and a literal
-`transport.token` are `IM001` under a loopback endpoint: ADR 0007 decision 4
-rejects a local token delivered through the general environment block, and a
-literal in a shared property file is no more private. For a remote endpoint
-all three sources are allowed; mutual TLS remains the required credential and
-the token is optional (decision 2).
+`transport.token` are inapplicable (`IM001`) whenever a loopback endpoint is
+selected, even if a valid higher-precedence file is also configured:
+applicability is checked per key before precedence selection, so the source
+rule above does not silently ignore them. ADR 0007 decision 4 rejects a local
+token delivered through the general environment block, and a literal in a
+shared property file is no more private. For a remote endpoint all three
+sources are allowed; mutual TLS remains the required credential and the token
+is optional (decision 2).
 
 This decision governs how the **host** obtains the token it presents. How the
 sidecar obtains and stores its expected copy, including private delivery for a
@@ -166,7 +169,8 @@ defaults to 443.
 
 - `https` is the only accepted scheme, for every host. TLS is mandatory
   (decision 2). There is no plaintext mode: a loopback token travels inside
-  TLS, so a local process cannot bind the endpoint and harvest it.
+  TLS, so a local process cannot present a trusted server certificate and
+  harvest it.
 - A host is loopback when it is an IPv4 literal in `127.0.0.0/8`, the IPv6
   literal `::1`, or the name `localhost` **that resolves exclusively to such
   addresses**. Resolution happens at allocation; if `localhost` resolves to
@@ -195,8 +199,9 @@ security boundary (ADR 0007 decision 4).
 
 ### 5. Authentication failures and SQLSTATE mapping
 
-TLS and mutual TLS complete before the first `Request`: the server certificate
-is validated and the client certificate is presented during the handshake. A
+TLS completes before the first `Request` (with mutual TLS when a client
+certificate is configured): the server certificate is validated and, when
+configured, the client certificate is presented during the handshake. A
 bearer token travels as metadata on every `Call`, including the first; the
 server validates it (and the client identity) **before dispatching** that
 call. No `hello` or `alloc_env` is processed on an unauthenticated channel.
