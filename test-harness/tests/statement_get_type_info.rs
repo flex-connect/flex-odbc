@@ -11,6 +11,11 @@
 
 use flex_odbc_test_harness::*;
 
+/// Two host pages (`PAGE_SIZE` is 100) plus one row, above the largest
+/// expected result. A sidecar that returns `SQL_SUCCESS` forever instead of
+/// `SQL_NO_DATA` fails the test instead of looping unbounded.
+const MAX_FETCH_ROWS: usize = 2 * 100 + 1;
+
 /// `SQL_INTERVAL_YEAR`, a valid ODBC 3.x type this driver does not support.
 const SQL_INTERVAL_YEAR: SQLSMALLINT = 101;
 /// The ODBC 2.x `SQL_INTERVAL_YEAR` alias (`um/sqlext.h` under
@@ -110,7 +115,13 @@ fn read_rows(stmt: SQLHSTMT) -> Vec<Vec<Option<String>>> {
     let mut rows = Vec::new();
     loop {
         match fetch(stmt) {
-            SQL_SUCCESS => rows.push(read_row(stmt)),
+            SQL_SUCCESS => {
+                rows.push(read_row(stmt));
+                assert!(
+                    rows.len() <= MAX_FETCH_ROWS,
+                    "SQLFetch returned more than {MAX_FETCH_ROWS} rows without SQL_NO_DATA"
+                );
+            }
             SQL_NO_DATA => break,
             other => panic!("SQLFetch returned {other}"),
         }
