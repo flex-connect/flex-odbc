@@ -539,7 +539,7 @@ fn check_cleared_by_success(
     }
 
     let step = "SQLCloseCursor";
-    expect_success(
+    expect_pass(
         manager,
         step,
         SQL_HANDLE_STMT,
