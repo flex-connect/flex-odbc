@@ -237,7 +237,9 @@ the driver connects to the data source and copies *InConnectionString* to
 
 So for the provisioned `flex-odbc Test` DSN, the echoed string is exactly
 `DSN=flex-odbc Test;`: 19 SQLWCHAR units, and an exact fit needs 20 units
-(19 + the NUL).
+(19 + the NUL). The reference specifies the truncation and the untruncated
+count but not whether the Driver Manager's own copy of the echo posts
+`01004`; a missing record is accepted and noted (scenario 1 note below).
 
 `SQLColAttribute`,
 https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcolattribute-function?view=sql-server-ver17
@@ -369,7 +371,7 @@ works.
 
 | # | Scenario | Return | SQLSTATE (first record) | Buffer / indicator | Connection |
 |---|---|---|---|---|---|
-| 1 | Echo truncation, `BufferLength` 8 | `SQL_SUCCESS_WITH_INFO` | `01004` | first 7 units of the input (`DSN=flex` for the default); `StringLength2Ptr` = input unit count (19) | established; `SQLAllocHandle(STMT)`, ANSI `select name from customers where 1 = 0`, free, disconnect, free DBC all succeed |
+| 1 | Echo truncation, `BufferLength` 8 | `SQL_SUCCESS_WITH_INFO` | `01004` or none (DM copy, noted) | first 7 units of the input (`DSN=flex` for the default); `StringLength2Ptr` = input unit count (19) | established; `SQLAllocHandle(STMT)`, ANSI `select name from customers where 1 = 0`, free, disconnect, free DBC all succeed |
 | 2 | Exact fit, input units + 1 (20) | `SQL_SUCCESS` | none | full input (19 units + NUL for the default); `StringLength2Ptr` = input unit count (19) | established; disconnect and free succeed |
 | 3 | Null output, `BufferLength` 0 | `SQL_SUCCESS` | none | no text buffer; `StringLength2Ptr` = input unit count (19) | established; disconnect and free succeed |
 | 4 | Null input | `SQL_ERROR` | `08001` (driver) or `HY009`/`IM002` (DM-screened) | none | not established; free DBC |
@@ -389,6 +391,12 @@ Notes on the table:
   `NOTE`, and record the observed state in `docs/deferred.md`. A `SKIP:` is
   never correct here: `SQLConnectW` already proved the DSN is registered, so a
   failure that leaves the probe unconnected is not a provisioning skip.
+- Scenario 1 (echo truncation): the reference's `01004` row is not marked
+  (DM), but the Windows Driver Manager truncates its own copy of the echo and
+  can return `SQL_SUCCESS_WITH_INFO` with no diagnostic record. Accept
+  `01004` or no record, print a `NOTE` for the recordless path, and record the
+  observed state in `docs/deferred.md`. The driver's own `01004` stays pinned
+  by the ABI tier, so driver coverage is unchanged.
 - Scenario 6 (negative `BufferLength`): the reference row is (DM), so accept
   `SQL_ERROR`/`HY090` (DM-screened) or `SQL_ERROR` with no diagnostic and no
   text (driver-side ANSI parity). Print a `NOTE` when the driver-side path is

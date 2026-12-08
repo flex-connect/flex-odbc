@@ -963,6 +963,20 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Driver Manager compatibility (DM tier)
 
+### 2026-12-08 — The DM posts no 01004 for a truncated SQLDriverConnectW echo — open
+- Found by: architect, fixing `6-dm-wide-entrypoint-case` after the provisioned
+  tier failed at scenario 1.
+- Observed: through `odbc32.dll`, `SQLDriverConnectW` with an 8-unit
+  `OutConnectionString` returns `SQL_SUCCESS_WITH_INFO` and writes the first
+  seven units plus the untruncated 19-unit `StringLength2Ptr`, but posts no
+  diagnostic record; `SQLGetDiagRec` on the connection reports nothing. The
+  driver itself posts `01004` (pinned by the ABI tier); the Driver Manager
+  truncates its own copy of the echo.
+- Expected: the reference's `01004` row is not marked (DM), so the recordless
+  copy is a DM behavior the reference does not describe, not a host defect.
+- Needed: none for the host. The DM tier accepts `01004` or no record and
+  prints a `NOTE`; revisit only if a future DM build starts posting the record.
+
 ### 2026-12-07 — No CI job runs the DM lifecycle on a provisioned runner — resolved
 - Found by: coder, while implementing `6-dm-harness-mode`
 - Observed: `flex-odbc-test-harness --dm --dsn <name>` and
