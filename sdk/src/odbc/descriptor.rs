@@ -1068,20 +1068,27 @@ impl Descriptor {
     /// The record's declared `SQL_DESC_OCTET_LENGTH` for the consistency check,
     /// or `None` when no source establishes one.
     ///
-    /// An application field write declares the length everywhere. A
-    /// `SQLBindCol` binding declares the ARD buffer length and a
-    /// `SQLBindParameter` binding the APD one; the IPD's record is the
-    /// parameter's SQL description, so only an explicit write declares a length
-    /// there.
+    /// An application field write declares the length everywhere. An implicit
+    /// ARD/APD binding declares the C type's fixed size, or its buffer length
+    /// for a variable-length target (`BufferLength` is ignored for fixed-size
+    /// targets and may be 0); a `SQLBindParameter` binding is treated the same
+    /// way. The IPD's record is the parameter's SQL description, so only an
+    /// explicit write declares a length there.
     fn declared_octet_length(&self, record: &DescriptorRecord) -> Option<SQLLEN> {
-        let from_binding = matches!(
-            self.kind,
-            Some(DescriptorKind::Ard) | Some(DescriptorKind::Apd)
-        ) && (record.binding.is_some() || record.parameter.is_some());
-        if record.overrides.octet_length.is_none() && !from_binding {
-            return None;
+        if let Some(length) = record.overrides.octet_length {
+            return Some(length);
         }
-        record.descriptor_numeric(self.kind, SQL_DESC_OCTET_LENGTH)
+        match self.kind {
+            Some(DescriptorKind::Ard) => record.binding.map(|binding| {
+                c_type_size(binding.target_type)
+                    .map_or(binding.buffer_length, |size| size as SQLLEN)
+            }),
+            Some(DescriptorKind::Apd) => record.parameter.map(|parameter| {
+                c_type_size(parameter.value_type)
+                    .map_or(parameter.buffer_length, |size| size as SQLLEN)
+            }),
+            None | Some(DescriptorKind::Ird) | Some(DescriptorKind::Ipd) => None,
+        }
     }
 
     /// `SQLSetDescField`: write one header or record field.
@@ -2389,6 +2396,32 @@ mod tests {
         );
         let record = ipd.record(1).expect("record 1");
         assert!(record.overrides.data_ptr.is_none());
+    }
+
+    #[test]
+    fn data_ptr_check_uses_the_fixed_type_size_of_an_ard_binding() {
+        // `BufferLength` is ignored for a fixed-size target, so a legal
+        // `SQLBindCol(SQL_C_SLONG, ..., 0)` must not declare a zero length.
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 2);
+        ard.bind_column(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_SLONG,
+                target_value: 0x1000,
+                buffer_length: 0,
+                indicator: 0,
+            },
+        );
+        assert_eq!(ard.check_data_ptr_record(1), Ok(()));
+        assert_eq!(
+            ard.set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x2000)),
+            Ok(())
+        );
+        // A null DATA_PTR unbind on the same record runs the same check first.
+        assert_eq!(
+            ard.set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0)),
+            Ok(())
+        );
     }
 
     #[test]
