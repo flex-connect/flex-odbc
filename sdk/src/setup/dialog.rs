@@ -521,7 +521,7 @@ mod win32 {
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Controls::{INITCOMMONCONTROLSEX, InitCommonControlsEx};
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
         GetMessageW, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW,
@@ -546,7 +546,6 @@ mod win32 {
     const WS_EX_DLGMODALFRAME: u32 = 0x0000_0001;
     const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
 
-    const WM_ENABLE: u32 = 0x000A;
     const WM_SETFONT_REDRAW: usize = 1;
 
     const ES_AUTOHSCROLL: u32 = 0x0080;
@@ -722,6 +721,7 @@ mod win32 {
             init_ui(hwnd, &mut state);
             ShowWindow(hwnd, SW_SHOW);
             focus_initial(&state);
+            reveal_focus(&mut state);
         }
 
         // SAFETY: `MSG` is plain-old data and all-zero is a valid bit pattern.
@@ -940,9 +940,10 @@ mod win32 {
             state.name_edit = unsafe { child(hwnd, "EDIT", state.model.dsn(), style, NAME_ID) };
             if read_only {
                 // SAFETY: the name edit is a live child; disabling it grays it
-                // so a read-only name does not look editable.
+                // so a read-only name does not look editable and tab navigation
+                // skips it.
                 unsafe {
-                    SendMessageW(state.name_edit, WM_ENABLE, 0, 0);
+                    EnableWindow(state.name_edit, 0);
                 }
             }
         }
@@ -1098,10 +1099,11 @@ mod win32 {
             }
             if field.disabled {
                 // SAFETY: the label and input are live children of the dialog
-                // window; `WM_ENABLE` only changes their input state.
+                // window; disabling them grays them and skips them in tab
+                // navigation.
                 unsafe {
-                    SendMessageW(label, WM_ENABLE, 0, 0);
-                    SendMessageW(input, WM_ENABLE, 0, 0);
+                    EnableWindow(label, 0);
+                    EnableWindow(input, 0);
                 }
             }
             state.controls.push(Control {
@@ -1615,6 +1617,7 @@ mod win32 {
         // SAFETY: `state` owns live controls, repositioned from the new offset.
         unsafe {
             layout_controls(state);
+            refocus_off_page_field(state);
         }
     }
 
@@ -1626,6 +1629,7 @@ mod win32 {
         // SAFETY: `state` owns live controls, repositioned from the new offset.
         unsafe {
             layout_controls(state);
+            refocus_off_page_field(state);
         }
     }
 
@@ -1685,6 +1689,35 @@ mod win32 {
         // SAFETY: `state` owns live controls, repositioned from the new offset.
         unsafe {
             scroll_by(ptr::null_mut(), state, delta);
+        }
+    }
+
+    /// Move focus to the terminal button when manual scrolling parks the focused
+    /// field input outside the viewport, so the keyboard does not drive an
+    /// off-page control. `reveal_focus` scrolls the focused row into view first,
+    /// so its own scroll leaves the field focused.
+    ///
+    /// SAFETY: `state` owns live controls, and `GetFocus` returns this thread's
+    /// focused window or null.
+    unsafe fn refocus_off_page_field(state: &DialogState) {
+        let focused = unsafe { GetFocus() };
+        let Some(index) = state
+            .controls
+            .iter()
+            .position(|control| control.input == focused)
+        else {
+            return;
+        };
+        let (rows, _) = state.model.layout();
+        let Some((_, y, height)) = rows.get(index) else {
+            return;
+        };
+        let row_top = state.field_top + y - state.model.scroll_offset();
+        let visible =
+            row_top + height > state.field_top && row_top < state.field_top + state.field_page;
+        if !visible {
+            // SAFETY: the terminal button is a live child of the dialog window.
+            unsafe { SetFocus(state.terminal) };
         }
     }
 
@@ -2574,6 +2607,12 @@ mod tests {
         assert!(
             properties.iter().all(|property| !property.required),
             "every shipped property is optional"
+        );
+        assert!(
+            properties
+                .iter()
+                .all(|property| !property.key.eq_ignore_ascii_case("Description")),
+            "the shipped schema declares no Description property"
         );
 
         let mut shipped_plan = plan(Mode::Add, Some("Sales"));
