@@ -621,6 +621,21 @@ the shared `cargo-` key; the two feature sets do not overwrite each other's
 jobs are `build-test`/`rust-sample` on the shared key and `grpc-conformance`
 on the grpc key.
 
+Documentation-only pull requests skip the heavy jobs. The always-running
+`changes` job diffs the base against `HEAD` on `pull_request` and `before`
+against `sha` on `push` to `main`, and sets `docs_only` only when every changed
+path is under `docs/` or ends in `.md`. Paths under `.claude/`, `config/`,
+`scripts/`, and `.github/` always count as code even when they hold markdown;
+an all-zero `before`, a diff that cannot be computed, and any other path also
+count as code. `build-test`, `grpc-conformance`, and `grpc-mtls-conformance`
+then skip through a job-level `if:` on that output, and the sample jobs and
+`dm-tier` skip because they need `build-test`. The workflow trigger is never
+filtered: a skipped job is reported as skipped and satisfies branch protection,
+while a `paths-ignore` trigger would leave the required checks unreported. The
+first post-merge documentation-only pull request is the live check that the
+skip works; any change under `.github/` counts as code, so a workflow change
+still runs the full suite.
+
 The C# and Java samples implement the same version-1 interface with the same
 layers as the Rust sample:
 
