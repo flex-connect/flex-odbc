@@ -113,6 +113,60 @@ New-ItemProperty -Path $key -Name SidecarCommand -Value 'C:\path\to\sidecar.exe'
 New-ItemProperty -Path $key -Name ProtocolType -Value 'protobuf' -PropertyType String -Force | Out-Null
 ```
 
+## Data-source authentication
+
+The host authenticates the sidecar to the data source (ADR 0009); this is
+independent of the transport and of the gRPC host/sidecar authentication in
+ADR 0008. Configuration is driven by connection-string and DSN attributes.
+There is no `Authentication` selector: the family is inferred from the keys
+present, highest precedence first.
+
+| Family | Defining key |
+|---|---|
+| OAuth2 | any `OAuth2*` key |
+| API key | any of `ApiKey`, `ApiKeyFile`, `ApiKeyEnv`, `ApiKeyName`, `ApiKeyLocation` |
+| Bearer | any of `BearerToken`, `BearerTokenFile`, `BearerTokenEnv` |
+| Basic | `UID` and `PWD` |
+| UID-only | `UID` without `PWD` |
+| Anonymous | no credential key |
+
+A selected family with a missing or invalid required key is `IM001` and does
+not fall through to a lower family; `PWD` without `UID` is `IM001`. Bearer
+tokens, API keys, and pre-acquired OAuth2 tokens resolve from `<Prefix>File`
+(the first ASCII-trimmed line), then `<Prefix>Env` (the variable it names),
+then the literal `<Prefix>` value. Only the selected source is read; a file
+path is absolute or relative to the configuration directory, never the process
+CWD.
+
+OAuth2 uses `OAuth2Preset` (`oidc`, `authorization_code`,
+`client_credentials`) plus the `OAuth2*` endpoint, scope, client, redirect, and
+timeout keys; `OAuth2Issuer` enables OpenID Connect discovery. The
+authorization-code flow uses PKCE (S256). Only `SQL_DRIVER_PROMPT`,
+`SQL_DRIVER_COMPLETE`, and `SQL_DRIVER_COMPLETE_REQUIRED` may open the system
+browser; `SQLConnect` and `SQL_DRIVER_NOPROMPT` never prompt and require a
+cached token, a silent refresh, client credentials, or a pre-acquired token.
+The token cache is in-memory and process-global, reuses a token while it has
+more than 60 seconds left, and shares one concurrent acquisition. The OAuth2
+HTTP client requires HTTPS and uses the Windows system trust store and system
+proxy. The full key reference and SQLSTATE table are in
+[docs/adr/0009-data-source-auth.md](docs/adr/0009-data-source-auth.md).
+
+Structured authentication is negotiated in the `hello` handshake. A sidecar
+that advertises both `supports_auth_config` and `supports_auth_material`
+receives an `auth_config` request after `alloc_connect` and before `connect`,
+and may return the accepted families and OAuth2 provider metadata; the same
+sidecar then receives `ConnectRequest.auth`. The material bit alone skips the
+exchange but still receives `auth`; the config bit alone is ignored. A sidecar
+with neither bit keeps the legacy connection-string path, and an inferred
+bearer, API-key, or OAuth2 family is `IM001`. A host configuration defect is
+`IM001`, a sidecar rejection is `28000`, an auth-config transport failure is
+`08001`, a malformed reply or browser-launch failure is `HY000`, and a consent
+timeout is `HY008`. Secrets are never logged or echoed unless the application
+supplied them.
+
+No build flag or extra dependency is needed: the OAuth2 HTTP client uses the
+`WinHTTP` bindings already compiled into the Windows build.
+
 ## Testing
 
 ```powershell

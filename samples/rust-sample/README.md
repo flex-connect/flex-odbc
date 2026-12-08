@@ -39,6 +39,17 @@ containing `FAIL` so the error path can be exercised. It loads the fixture
 malformed CSV is a startup failure on stderr with a non-zero exit. The harness
 sets the variable to `test-data` for every sidecar it spawns.
 
+## Data-source authentication
+
+The sidecar advertises `supports_auth_material` and `supports_auth_config` in
+its hello reply (ADR 0009). It answers `auth_config` with anonymous and Basic
+as the accepted methods and no required family, and `connect` accepts
+`AnonymousAuth` or `BasicAuth`; any other received family is rejected with
+`28000`. A malformed `AuthMaterial` (no single kind, an empty required field,
+or a non-`Bearer` token type) is `HY000`. When the host sends no `auth` field,
+the sample keeps its legacy connection-string parse. The sidecar never logs
+the connection string or the material.
+
 ## gRPC mode
 
 The optional `grpc` feature serves the same backend over the remote transport
@@ -120,7 +131,9 @@ main  ->  server  ->  controller  ->  backend  ->  model
   - `alloc_connect` / `free_connect` — create and release connection objects.
     `alloc_connect` returns the unique `connection_id`.
   - `connect` / `disconnect` — open and close the data source for a connection
-    object, mapping failures to `(sql_state, message)`.
+    object, mapping failures to `(sql_state, message)`. `connect` receives the
+    optional ADR 0009 `AuthMaterial`; when it is present it is authoritative
+    and the backend must not parse credentials from the string.
 - `controller` — `RequestRouter` in `src/controller/mod.rs` routes the envelope
   and delegates to the handlers.
 - `transport` — `FrameCodec` in `src/transport/frame.rs` owns the framing.

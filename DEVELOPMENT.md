@@ -14,6 +14,8 @@ sdk/                       the driver crate -> flex_odbc.dll
   src/lib.rs               module tree and 64-bit guard
   src/odbc/ffi/            C ABI entrypoints and their helpers
   src/odbc/handles/        registry, environment, connection, statement
+  src/odbc/auth.rs         data-source auth: inference, secret sources, wire material, auth-config merge
+  src/oauth/               OAuth2 engine: keys/presets, discovery, PKCE, token, cache, HTTP and browser seams
   src/ipc/                 transport trait, pipe framing, and the feature-gated gRPC client (`grpc.rs`)
   src/sidecar.rs           sidecar composition: request/response over a supervised process
   src/session.rs           transport-agnostic dispatch (waiters, slots, in-flight, deadline)
@@ -108,6 +110,61 @@ authenticates before `hello`/`alloc_env`, maps local material defects to
 `IM001`, establish-time auth failures to `08001`, and mid-session failures to
 `08S01`. A default build stores `IM001` and never connects. The operator
 reference is [docs/grpc-deployment.md](docs/grpc-deployment.md).
+
+### Data-source authentication
+
+Data-source authentication (ADR 0009) is host-side and independent of the
+transport. `sdk/src/odbc/auth.rs` infers the family from the completed
+connection string, resolves its secret source, builds one `AuthMaterial`, and
+owns the pre-connect auth-config exchange and merge. `sdk/src/oauth/` is the
+OAuth2 engine and the browser/HTTP test seams.
+
+At environment allocation the host records the sidecar's hello capability
+bits. On each connect, `sdk/src/odbc/ffi/connection.rs` parses the completed
+string and infers the family (OAuth2, API key, bearer, Basic, UID-only, or
+anonymous, in that precedence). When the sidecar advertises both capability
+bits, the host sends `auth_config { connection_id, connection_string }` after
+`alloc_connect` and before `connect`; the reply's accepted methods and OAuth2
+provider metadata are merged with the explicit application keys. Explicit
+values always win, a client secret or token is never taken from the sidecar, an
+empty `methods` list means no configuration, and an explicit family is never
+silently switched. The host then resolves the material and sends
+`ConnectRequest.auth` when the sidecar advertises `supports_auth_material`; the
+material bit alone skips the exchange, the config bit alone is ignored, and a
+sidecar with neither bit keeps the legacy connection-string path. An inferred
+bearer, API-key, or OAuth2 family without the material bit is `IM001`.
+
+Bearer tokens, API keys, and pre-acquired OAuth2 tokens resolve
+`<Prefix>File` over `<Prefix>Env` over the literal value; the selected source
+does not fall through. The file source reads the first ASCII-trimmed line, and
+a relative path resolves against the configuration directory, never the
+process CWD. `PWD` without `UID` is `IM001`. All secret values are held behind
+`Secret`; diagnostics and logs name the key or source, never the value, and
+the connection string is never logged.
+
+The OAuth2 engine selects its flow from the `OAuth2*` keys and a preset,
+fetching OpenID Connect discovery metadata when an endpoint is absent. The
+authorization-code flow generates a CSPRNG `state` and an S256 PKCE verifier
+and challenge; client credentials authenticate with HTTP Basic (the default)
+or form `client_secret_post`. The process-global token cache partitions entries
+by a SHA-256 key over the client identity and grant, reuses a token while
+`expires_at - now > 60`, shares one concurrent acquisition, refreshes with a
+rotated refresh token, and falls back to a fresh flow only when the caller
+permits it. The production HTTP client is WinHTTP over HTTPS with the Windows
+system trust store and system proxy; tests install `ScriptedTransport` and
+`ScriptedBrowser` seams so no real network or browser is used.
+
+The completion mode is the consent policy: `SQL_DRIVER_NOPROMPT` and
+`SQLConnect` never prompt and fail `28000` when interactive consent would be
+required, while `PROMPT`/`COMPLETE`/`COMPLETE_REQUIRED` may open the system
+browser. The loopback listener binds the host named by `OAuth2RedirectUri`
+(`127.0.0.1`, `[::1]`, or `localhost`) on the configured or an
+ephemeral port, serves exactly one callback, validates `state`, and closes; a
+consent timeout or local cancellation is `HY008` and a browser-launch failure
+is `HY000`. SQLSTATE mapping: host configuration defects `IM001`, sidecar
+data-source rejection `28000`, auth-config or token/discovery transport
+failure `08001`, malformed reply `HY000`, and a `success = false` auth-config
+reply posts its own `sql_state`. The full table is ADR 0009 decision 8.
 
 ### Naming conventions
 
@@ -224,15 +281,19 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 432 | One module, including private items |
-| Unit | `setup/src/**` (crate `flex-odbc-setup`) | 9 | Attribute grammar, scope resolution |
-| Unit | `samples/rust-sample/src/**` | 95 | CSV backend, data parsing, envelope handling, parameter substitution |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 601 | One module, including private items |
+| Unit | `setup/src/**` (crate `flex-odbc-setup`) | 19 | Attribute grammar, scope resolution |
+| Unit | `samples/rust-sample/src/**` | 119 | CSV backend, data parsing, envelope handling, parameter substitution |
 | Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 90 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Integration / ABI | `sdk/abi-tests/tests/auth_abi.rs` | 7 | Static auth material and the auth-config exchange through the DLL |
+| Integration / ABI | `sdk/abi-tests/tests/oauth_abi.rs` | 3 | OAuth2 NOPROMPT and discovery-failure SQLSTATEs through the DLL |
 | Integration / ABI | `sdk/abi-tests/tests/setup_exports.rs` | 3 | The built `flex_odbc_setup.dll` exports, the request-error post, and the high-code `GENERAL_ERR` fallback |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
 | SDK conformance | `test-harness/tests/connection_attributes.rs` | 1 | Host-local connection attributes, live-value gates, and invalidation |
 | SDK conformance | `test-harness/tests/connection_get_functions.rs` | 1 | Host supported-function table, both array shapes, and direct-FFI state errors |
+| SDK conformance | `test-harness/tests/auth_wire.rs` | 15 | Capability negotiation, family inference on the wire, auth-config exchange/merge, legacy fallback, and secret redaction against the mock's `auth-*` modes |
+| SDK conformance | `test-harness/tests/oauth_flows.rs` | 19 | OAuth2 config/presets, discovery, PKCE token flows, cache/single-flight/refresh, interactive consent, connect merge, and SQLSTATE mapping through `ScriptedTransport`/`ScriptedBrowser` |
 | SDK conformance | `test-harness/tests/descriptor_handles.rs` | 1 | Explicit `SQL_HANDLE_DESC` lifetime and host-local behavior |
 | SDK conformance | `test-harness/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
 | SDK conformance | `test-harness/tests/statement_free_stmt.rs` | 1 | `SQLFreeStmt(SQL_DROP)` and the `free_stmt` notification |
@@ -264,11 +325,23 @@ The test tiers are:
 | gRPC CLI usage (default build) | `test-harness/tests/cli_usage.rs` | 1 | `--grpc` names the missing feature instead of falling back to pipe |
 | Client simulator | `tools/client-simulator/src/**` | 32 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
-| C# sample | `samples/csharp-sample/test` | 102 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 97 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
+| C# sample | `samples/csharp-sample/test` | 104 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 99 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
 
 `docs/conformance-matrix.md` maps each of the 86 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
+
+The Phase 8 authentication tiers have no SQL Server capture; the frozen contract
+is `docs/test-specs/phase-8/`. Unit tests under `sdk/src/odbc/auth.rs` and
+`sdk/src/oauth/**` cover inference, secret resolution, wire construction,
+config validation, discovery, PKCE, the cache, and the loopback listener. The
+ABI files load the real DLL and assert return codes and SQLSTATEs through
+`SQLConnect`/`SQLDriverConnect` and `SQLGetDiagRec`. Both SDK-conformance files
+run against the mock's `auth-*` modes and the in-process `ScriptedTransport`
+and `ScriptedBrowser` seams, so the default gate uses no real network, browser,
+or certificate store; `--test-threads=1` is required because the seams and the
+gateway config are process-global. The mock OIDC server is that scripted
+transport rather than a local HTTPS listener (see `docs/deferred.md`).
 
 The gRPC end-to-end tier is feature-gated because it needs the server SDK,
 tonic, and `rcgen`: `test-harness/tests/grpc_conformance.rs` runs only with
@@ -721,7 +794,15 @@ sidecars inherit (`FLEX_ODBC_ODBCINST_ROOT`, `MOCK_SIDECAR_*`,
 with `MOCK_SIDECAR_MODE` (`ok`, `fail`, `exec-fail`, `fetch-batches`, `close`,
 `garbage`, `bad-version`, `die-after-env`, `die-after-connect`,
 `free-stmt-fail`, `get-info-fail`, `get-info-malformed`), plus
-`MOCK_SIDECAR_REPORT` and `MOCK_SIDECAR_PIDFILE` for assertions. `exec_direct` returns a `Result` and a `Page` for queries (typed
+`MOCK_SIDECAR_REPORT` and `MOCK_SIDECAR_PIDFILE` for assertions. The
+`auth-none`, `auth-material-only`, `auth-config-only`, `auth-both`,
+`auth-config-empty`, `auth-config-fail`, `auth-config-malformed`,
+`auth-config-hang`, `auth-reject`, and `auth-record` modes add the hello
+capability bits, an `auth_config` reply, and connect validation;
+`MOCK_SIDECAR_AUTH_METHODS`, `MOCK_SIDECAR_AUTH_REQUIRED`, the
+`MOCK_SIDECAR_AUTH_OAUTH2_*` provider keys, and
+`MOCK_SIDECAR_AUTH_REJECT_FAMILY` shape the reply. The full mode table is
+`docs/test-specs/phase-8/README.md`. `exec_direct` returns a `Result` and a `Page` for queries (typed
 cells: integer, decimal, double, bit, text, timestamp, binary) and a bare
 success for the `set nocount on` non-query. The three golden query
 cases hard-code the rows captured in

@@ -1,8 +1,10 @@
 # ADR 0009: Data-source authentication
 
-- **Status:** Accepted (design). No implementation yet; the Phase 8 tasks are
-  queued (`8-auth-test-spec`, `8-auth-wire-static`, `8-oauth-engine`,
-  `8-oauth-interactive`, `8-oauth-host`, `8-auth-docs-status`).
+- **Status:** Accepted (design) and implemented in Phase 8. The wire shape,
+  static credential families, auth-config exchange, OAuth2 engine, interactive
+  consent, and connect integration are landed; the remaining v1 limits are
+  listed under [Implementation status](#implementation-status) and in
+  [docs/deferred.md](../deferred.md).
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `8-auth-adr`)
@@ -455,8 +457,8 @@ authorization.
 
 ### 10. Deferred
 
-Recorded in `docs/deferred.md`; none is required to implement the queued
-Phase 8 slices:
+Recorded in `docs/deferred.md`; none was required by the Phase 8
+implementation, and each remains a v1 limitation:
 
 - Vendor OAuth2 presets in the host. v1 provider metadata comes from the
   sidecar's auth-config or explicit keys.
@@ -545,14 +547,49 @@ Phase 8 slices:
 
 ## Implementation status
 
-- **Design accepted (this ADR).** No code, proto, mock, or sample change has
-  landed.
-- **Queued, in order:** `8-auth-test-spec` freezes the tests; then
-  `8-auth-wire-static` adds the messages, capability bits, inference,
-  Basic/UID-only/anonymous, bearer/API-key sources, the auth-config exchange,
-  redaction, and the mock/sample routing defaults; `8-oauth-engine` adds the
-  OAuth2 engine, discovery, PKCE, token requests, cache, and HTTP transport;
-  `8-oauth-interactive` adds the browser, loopback callback, and NOPROMPT
-  policy; `8-oauth-host` wires auth into `SQLConnect`/`SQLDriverConnect` and
-  the SQLSTATE mapping; `8-auth-docs-status` updates the status, guides, and
-  deferred log.
+The design was accepted on 2026-12-07 and implemented by the Phase 8 tasks.
+There is no SQL Server capture for this phase; the frozen host contract is
+`docs/test-specs/phase-8/`.
+
+- **`8-auth-test-spec` — frozen.**
+  `docs/test-specs/phase-8/README.md`, `auth-wire.md`, and `oauth-flows.md`
+  name the required unit, ABI, and SDK-conformance cases.
+- **`8-auth-wire-static` — landed.** The additive wire shape
+  (`ConnectRequest.auth = 3`, `Request.auth_config = 35`,
+  `Response.auth_config = 14`, and the two hello capability bits) in
+  `proto/auth.proto` and `proto/driver.proto`; family inference, file/env/
+  literal secret sources, anonymous/Basic/UID-only/bearer/API-key material,
+  the auth-config exchange and merge, and diagnostic redaction in
+  `sdk/src/odbc/auth.rs`. The mock gains the `auth-*` modes, and the three
+  samples advertise both bits and accept anonymous/Basic.
+- **`8-oauth-engine` — landed.** The key surface and presets, OIDC discovery,
+  PKCE (S256 only), client-credentials and authorization-code token requests,
+  the process-global token cache with the 60-second reuse margin, single-flight,
+  and refresh, and the WinHTTP transport with the `ScriptedTransport` test seam
+  in `sdk/src/oauth/`.
+- **`8-oauth-interactive` — landed.** The system-browser launch, the one-shot
+  loopback callback with `state` validation, the consent timeout, and the
+  completion-mode/`NOPROMPT` policy in `sdk/src/oauth/interactive.rs` and
+  `sdk/src/oauth/browser.rs`.
+- **`8-oauth-host` — landed.** Acquisition and the auth-config merge wired into
+  `SQLConnect` and `SQLDriverConnect`, with the decision-8 SQLSTATE mapping,
+  in `sdk/src/odbc/ffi/connection.rs`.
+- **`8-auth-docs-status` — this pass.** Updates this status, `BUILD.md`,
+  `DEVELOPMENT.md`, the three sample READMEs, the roadmap ledger, and
+  `docs/deferred.md`.
+
+Tests of record: unit tests in `sdk/src/odbc/auth.rs` and `sdk/src/oauth/**`;
+ABI tests in `sdk/abi-tests/tests/auth_abi.rs` and `oauth_abi.rs`; SDK
+conformance in `test-harness/tests/auth_wire.rs` and `oauth_flows.rs`; the
+completion-mode connect cases in
+`test-harness/tests/connection_driver_connect_prompt.rs`. The mock OIDC server
+is the in-process `ScriptedTransport` seam, not a real HTTPS listener (see
+`docs/deferred.md`).
+
+Unchanged v1 limits (all recorded in `docs/deferred.md`): vendor OAuth2
+presets, a persistent protected token cache, mid-session token refresh,
+device/JWT-bearer/token-exchange/DPoP grants, Windows integrated and
+certificate data-source authentication, encrypted client secrets and the
+Windows Credential Manager, a custom OAuth2 CA or proxy, a discovery-metadata
+TTL, cancel-during-connect, custom-scheme redirect URIs, and sidecar-owned
+authorization policy and audit.
