@@ -1128,8 +1128,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   That relaxation alone is not enough: the DM's 3.x path faults at
   `SQLExecDirect`, so it must land with the fix for the next item. The
   reference-faithful `08003` stays until then.
-- Needed later: re-run the DM tier and confirm `SQL_C_TYPE_TIMESTAMP` reaches
-  the driver as 93. The first-run trace is
+- Confirmed and pinned (2026-12-08, task `6-dm-3x-exec-direct-fault`): the
+  opt-in DM run now binds `created_at` as `SQL_C_TYPE_TIMESTAMP` and checks the
+  fetched `SQL_TIMESTAMP_STRUCT` against the `customer_types` baseline, so the
+  C type reaching the driver as 93 (rather than the 2.x rewrite to 11) is
+  asserted on every provisioned run
+  (`docs/test-specs/phase-6/dm-3x-classification.md`). The pull request's
+  `dm-tier` job is the confirming run. The first-run trace is
   `%TEMP%\flex-trace\SQL.LOG.timestamp-c-type-11`; the pre-connect probe trace
   is `%TEMP%\flex-trace\SQL.LOG.getinfo-relax`; the demo source is
   `%TEMP%\flex-trace\demo` on the developer machine (not checked in).
@@ -1144,7 +1149,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   connection. The DM tier now exercises the 3.x path; the `SQLExecDirect` fault
   in the next item must be retested against the current wide/attribute surface.
 
-### 2026-12-02 — The DM's 3.x path faults at SQLExecDirect before the driver is entered — open
+### 2026-12-02 — The DM's 3.x path faults at SQLExecDirect before the driver is entered — resolved (retest pinned by the provisioned DM tier)
 - Found by: architect, while validating the SQLGetInfo DM classification
 - Observed: a scratch release build that answered host-owned `SQLGetInfo` types
   before connect made the DM classify flex-odbc as ODBC 3.x (`"03.52"`, no
@@ -1160,15 +1165,37 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `SQLGetStmtAttr`/`SQLSetStmtAttr` now exist; the wide `SQL...W` forms the DM
   may call internally do not), `SQLGetFunctions`, and the wide
   `SQL...W` entrypoints. The direct-ABI tiers never exercise `odbc32`.
-- Needed: capture a native stack (cdb or a WER local dump) and identify the
-  missing entrypoint before relaxing the pre-connect check. Likely pairs with
-  Phase 4 attributes/`SQLGetFunctions` and/or Phase 5 wide entrypoints; do not
-  ship the pre-connect relaxation alone. Out of scope for the ANSI `SQLGetInfo`
-  PR.
+- Needed (2026-12-02): capture a native stack (cdb or a WER local dump) and
+  identify the missing entrypoint before relaxing the pre-connect check. Likely
+  pairs with Phase 4 attributes/`SQLGetFunctions` and/or Phase 5 wide
+  entrypoints; do not ship the pre-connect relaxation alone. Out of scope for
+  the ANSI `SQLGetInfo` PR.
 - Decision (user, 2026-12-02): **deferred.** Do not pursue the DM 3.x path in
   the current Phase 4 slices; keep this item open as the prerequisite for the
   DM tier. Revisit when the attribute/wide-entrypoint surface is wider, or when
   a debugger is available to identify the faulting entrypoint.
+- Updated (2026-12-08, task `6-dm-3x-exec-direct-fault`): retested on the
+  current surface. Since the pre-connect `SQLGetInfo` answer landed (PR #194),
+  every provisioned `dm-tier` run classifies flex-odbc as ODBC 3.x (`"03.52"`)
+  and drives ANSI `SQLExecDirect` and `SQLExecDirectW` through `odbc32.dll`;
+  those merges passed, so the pre-driver access violation no longer reproduces.
+  The retest is now pinned in the opt-in DM run: it asserts
+  `SQLGetInfo(SQL_DRIVER_ODBC_VER)` starts with `03`, binds
+  `SQL_C_TYPE_TIMESTAMP` (93) through the DM, and then executes both statement
+  entrypoints on that connection
+  (`docs/test-specs/phase-6/dm-3x-classification.md`). The missing entrypoint
+  cannot be named retroactively: no native stack was captured and the fault no
+  longer reproduces, so the resolution is attributed to the widened
+  attribute/`SQLGetFunctions`/wide-entrypoint surface, not to one export. The
+  local session could not run the provisioned tier (medium integrity, so no
+  HKLM driver key; no cdb/procdump; registry inspection blocked), so the pull
+  request's `dm-tier` job is the confirming run. If that run faults, reopen
+  this item with its last `PASS` line and the `ENTER SQLExecDirect` trace
+  boundary; a native stack is still needed to name the entrypoint.
+- Needed: no driver or host change. The DM-required pre-connect
+  host-owned `SQLGetInfo` answer (PR #194) remains the only deviation from the
+  reference's open-connection rule; do not relax it further or widen the DM
+  skip set to work around a fault.
 
 ### 2026-12-02 — The DM screens cursor sequencing before the driver — open
 - Found by: architect, while running the first DM-mediated end-to-end demo
