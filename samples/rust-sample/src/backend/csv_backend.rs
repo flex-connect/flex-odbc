@@ -12,8 +12,9 @@ use crate::model::{
     ForeignKeyCatalog, ForeignKeyFilters, PrimaryKeyCatalog, PrimaryKeyFilters,
     ProcedureColumnFilters, ProcedureColumnsCatalog, ProceduresCatalog, ProceduresFilters,
     QueryCatalog, QueryEvaluator, QueryKind, QueryNormalizer, RowCursor, SampleData,
-    StatisticsCatalog, StatisticsFilters, TableCatalog, TableFilters, TablePrivilegeFilters,
-    TablePrivilegesCatalog, substitute_parameters,
+    SpecialColumnFilters, SpecialColumnsCatalog, StatisticsCatalog, StatisticsFilters,
+    TableCatalog, TableFilters, TablePrivilegeFilters, TablePrivilegesCatalog,
+    substitute_parameters,
 };
 use crate::view::{ResponseFactory, ResultProjection};
 
@@ -458,6 +459,33 @@ impl Backend for CsvBackend {
         )
     }
 
+    fn get_special_columns(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        filters: &SpecialColumnFilters,
+        max_rows: u32,
+    ) -> OperationResponse {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return ResponseFactory::failure("08003", "connection not open");
+        }
+        if self.is_busy(connection_id, statement_id) {
+            return busy_failure();
+        }
+        self.activate(connection_id, statement_id);
+        // A catalog call replaces the statement's query state.
+        self.prepared.remove(&(connection_id, statement_id));
+        let (schema, rows) = SpecialColumnsCatalog::select(filters);
+        let mut cursor = RowCursor::new(rows);
+        let page = cursor.take_page(max_rows);
+        self.cursors.insert((connection_id, statement_id), cursor);
+        ResponseFactory::success_with_result(
+            connection_id,
+            ResultProjection::result(&schema),
+            ResultProjection::page(&page),
+        )
+    }
+
     fn get_statistics(
         &mut self,
         connection_id: u64,
@@ -651,8 +679,8 @@ mod tests {
 
     use super::{
         Backend, ColumnFilters, ColumnPrivilegeFilters, ForeignKeyFilters, PrimaryKeyFilters,
-        ProcedureColumnFilters, ProceduresFilters, SQL_ATTR_ODBC_VERSION, StatisticsFilters,
-        TableFilters, TablePrivilegeFilters,
+        ProcedureColumnFilters, ProceduresFilters, SQL_ATTR_ODBC_VERSION, SpecialColumnFilters,
+        StatisticsFilters, TableFilters, TablePrivilegeFilters,
     };
     use crate::test_support::{backend, connected};
 
@@ -1669,6 +1697,56 @@ mod tests {
             kind(&rows[1].cells[8]),
             value::Kind::Text("customer_id".to_owned())
         );
+    }
+
+    #[test]
+    fn get_special_columns_returns_the_primary_key_column() {
+        let (mut backend, id) = connected();
+        let response = backend.get_special_columns(
+            id,
+            1,
+            &SpecialColumnFilters {
+                table: "customers".to_owned(),
+                identifier_type: 1,
+                ..Default::default()
+            },
+            0,
+        );
+
+        assert!(response.success);
+        let result = response.result.expect("result");
+        assert_eq!(result.columns.len(), 8);
+        let rows = response.page.expect("page").rows;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(kind(&rows[0].cells[0]), value::Kind::Integer(0));
+        assert_eq!(
+            kind(&rows[0].cells[1]),
+            value::Kind::Text("customer_id".to_owned())
+        );
+        assert_eq!(kind(&rows[0].cells[2]), value::Kind::Integer(4));
+        assert_eq!(
+            kind(&rows[0].cells[3]),
+            value::Kind::Text("INTEGER".to_owned())
+        );
+        assert_eq!(kind(&rows[0].cells[7]), value::Kind::Integer(1));
+    }
+
+    #[test]
+    fn get_special_columns_rowver_is_empty() {
+        let (mut backend, id) = connected();
+        let response = backend.get_special_columns(
+            id,
+            1,
+            &SpecialColumnFilters {
+                table: "customers".to_owned(),
+                identifier_type: 2,
+                ..Default::default()
+            },
+            0,
+        );
+
+        assert!(response.success);
+        assert!(response.page.expect("page").rows.is_empty());
     }
 
     #[test]

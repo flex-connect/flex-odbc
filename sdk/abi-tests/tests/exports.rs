@@ -253,6 +253,18 @@ type StatisticsFn = unsafe extern "system" fn(
     u16,
     u16,
 ) -> SqlReturn;
+type SpecialColumnsFn = unsafe extern "system" fn(
+    SqlHandle,
+    i16,
+    *mut u8,
+    i16,
+    *mut u8,
+    i16,
+    *mut u8,
+    i16,
+    i16,
+    i16,
+) -> SqlReturn;
 type ProceduresFn =
     unsafe extern "system" fn(SqlHandle, *mut u8, i16, *mut u8, i16, *mut u8, i16) -> SqlReturn;
 type TablePrivilegesFn =
@@ -417,6 +429,11 @@ const SQL_INDEX_UNIQUE: u16 = 0;
 const SQL_INDEX_ALL: u16 = 1;
 const SQL_QUICK: u16 = 0;
 const SQL_ENSURE: u16 = 1;
+const SQL_BEST_ROWID: i16 = 1;
+const SQL_ROWVER: i16 = 2;
+const SQL_SCOPE_CURROW: i16 = 0;
+const SQL_NO_NULLS: i16 = 0;
+const SQL_NULLABLE: i16 = 1;
 
 const SQL_DESC_CONCISE_TYPE: u16 = 2;
 const SQL_DESC_COUNT: u16 = 1001;
@@ -3139,7 +3156,7 @@ fn end_tran_through_the_dll() {
         );
         assert!(sql_func_exists(&bitmap, SQL_API_SQLENDTRAN));
         let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
-        assert_eq!(set_bits, 57, "the supported-function surface drifted");
+        assert_eq!(set_bits, 58, "the supported-function surface drifted");
 
         let mut array = vec![0u16; SQL_API_ALL_FUNCTIONS_SIZE];
         assert_eq!(
@@ -3148,7 +3165,7 @@ fn end_tran_through_the_dll() {
         );
         assert_eq!(array[23], SQL_FALSE, "SQL_API_SQLTRANSACT (23)");
         let represented = array.iter().filter(|value| **value == SQL_TRUE).count();
-        assert_eq!(represented, 39, "the ODBC2 array surface drifted");
+        assert_eq!(represented, 40, "the ODBC2 array surface drifted");
 
         // --- 6. An environment with no connections succeeds ---
         assert_eq!(
@@ -10506,6 +10523,478 @@ fn statistics_through_the_dll() {
                 -3,
                 SQL_INDEX_ALL,
                 SQL_QUICK,
+            ),
+            SQL_INVALID_HANDLE
+        );
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+/// `SQLSpecialColumns` through the real DLL: the eight-column catalog, the
+/// best-rowid primary-key row, the empty row-version and no-match results, the
+/// `IdentifierType`/`TableName`/length gates, the open-cursor and
+/// prepared-state rules, the invalid-handle mappings, and `SQLGetFunctions`.
+#[test]
+fn special_columns_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let prepare: Symbol<'_, PrepareFn> =
+        unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let execute: Symbol<'_, ExecuteFn> =
+        unsafe { library.get(b"SQLExecute\0") }.expect("SQLExecute");
+    let special_columns: Symbol<'_, SpecialColumnsFn> =
+        unsafe { library.get(b"SQLSpecialColumns\0") }.expect("SQLSpecialColumns");
+    let num_result_cols: Symbol<'_, NumResultColsFn> =
+        unsafe { library.get(b"SQLNumResultCols\0") }.expect("SQLNumResultCols");
+    let describe_col: Symbol<'_, DescribeColFn> =
+        unsafe { library.get(b"SQLDescribeCol\0") }.expect("SQLDescribeCol");
+    let row_count: Symbol<'_, RowCountFn> =
+        unsafe { library.get(b"SQLRowCount\0") }.expect("SQLRowCount");
+    let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+    let get_data: Symbol<'_, GetDataFn> =
+        unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
+    let close_cursor: Symbol<'_, CloseCursorFn> =
+        unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+    let get_functions: Symbol<'_, GetFunctionsFn> =
+        unsafe { library.get(b"SQLGetFunctions\0") }.expect("SQLGetFunctions");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut count: i16 = -1;
+    let mut value = [0u8; 64];
+    let mut indicator: isize = 0;
+    let mut name = [0u8; 64];
+    let mut name_length: i16 = 0;
+    let mut data_type: i16 = 0;
+    let mut column_size: usize = 0;
+    let mut decimal_digits: i16 = 0;
+    let mut nullable: i16 = 0;
+    let mut rows: isize = 0;
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        // 1. `customers`: the eight columns and the best-rowid primary key.
+        let mut customers = b"customers\0".to_vec();
+        assert_eq!(
+            (special_columns)(
+                stmt,
+                SQL_BEST_ROWID,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                customers.as_mut_ptr(),
+                -3,
+                SQL_SCOPE_CURROW,
+                SQL_NO_NULLS,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 8);
+        assert_eq!(row_count(stmt, &mut rows), SQL_SUCCESS);
+        assert_eq!(rows, -1);
+        assert_eq!(
+            describe_col(
+                stmt,
+                1,
+                name.as_mut_ptr(),
+                name.len() as i16,
+                &mut name_length,
+                &mut data_type,
+                &mut column_size,
+                &mut decimal_digits,
+                &mut nullable,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(&name[..5], b"SCOPE");
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        macro_rules! numeric {
+            ($column:expr, $expected:expr) => {{
+                assert_eq!(
+                    get_data(
+                        stmt,
+                        $column,
+                        SQL_C_SLONG,
+                        value.as_mut_ptr() as *mut c_void,
+                        0,
+                        &mut indicator,
+                    ),
+                    SQL_SUCCESS
+                );
+                assert_eq!(indicator, 4);
+                assert_eq!(
+                    i32::from_ne_bytes(value[..4].try_into().expect("i32 bytes")),
+                    $expected
+                );
+            }};
+        }
+        numeric!(1, i32::from(SQL_SCOPE_CURROW));
+        assert_eq!(
+            get_data(
+                stmt,
+                2,
+                SQL_C_CHAR,
+                value.as_mut_ptr() as *mut c_void,
+                value.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &value[..11]), (11, &b"customer_id"[..]));
+        numeric!(3, 4);
+        assert_eq!(
+            get_data(
+                stmt,
+                4,
+                SQL_C_CHAR,
+                value.as_mut_ptr() as *mut c_void,
+                value.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &value[..7]), (7, &b"INTEGER"[..]));
+        numeric!(5, 10);
+        numeric!(6, 4);
+        numeric!(7, 0);
+        numeric!(8, 1);
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        // 2. `orders`: the second sample table's primary key.
+        let mut orders = b"orders\0".to_vec();
+        assert_eq!(
+            (special_columns)(
+                stmt,
+                SQL_BEST_ROWID,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                orders.as_mut_ptr(),
+                -3,
+                SQL_SCOPE_CURROW,
+                SQL_NO_NULLS,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(
+            get_data(
+                stmt,
+                2,
+                SQL_C_CHAR,
+                value.as_mut_ptr() as *mut c_void,
+                value.len() as isize,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &value[..8]), (8, &b"order_id"[..]));
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        // 3. `SQL_ROWVER` and a missing table are successful, empty cursors.
+        assert_eq!(
+            (special_columns)(
+                stmt,
+                SQL_ROWVER,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                customers.as_mut_ptr(),
+                -3,
+                SQL_SCOPE_CURROW,
+                SQL_NO_NULLS,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 8);
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(row_count(stmt, &mut rows), SQL_SUCCESS);
+        assert_eq!(rows, 0);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        let mut missing = b"no_such_table_xyz\0".to_vec();
+        assert_eq!(
+            (special_columns)(
+                stmt,
+                SQL_BEST_ROWID,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                missing.as_mut_ptr(),
+                -3,
+                SQL_SCOPE_CURROW,
+                SQL_NO_NULLS,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 8);
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        // 4. An invalid IdentifierType is HY097 before the request.
+        assert_eq!(
+            (special_columns)(
+                stmt,
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                customers.as_mut_ptr(),
+                -3,
+                SQL_SCOPE_CURROW,
+                SQL_NO_NULLS,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY097"
+        );
+
+        // 5. A null TableName is HY009.
+        assert_eq!(
+            (special_columns)(
+                stmt,
+                SQL_BEST_ROWID,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                SQL_SCOPE_CURROW,
+                SQL_NO_NULLS,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY009"
+        );
+
+        // 6. A negative length other than SQL_NTS is HY090.
+        assert_eq!(
+            (special_columns)(
+                stmt,
+                SQL_BEST_ROWID,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                customers.as_mut_ptr(),
+                -5,
+                SQL_SCOPE_CURROW,
+                SQL_NO_NULLS,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY090"
+        );
+
+        // 7. An open cursor is 24000 before any state change.
+        let mut select = b"select customer_id, name from customers order by customer_id\0".to_vec();
+        assert_eq!(exec_direct(stmt, select.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(
+            (special_columns)(
+                stmt,
+                SQL_BEST_ROWID,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                customers.as_mut_ptr(),
+                -3,
+                SQL_SCOPE_CURROW,
+                SQL_NO_NULLS,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"24000"
+        );
+        // The open cursor is untouched.
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 2);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        // 8. A successful call clears prepared state and opens a readable
+        // cursor: metadata and fetch read it, then SQLExecute is HY010.
+        let mut prepared = b"select customer_id from customers order by customer_id\0".to_vec();
+        assert_eq!((prepare)(stmt, prepared.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(
+            (special_columns)(
+                stmt,
+                SQL_BEST_ROWID,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                customers.as_mut_ptr(),
+                -3,
+                SQL_SCOPE_CURROW,
+                SQL_NULLABLE,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 8);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_SLONG,
+                value.as_mut_ptr() as *mut c_void,
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(indicator, 4);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!((execute)(stmt), SQL_ERROR);
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY010"
+        );
+
+        // 9. Invalid handles: null, a DBC, a freed token, and a disconnected
+        // connection.
+        assert_eq!(
+            (special_columns)(
+                std::ptr::null_mut(),
+                SQL_BEST_ROWID,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                customers.as_mut_ptr(),
+                -3,
+                SQL_SCOPE_CURROW,
+                SQL_NO_NULLS,
+            ),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            (special_columns)(
+                dbc,
+                SQL_BEST_ROWID,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                customers.as_mut_ptr(),
+                -3,
+                SQL_SCOPE_CURROW,
+                SQL_NO_NULLS,
+            ),
+            SQL_INVALID_HANDLE
+        );
+        let mut dropped: SqlHandle = std::ptr::null_mut();
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut dropped), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_STMT, dropped), SQL_SUCCESS);
+        assert_eq!(
+            (special_columns)(
+                dropped,
+                SQL_BEST_ROWID,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                customers.as_mut_ptr(),
+                -3,
+                SQL_SCOPE_CURROW,
+                SQL_NO_NULLS,
+            ),
+            SQL_INVALID_HANDLE
+        );
+
+        // 10. `SQL_API_SQLSPECIALCOLUMNS` (52) is reported as supported.
+        let mut supported: u16 = 0;
+        assert_eq!(get_functions(dbc, 52, &mut supported), SQL_SUCCESS);
+        assert_eq!(supported, SQL_TRUE);
+
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(
+            (special_columns)(
+                stmt,
+                SQL_BEST_ROWID,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                customers.as_mut_ptr(),
+                -3,
+                SQL_SCOPE_CURROW,
+                SQL_NO_NULLS,
             ),
             SQL_INVALID_HANDLE
         );

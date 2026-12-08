@@ -22,6 +22,8 @@ import dev.flexconnect.odbc.model.QueryNormalizer;
 import dev.flexconnect.odbc.model.QuerySelection;
 import dev.flexconnect.odbc.model.RowCursor;
 import dev.flexconnect.odbc.model.SampleData;
+import dev.flexconnect.odbc.model.SpecialColumnFilters;
+import dev.flexconnect.odbc.model.SpecialColumnsCatalog;
 import dev.flexconnect.odbc.model.StatisticsCatalog;
 import dev.flexconnect.odbc.model.StatisticsFilters;
 import dev.flexconnect.odbc.model.TableCatalog;
@@ -455,6 +457,37 @@ public final class CsvBackend implements SidecarBackend {
         return ResponseFactory.success(
             connectionId,
             ResultProjection.toResult(StatisticsCatalog.schema()),
+            ResultProjection.toPage(page));
+    }
+
+    @Override
+    public OperationResponse getSpecialColumns(
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            int identifierType,
+            int scope,
+            int nullable,
+            int maxRows) {
+        if (!Boolean.TRUE.equals(connections.get(connectionId))) {
+            return ResponseFactory.failure("08003", "connection not open");
+        }
+        if (isBusy(connectionId, statementId)) {
+            return busyFailure();
+        }
+        activate(connectionId, statementId);
+        // A catalog call replaces the statement's query state.
+        prepared.remove(new Key(connectionId, statementId));
+        RowCursor cursor = new RowCursor(
+            SpecialColumnsCatalog.rows(new SpecialColumnFilters(
+                catalog, schema, table, identifierType, scope, nullable)));
+        DataPage page = cursor.takePage(maxRows);
+        cursors.put(new Key(connectionId, statementId), cursor);
+        return ResponseFactory.success(
+            connectionId,
+            ResultProjection.toResult(SpecialColumnsCatalog.schema()),
             ResultProjection.toPage(page));
     }
 

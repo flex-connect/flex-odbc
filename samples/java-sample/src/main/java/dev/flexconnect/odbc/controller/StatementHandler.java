@@ -103,6 +103,22 @@ public final class StatementHandler {
             connectionId, statementId, catalog, schema, table, unique, reserved, maxRows);
     }
 
+    public static OperationResponse getSpecialColumns(
+            SidecarBackend backend,
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            int identifierType,
+            int scope,
+            int nullable,
+            int maxRows) {
+        return backend.getSpecialColumns(
+            connectionId, statementId, catalog, schema, table, identifierType, scope, nullable,
+            maxRows);
+    }
+
     public static OperationResponse getProcedures(
             SidecarBackend backend,
             long connectionId,

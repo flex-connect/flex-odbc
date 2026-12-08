@@ -122,6 +122,24 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                             (ushort)request.GetStatistics.Unique,
                             (ushort)request.GetStatistics.ReservedOption,
                             request.GetStatistics.MaxRows));
+                case Request.BodyOneofCase.GetSpecialColumns:
+                    return Operation(
+                        request.RequestId,
+                        StatementHandler.GetSpecialColumns(
+                            backend,
+                            request.GetSpecialColumns.ConnectionId,
+                            request.GetSpecialColumns.StatementId,
+                            request.GetSpecialColumns.HasCatalog
+                                ? request.GetSpecialColumns.Catalog
+                                : null,
+                            request.GetSpecialColumns.HasSchema
+                                ? request.GetSpecialColumns.Schema
+                                : null,
+                            request.GetSpecialColumns.Table,
+                            (ushort)request.GetSpecialColumns.IdentifierType,
+                            (ushort)request.GetSpecialColumns.Scope,
+                            (ushort)request.GetSpecialColumns.Nullable,
+                            request.GetSpecialColumns.MaxRows));
                 case Request.BodyOneofCase.GetProcedures:
                     return Operation(
                         request.RequestId,

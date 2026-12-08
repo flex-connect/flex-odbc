@@ -783,6 +783,43 @@ class CsvBackendTest {
     }
 
     @Test
+    void getSpecialColumnsReturnsThePrimaryKeyColumn() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().getSpecialColumns(
+            fixture.connectionId(), 1, null, null, "customers", 1, 0, 0, 0);
+
+        assertTrue(response.getSuccess());
+        assertEquals(8, response.getResult().getColumnsCount());
+        List<Row> rows = collectColumns(
+            fixture.backend(), fixture.connectionId(), 1, response);
+        assertEquals(1, rows.size());
+        assertEquals(0, rows.get(0).getCells(0).getValue().getInteger());
+        assertEquals("customer_id", rows.get(0).getCells(1).getValue().getText());
+        assertEquals(4, rows.get(0).getCells(2).getValue().getInteger());
+        assertEquals("INTEGER", rows.get(0).getCells(3).getValue().getText());
+        assertEquals(10, rows.get(0).getCells(4).getValue().getInteger());
+        assertEquals(4, rows.get(0).getCells(5).getValue().getInteger());
+        assertEquals(0, rows.get(0).getCells(6).getValue().getInteger());
+        assertEquals(1, rows.get(0).getCells(7).getValue().getInteger());
+    }
+
+    @Test
+    void getSpecialColumnsRowverAndOtherScopesAreEmpty() {
+        Connected fixture = connected();
+
+        assertTrue(fixture.backend().getSpecialColumns(
+            fixture.connectionId(), 1, null, null, "customers", 2, 0, 0, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getSpecialColumns(
+            fixture.connectionId(), 2, null, null, "customers", 1, 1, 0, 0)
+            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().getSpecialColumns(
+            fixture.connectionId(), 3, null, null, "c%", 1, 0, 0, 0)
+            .getPage().getRowsList().isEmpty());
+    }
+
+    @Test
     void getProceduresReturnsTheSampleCatalog() {
         Connected fixture = connected();
 

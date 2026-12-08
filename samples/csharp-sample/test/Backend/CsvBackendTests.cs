@@ -908,6 +908,42 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void GetSpecialColumnsReturnsThePrimaryKeyColumn()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse response = backend.GetSpecialColumns(
+                connectionId, 1, null, null, "customers", 1, 0, 0, 0);
+            Assert.True(response.Success);
+            Assert.Equal(8, response.Result.Columns.Count);
+            List<Row> rows = CollectColumns(backend, connectionId, 1, response);
+            Assert.Single(rows);
+            Assert.Equal(0L, rows[0].Cells[0].Value.Integer);
+            Assert.Equal("customer_id", rows[0].Cells[1].Value.Text);
+            Assert.Equal(4L, rows[0].Cells[2].Value.Integer);
+            Assert.Equal("INTEGER", rows[0].Cells[3].Value.Text);
+            Assert.Equal(10L, rows[0].Cells[4].Value.Integer);
+            Assert.Equal(4L, rows[0].Cells[5].Value.Integer);
+            Assert.Equal(0L, rows[0].Cells[6].Value.Integer);
+            Assert.Equal(1L, rows[0].Cells[7].Value.Integer);
+        }
+
+        [Fact]
+        public void GetSpecialColumnsRowverAndOtherScopesAreEmpty()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            Assert.Empty(backend.GetSpecialColumns(
+                connectionId, 1, null, null, "customers", 2, 0, 0, 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 1).Success);
+            Assert.Empty(backend.GetSpecialColumns(
+                connectionId, 2, null, null, "customers", 1, 1, 0, 0).Page.Rows);
+            Assert.True(backend.FreeStmt(connectionId, 2).Success);
+            Assert.Empty(backend.GetSpecialColumns(
+                connectionId, 3, null, null, "c%", 1, 0, 0, 0).Page.Rows);
+        }
+
+        [Fact]
         public void GetProceduresReturnsTheSampleCatalog()
         {
             (CsvBackend backend, ulong connectionId) = Connected();

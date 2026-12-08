@@ -918,6 +918,24 @@ pub trait DriverApi {
         reserved: SQLUSMALLINT,
     ) -> SQLRETURN;
 
+    /// `SQLSpecialColumns`: the return code. The catalog/schema filters carry
+    /// their null/NTS/explicit shape (the null pointer is unconstrained) and
+    /// the required table filter carries its text. `identifier_type` is
+    /// `SQL_BEST_ROWID`/`SQL_ROWVER`; `scope` and `nullable` are forwarded
+    /// verbatim. The catalog result set is read with the existing metadata and
+    /// fetch methods.
+    #[allow(clippy::too_many_arguments)]
+    fn special_columns(
+        &self,
+        stmt: SQLHSTMT,
+        identifier_type: SQLSMALLINT,
+        catalog: FilterArg,
+        schema: FilterArg,
+        table: FilterArg,
+        scope: SQLSMALLINT,
+        nullable: SQLSMALLINT,
+    ) -> SQLRETURN;
+
     /// `SQLProcedures`: the return code. All three filters carry their
     /// null/NTS/explicit shape (the null pointer is unconstrained); the catalog
     /// is a literal value and the schema/procedure names are search patterns
@@ -1599,6 +1617,28 @@ impl DriverApi for LibraryDriver {
         statistics(stmt, catalog, schema, table, unique, reserved)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn special_columns(
+        &self,
+        stmt: SQLHSTMT,
+        identifier_type: SQLSMALLINT,
+        catalog: FilterArg,
+        schema: FilterArg,
+        table: FilterArg,
+        scope: SQLSMALLINT,
+        nullable: SQLSMALLINT,
+    ) -> SQLRETURN {
+        special_columns(
+            stmt,
+            identifier_type,
+            catalog,
+            schema,
+            table,
+            scope,
+            nullable,
+        )
+    }
+
     fn procedures(
         &self,
         stmt: SQLHSTMT,
@@ -1881,6 +1921,18 @@ type StatisticsFn = unsafe extern "system" fn(
     SQLUSMALLINT,
     SQLUSMALLINT,
 ) -> SQLRETURN;
+type SpecialColumnsFn = unsafe extern "system" fn(
+    SQLHSTMT,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    *mut SQLCHAR,
+    SQLSMALLINT,
+    SQLSMALLINT,
+    SQLSMALLINT,
+) -> SQLRETURN;
 type ProceduresFn = unsafe extern "system" fn(
     SQLHSTMT,
     *mut SQLCHAR,
@@ -2134,6 +2186,7 @@ pub struct DllDriver {
     primary_keys: PrimaryKeysFn,
     foreign_keys: ForeignKeysFn,
     statistics: StatisticsFn,
+    special_columns: SpecialColumnsFn,
     procedures: ProceduresFn,
     table_privileges: TablePrivilegesFn,
     column_privileges: ColumnPrivilegesFn,
@@ -2230,6 +2283,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLForeignKeys: {error}"))?;
         let statistics = *unsafe { library.get::<StatisticsFn>(b"SQLStatistics\0") }
             .map_err(|error| format!("missing SQLStatistics: {error}"))?;
+        let special_columns = *unsafe { library.get::<SpecialColumnsFn>(b"SQLSpecialColumns\0") }
+            .map_err(|error| format!("missing SQLSpecialColumns: {error}"))?;
         let procedures = *unsafe { library.get::<ProceduresFn>(b"SQLProcedures\0") }
             .map_err(|error| format!("missing SQLProcedures: {error}"))?;
         let table_privileges =
@@ -2307,6 +2362,7 @@ impl DllDriver {
             primary_keys,
             foreign_keys,
             statistics,
+            special_columns,
             procedures,
             table_privileges,
             column_privileges,
@@ -3232,6 +3288,38 @@ impl DriverApi for DllDriver {
                 table_len,
                 unique,
                 reserved,
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn special_columns(
+        &self,
+        stmt: SQLHSTMT,
+        identifier_type: SQLSMALLINT,
+        mut catalog: FilterArg,
+        mut schema: FilterArg,
+        mut table: FilterArg,
+        scope: SQLSMALLINT,
+        nullable: SQLSMALLINT,
+    ) -> SQLRETURN {
+        let (catalog_ptr, catalog_len) = catalog.pointer_length();
+        let (schema_ptr, schema_len) = schema.pointer_length();
+        let (table_ptr, table_len) = table.pointer_length();
+        // SAFETY: the statement handle is live and each non-null filter buffer
+        // is readable for its length (or NUL-terminated for SQL_NTS).
+        unsafe {
+            (self.special_columns)(
+                stmt,
+                identifier_type,
+                catalog_ptr,
+                catalog_len,
+                schema_ptr,
+                schema_len,
+                table_ptr,
+                table_len,
+                scope,
+                nullable,
             )
         }
     }
@@ -4653,6 +4741,41 @@ pub fn statistics(
             table_len,
             unique,
             reserved,
+        )
+    }
+}
+
+/// `SQLSpecialColumns`: the catalog result set is read with the existing
+/// metadata and fetch methods. The catalog/schema filters carry their
+/// null/NTS/explicit shape; the table filter is required. `identifier_type`,
+/// `scope`, and `nullable` are forwarded.
+#[allow(clippy::too_many_arguments)]
+pub fn special_columns(
+    stmt: SQLHSTMT,
+    identifier_type: SQLSMALLINT,
+    mut catalog: FilterArg,
+    mut schema: FilterArg,
+    mut table: FilterArg,
+    scope: SQLSMALLINT,
+    nullable: SQLSMALLINT,
+) -> SQLRETURN {
+    let (catalog_ptr, catalog_len) = catalog.pointer_length();
+    let (schema_ptr, schema_len) = schema.pointer_length();
+    let (table_ptr, table_len) = table.pointer_length();
+    // SAFETY: the statement handle is live and each non-null filter buffer is
+    // readable for its length (or NUL-terminated for SQL_NTS).
+    unsafe {
+        SQLSpecialColumns(
+            stmt,
+            identifier_type,
+            catalog_ptr,
+            catalog_len,
+            schema_ptr,
+            schema_len,
+            table_ptr,
+            table_len,
+            scope,
+            nullable,
         )
     }
 }

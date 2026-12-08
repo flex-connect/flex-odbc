@@ -21,7 +21,9 @@
 //!   rejects every `execute`, `prepare-fail` rejects every `prepare`,
 //!   `tables-fail` rejects every `get_tables`, `columns-fail` rejects every
 //!   `get_columns`, `primary-keys-fail` rejects every `get_primary_keys`,
-//!   `statistics-fail` rejects every `get_statistics`, `procedures-fail`
+//!   `statistics-fail` rejects every `get_statistics`,
+//!   `special-columns-fail` rejects every `get_special_columns`,
+//!   `procedures-fail`
 //!   rejects every `get_procedures`, `table-privileges-fail` rejects every
 //!   `get_table_privileges`, `column-privileges-fail` rejects every
 //!   `get_column_privileges`, `procedure-columns-fail` rejects every
@@ -89,6 +91,11 @@ const SQL_TABLE_STAT: i64 = 0;
 const SQL_INDEX_CLUSTERED: i64 = 1;
 const SQL_INDEX_UNIQUE: u32 = 0;
 const SQL_INDEX_ALL: u32 = 1;
+/// `SQLSpecialColumns.IdentifierType` and `Scope` values, plus the sample
+/// primary-key columns' `PSEUDO_COLUMN` code.
+const SQL_BEST_ROWID: u32 = 1;
+const SQL_SCOPE_CURROW: u32 = 0;
+const SQL_PC_NOT_PSEUDO: i64 = 1;
 const SQL_WVARCHAR: i32 = -9;
 const SQL_TYPE_TIMESTAMP: i32 = 93;
 const SQL_DECIMAL: i32 = 3;
@@ -826,6 +833,7 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::GetPrimaryKeys(_) => "get_primary_keys",
         request::Body::GetForeignKeys(_) => "get_foreign_keys",
         request::Body::GetStatistics(_) => "get_statistics",
+        request::Body::GetSpecialColumns(_) => "get_special_columns",
         request::Body::GetProcedures(_) => "get_procedures",
         request::Body::GetProcedureColumns(_) => "get_procedure_columns",
         request::Body::GetTablePrivileges(_) => "get_table_privileges",
@@ -1419,6 +1427,77 @@ fn filtered_statistics(
             }
             rows
         })
+        .collect()
+}
+
+/// The eight reference columns of a `SQLSpecialColumns` result set. `SCOPE`,
+/// `DATA_TYPE`, `DECIMAL_DIGITS`, and `PSEUDO_COLUMN` are `SQL_SMALLINT`,
+/// `COLUMN_NAME` and `TYPE_NAME` are `SQL_WVARCHAR`, and the sizes are
+/// `SQL_INTEGER`.
+fn special_columns_result() -> ResultMeta {
+    let column = |name: &str, type_code: i32, column_size: u64, nullable: bool| Column {
+        name: name.to_owned(),
+        type_code,
+        column_size,
+        decimal_digits: 0,
+        nullable,
+    };
+    ResultMeta {
+        columns: vec![
+            column("SCOPE", SQL_SMALLINT, 5, true),
+            column("COLUMN_NAME", SQL_WVARCHAR, 128, false),
+            column("DATA_TYPE", SQL_SMALLINT, 5, false),
+            column("TYPE_NAME", SQL_WVARCHAR, 128, false),
+            column("COLUMN_SIZE", SQL_INTEGER, 10, true),
+            column("BUFFER_LENGTH", SQL_INTEGER, 10, true),
+            column("DECIMAL_DIGITS", SQL_SMALLINT, 5, true),
+            column("PSEUDO_COLUMN", SQL_SMALLINT, 5, true),
+        ],
+    }
+}
+
+/// One `SQL_BEST_ROWID` row for a sample primary-key column: the current-row
+/// scope, `SQL_INTEGER` type metadata, and a non-pseudo-column code.
+fn special_column_row(column: &str) -> Row {
+    Row {
+        cells: vec![
+            integer_cell(i64::from(SQL_SCOPE_CURROW)),
+            text_cell(column),
+            integer_cell(i64::from(SQL_INTEGER)),
+            text_cell("INTEGER"),
+            integer_cell(10),
+            integer_cell(4),
+            integer_cell(0),
+            integer_cell(SQL_PC_NOT_PSEUDO),
+        ],
+    }
+}
+
+/// Apply the `SQLSpecialColumns` arguments to the sample catalog.
+///
+/// All three names are literal values, not search patterns. The sample has no
+/// catalog or schema, so only a null filter matches there. Only
+/// `SQL_BEST_ROWID` with `SQL_SCOPE_CURROW` returns rows; `SQL_ROWVER`, any
+/// other scope, and a non-matching table are a successful, empty result set.
+/// The sample's primary-key columns are non-null, so `SQL_NO_NULLS` does not
+/// exclude them.
+fn filtered_special_columns(
+    catalog: &Option<String>,
+    schema: &Option<String>,
+    table: &str,
+    identifier_type: u32,
+    scope: u32,
+) -> Vec<Row> {
+    if identifier_type != SQL_BEST_ROWID || scope != SQL_SCOPE_CURROW {
+        return Vec::new();
+    }
+    if !catalog_or_schema_matches(catalog) || !catalog_or_schema_matches(schema) {
+        return Vec::new();
+    }
+    SAMPLE_PRIMARY_KEYS
+        .iter()
+        .filter(|key| key.table == table)
+        .map(|key| special_column_row(key.column))
         .collect()
 }
 
@@ -3521,6 +3600,66 @@ fn main() {
                     }
                 }
             }
+            request::Body::GetSpecialColumns(columns) => {
+                match session.connections.get(&columns.connection_id) {
+                    None => operation(
+                        request_id,
+                        false,
+                        "HY000",
+                        "unknown connection id",
+                        columns.connection_id,
+                        None,
+                    ),
+                    Some(false) => operation(
+                        request_id,
+                        false,
+                        "08003",
+                        "connection not open",
+                        columns.connection_id,
+                        None,
+                    ),
+                    Some(true) if mode == "special-columns-fail" => {
+                        let state =
+                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+                        let message = env_var("MOCK_SIDECAR_MESSAGE")
+                            .unwrap_or_else(|| "mock get_special_columns failure".to_owned());
+                        operation(
+                            request_id,
+                            false,
+                            &state,
+                            &message,
+                            columns.connection_id,
+                            None,
+                        )
+                    }
+                    Some(true) if session.is_busy(columns.connection_id, columns.statement_id) => {
+                        busy_operation(request_id, columns.connection_id)
+                    }
+                    Some(true) => {
+                        // A catalog call replaces the statement's query state.
+                        let key = (columns.connection_id, columns.statement_id);
+                        session.pending_fetch.remove(&key);
+                        session.prepared.remove(&key);
+                        let rows = filtered_special_columns(
+                            &columns.catalog,
+                            &columns.schema,
+                            &columns.table,
+                            columns.identifier_type,
+                            columns.scope,
+                        );
+                        let mut cursor = CatalogCursor { rows, next: 0 };
+                        let page = cursor.take_page(columns.max_rows);
+                        session.catalog_cursors.insert(key, cursor);
+                        session.activate(columns.connection_id, columns.statement_id);
+                        result_operation(
+                            request_id,
+                            columns.connection_id,
+                            special_columns_result(),
+                            page,
+                        )
+                    }
+                }
+            }
             request::Body::GetProcedures(procedures) => {
                 match session.connections.get(&procedures.connection_id) {
                     None => operation(
@@ -4664,6 +4803,128 @@ mod tests {
         assert_eq!(text_cell_value(&index[8]), Some("customer_id"));
         assert_eq!(text_cell_value(&index[9]), Some("A"));
         assert!(index[12].null);
+    }
+
+    #[test]
+    fn special_columns_result_has_the_eight_reference_columns() {
+        let columns = special_columns_result().columns;
+        let names: Vec<&str> = columns.iter().map(|column| column.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "SCOPE",
+                "COLUMN_NAME",
+                "DATA_TYPE",
+                "TYPE_NAME",
+                "COLUMN_SIZE",
+                "BUFFER_LENGTH",
+                "DECIMAL_DIGITS",
+                "PSEUDO_COLUMN",
+            ]
+        );
+        let type_codes: Vec<i32> = columns.iter().map(|column| column.type_code).collect();
+        assert_eq!(
+            type_codes,
+            [
+                SQL_SMALLINT,
+                SQL_WVARCHAR,
+                SQL_SMALLINT,
+                SQL_WVARCHAR,
+                SQL_INTEGER,
+                SQL_INTEGER,
+                SQL_SMALLINT,
+                SQL_SMALLINT,
+            ]
+        );
+    }
+
+    #[test]
+    fn special_columns_filters_are_literal_and_scope_bound() {
+        let names = |rows: &[Row]| -> Vec<String> {
+            rows.iter()
+                .map(|row| {
+                    text_cell_value(&row.cells[1])
+                        .expect("COLUMN_NAME is not NULL")
+                        .to_owned()
+                })
+                .collect()
+        };
+
+        assert_eq!(
+            names(&filtered_special_columns(
+                &None,
+                &None,
+                "customers",
+                SQL_BEST_ROWID,
+                SQL_SCOPE_CURROW,
+            )),
+            ["customer_id"]
+        );
+        assert_eq!(
+            names(&filtered_special_columns(
+                &None,
+                &None,
+                "orders",
+                SQL_BEST_ROWID,
+                SQL_SCOPE_CURROW,
+            )),
+            ["order_id"]
+        );
+        // SQL_ROWVER and any other scope are a successful, empty result set.
+        assert!(
+            filtered_special_columns(&None, &None, "customers", 2, SQL_SCOPE_CURROW).is_empty()
+        );
+        assert!(filtered_special_columns(&None, &None, "customers", SQL_BEST_ROWID, 1).is_empty());
+        assert!(filtered_special_columns(&None, &None, "customers", SQL_BEST_ROWID, 2).is_empty());
+        // The table is literal, not a search pattern.
+        assert!(
+            filtered_special_columns(&None, &None, "c%", SQL_BEST_ROWID, SQL_SCOPE_CURROW)
+                .is_empty()
+        );
+        assert!(
+            filtered_special_columns(&None, &None, "order_", SQL_BEST_ROWID, SQL_SCOPE_CURROW)
+                .is_empty()
+        );
+        assert!(
+            filtered_special_columns(&None, &None, "", SQL_BEST_ROWID, SQL_SCOPE_CURROW).is_empty()
+        );
+        // The sample catalog has no catalog or schema name.
+        assert!(
+            filtered_special_columns(
+                &Some("flex_odbc_test".to_owned()),
+                &None,
+                "customers",
+                SQL_BEST_ROWID,
+                SQL_SCOPE_CURROW,
+            )
+            .is_empty()
+        );
+        assert!(
+            filtered_special_columns(
+                &None,
+                &Some("dbo".to_owned()),
+                "customers",
+                SQL_BEST_ROWID,
+                SQL_SCOPE_CURROW,
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn special_column_rows_carry_the_primary_key_metadata() {
+        let rows =
+            filtered_special_columns(&None, &None, "customers", SQL_BEST_ROWID, SQL_SCOPE_CURROW);
+        assert_eq!(rows.len(), 1);
+        let cells = &rows[0].cells;
+        assert_eq!(integer_cell_value(&cells[0]), Some(0));
+        assert_eq!(text_cell_value(&cells[1]), Some("customer_id"));
+        assert_eq!(integer_cell_value(&cells[2]), Some(4));
+        assert_eq!(text_cell_value(&cells[3]), Some("INTEGER"));
+        assert_eq!(integer_cell_value(&cells[4]), Some(10));
+        assert_eq!(integer_cell_value(&cells[5]), Some(4));
+        assert_eq!(integer_cell_value(&cells[6]), Some(0));
+        assert_eq!(integer_cell_value(&cells[7]), Some(SQL_PC_NOT_PSEUDO));
     }
 
     #[test]
