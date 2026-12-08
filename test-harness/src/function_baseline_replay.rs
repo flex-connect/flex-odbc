@@ -427,6 +427,10 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "get_info_reserved_undefined_info_type",
         "known capture/host deviation: SQLSRV32 returns HYC00 for InfoType 999; the reference requires HY096 because 999 is in the ODBC-reserved low block 0-999 and ODBC 3.5 defines no InfoType 999 (docs/deferred.md)",
     ),
+    (
+        "get_data_null_indicator",
+        "the replay mapping's SQLGetData always supplies an indicator and the host returns SQL_SUCCESS/SQL_NULL_DATA for a NULL cell with a null indicator; the coder extends the mapping with the captured nullIndicator argument and implements 22002 (docs/test-specs/phase-2/sql-get-data.md, docs/deferred.md)",
+    ),
 ];
 
 /// Whether the replay policy admits a scenario.

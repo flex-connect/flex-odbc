@@ -5274,7 +5274,9 @@ internal sealed class ScenarioContext
         ushort column,
         short targetType,
         int bufferLength,
-        string[]? match = null)
+        string[]? match = null,
+        bool nullIndicator = false,
+        bool nullTarget = false)
     {
         // The driver ignores BufferLength for fixed-length C targets and
         // assumes the buffer is large enough for the C type, so allocate at
@@ -5286,33 +5288,59 @@ internal sealed class ScenarioContext
         try
         {
             nint indicator = 0;
+            IntPtr target = nullTarget ? IntPtr.Zero : buffer;
             short returnCode = Odbc.SQL_SUCCESS;
+            List<(string Key, object? Value)> args =
+            [
+                ("handle", "stmt"),
+                ("column", (int)column),
+                ("targetType", TargetTypeName(targetType)),
+                ("bufferLength", bufferLength),
+            ];
+            // Only the argument-validation scenarios carry these; adding them
+            // unconditionally would rewrite every existing SQLGetData step.
+            if (nullIndicator)
+            {
+                args.Add(("nullIndicator", true));
+            }
+            if (nullTarget)
+            {
+                args.Add(("nullTarget", true));
+            }
             return Run(
                 "get_data",
                 "SQLGetData",
-                Args(
-                    ("handle", "stmt"),
-                    ("column", (int)column),
-                    ("targetType", TargetTypeName(targetType)),
-                    ("bufferLength", bufferLength)),
+                Args(args.ToArray()),
                 "assert",
                 match ?? ["return", "sql_state"],
-                () => returnCode = Odbc.SQLGetData(
-                    statement,
-                    column,
-                    targetType,
-                    buffer,
-                    bufferLength,
-                    out indicator),
+                () => returnCode = nullIndicator
+                    ? Odbc.SQLGetDataPointer(
+                        statement,
+                        column,
+                        targetType,
+                        target,
+                        bufferLength,
+                        IntPtr.Zero)
+                    : Odbc.SQLGetData(
+                        statement,
+                        column,
+                        targetType,
+                        target,
+                        bufferLength,
+                        out indicator),
                 Odbc.SQL_HANDLE_STMT,
                 statement,
-                step => step.Result = GetDataResult(
-                    buffer,
-                    allocation,
-                    bufferLength,
-                    targetType,
-                    (long)indicator,
-                    returnCode));
+                // With no indicator or no target there is no observable write,
+                // and the reference leaves the buffers undefined on an error.
+                step => step.Result = nullIndicator || nullTarget
+                    ? null
+                    : GetDataResult(
+                        buffer,
+                        allocation,
+                        bufferLength,
+                        targetType,
+                        (long)indicator,
+                        returnCode));
         }
         finally
         {

@@ -15,7 +15,111 @@ data until `SQLFetch` has positioned the cursor.
 
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17
 
-Key reference points used here:
+## Reference digest
+
+Verbatim from the page above. Do not paraphrase.
+
+### Syntax
+
+```cpp
+SQLRETURN SQLGetData(
+     SQLHSTMT       StatementHandle,
+     SQLUSMALLINT   Col_or_Param_Num,
+     SQLSMALLINT    TargetType,
+     SQLPOINTER     TargetValuePtr,
+     SQLLEN         BufferLength,
+     SQLLEN *       StrLen_or_IndPtr);
+```
+
+### Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_NO_DATA, SQL_STILL_EXECUTING,
+SQL_ERROR, or SQL_INVALID_HANDLE.
+
+### SQLSTATE
+
+When **SQLGetData** returns either SQL_ERROR or SQL_SUCCESS_WITH_INFO, an
+associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a
+*HandleType* of SQL_HANDLE_STMT and a *Handle* of *StatementHandle*. The
+following table lists the SQLSTATE values commonly returned by **SQLGetData**
+and explains each one in the context of this function; the notation "(DM)"
+precedes the descriptions of SQLSTATEs returned by the Driver Manager. The
+return code associated with each SQLSTATE value is SQL_ERROR, unless noted
+otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 01004 | String data, right truncated | Not all of the data for the specified column, *Col_or_Param_Num*, could be retrieved in a single call to the function. SQL_NO_TOTAL or the length of the data remaining in the specified column prior to the current call to **SQLGetData** is returned in \**StrLen_or_IndPtr*. (Function returns SQL_SUCCESS_WITH_INFO.) For more information on using multiple calls to **SQLGetData** for a single column, see "Comments." |
+| 01S07 | Fractional truncation | The data returned for one or more columns was truncated. For numeric data types, the fractional part of the number was truncated. For time, timestamp, and interval data types containing a time component, the fractional portion of the time was truncated. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 07006 | Restricted data type attribute violation | The data value of a column in the result set cannot be converted to the C data type specified by the argument *TargetType*. |
+| 07009 | Invalid descriptor index | The value specified for the argument *Col_or_Param_Num* was 0, and the SQL_ATTR_USE_BOOKMARKS statement attribute was set to SQL_UB_OFF. The value specified for the argument *Col_or_Param_Num* was greater than the number of columns in the result set. The *Col_or_Param_Num* value was not equal to the ordinal of the parameter that is available. (DM) The specified column was bound. This description does not apply to drivers that return the SQL_GD_BOUND bitmask for the SQL_GETDATA_EXTENSIONS option in **SQLGetInfo**. (DM) The number of the specified column was less than or equal to the number of the highest bound column. This description does not apply to drivers that return the SQL_GD_ANY_COLUMN bitmask for the SQL_GETDATA_EXTENSIONS option in **SQLGetInfo**. (DM) The application has already called **SQLGetData** for the current row; the number of the column specified in the current call was less than the number of the column specified in the preceding call; and the driver does not return the SQL_GD_ANY_ORDER bitmask for the SQL_GETDATA_EXTENSIONS option in **SQLGetInfo**. (DM) The *TargetType* argument was SQL_ARD_TYPE, and the *Col_or_Param_Num* descriptor record in the ARD failed the consistency check. (DM) The *TargetType* argument was SQL_ARD_TYPE, and the value in the SQL_DESC_COUNT field of the ARD was less than the *Col_or_Param_Num* argument. |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| 22002 | Indicator variable required but not supplied | *StrLen_or_IndPtr* was a null pointer and NULL data was retrieved. |
+| 22003 | Numeric value out of range | Returning the numeric value (as numeric or string) for the column would have caused the whole (as opposed to fractional) part of the number to be truncated. For more information, see Appendix D: Data Types. |
+| 22007 | Invalid datetime format | The character column in the result set was bound to a C date, time, or timestamp structure, and the value in the column was an invalid date, time, or timestamp, respectively. For more information, see Appendix D: Data Types. |
+| 22012 | Division by zero | A value from an arithmetic expression that resulted in division by zero was returned. |
+| 22015 | Interval field overflow | Assigning from an exact numeric or interval SQL type to an interval C type caused a loss of significant digits in the leading field. When returning data to an interval C type, there was no representation of the value of the SQL type in the interval C type. |
+| 22018 | Invalid character value for cast specification | A character column in the result set was returned to a character C buffer, and the column contained a character for which there was no representation in the character set of the buffer. The C type was an exact or approximate numeric, a datetime, or an interval data type; the SQL type of the column was a character data type; and the value in the column was not a valid literal of the bound C type. |
+| 24000 | Invalid cursor state | (DM) The function was called without first calling **SQLFetch** or **SQLFetchScroll** to position the cursor on the row of data required. (DM) The *StatementHandle* was in an executed state, but no result set was associated with the *StatementHandle*. A cursor was open on the *StatementHandle* and **SQLFetch** or **SQLFetchScroll** had been called, but the cursor was positioned before the start of the result set or after the end of the result set. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY003 | Program type out of range | (DM) The argument *TargetType* was not a valid data type, SQL_C_DEFAULT, SQL_ARD_TYPE (in case of retrieving column data), or SQL_APD_TYPE (in case of retrieving parameter data). (DM) The argument *Col_or_Param_Num* was 0, and the argument *TargetType* was not SQL_C_BOOKMARK for a fixed-length bookmark or SQL_C_VARBOOKMARK for a variable-length bookmark. |
+| HY008 | Operation canceled | Asynchronous processing was enabled for the *StatementHandle*. The function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle*, and then the function was called again on the *StatementHandle*. The function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle* from a different thread in a multithread application, and then the function was called again on the *StatementHandle*. |
+| HY009 | Invalid use of null pointer | (DM) The argument *TargetValuePtr* was a null pointer. |
+| HY010 | Function sequence error | (DM) The specified *StatementHandle* was not in an executed state. The function was called without first calling **SQLExecDirect**, **SQLExecute** or a catalog function. (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. This asynchronous function was still executing when the **SQLGetData** function was called. (DM) An asynchronously executing function (not this one) was called for the *StatementHandle* and was still executing when this function was called. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL_NEED_DATA. This function was called before data was sent for all data-at-execution parameters or columns. (DM) The *StatementHandle* was in an executed state, but no result set was associated with the *StatementHandle*. A call to **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** returned SQL_PARAM_DATA_AVAILABLE, but **SQLGetData** was called, instead of **SQLParamData**. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY090 | Invalid string or buffer length | (DM) The value specified for argument *BufferLength* was less than 0. The value specified for argument *BufferLength* was less than 4, the *Col_or_Param_Num* argument was set to 0, and the driver was an ODBC 2.*x* driver. |
+| HY109 | Invalid cursor position | The cursor was positioned (by **SQLSetPos**, **SQLFetch**, **SQLFetchScroll**, or **SQLBulkOperations**) on a row that had been deleted or could not be fetched. The cursor was a forward-only cursor, and the rowset size was greater than one. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see **SQLEndTran Function**. |
+| HYC00 | Optional feature not implemented | The driver or data source does not support use of **SQLGetData** with multiple rows in **SQLFetchScroll**. This description does not apply to drivers that return the SQL_GD_BLOCK bitmask for the SQL_GETDATA_EXTENSIONS option in **SQLGetInfo**. The driver or data source does not support the conversion specified by the combination of the *TargetType* argument and the SQL data type of the corresponding column. This error applies only when the SQL data type of the column was mapped to a driver-specific SQL data type. The driver supports only ODBC 2.*x*, and the argument *TargetType* was one of the following: SQL_C_NUMERIC SQL_C_SBIGINT SQL_C_UBIGINT and any of the interval C data types listed in C Data Types in Appendix D: Data Types. The driver only supports ODBC versions prior to 3.50, and the argument *TargetType* was SQL_C_GUID. |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL_ATTR_CONNECTION_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver corresponding to the *StatementHandle* does not support the function. |
+| IM017 | Polling is disabled in asynchronous notification mode | Whenever the notification model is used, polling is disabled. |
+| IM018 | **SQLCompleteAsync** has not been called to complete the previous asynchronous operation on this handle. | If the previous function call on the handle returns SQL_STILL_EXECUTING and if notification mode is enabled, **SQLCompleteAsync** must be called on the handle to do post-processing and complete the operation. |
+
+### Argument rules
+
+*TargetValuePtr* [Output] Pointer to the buffer in which to return the data.
+
+*TargetValuePtr* cannot be NULL.
+
+*BufferLength* [Input] Length of the \**TargetValuePtr* buffer in bytes.
+
+The driver uses *BufferLength* to avoid writing past the end of the
+\**TargetValuePtr* buffer when returning variable-length data, such as character
+or binary data. Note that the driver counts the null-termination character when
+returning character data to \**TargetValuePtr*. \**TargetValuePtr* must
+therefore contain space for the null-termination character, or the driver will
+truncate the data.
+
+When the driver returns fixed-length data, such as an integer or a date
+structure, the driver ignores *BufferLength* and assumes the buffer is large
+enough to hold the data. It is therefore important for the application to
+allocate a large enough buffer for fixed-length data or the driver will write
+past the end of the buffer.
+
+**SQLGetData** returns SQLSTATE HY090 (Invalid string or buffer length) when
+*BufferLength* is less than 0 but not when *BufferLength* is 0.
+
+*StrLen_or_IndPtr* [Output] Pointer to the buffer in which to return the length
+or indicator value. If this is a null pointer, no length or indicator value is
+returned. This returns an error when the data being fetched is NULL.
+
+### Retrieving Data with SQLGetData
+
+To return data for the specified column, **SQLGetData** performs the following
+sequence of steps:
+
+1. Returns SQL_NO_DATA if it has already returned all of the data for the
+   column.
+2. Sets \**StrLen_or_IndPtr* to SQL_NULL_DATA if the data is NULL. If the data
+   is NULL and *StrLen_or_IndPtr* was a null pointer, **SQLGetData** returns
+   SQLSTATE 22002 (Indicator variable required but not supplied).
+
+   If the data for the column is not NULL, **SQLGetData** proceeds to step 3.
+
+Notes drawn from the reference:
 
 - `SQLGetData(StatementHandle, ColumnNumber, TargetType, TargetValuePtr,
   BufferLength, StrLen_or_IndPtr)` returns `SQL_SUCCESS`,
@@ -31,8 +135,14 @@ Key reference points used here:
   different case: the statement is not in an executed state at all (no
   `SQLExecDirect`/`SQLExecute`).
 - For NULL data the driver sets `*StrLen_or_IndPtr` to `SQL_NULL_DATA` and
-  returns `SQL_SUCCESS`; a null indicator pointer with NULL data is `22002`
-  (out of scope: the capture helper always supplies an indicator).
+  returns `SQL_SUCCESS`. With a null indicator pointer and NULL data, step 2
+  requires `SQL_ERROR` / `22002`; `22002` is not marked (DM), so the driver
+  returns it. Covered by `get_data_null_indicator` below.
+- `TargetValuePtr` cannot be NULL. `HY009` is marked (DM), so the Driver
+  Manager screens it before the driver; there is no `BufferLength` exception.
+  `BufferLength` 0 is legal for a non-null target (`HY090` applies only to a
+  negative length). Covered by `get_data_null_target` and
+  `get_data_null_target_zero_length` below.
 - `BufferLength` less than 0 is `HY090`; `BufferLength` 0 is allowed. For
   character data, a buffer too small to hold the null-termination character
   returns `SQL_SUCCESS_WITH_INFO` / `01004` (string data, right truncated); a
@@ -187,15 +297,19 @@ exhausted. A NULL cell returns `SQL_NULL_DATA` in the indicator.
   `function_baseline_replay::replay_document`; the harness CLI runs the whole replay with
   `--replay`, and a focused conformance test can call
   `function_baseline_replay::replay_scenario` for one scenario.
-- `PENDING_REPLAY` entries this spec adds or removes: **none**. The replay
-  runner has no mapping for `SQLGetData`, so all seven scenarios are
+- `PENDING_REPLAY` entries this original fixture added: **none**. The replay
+  runner had no mapping for `SQLGetData`, so all seven scenarios were
   auto-pending; the golden set pin in `replayable_scenarios_are_the_expected_set`
-  is not edited by this fixture commit.
+  was not edited by that fixture commit. The later argument-validation
+  scenarios (`get_data_null_indicator`, `get_data_null_target`,
+  `get_data_null_target_zero_length`) are covered by "Argument validation (this
+  fixture commit)" below; that section adds one `PENDING_REPLAY` entry.
 - Assertions: `step_matches` over the steps above (only the fields named by
   each step's `match` list; setup steps skipped).
-- Fixture-commit totals against the mock: **20 passed, 34 pending, 0 failed**
-  (54 policy-admitted scenarios = 20 replayable + 31 auto-pending + 3 explicit
-  `PENDING_REPLAY`).
+- Fixture-commit totals against the mock at the original landing: **20 passed,
+  34 pending, 0 failed** (54 policy-admitted scenarios = 20 replayable + 31
+  auto-pending + 3 explicit `PENDING_REPLAY`). Current-run totals are reported
+  by the gate, not pinned here.
 
 Per-scenario outcome after the coder maps `SQLGetData` and populates the mock:
 
@@ -252,3 +366,112 @@ pass.
   (`fetch_before_execute`); this slice does not depend on them.
 - **No timeout/cancel test.** Per-request deadlines and cancellation remain
   deferred to #1 (ADR 0002).
+
+## Argument validation (this fixture commit)
+
+This commit pins the two argument-validation gaps recorded in
+`docs/deferred.md` (“SQLGetData argument-validation deviations”): NULL data with
+no indicator (`22002`) and a null character target (`HY009`). No new host or
+wire behavior is designed; the reference digest above is the normative source.
+
+### Scenarios
+
+Appended to the end of the `Fetch` domain list after `get_data_null_repeated`
+(the catalog order is insertion-only):
+
+- `get_data_null_indicator` (flex / portable) — execute
+  `select cast(null as int) as nullable_value`, fetch, then
+  `SQLGetData(stmt, 1, SQL_C_CHAR, 64, StrLen_or_IndPtr = NULL)`. Captures
+  `SQL_ERROR` / `22002` from the SQL Server driver (origin `driver`, native
+  error 0).
+- `get_data_null_target` (flex / dm) — same result and row, then
+  `SQLGetData(stmt, 1, SQL_C_CHAR, 64, TargetValuePtr = NULL)`. Captures
+  `SQL_ERROR` / `HY009` from the Driver Manager.
+- `get_data_null_target_zero_length` (flex / dm) — the same call with
+  `BufferLength = 0`. Captures `SQL_ERROR` / `HY009`, proving there is no
+  zero-length exception.
+
+`ScenarioContext.GetData` gained `nullIndicator` and `nullTarget` flags and
+records `"nullIndicator": true` / `"nullTarget": true` in the step args only
+when set, so every existing `SQLGetData` step keeps its captured args. The
+helper records no `result` for those calls (there is no observable write, and
+the reference leaves the buffer undefined after an error). `Odbc32` gained
+`SQLGetDataPointer`, the same `SQLGetData` entrypoint with an explicit
+indicator pointer.
+
+### Expected outcomes
+
+Only assert steps are asserted; the `alloc_*`, `set_env_attr`, and `connect`
+setup steps are skipped. All three scenarios use the same two assert steps
+before the call (`exec_direct` and `fetch`, both `SQL_SUCCESS`, matching
+`return`).
+
+| Scenario | Call | Return | SQLSTATE | Match |
+|---|---|---|---|---|
+| `get_data_null_indicator` | `SQLGetData(stmt, 1, SQL_C_CHAR, 64, NULL)` | `SQL_ERROR` | `22002` | return, sql_state |
+| `get_data_null_target` | `SQLGetData(stmt, 1, SQL_C_CHAR, 64, target NULL)` | `SQL_ERROR` | `HY009` | return, sql_state |
+| `get_data_null_target_zero_length` | `SQLGetData(stmt, 1, SQL_C_CHAR, 0, target NULL)` | `SQL_ERROR` | `HY009` | return, sql_state |
+
+Captured detail the coder needs:
+
+- `22002` is returned by the SQL Server driver, not the Driver Manager, and is
+  not marked (DM) in the reference. Only the SQLSTATE is asserted; the driver
+  message text is recorded and never matched.
+- `HY009` is marked (DM); the captured message is
+  “[Microsoft][ODBC Driver Manager] Invalid argument value”. The Driver
+  Manager screens both null-target calls before the driver is entered, which is
+  why they are `dm` and reference-only.
+- The null-target calls are made on a fetched row with a NULL cell; that does
+  not matter because the DM rejects the null target before the driver. A
+  non-null cell would capture the same SQLSTATE.
+
+### Host behavior implied
+
+The host must reproduce the reference for direct-FFI callers, which bypass the
+Driver Manager:
+
+1. In `result_set::get_data`, the step-1 consumed-column check stays first: a
+   column already returned (including a NULL cell consumed by an earlier read)
+   answers `SQL_NO_DATA`. Only then, if the cell is NULL and
+   `StrLen_or_IndPtr` is null, record `SQL_ERROR` / `22002`; do not fall through
+   to the `SQL_SUCCESS` / `SQL_NULL_DATA` path.
+2. A null `TargetValuePtr` is `SQL_ERROR` / `HY009` for a character target
+   regardless of `BufferLength`, including 0. The current character-target
+   check only rejects a null target when `BufferLength > 0`; remove that
+   exception. `BufferLength` 0 with a non-null target stays legal (the existing
+   `get_data_buffer_length_zero` scenario must stay green), and a negative
+   `BufferLength` stays `HY090`.
+3. Fixed-length targets already reject a null target unconditionally; keep
+   that behavior.
+
+### Replay plan
+
+- `DriverApi` methods needed: the existing `get_data_bytes` mapping must gain
+  the captured `nullIndicator` argument so it can pass a null
+  `StrLen_or_IndPtr` (a nullable-indicator variant of the call). The null-target
+  scenarios are never replayed, so their `nullTarget` argument needs no mapping.
+- Fixture commit: `get_data_null_indicator` is in `PENDING_REPLAY` with the
+  reason that the mapping always supplies an indicator and the host currently
+  returns `SQL_SUCCESS` / `SQL_NULL_DATA`; the other two are `flex` / `dm`,
+  which the replay policy does not admit, so they are reference-only. The
+  golden set is unchanged.
+- After the coder adds the mapping variant and implements the two checks, the
+  `PENDING_REPLAY` entry must be removed in the same commit and
+  `get_data_null_indicator` enters the golden set. The staleness test will name
+  the entry if it is left behind.
+- Replay test location: `function_baselines_replay::replay_document` in
+  `test-harness/src/function_baseline_replay.rs`; the coverage and golden-set
+  pins are `every_flex_portable_scenario_is_replayed_or_pending`,
+  `pending_entries_name_real_flex_portable_scenarios`, and
+  `replayable_scenarios_are_the_expected_set` in that module.
+- Assertions: `step_matches` over the table above (setup skipped).
+- Fixture-commit verification: `cargo test -q -p flex-odbc-test-harness --
+  --test-threads=1` passes (53 lib tests, plus the integration suites).
+
+### Conflicts / pending
+
+- No reference/capture conflict. The SQL Server driver returns `22002` for the
+  null indicator exactly as the reference requires, and the Driver Manager
+  returns `HY009` for the null target at both `BufferLength` values.
+- `get_data_null_indicator` is pending only on the coder's mapping variant and
+  the host `22002` check; the capture itself is final.
