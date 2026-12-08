@@ -2421,7 +2421,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: add capture scenarios and extend the descriptor field model. The
   host follows the captured contract for now.
 
-### 2026-12-08 — SQLSetDescField DATA_PTR consistency check (`HY021`) — resolved for SQLSetDescField; SQLCopyDesc/SQLSetDescRec reuse open
+### 2026-12-08 — SQLSetDescField DATA_PTR consistency check (`HY021`) — resolved for SQLSetDescField and SQLSetDescRec; SQLCopyDesc reuse open
 - Found by: odbc-coder, while implementing `SQLSetDescField` (Phase 5)
 - Observed: the reference runs a descriptor consistency check when
   `SQL_DESC_DATA_PTR` is set on an APD, ARD, or IPD and returns `HY021` on an
@@ -2449,12 +2449,16 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   IPD not-stored capture is golden, and an ARD fixed-size binding derives its
   declared length from the C type size rather than the ignored
   `BufferLength`.
-- Remaining: `SQLCopyDesc` and `SQLSetDescRec` still set or copy
-  `SQL_DESC_DATA_PTR` without calling the helper; both are separate queued
-  tasks (D18). The SQLSetDescRec consistency list's datetime/interval-code,
-  precision, and scale bullets are also deferred: the host record carries
-  precision and scale, but this slice implements only the type and
-  octet-length parts.
+- Resolved for `SQLSetDescRec` (2026-12-08): the shared validation core
+  (`check_data_ptr_index` + `check_data_ptr_values`) runs on every
+  `SQLSetDescRec` call with the incoming `Type`/`Length`; a passing IPD write
+  does not store `DATA_PTR`, and record 0/negative records stay `07009` with
+  the IRD `HY016` first.
+- Remaining: `SQLCopyDesc` still copies `SQL_DESC_DATA_PTR` without calling
+  the helper; it is a separate queued task (D18). The SQLSetDescRec
+  consistency list's datetime/interval-code, precision, and scale bullets
+  are also deferred: the host record carries precision and scale, but the
+  check implements only the type and octet-length parts.
 
 ## SQLSetDescFieldW (Phase 5)
 
@@ -2565,23 +2569,44 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   deviation. The coder implements the rule and its unit tests; no host
   implementation is added by the fixture.
 
-### 2026-12-06 — SQLSetDescRec SubType, bookmark records, and HY021 are uncaptured — open
+### 2026-12-06 — SQLSetDescRec SubType, bookmark records, and HY021 are uncaptured — captured 2026-12-08; models deferred
 - Found by: odbc-tester (capture) and odbc-reviewer (implicit ARD), while
   delivering `SQLSetDescRec` (Phase 5)
-- Observed: the fixture covers Type, Length, Precision, Scale, the three
-  deferred pointers, count growth, and the captured error paths. It does not
-  capture the `SQL_DESC_DATETIME_INTERVAL_CODE` write (`Type`
+- Observed (2026-12-06): the fixture covered Type, Length, Precision, Scale,
+  the three deferred pointers, count growth, and the captured error paths. It
+  did not capture the `SQL_DESC_DATETIME_INTERVAL_CODE` write (`Type`
   SQL_DATETIME/SQL_INTERVAL with a datetime/interval SubType), an explicit
   descriptor RecNumber 0 (the ADR 0006 record model has no bookmark record),
   an implicit ARD RecNumber 0, or the `HY021` consistency-check failure. The
   reference's `07009` row lists RecNumber 0 for an implicitly allocated APD and
   for an IPD, and a negative record; it does not list an implicit ARD record 0
   (an ARD bookmark binds the bookmark column) and exempts an explicitly
-  allocated application descriptor. The host currently returns `07009` for
-  every `RecNumber <= 0` because no descriptor kind carries a bookmark record,
-  so the implicit-ARD and explicit-descriptor bookmark writes are unmodeled.
-- Needed: a separate capture and bookmark-record model extension if the
-  architect wants those rules in a later slice; no expectation is asserted now.
+  allocated application descriptor.
+- Captured (2026-12-08, `docs/test-specs/phase-5/sql-set-desc-rec.md`):
+  - `set_desc_rec_datetime_subtype_timestamp` - Type SQL_DATETIME + SubType
+    SQL_CODE_TIMESTAMP reads TYPE 9, CONCISE_TYPE 93,
+    DATETIME_INTERVAL_CODE 3, OCTET_LENGTH 16. The host stores the verbose
+    code as the concise type and its `SQLGetDescField` for
+    `SQL_DESC_DATETIME_INTERVAL_CODE` does not exist yet, so the entry is
+    `PENDING_REPLAY`.
+  - `set_desc_rec_interval_subtype` - Type SQL_INTERVAL + SubType SQL_CODE_YEAR
+    reads TYPE 10, CONCISE_TYPE 101, DATETIME_INTERVAL_CODE 1, OCTET_LENGTH 4;
+    the host has no interval model, so the entry is `PENDING_REPLAY`.
+  - `set_desc_rec_implicit_ard_bookmark_rec_number` and
+    `set_desc_rec_explicit_bookmark_rec_number` - SQLSRV32 returns
+    `SQL_ERROR`/`07006` for record 0 with bookmarks off; the host returns
+    `07009` and has no bookmark record, so both are `PENDING_REPLAY`.
+  - `set_desc_rec_inconsistent_length`, `set_desc_rec_negative_length`, and
+    `set_desc_rec_ipd_inconsistent_length` - SQLSRV32 accepts the writes with
+    `SQL_SUCCESS`; the host follows the reference's consistency check and
+    returns `HY021`, so all three are `PENDING_REPLAY` (see the 2026-12-08
+    `HY021` entry above).
+- Needed: a SubType/verbose datetime/interval record model (the
+  `SQL_DESC_DATETIME_INTERVAL_CODE` read and write path, including the
+  interval codes) and a bookmark-record model (record 0 on an implicit ARD
+  and on an explicitly allocated application descriptor). The precision/scale
+  and datetime/interval-code consistency bullets also remain deferred. Both
+  models are later slices; no expectation changes here.
 
 ## SQLGetDescRec (Phase 5)
 

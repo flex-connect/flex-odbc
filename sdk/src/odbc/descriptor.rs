@@ -54,6 +54,11 @@ use crate::odbc::{
 /// limit is enforced.
 pub const MAX_IDENTIFIER_LEN: SQLINTEGER = 128;
 
+/// `SQL_INTERVAL`: the verbose `SQL_DESC_TYPE` interval code. ODBC defines it
+/// as 10, the same value as the ODBC 2.x concise `SQL_TIME`. The driver's C
+/// type table names neither, so the consistency check handles it locally.
+const SQL_INTERVAL_TYPE_CODE: SQLSMALLINT = 10;
+
 /// The role a descriptor plays. Only the four implicit statement descriptors
 /// have a role; an explicitly allocated descriptor is assigned one when it is
 /// bound to a statement.
@@ -1006,7 +1011,7 @@ impl Descriptor {
         Ok(())
     }
 
-    /// The `SQL_DESC_DATA_PTR` consistency check (`HY021`) for one record.
+    /// The `SQL_DESC_DATA_PTR` consistency check (`HY021`) for one stored record.
     ///
     /// The check runs on every `SQL_DESC_DATA_PTR` write of an ARD, APD,
     /// explicitly allocated application descriptor, or IPD; it never runs on an
@@ -1014,16 +1019,12 @@ impl Descriptor {
     /// write, a `SQLBindCol`/`SQLBindParameter` binding, a copied record, or
     /// `SQL_C_DEFAULT` when nothing established one), and the declared length is
     /// the effective `SQL_DESC_OCTET_LENGTH` when a source established one. An
-    /// application descriptor accepts the known C types; an IPD requires a
-    /// known SQL type. A negative length, or a length that disagrees with a
-    /// fixed-size type, is inconsistent.
+    /// application descriptor accepts the known C types and the verbose
+    /// datetime/interval codes; an IPD requires a known SQL type. A negative
+    /// length, or a length that disagrees with a fixed-size type, is
+    /// inconsistent.
     pub fn check_data_ptr_record(&self, rec_number: i32) -> Result<(), DescriptorSetError> {
-        if self.kind == Some(DescriptorKind::Ird) {
-            return Err(DescriptorSetError::ImplementationRow);
-        }
-        if rec_number <= 0 {
-            return Err(DescriptorSetError::InvalidIndex);
-        }
+        self.check_data_ptr_index(rec_number)?;
         let index = (rec_number as usize) - 1;
         let records = self.records();
         let fresh;
@@ -1034,8 +1035,40 @@ impl Descriptor {
                 &fresh
             }
         };
+        self.check_data_ptr_values(
+            self.effective_type(record),
+            self.declared_octet_length(record),
+        )
+    }
+
+    /// The field and index errors that precede the type and length rules:
+    /// `HY016` for an IRD, then `07009` for a record below 1.
+    fn check_data_ptr_index(&self, rec_number: i32) -> Result<(), DescriptorSetError> {
+        if self.kind == Some(DescriptorKind::Ird) {
+            return Err(DescriptorSetError::ImplementationRow);
+        }
+        if rec_number <= 0 {
+            return Err(DescriptorSetError::InvalidIndex);
+        }
+        Ok(())
+    }
+
+    /// The type and octet-length rules shared by every consistency-check
+    /// trigger. `type_code` and `length` are the declared values: the record's
+    /// effective fields for a `SQL_DESC_DATA_PTR` write, or the incoming `Type`
+    /// and `Length` for `SQLSetDescRec`.
+    ///
+    /// The reference's valid-type rule admits ODBC C or SQL types; the verbose
+    /// `SQL_DATETIME`/`SQL_INTERVAL` `SQL_DESC_TYPE` codes are accepted here
+    /// rather than widening `is_known_c_type`, whose outcome `SQLBindCol`'s
+    /// `HY003` depends on.
+    fn check_data_ptr_values(
+        &self,
+        type_code: Option<SQLSMALLINT>,
+        length: Option<SQLLEN>,
+    ) -> Result<(), DescriptorSetError> {
         let ipd = self.kind == Some(DescriptorKind::Ipd);
-        let type_code = match self.effective_type(record) {
+        let type_code = match type_code {
             Some(type_code) => type_code,
             // An IPD record has no `SQL_C_DEFAULT`; it must declare a SQL type.
             None if ipd => return Err(DescriptorSetError::InconsistentData),
@@ -1044,12 +1077,12 @@ impl Descriptor {
         let valid = if ipd {
             is_known_sql_type(type_code)
         } else {
-            is_known_c_type(type_code)
+            is_known_c_type(type_code) || matches!(type_code, SQL_DATETIME | SQL_INTERVAL_TYPE_CODE)
         };
         if !valid {
             return Err(DescriptorSetError::InconsistentData);
         }
-        if let Some(length) = self.declared_octet_length(record) {
+        if let Some(length) = length {
             if length < 0 {
                 return Err(DescriptorSetError::InconsistentData);
             }
@@ -1289,11 +1322,14 @@ impl Descriptor {
     /// The call sets `SQL_DESC_TYPE`/`SQL_DESC_CONCISE_TYPE`,
     /// `SQL_DESC_OCTET_LENGTH`, `SQL_DESC_PRECISION`, `SQL_DESC_SCALE`, and the
     /// data, octet-length, and indicator pointers; a record past the count
-    /// grows `SQL_DESC_COUNT` to it. A null `DataPtr` releases the record on an
-    /// ARD or an explicitly allocated descriptor, so the count shrinks; on an
-    /// APD it records a null pointer instead (the reference unbinds only an
-    /// ARD column). A negative record and record 0 are `07009`; an IRD is
-    /// `HY016`.
+    /// grows `SQL_DESC_COUNT` to it. The incoming `Type` and `Length` are the
+    /// declared values for the `SQL_DESC_DATA_PTR` consistency check, which runs
+    /// on an ARD, APD, explicitly allocated descriptor, or IPD before anything
+    /// is written. A null `DataPtr` releases the record on an ARD or an
+    /// explicitly allocated descriptor, so the count shrinks; on an APD it
+    /// records a null pointer instead (the reference unbinds only an ARD
+    /// column), and on an IPD the pointer is not stored. A negative record and
+    /// record 0 are `07009`; an IRD is `HY016`.
     #[allow(clippy::too_many_arguments)]
     pub fn set_desc_rec(
         &self,
@@ -1307,15 +1343,10 @@ impl Descriptor {
         octet_length_ptr: Option<usize>,
         indicator_ptr: Option<usize>,
     ) -> Result<(), DescriptorSetError> {
-        // An IRD is read-only; the reference spells this out as HY016.
-        if self.kind == Some(DescriptorKind::Ird) {
-            return Err(DescriptorSetError::ImplementationRow);
-        }
-        // Records are numbered from 1; record 0 is the bookmark, which this
-        // driver does not model (bookmarks are off).
-        if rec_number <= 0 {
-            return Err(DescriptorSetError::InvalidIndex);
-        }
+        // Field and index errors precede the consistency check, which uses the
+        // type and length this call declares rather than the stale record.
+        self.check_data_ptr_index(rec_number)?;
+        self.check_data_ptr_values(Some(type_code), Some(length))?;
         let index = (rec_number as usize) - 1;
         if data_ptr.is_none() && matches!(self.kind, Some(DescriptorKind::Ard) | None) {
             self.unbind_record(index);
@@ -1328,7 +1359,11 @@ impl Descriptor {
         record.overrides.octet_length = Some(length);
         record.overrides.precision = Some(SQLLEN::from(precision));
         record.overrides.scale = Some(SQLLEN::from(scale));
-        record.overrides.data_ptr = Some(data_ptr.unwrap_or(0));
+        // The IPD's `DATA_PTR` only forces the consistency check; the reference
+        // says its value is not stored and cannot be retrieved.
+        if self.kind != Some(DescriptorKind::Ipd) {
+            record.overrides.data_ptr = Some(data_ptr.unwrap_or(0));
+        }
         record.overrides.octet_length_ptr = Some(octet_length_ptr.unwrap_or(0));
         record.overrides.indicator_ptr = Some(indicator_ptr.unwrap_or(0));
         Ok(())
@@ -1572,7 +1607,7 @@ mod tests {
 
     use super::{
         ColumnBinding, Descriptor, DescriptorFieldValue, DescriptorKind, DescriptorSetError,
-        MAX_IDENTIFIER_LEN,
+        MAX_IDENTIFIER_LEN, SQL_INTERVAL_TYPE_CODE,
     };
     use crate::odbc::convert::types::{
         SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_SLONG, SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP,
@@ -2843,6 +2878,92 @@ mod tests {
     }
 
     #[test]
+    fn set_desc_rec_accepts_a_consistent_fixed_length_record() {
+        let descriptor = Descriptor::explicit(3);
+        assert_eq!(
+            descriptor.set_desc_rec(1, SQL_C_SLONG, 0, 4, 0, 0, Some(1), Some(2), Some(3)),
+            Ok(())
+        );
+        let record = descriptor.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_C_SLONG))
+        );
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_OCTET_LENGTH),
+            Some(4)
+        );
+    }
+
+    #[test]
+    fn set_desc_rec_rejects_inconsistent_type_and_length() {
+        // A fixed-size C type requires its byte size.
+        let descriptor = Descriptor::explicit(3);
+        assert_eq!(
+            descriptor.set_desc_rec(1, SQL_C_SLONG, 0, 2, 0, 0, Some(1), Some(2), Some(3)),
+            Err(DescriptorSetError::InconsistentData)
+        );
+        // A negative length is inconsistent even for a variable-length type.
+        assert_eq!(
+            descriptor.set_desc_rec(1, SQL_C_CHAR, 0, -1, 0, 0, Some(1), Some(2), Some(3)),
+            Err(DescriptorSetError::InconsistentData)
+        );
+        // A null DataPtr still runs the check before the ARD/explicit unbind.
+        assert_eq!(
+            descriptor.set_desc_rec(1, SQL_C_SLONG, 0, 2, 0, 0, None, Some(2), Some(3)),
+            Err(DescriptorSetError::InconsistentData)
+        );
+        assert_eq!(descriptor.record_count(), 0);
+    }
+
+    #[test]
+    fn set_desc_rec_accepts_verbose_datetime_and_interval_type_codes() {
+        // `SQL_DESC_TYPE` may name a valid ODBC SQL type; the datetime and
+        // interval verbose codes are not C targets, so the check accepts them
+        // without widening `is_known_c_type`.
+        let descriptor = Descriptor::explicit(3);
+        assert_eq!(
+            descriptor.set_desc_rec(1, SQL_DATETIME, 3, 16, 0, 0, Some(1), Some(2), Some(3)),
+            Ok(())
+        );
+        assert_eq!(
+            descriptor.set_desc_rec(
+                2,
+                SQL_INTERVAL_TYPE_CODE,
+                1,
+                4,
+                0,
+                0,
+                Some(1),
+                Some(2),
+                Some(3)
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn set_desc_rec_checks_ipd_records_and_does_not_store_data_ptr() {
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        // SQL_INTEGER with a 2-byte length is inconsistent.
+        assert_eq!(
+            ipd.set_desc_rec(1, SQL_INTEGER, 0, 2, 0, 0, Some(1), Some(2), Some(3)),
+            Err(DescriptorSetError::InconsistentData)
+        );
+        // A consistent write is accepted; the IPD's DATA_PTR is not stored.
+        assert_eq!(
+            ipd.set_desc_rec(1, SQL_INTEGER, 0, 4, 0, 0, Some(1), Some(2), Some(3)),
+            Ok(())
+        );
+        let record = ipd.record(1).expect("record 1");
+        assert!(record.overrides.data_ptr.is_none());
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Ipd), SQL_DESC_OCTET_LENGTH),
+            Some(4)
+        );
+    }
+
+    #[test]
     fn set_desc_rec_record_zero_on_an_implicit_apd_is_rejected_for_every_pointer_set() {
         let apd = Descriptor::implicit(DescriptorKind::Apd, 1);
         for (data, string_length, indicator) in [(Some(1), Some(2), Some(3)), (None, None, None)] {
@@ -2865,6 +2986,12 @@ mod tests {
         let descriptor = Descriptor::explicit(1);
         assert_eq!(
             descriptor.set_desc_rec(-1, 1, 0, 32, 0, 0, Some(1), Some(2), Some(3)),
+            Err(DescriptorSetError::InvalidIndex)
+        );
+        // An explicitly allocated descriptor has no bookmark record model yet;
+        // record 0 stays 07009 (the deferred bookmark rule).
+        assert_eq!(
+            descriptor.set_desc_rec(0, 1, 0, 32, 0, 0, Some(1), Some(2), Some(3)),
             Err(DescriptorSetError::InvalidIndex)
         );
 
