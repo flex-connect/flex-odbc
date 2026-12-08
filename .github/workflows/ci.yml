@@ -18,6 +18,7 @@ env:
 jobs:
   build-test:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -81,76 +82,6 @@ jobs:
       - name: Client simulator tests
         run: cargo test -p client-simulator -- --test-threads=1
 
-  grpc-conformance:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-          components: rustfmt, clippy
-
-      - name: Cache Cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Lint SDK with grpc
-        run: cargo clippy -p flex-odbc --features grpc --all-targets -- -D warnings
-
-      - name: Unit tests (SDK with grpc)
-        run: cargo test -p flex-odbc --features grpc --lib -- --test-threads=1
-
-      - name: Lint harness with grpc
-        run: cargo clippy -p flex-odbc-test-harness --features grpc --all-targets -- -D warnings
-
-      - name: End-to-end gRPC conformance
-        run: cargo test -p flex-odbc-test-harness --features grpc --test grpc_conformance -- --test-threads=1
-
-      - name: Build driver with grpc
-        run: cargo build --release -p flex-odbc --features grpc
-
-      - name: Build harness with grpc
-        run: cargo build -p flex-odbc-test-harness --features grpc
-
-      - name: DLL query tier over gRPC
-        run: target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll --grpc --queries
-
-  dm-tier:
-    name: Driver Manager tier (provisioned)
-    needs: build-test
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-
-      - name: Cache Cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-
-
       - name: Check for pre-existing ODBC registrations
         shell: pwsh
         run: |
@@ -159,7 +90,7 @@ jobs:
           $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
           $principal = [Security.Principal.WindowsPrincipal]::new($identity)
           if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-              throw "the dm-tier job requires an elevated runner to register the driver in HKLM"
+              throw "the Driver Manager tier requires an elevated runner to register the driver in HKLM"
           }
 
           $driverKey = "HKLM:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc"
@@ -189,6 +120,61 @@ jobs:
       - name: Driver Manager tier
         shell: pwsh
         run: .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup
+
+  grpc-conformance:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+
+      # `grpc` is a compile-time Cargo feature (`sdk/Cargo.toml` `[features] grpc`
+      # gates tonic/tokio/rustls; the default pipe build compiles none of it), so
+      # the grpc and default builds need separate target caches.
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-grpc-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-grpc-
+
+      - name: Lint SDK with grpc
+        run: cargo clippy -p flex-odbc --features grpc --all-targets -- -D warnings
+
+      - name: Unit tests (SDK with grpc)
+        run: cargo test -p flex-odbc --features grpc --lib -- --test-threads=1
+
+      - name: Lint harness with grpc
+        run: cargo clippy -p flex-odbc-test-harness --features grpc --all-targets -- -D warnings
+
+      - name: End-to-end gRPC conformance
+        run: cargo test -p flex-odbc-test-harness --features grpc --test grpc_conformance -- --test-threads=1
+
+      - name: Build driver with grpc
+        run: cargo build --release -p flex-odbc --features grpc
+
+      - name: Build harness with grpc
+        run: cargo build -p flex-odbc-test-harness --features grpc
+
+      - name: DLL query tier over gRPC
+        run: target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll --grpc --queries
+
+  dm-tier:
+    name: Driver Manager tier (provisioned)
+    needs: build-test
+    runs-on: windows-latest
+    steps:
+      - name: Driver Manager tier gate
+        shell: pwsh
+        run: Write-Host "The Driver Manager tier runs at the end of build-test; this job preserves the required check name."
 
   rust-sample:
     needs: build-test
