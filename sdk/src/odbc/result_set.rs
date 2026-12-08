@@ -55,6 +55,19 @@ pub enum RowsetPosition {
     AfterEnd,
 }
 
+/// Which fetch entrypoint family positioned the cursor (ADR 0010 decisions 4
+/// and 7). `SQLFetch` and `SQLFetchScroll` may be mixed; `SQLExtendedFetch`
+/// may not be mixed with either until the cursor is closed again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchMode {
+    /// No fetch has positioned this cursor.
+    None,
+    /// `SQLFetch` or `SQLFetchScroll`.
+    Standard,
+    /// `SQLExtendedFetch`.
+    Extended,
+}
+
 /// A `SQLFetchScroll` orientation with its offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FetchOrientation {
@@ -575,6 +588,8 @@ pub struct ResultSet {
     pub cursor: Cursor,
     /// The cursor type snapshotted when this result set opened.
     pub cursor_type: CursorType,
+    /// The entrypoint family that positioned this cursor (ADR 0010 decision 7).
+    pub fetch_mode: FetchMode,
     /// The rows live in the host-built page rather than in a sidecar snapshot.
     ///
     /// `SQLGetTypeInfo` builds its catalog in the host, so no sidecar ever
@@ -590,6 +605,7 @@ impl ResultSet {
             result,
             cursor: Cursor::new(page),
             cursor_type: CursorType::ForwardOnly,
+            fetch_mode: FetchMode::None,
             host_local: false,
         }
     }
@@ -602,6 +618,7 @@ impl ResultSet {
             result,
             cursor,
             cursor_type: CursorType::ForwardOnly,
+            fetch_mode: FetchMode::None,
             host_local: false,
         }
     }
@@ -636,6 +653,7 @@ impl ResultSet {
             result,
             cursor,
             cursor_type,
+            fetch_mode: FetchMode::None,
             host_local: false,
         })
     }
@@ -1026,12 +1044,18 @@ pub(crate) enum BoundRow {
 ///
 /// One element per real row, then `SQL_ROW_NOROW` for the elements past the
 /// end of the result set. The rows-fetched count is the number of real rows,
-/// which includes error rows.
-pub(crate) fn rowset_statuses(outcomes: &[RowOutcome], rowset_size: usize) -> Vec<SQLUSMALLINT> {
+/// which includes error rows. `SQLExtendedFetch` reports a per-row warning as
+/// `SQL_ROW_SUCCESS`, not `SQL_ROW_SUCCESS_WITH_INFO` (ADR 0010 decision 7).
+pub(crate) fn rowset_statuses(
+    outcomes: &[RowOutcome],
+    rowset_size: usize,
+    extended: bool,
+) -> Vec<SQLUSMALLINT> {
     let mut statuses: Vec<SQLUSMALLINT> = outcomes
         .iter()
         .map(|outcome| match outcome {
             RowOutcome::Success => SQL_ROW_SUCCESS,
+            RowOutcome::SuccessWithInfo if extended => SQL_ROW_SUCCESS,
             RowOutcome::SuccessWithInfo => SQL_ROW_SUCCESS_WITH_INFO,
             RowOutcome::Error => SQL_ROW_ERROR,
         })
@@ -1045,13 +1069,18 @@ pub(crate) fn rowset_statuses(outcomes: &[RowOutcome], rowset_size: usize) -> Ve
 /// A rowset whose every real row errored is `SQL_ERROR` (which preserves the
 /// single-row case); any other warning or error is `SQL_SUCCESS_WITH_INFO`; an
 /// all-success rowset is `SQL_SUCCESS`. An empty rowset is the caller's
-/// `SQL_NO_DATA` case.
-pub(crate) fn rowset_return_code(outcomes: &[RowOutcome]) -> SQLRETURN {
+/// `SQL_NO_DATA` case. `SQLExtendedFetch` reports an all-error rowset as
+/// `SQL_SUCCESS_WITH_INFO`, not `SQL_ERROR` (ADR 0010 decision 7).
+pub(crate) fn rowset_return_code(outcomes: &[RowOutcome], extended: bool) -> SQLRETURN {
     if outcomes.is_empty() {
         return SQL_NO_DATA;
     }
     if outcomes.iter().all(|outcome| *outcome == RowOutcome::Error) {
-        return SQL_ERROR;
+        return if extended {
+            SQL_SUCCESS_WITH_INFO
+        } else {
+            SQL_ERROR
+        };
     }
     if outcomes
         .iter()
@@ -1297,8 +1326,8 @@ mod tests {
     use crate::odbc::descriptor::ColumnBinding;
     use crate::odbc::diag::DiagSink;
     use crate::odbc::{
-        SQL_ERROR, SQL_NO_DATA, SQL_NULL_DATA, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLLEN,
-        SQLPOINTER, SQLRETURN,
+        SQL_ERROR, SQL_NO_DATA, SQL_NULL_DATA, SQL_ROW_NOROW, SQL_ROW_SUCCESS, SQL_SUCCESS,
+        SQL_SUCCESS_WITH_INFO, SQLLEN, SQLPOINTER, SQLRETURN,
     };
 
     fn result() -> ResultMeta {
@@ -1783,7 +1812,7 @@ mod tests {
         let mut result_set = ResultSet::new(result(), page(2, false));
         let rows = collect_rowset(&mut result_set, 3);
         assert_eq!(rows.len(), 2);
-        let statuses = rowset_statuses(&[RowOutcome::Success, RowOutcome::Success], 3);
+        let statuses = rowset_statuses(&[RowOutcome::Success, RowOutcome::Success], 3, false);
         assert_eq!(statuses, [0, 0, 3]);
 
         // A fetch that starts past the last row is NoData.
@@ -1795,7 +1824,7 @@ mod tests {
     fn rowset_counts_rows_fetched() {
         // Error rows are counted; SQL_ROW_NOROW is not.
         let outcomes = [RowOutcome::Error, RowOutcome::Success, RowOutcome::Error];
-        let statuses = rowset_statuses(&outcomes, 5);
+        let statuses = rowset_statuses(&outcomes, 5, false);
         assert_eq!(statuses, [5, 0, 5, 3, 3]);
         assert_eq!(outcomes.len(), 3);
     }
@@ -1811,22 +1840,32 @@ mod tests {
 
     #[test]
     fn rowset_return_codes_distinguish_all_errors() {
-        assert_eq!(rowset_return_code(&[]), SQL_NO_DATA);
+        assert_eq!(rowset_return_code(&[], false), SQL_NO_DATA);
         assert_eq!(
-            rowset_return_code(&[RowOutcome::Success, RowOutcome::Success]),
+            rowset_return_code(&[RowOutcome::Success, RowOutcome::Success], false),
             SQL_SUCCESS
         );
         assert_eq!(
-            rowset_return_code(&[RowOutcome::Success, RowOutcome::SuccessWithInfo]),
+            rowset_return_code(&[RowOutcome::Success, RowOutcome::SuccessWithInfo], false),
             SQL_SUCCESS_WITH_INFO
         );
         assert_eq!(
-            rowset_return_code(&[RowOutcome::Error, RowOutcome::Success]),
+            rowset_return_code(&[RowOutcome::Error, RowOutcome::Success], false),
             SQL_SUCCESS_WITH_INFO
         );
         assert_eq!(
-            rowset_return_code(&[RowOutcome::Error, RowOutcome::Error]),
+            rowset_return_code(&[RowOutcome::Error, RowOutcome::Error], false),
             SQL_ERROR
+        );
+        // SQLExtendedFetch: an all-error rowset is a warning, not an error,
+        // and a per-row warning keeps SQL_ROW_SUCCESS.
+        assert_eq!(
+            rowset_return_code(&[RowOutcome::Error, RowOutcome::Error], true),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(
+            rowset_statuses(&[RowOutcome::Success, RowOutcome::SuccessWithInfo], 3, true),
+            [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS, SQL_ROW_NOROW]
         );
     }
 

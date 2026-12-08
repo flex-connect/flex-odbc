@@ -18,7 +18,7 @@ use crate::odbc::descriptor::{
 use crate::odbc::handles;
 use crate::odbc::parameters;
 use crate::odbc::result_set::{
-    self, BoundRow, CursorStep, CursorType, FetchOrientation, ResultSet, RowOutcome,
+    self, BoundRow, CursorStep, CursorType, FetchMode, FetchOrientation, ResultSet, RowOutcome,
     RowsetPosition, rowset_return_code, rowset_statuses,
 };
 use crate::odbc::*;
@@ -1177,11 +1177,110 @@ pub unsafe extern "system" fn SQLBindCol(
     })
 }
 
+/// The output destinations and 2.x quirks of one fetch call.
+///
+/// `SQLFetch` and `SQLFetchScroll` read their outputs from the statement's IRD
+/// and honor the ARD bind offset; `SQLExtendedFetch` takes its own row-count
+/// and row-status buffers and ignores the bind offset (ADR 0010 decision 7).
+#[derive(Clone, Copy)]
+enum FetchContract {
+    /// `SQLFetch` or `SQLFetchScroll`.
+    Standard,
+    /// `SQLExtendedFetch` with the call's own output buffers.
+    Extended { row_count: usize, row_status: usize },
+}
+
+impl FetchContract {
+    fn is_extended(self) -> bool {
+        matches!(self, FetchContract::Extended { .. })
+    }
+
+    fn row_count_pointer(self, stmt: &handles::Statement) -> usize {
+        match self {
+            FetchContract::Standard => stmt.ird.rows_processed_ptr(),
+            FetchContract::Extended { row_count, .. } => row_count,
+        }
+    }
+
+    fn row_status_pointer(self, stmt: &handles::Statement) -> usize {
+        match self {
+            FetchContract::Standard => stmt.ird.array_status_ptr(),
+            FetchContract::Extended { row_status, .. } => row_status,
+        }
+    }
+}
+
+/// The row-wise placement applied to each bound column of one fetch.
+#[derive(Clone, Copy)]
+struct BindLayout {
+    bind_type: SQLLEN,
+    bind_offset: isize,
+}
+
+/// Write one row's bound columns and collect its diagnostics.
+///
+/// `SQLExtendedFetch` groups each row's warning or error records under a
+/// leading `01S01` (Error in row); the 3.x entrypoints post the row's records
+/// directly (ADR 0010 decision 7).
+///
+/// # Safety
+///
+/// Each binding's target buffer must be writable for the C type's size
+/// (fixed targets) or `BufferLength` bytes (character targets), and a
+/// non-zero indicator address must be writable for an `SQLLEN`.
+unsafe fn write_row(
+    stmt: &handles::Statement,
+    result_set: &ResultSet,
+    row: &Row,
+    bindings: &[(usize, ColumnBinding)],
+    layout: BindLayout,
+    row_index: usize,
+    extended: bool,
+) -> BoundRow {
+    if !extended {
+        // SAFETY: forwarded from the caller.
+        return unsafe {
+            result_set.write_bound_row(
+                &stmt.diags,
+                row,
+                bindings,
+                layout.bind_type,
+                layout.bind_offset,
+                row_index,
+            )
+        };
+    }
+    let row_diags = crate::odbc::diag::DiagSink::new();
+    // SAFETY: forwarded from the caller.
+    let outcome = unsafe {
+        result_set.write_bound_row(
+            &row_diags,
+            row,
+            bindings,
+            layout.bind_type,
+            layout.bind_offset,
+            row_index,
+        )
+    };
+    let records = row_diags.records();
+    // A whole-function error is not a row group; only a row whose conversion
+    // warned or failed gets the leading `01S01`.
+    if matches!(outcome, BoundRow::Row(_)) && !records.is_empty() {
+        stmt.diags.push("01S01", 0, "Error in row");
+    }
+    for record in records {
+        let sql_state = record.state_str().to_owned();
+        stmt.diags
+            .push(&sql_state, record.native_error, record.message);
+    }
+    outcome
+}
+
 #[unsafe(no_mangle)]
 /// The forward-only positioning path: consume the next rowset from the
 /// sequential page model. `SQLFetch` and `SQLFetchScroll(SQL_FETCH_NEXT)` share
 /// this through [`fetch_rowset`].
-unsafe fn fetch_forward_only(statement_handle: SQLHSTMT) -> SQLRETURN {
+unsafe fn fetch_forward_only(statement_handle: SQLHSTMT, contract: FetchContract) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
@@ -1201,16 +1300,18 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT) -> SQLRETURN {
 
         // The rowset attributes are read once and used for the whole call,
         // including rows that arrive from a later page. The ARD stores the
-        // bindings and the array size; the IRD stores the two output pointers.
+        // bindings and the array size; the output pointers come from the IRD
+        // for the 3.x entrypoints and from the call for `SQLExtendedFetch`.
         let rowset_size = usize::try_from(stmt.ard.array_size()).unwrap_or(1).max(1);
-        let status_pointer = stmt.ird.array_status_ptr();
-        let rows_fetched_pointer = stmt.ird.rows_processed_ptr();
+        let status_pointer = contract.row_status_pointer(&stmt);
+        let rows_fetched_pointer = contract.row_count_pointer(&stmt);
         let bindings = stmt.ard.bound_columns();
         let bind_type = stmt.ard.bind_type();
-        // The row-wise bind offset is read once per fetch and never held under
-        // a lock. A column-wise binding (0) or no binding at all contributes no
-        // offset and does not dereference the pointer.
-        let bind_offset = if bindings.is_empty() {
+        // `SQLExtendedFetch` ignores the row-wise bind offset (ADR 0010
+        // decision 7). Otherwise the offset is read once per fetch and never
+        // held under a lock. A column-wise binding (0) or no binding at all
+        // contributes no offset and does not dereference the pointer.
+        let bind_offset = if contract.is_extended() || bindings.is_empty() {
             0
         } else {
             // SAFETY: in row-wise mode the application owns the offset cell and
@@ -1262,13 +1363,17 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT) -> SQLRETURN {
                             // target is writable for the size its C type
                             // selects; the binding was validated by SQLBindCol.
                             match unsafe {
-                                result_set.write_bound_row(
-                                    &stmt.diags,
+                                write_row(
+                                    &stmt,
+                                    result_set,
                                     row,
                                     &bindings,
-                                    bind_type,
-                                    bind_offset,
+                                    BindLayout {
+                                        bind_type,
+                                        bind_offset,
+                                    },
                                     row_index,
+                                    contract.is_extended(),
                                 )
                             } {
                                 BoundRow::Row(outcome) => {
@@ -1412,7 +1517,7 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT) -> SQLRETURN {
         }
 
         if status_pointer != 0 {
-            let statuses = rowset_statuses(&outcomes, rowset_size);
+            let statuses = rowset_statuses(&outcomes, rowset_size, contract.is_extended());
             // SAFETY: the application supplied a SQLUSMALLINT array with at
             // least `rowset_size` elements.
             unsafe {
@@ -1428,7 +1533,7 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT) -> SQLRETURN {
             unsafe { *(rows_fetched_pointer as *mut SQLULEN) = outcomes.len() as SQLULEN };
         }
 
-        let mut return_code = rowset_return_code(&outcomes);
+        let mut return_code = rowset_return_code(&outcomes, contract.is_extended());
         // A sidecar warning on the page reply is not lost when every bound row
         // converted cleanly; an error or richer warning still wins.
         if return_code == SQL_SUCCESS {
@@ -1444,7 +1549,15 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT) -> SQLRETURN {
 pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
-        unsafe { fetch_rowset(statement_handle, SQL_FETCH_NEXT, 0, false) }
+        unsafe {
+            fetch_rowset(
+                statement_handle,
+                SQL_FETCH_NEXT,
+                0,
+                FetchContract::Standard,
+                false,
+            )
+        }
     })
 }
 
@@ -1463,16 +1576,57 @@ pub unsafe extern "system" fn SQLFetchScroll(
 ) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
-        unsafe { fetch_rowset(statement_handle, fetch_orientation, fetch_offset, true) }
+        unsafe {
+            fetch_rowset(
+                statement_handle,
+                fetch_orientation,
+                fetch_offset,
+                FetchContract::Standard,
+                true,
+            )
+        }
     })
 }
 
-/// Shared validation and dispatch for `SQLFetch` and `SQLFetchScroll`.
+/// `SQLExtendedFetch`: the ODBC 2.x rowset fetch (ADR 0010 decision 7).
+///
+/// It shares `SQLFetchScroll`'s positioning engine but returns the row count in
+/// `RowCountPtr`, the row statuses in `RowStatusArray`, ignores
+/// `SQL_ATTR_ROW_BIND_OFFSET_PTR`, and applies the 2.x error-handling rules. It
+/// cannot be mixed with `SQLFetch`/`SQLFetchScroll` on the same cursor.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLExtendedFetch(
+    statement_handle: SQLHSTMT,
+    fetch_orientation: SQLUSMALLINT,
+    fetch_offset: SQLLEN,
+    row_count: *mut SQLULEN,
+    row_status_array: *mut SQLUSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            fetch_rowset(
+                statement_handle,
+                fetch_orientation as SQLSMALLINT,
+                fetch_offset,
+                FetchContract::Extended {
+                    row_count: row_count as usize,
+                    row_status: row_status_array as usize,
+                },
+                true,
+            )
+        }
+    })
+}
+
+/// Shared validation and dispatch for `SQLFetch`, `SQLFetchScroll`, and
+/// `SQLExtendedFetch`.
 unsafe fn fetch_rowset(
     statement_handle: SQLHSTMT,
     orientation_code: SQLSMALLINT,
     offset: SQLLEN,
-    scroll_entrypoint: bool,
+    contract: FetchContract,
+    cursor_state_24000: bool,
 ) -> SQLRETURN {
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
@@ -1488,12 +1642,19 @@ unsafe fn fetch_rowset(
     }
     stmt.diags.clear();
 
-    // A statement that has not executed is HY010. `SQLFetchScroll` reports an
-    // executed statement without a result set as 24000; `SQLFetch` keeps its
-    // existing HY010 conflation (deferred, ADR 0010 decision 4).
-    let cursor_open = handles::lock(&stmt.result).is_some();
+    // A statement that has not executed is HY010. `SQLFetchScroll` and
+    // `SQLExtendedFetch` report an executed statement without a result set as
+    // 24000; `SQLFetch` keeps its existing HY010 conflation (deferred, ADR 0010
+    // decision 4).
+    let (cursor_open, cursor_type, fetch_mode) = {
+        let result_set = handles::lock(&stmt.result);
+        match result_set.as_ref() {
+            Some(result_set) => (true, result_set.cursor_type, result_set.fetch_mode),
+            None => (false, CursorType::ForwardOnly, FetchMode::None),
+        }
+    };
     if !cursor_open {
-        if scroll_entrypoint && stmt.row_count().is_some() {
+        if cursor_state_24000 && stmt.row_count().is_some() {
             stmt.diags.set(
                 "24000",
                 0,
@@ -1509,10 +1670,21 @@ unsafe fn fetch_rowset(
         return SQL_ERROR;
     }
 
-    let cursor_type = handles::lock(&stmt.result)
-        .as_ref()
-        .map(|result_set| result_set.cursor_type)
-        .unwrap_or(CursorType::ForwardOnly);
+    // `SQLExtendedFetch` cannot be mixed with `SQLFetch`/`SQLFetchScroll` on
+    // the same cursor until it is closed (ADR 0010 decision 7).
+    let mixed = match fetch_mode {
+        FetchMode::None => false,
+        FetchMode::Extended => !contract.is_extended(),
+        FetchMode::Standard => contract.is_extended(),
+    };
+    if mixed {
+        stmt.diags.set(
+            "HY010",
+            0,
+            "Function sequence error: the fetch entrypoints cannot be mixed",
+        );
+        return SQL_ERROR;
+    }
 
     let orientation = match orientation_code {
         SQL_FETCH_NEXT => FetchOrientation::Next,
@@ -1547,12 +1719,22 @@ unsafe fn fetch_rowset(
         return SQL_ERROR;
     }
 
+    // From here on the cursor is positioned by this entrypoint; a later fetch
+    // through the other family is HY010 until the cursor closes.
+    if let Some(result_set) = handles::lock(&stmt.result).as_mut() {
+        result_set.fetch_mode = if contract.is_extended() {
+            FetchMode::Extended
+        } else {
+            FetchMode::Standard
+        };
+    }
+
     if cursor_type == CursorType::Static {
         // SAFETY: the statement, connection, and environment are live.
-        unsafe { fetch_static(&stmt, &dbc, stmt_id, orientation) }
+        unsafe { fetch_static(&stmt, &dbc, stmt_id, orientation, contract) }
     } else {
         // SAFETY: the statement, connection, and environment are live.
-        unsafe { fetch_forward_only(statement_handle) }
+        unsafe { fetch_forward_only(statement_handle, contract) }
     }
 }
 
@@ -1562,13 +1744,14 @@ unsafe fn fetch_static(
     dbc: &handles::Connection,
     stmt_id: usize,
     orientation: FetchOrientation,
+    contract: FetchContract,
 ) -> SQLRETURN {
     let rowset_size = usize::try_from(stmt.ard.array_size()).unwrap_or(1).max(1);
-    let status_pointer = stmt.ird.array_status_ptr();
-    let rows_fetched_pointer = stmt.ird.rows_processed_ptr();
+    let status_pointer = contract.row_status_pointer(stmt);
+    let rows_fetched_pointer = contract.row_count_pointer(stmt);
     let bindings = stmt.ard.bound_columns();
     let bind_type = stmt.ard.bind_type();
-    let bind_offset = if bindings.is_empty() {
+    let bind_offset = if contract.is_extended() || bindings.is_empty() {
         0
     } else {
         // SAFETY: in row-wise mode the application owns the offset cell.
@@ -1662,13 +1845,17 @@ unsafe fn fetch_static(
             // SAFETY: the application guarantees every bound target is
             // writable for the size its C type selects.
             match unsafe {
-                result_set.write_bound_row(
-                    &stmt.diags,
+                write_row(
+                    stmt,
+                    result_set,
                     &row,
                     &bindings,
-                    bind_type,
-                    bind_offset,
+                    BindLayout {
+                        bind_type,
+                        bind_offset,
+                    },
                     outcomes.len(),
+                    contract.is_extended(),
                 )
             } {
                 BoundRow::Row(outcome) => {
@@ -1755,13 +1942,17 @@ unsafe fn fetch_static(
                 // SAFETY: the application guarantees every bound target is
                 // writable for the size its C type selects.
                 match unsafe {
-                    result_set.write_bound_row(
-                        &stmt.diags,
+                    write_row(
+                        stmt,
+                        result_set,
                         &row,
                         &bindings,
-                        bind_type,
-                        bind_offset,
+                        BindLayout {
+                            bind_type,
+                            bind_offset,
+                        },
                         outcomes.len(),
+                        contract.is_extended(),
                     )
                 } {
                     BoundRow::Row(outcome) => {
@@ -1812,7 +2003,7 @@ unsafe fn fetch_static(
     }
 
     if status_pointer != 0 {
-        let statuses = rowset_statuses(&outcomes, rowset_size);
+        let statuses = rowset_statuses(&outcomes, rowset_size, contract.is_extended());
         // SAFETY: the application supplied a SQLUSMALLINT array with at least
         // `rowset_size` elements.
         unsafe {
@@ -1828,7 +2019,7 @@ unsafe fn fetch_static(
         unsafe { *(rows_fetched_pointer as *mut SQLULEN) = outcomes.len() as SQLULEN };
     }
 
-    let mut return_code = rowset_return_code(&outcomes);
+    let mut return_code = rowset_return_code(&outcomes, contract.is_extended());
     if overlap_start {
         stmt.diags.push(
             "01S06",

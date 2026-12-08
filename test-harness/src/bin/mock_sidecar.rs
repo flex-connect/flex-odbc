@@ -2090,6 +2090,24 @@ fn demo_page(query: &str) -> Page {
     if let Some(case) = golden_case(query) {
         return page_from_rows(case.rows, case.columns);
     }
+    if query
+        .contains("select cast(null as int) as nullable_value from customers order by customer_id")
+    {
+        // One NULL per customer, as the SQL Server capture returns; the plain
+        // literal below has no FROM and is a single row.
+        return Page {
+            rows: (0..DEMO_ROW_COUNT)
+                .map(|_| Row {
+                    cells: vec![Cell {
+                        null: true,
+                        ..Default::default()
+                    }],
+                })
+                .collect(),
+            has_more: false,
+            ..Default::default()
+        };
+    }
     if query.contains("select cast(null as int) as nullable_value") {
         return Page {
             rows: vec![Row {

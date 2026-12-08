@@ -6,7 +6,8 @@
 //! bounded pages, snapshot replacement/release, and malformed snapshot
 //! rejection, plus the `SQLFetchScroll` orientation and `SQLGetInfo` cursor
 //! surface. A host-built `SQLGetTypeInfo` catalog is served locally without a
-//! sidecar fetch. The `SQLExtendedFetch` entrypoint is a later slice.
+//! sidecar fetch. `SQLExtendedFetch` shares the positioning engine; its own
+//! row-diagnostic rules are covered in `statement_extended_fetch`.
 
 use flex_odbc_test_harness::*;
 

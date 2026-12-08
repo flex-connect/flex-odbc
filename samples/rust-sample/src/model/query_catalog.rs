@@ -10,6 +10,7 @@ pub enum QueryKind {
     CustomerNameById(Option<i64>),
     CustomerIdAndName,
     NullableValue,
+    NullableValues,
     NoRows,
     CustomerTypes,
     OrderTypes,
@@ -70,6 +71,12 @@ impl QueryCatalog {
                 kind: QueryKind::NullableValue,
                 schema: nullable_result(),
             },
+            "select cast(null as int) as nullable_value from customers order by customer_id" => {
+                QuerySpec {
+                    kind: QueryKind::NullableValues,
+                    schema: nullable_result(),
+                }
+            }
             "select customer_id from customers where 1 = 0" => QuerySpec {
                 kind: QueryKind::NoRows,
                 schema: customer_id_result(),
