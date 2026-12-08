@@ -283,6 +283,11 @@ impl DialogModel {
         self.policy.name_field == NameField::Editable
     }
 
+    /// Whether the name row is shown (editable or read-only).
+    pub fn name_present(&self) -> bool {
+        self.policy.name_field != NameField::Absent
+    }
+
     pub fn terminal_label(&self) -> &'static str {
         match self.policy.terminal_action {
             TerminalAction::Save => "Save",
@@ -516,12 +521,13 @@ mod win32 {
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Controls::{INITCOMMONCONTROLSEX, InitCommonControlsEx};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-        GetMessageW, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindow, MSG,
-        MessageBoxW, MoveWindow, NONCLIENTMETRICSW, RegisterClassW, SPI_GETNONCLIENTMETRICS,
-        SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, SystemParametersInfoW,
-        TranslateMessage, WM_SETFONT, WNDCLASSW,
+        GetMessageW, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsDialogMessageW,
+        IsWindow, MSG, MessageBoxW, MoveWindow, NONCLIENTMETRICSW, RegisterClassW,
+        SPI_GETNONCLIENTMETRICS, SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
+        SystemParametersInfoW, TranslateMessage, WM_SETFONT, WNDCLASSW,
     };
 
     use super::{ControlKind, DialogModel, DialogOutcome, DialogPlan, ROW_HEIGHT, control_kind};
@@ -549,6 +555,7 @@ mod win32 {
     const ES_READONLY: u32 = 0x0800;
     const BS_AUTOCHECKBOX: u32 = 0x0000_0003;
     const BS_PUSHBUTTON: u32 = 0x0000_0000;
+    const BS_DEFPUSHBUTTON: u32 = 0x0000_0001;
     const CBS_DROPDOWNLIST: u32 = 0x0003;
     const CBS_HASSTRINGS: u32 = 0x0200;
 
@@ -591,6 +598,7 @@ mod win32 {
     const SBM_SETPOS: u32 = 0x00E0;
 
     const VK_ESCAPE: usize = 0x1B;
+    const VK_RETURN: usize = 0x0D;
     const VK_PRIOR: usize = 0x21;
     const VK_NEXT: usize = 0x22;
 
@@ -619,12 +627,16 @@ mod win32 {
     const LABEL_WIDTH: i32 = 170;
     const INPUT_WIDTH: i32 = 400;
     const SCROLL_WIDTH: i32 = 16;
+    // Off-page field controls stay WS_VISIBLE (dialog tab navigation skips
+    // hidden windows) but are parked outside the client area.
+    const OFFSCREEN_Y: i32 = -10_000;
 
     struct Control {
         id: i32,
         key: String,
         kind: ControlKind,
         choices: Vec<String>,
+        disabled: bool,
         label: HWND,
         input: HWND,
     }
@@ -709,6 +721,7 @@ mod win32 {
             );
             init_ui(hwnd, &mut state);
             ShowWindow(hwnd, SW_SHOW);
+            focus_initial(&state);
         }
 
         // SAFETY: `MSG` is plain-old data and all-zero is a valid bit pattern.
@@ -754,6 +767,25 @@ mod win32 {
                 let step = -(delta / 120) * ROW_HEIGHT * 3;
                 // SAFETY: `hwnd` is live and `state` outlives the loop.
                 unsafe { scroll_by(hwnd, &mut state, step) };
+                continue;
+            }
+
+            // SAFETY: `message` was filled by `GetMessageW` and `hwnd` is live;
+            // the dialog keyboard handling moves focus among the WS_TABSTOP
+            // controls and consumes the key it processes.
+            if unsafe { IsDialogMessageW(hwnd, &message) } != 0 {
+                // SAFETY: `state` owns live controls; the focused control was
+                // just changed.
+                unsafe { reveal_focus(&mut state) };
+                continue;
+            }
+
+            // Enter activates the terminal action when the dialog keyboard
+            // handling did not take it, so a focused button or an open dropdown
+            // is never submitted twice.
+            if message.message == WM_KEYDOWN && message.wParam == VK_RETURN {
+                // SAFETY: `hwnd` is live and `state` outlives the loop.
+                unsafe { submit(hwnd, &mut state) };
                 continue;
             }
 
@@ -896,11 +928,11 @@ mod win32 {
         // SAFETY: `hwnd` is a live parent and the class is NUL-terminated.
         state.scroll = unsafe { child(hwnd, "SCROLLBAR", "", SBS_VERT, CANCEL_ID + 10) };
 
-        if state.model.terminal_label() == "Save" {
+        if state.model.name_present() {
             // SAFETY: `hwnd` is a live parent and the class/text are terminated.
             state.name_label = unsafe { child(hwnd, "STATIC", "Data source name", 0, NAME_ID - 1) };
             let read_only = !state.model.name_editable();
-            let mut style = WS_BORDER | ES_AUTOHSCROLL;
+            let mut style = WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP;
             if read_only {
                 style |= ES_READONLY;
             }
@@ -917,13 +949,29 @@ mod win32 {
 
         let terminal_label = state.model.terminal_label();
         // SAFETY: `hwnd` is a live parent and the class/text are terminated.
-        state.terminal =
-            unsafe { child(hwnd, "BUTTON", terminal_label, BS_PUSHBUTTON, TERMINAL_ID) };
+        state.terminal = unsafe {
+            child(
+                hwnd,
+                "BUTTON",
+                terminal_label,
+                BS_DEFPUSHBUTTON | WS_TABSTOP,
+                TERMINAL_ID,
+            )
+        };
         // SAFETY: as above.
-        state.cancel = unsafe { child(hwnd, "BUTTON", "Cancel", BS_PUSHBUTTON, CANCEL_ID) };
+        state.cancel = unsafe {
+            child(
+                hwnd,
+                "BUTTON",
+                "Cancel",
+                BS_PUSHBUTTON | WS_TABSTOP,
+                CANCEL_ID,
+            )
+        };
         if state.model.test_visible() {
             // SAFETY: `hwnd` is a live parent and the class/text are terminated.
-            state.test = unsafe { child(hwnd, "BUTTON", "Test", BS_PUSHBUTTON, TEST_ID) };
+            state.test =
+                unsafe { child(hwnd, "BUTTON", "Test", BS_PUSHBUTTON | WS_TABSTOP, TEST_ID) };
         }
         // SAFETY: as above; the status area starts with the model's Idle text.
         state.status = unsafe {
@@ -982,7 +1030,8 @@ mod win32 {
             let input = match kind {
                 ControlKind::Checkbox => {
                     // SAFETY: `hwnd` is a live parent and the class is terminated.
-                    let input = unsafe { child(hwnd, "BUTTON", "", BS_AUTOCHECKBOX, id) };
+                    let input =
+                        unsafe { child(hwnd, "BUTTON", "", BS_AUTOCHECKBOX | WS_TABSTOP, id) };
                     // SAFETY: `input` is the live button just created.
                     unsafe {
                         SendMessageW(
@@ -997,7 +1046,13 @@ mod win32 {
                 ControlKind::Dropdown => {
                     // SAFETY: `hwnd` is a live parent and the class is terminated.
                     let input = unsafe {
-                        child(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST | CBS_HASSTRINGS, id)
+                        child(
+                            hwnd,
+                            "COMBOBOX",
+                            "",
+                            CBS_DROPDOWNLIST | CBS_HASSTRINGS | WS_TABSTOP,
+                            id,
+                        )
                     };
                     for choice in &field.choices {
                         let mut text: Vec<u16> = choice.encode_utf16().chain(Some(0)).collect();
@@ -1019,18 +1074,18 @@ mod win32 {
                     input
                 }
                 ControlKind::Number => {
-                    let style = WS_BORDER | ES_AUTOHSCROLL | ES_NUMBER;
+                    let style = WS_BORDER | ES_AUTOHSCROLL | ES_NUMBER | WS_TABSTOP;
                     // SAFETY: `hwnd` is a live parent and the class/text are
                     // terminated.
                     unsafe { child(hwnd, "EDIT", &field.text, style, id) }
                 }
                 ControlKind::Password => {
-                    let style = WS_BORDER | ES_AUTOHSCROLL | ES_PASSWORD;
+                    let style = WS_BORDER | ES_AUTOHSCROLL | ES_PASSWORD | WS_TABSTOP;
                     // SAFETY: as above.
                     unsafe { child(hwnd, "EDIT", &field.text, style, id) }
                 }
                 ControlKind::Text => {
-                    let style = WS_BORDER | ES_AUTOHSCROLL;
+                    let style = WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP;
                     // SAFETY: as above.
                     unsafe { child(hwnd, "EDIT", &field.text, style, id) }
                 }
@@ -1054,6 +1109,7 @@ mod win32 {
                 key: field.key.clone(),
                 kind,
                 choices: field.choices.clone(),
+                disabled: field.disabled,
                 label,
                 input,
             });
@@ -1179,29 +1235,46 @@ mod win32 {
             };
             let row_top = field_top + y - offset;
             let visible = row_top + height > field_top && row_top < field_top + page;
-            let show = if visible { SW_SHOW } else { SW_HIDE };
             // SAFETY: each handle is a live control owned by `state`.
             unsafe {
-                ShowWindow(control.label, show);
-                ShowWindow(control.input, show);
+                ShowWindow(control.label, SW_SHOW);
+                ShowWindow(control.input, SW_SHOW);
             }
-            if !visible {
-                continue;
-            }
-            // SAFETY: each handle is a live control owned by `state`.
-            unsafe {
-                MoveWindow(control.label, MARGIN, row_top, LABEL_WIDTH, 18, 1);
-                if control.kind == ControlKind::Checkbox {
-                    MoveWindow(control.input, MARGIN + LABEL_WIDTH, row_top, 20, 22, 1);
-                } else {
-                    MoveWindow(
-                        control.input,
-                        MARGIN + LABEL_WIDTH,
-                        row_top,
-                        input_width,
-                        22,
-                        1,
-                    );
+            if visible {
+                // SAFETY: each handle is a live control owned by `state`.
+                unsafe {
+                    MoveWindow(control.label, MARGIN, row_top, LABEL_WIDTH, 18, 1);
+                    if control.kind == ControlKind::Checkbox {
+                        MoveWindow(control.input, MARGIN + LABEL_WIDTH, row_top, 20, 22, 1);
+                    } else {
+                        MoveWindow(
+                            control.input,
+                            MARGIN + LABEL_WIDTH,
+                            row_top,
+                            input_width,
+                            22,
+                            1,
+                        );
+                    }
+                }
+            } else {
+                // Park an off-page control outside the client area without
+                // hiding it, so tab navigation can still focus it and reveal it.
+                // SAFETY: each handle is a live control owned by `state`.
+                unsafe {
+                    MoveWindow(control.label, MARGIN, OFFSCREEN_Y, LABEL_WIDTH, 18, 1);
+                    if control.kind == ControlKind::Checkbox {
+                        MoveWindow(control.input, MARGIN + LABEL_WIDTH, OFFSCREEN_Y, 20, 22, 1);
+                    } else {
+                        MoveWindow(
+                            control.input,
+                            MARGIN + LABEL_WIDTH,
+                            OFFSCREEN_Y,
+                            input_width,
+                            22,
+                            1,
+                        );
+                    }
                 }
             }
         }
@@ -1556,6 +1629,65 @@ mod win32 {
         }
     }
 
+    /// Focus the first enabled field input on the active tab; otherwise the
+    /// name edit when it is editable; otherwise the terminal button. Disabled
+    /// controls are skipped.
+    ///
+    /// SAFETY: every handle used is a live control or null, and `state`
+    /// outlives the call.
+    unsafe fn focus_initial(state: &DialogState) {
+        if let Some(control) = state.controls.iter().find(|control| !control.disabled) {
+            // SAFETY: the input is a live child of the dialog window.
+            unsafe { SetFocus(control.input) };
+            return;
+        }
+        if !state.name_edit.is_null() && state.model.name_editable() {
+            // SAFETY: the name edit is a live child of the dialog window.
+            unsafe { SetFocus(state.name_edit) };
+            return;
+        }
+        // SAFETY: the terminal button is a live child of the dialog window.
+        unsafe { SetFocus(state.terminal) };
+    }
+
+    /// Scroll the active tab so the focused field row is inside the viewport.
+    /// A button, the name edit, or any other non-field control needs no field
+    /// scroll.
+    ///
+    /// SAFETY: `state` owns live controls, and `GetFocus` returns this thread's
+    /// focused window or null.
+    unsafe fn reveal_focus(state: &mut DialogState) {
+        let focused = unsafe { GetFocus() };
+        let Some(index) = state
+            .controls
+            .iter()
+            .position(|control| control.input == focused)
+        else {
+            return;
+        };
+        let (rows, _) = state.model.layout();
+        let Some((_, y, height)) = rows.get(index) else {
+            return;
+        };
+        let page = state.field_page;
+        if page <= 0 {
+            return;
+        }
+        let top = state.field_top + y - state.model.scroll_offset();
+        let bottom = top + height;
+        let delta = if top < state.field_top {
+            top - state.field_top
+        } else if bottom > state.field_top + page {
+            bottom - (state.field_top + page)
+        } else {
+            return;
+        };
+        // SAFETY: `state` owns live controls, repositioned from the new offset.
+        unsafe {
+            scroll_by(ptr::null_mut(), state, delta);
+        }
+    }
+
     // SAFETY: `hwnd` is a live dialog window and `state` outlives it.
     unsafe fn finish(hwnd: HWND, state: &mut DialogState, outcome: DialogOutcome) {
         state.outcome = Some(outcome);
@@ -1620,7 +1752,9 @@ mod tests {
         let schema = schema();
         let values = BTreeMap::new();
         let mut policy = mode.policy();
-        if mode == Mode::Add && dsn.is_some_and(|name| !name.is_empty()) {
+        if matches!(mode, Mode::Add | Mode::ConnectPrompt)
+            && dsn.is_some_and(|name| !name.is_empty())
+        {
             policy.name_field = NameField::ReadOnly;
         }
         DialogPlan {
@@ -1786,6 +1920,27 @@ mod tests {
         assert!(editable.name_editable());
         editable.set_dsn("Dialog Named");
         assert_eq!(editable.dsn(), "Dialog Named");
+    }
+
+    #[test]
+    fn connect_prompt_shows_a_supplied_name_read_only() {
+        let mut supplied = model_with(Mode::ConnectPrompt, Some("Sales"), &[("Server", "db")]);
+        assert!(supplied.name_present());
+        assert!(!supplied.name_editable());
+        supplied.set_dsn("Renamed");
+        assert_eq!(supplied.dsn(), "Sales");
+        let Some(DialogOutcome::Submit { dsn, .. }) = supplied.try_submit() else {
+            panic!("expected Submit");
+        };
+        assert_eq!(dsn.as_deref(), Some("Sales"));
+
+        let mut absent = model_with(Mode::ConnectPrompt, None, &[("Server", "db")]);
+        assert!(!absent.name_present());
+        assert!(!absent.name_editable());
+        let Some(DialogOutcome::Submit { dsn, .. }) = absent.try_submit() else {
+            panic!("expected Submit");
+        };
+        assert_eq!(dsn, None);
     }
 
     #[test]
