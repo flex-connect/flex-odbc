@@ -2,8 +2,7 @@
 //!
 //! `transport.type` selects the message channel: `pipe` (the default) or the
 //! gRPC remote transport (ADR 0007; `sdk/src/ipc/grpc.rs`, behind the `grpc`
-//! feature). `ipc.mode` is the pipe's own setting and is not a transport
-//! switch. Security for a network endpoint is part of the gRPC transport
+//! feature). Security for a network endpoint is part of the gRPC transport
 //! (ADR 0008).
 //!
 //! ## The session seam

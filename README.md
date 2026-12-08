@@ -39,8 +39,9 @@ out-of-band `SQLCancel` are tracked in
 `grpc`; a default build compiles the pipe only, and a build with the `grpc`
 feature connects a TLS-only remote sidecar with mTLS or bearer-token
 authentication (ADR 0007, ADR 0008; see
-[docs/grpc-deployment.md](docs/grpc-deployment.md)). `ipc.mode=pipe` is the
-pipe transport's own setting, not a transport switch.
+[docs/grpc-deployment.md](docs/grpc-deployment.md)). A `pipe` configuration
+requires `implementation.cmd` and `protocol.type`; `ipc.mode` is not a
+configuration key and is ignored if present.
 
 ---
 

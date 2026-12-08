@@ -59,7 +59,7 @@ precedence first:
 
 1. `FLEX_ODBC_CONFIG` when set (strict: a missing file is an error).
 2. The resolved `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>` key (64-bit view),
-   values `SidecarCommand`, `ProtocolType`, and `IpcMode`. The key is resolved
+   values `SidecarCommand` and `ProtocolType`. The key is resolved
    from an explicit driver identifier (`lpszDriver` or `DRIVER=`) or a DSN's
    `Driver=` — a registered key name first, then a matching `Driver` DLL path —
    and falls back to the constant `flex-odbc`. Only `HKLM` is read.
@@ -100,7 +100,7 @@ user/system scope with `SQLGetConfigMode` from the ODBC Installer DLL
 `transport.type=grpc` selects the TLS-only gRPC client behind the `flex-odbc`
 `grpc` feature (ADR 0007, ADR 0008). A `grpc` configuration sets
 `transport.endpoint=https://host[:port]` and `protocol.type=protobuf`, and must
-not set `implementation.cmd` or `ipc.mode`; the authentication keys are
+not set `implementation.cmd`; the authentication keys are
 `transport.tls.ca`/`.cert`/`.key`/`.server_name` and
 `transport.token`/`.file`/`.env`. The host connects at environment allocation,
 authenticates before `hello`/`alloc_env`, maps local material defects to

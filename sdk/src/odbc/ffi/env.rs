@@ -24,8 +24,8 @@ use super::common::{guard, guard_with_handle, handle_operation};
 /// A configuration discovery failure does not fail the allocation: the
 /// environment is returned host-only with the failure stored for the connect
 /// entrypoints. A configuration that loaded but cannot be used also returns a
-/// host-only environment with a stored `IM001`: an unsupported `ipc.mode` or
-/// `protocol.type`, or a `grpc` transport when the `grpc` feature is off. For
+/// host-only environment with a stored `IM001`: an unsupported `protocol.type`,
+/// or a `grpc` transport when the `grpc` feature is off. For
 /// `grpc`, `protocol.type` is validated first and no command is parsed and no
 /// process is spawned. Failures after a valid configuration (command parse,
 /// spawn or connect, handshake, `alloc_env`) are errors with no handle.
@@ -90,14 +90,6 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
         }
     }
 
-    let ipc_mode = loaded.config.ipc_mode.as_deref().unwrap_or_default();
-    if !ipc_mode.eq_ignore_ascii_case("pipe") {
-        env.record_config_state(
-            "IM001",
-            format!("Unsupported ipc.mode '{ipc_mode}': only 'pipe' is implemented"),
-        );
-        return Ok(());
-    }
     if !loaded.config.protocol_type.eq_ignore_ascii_case("protobuf") {
         env.record_config_state(
             "IM001",
@@ -500,22 +492,6 @@ mod tests {
     }
 
     #[test]
-    fn alloc_handle_env_unsupported_ipc_mode_stores_im001() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let path = write_config(
-            temp.path(),
-            "implementation.cmd=sidecar.exe\nprotocol.type=protobuf\nipc.mode=socket\n",
-        );
-        let _config = ConfigGuard::set(&path);
-
-        let handle = allocate_environment();
-        let failure = stored_state(handle).expect("stored failure");
-        assert_eq!(failure.sql_state, "IM001");
-        assert!(failure.message.contains("ipc.mode"), "{}", failure.message);
-        free_environment(handle);
-    }
-
-    #[test]
     fn alloc_handle_env_unsupported_protocol_type_stores_im001() {
         let temp = tempfile::tempdir().expect("tempdir");
         let path = write_config(
@@ -557,6 +533,33 @@ mod tests {
             "{}",
             failure.message
         );
+        free_environment(handle);
+    }
+
+    #[cfg(not(feature = "grpc"))]
+    #[test]
+    fn grpc_with_ipc_mode_allocates_host_only_im001() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = write_config(
+            temp.path(),
+            "transport.type=grpc\ntransport.endpoint=https://host:443\n\
+             protocol.type=protobuf\nipc.mode=pipe\n",
+        );
+        let _config = ConfigGuard::set(&path);
+
+        let handle = allocate_environment();
+        let id = handles::from_handle(handle).expect("handle");
+        let env = handles::get_env(id).expect("env");
+        assert!(handles::lock(&env.sidecar).is_none());
+        let failure = stored_state(handle).expect("stored failure");
+        assert_eq!(failure.sql_state, "IM001");
+        assert!(failure.message.contains("grpc"), "{}", failure.message);
+        assert!(
+            failure.message.contains("not implemented"),
+            "{}",
+            failure.message
+        );
+        assert!(!failure.message.contains("ipc.mode"), "{}", failure.message);
         free_environment(handle);
     }
 

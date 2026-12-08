@@ -2525,8 +2525,8 @@ driver behavior to resolve an item silently.
   fast; the eventual timeout and auth policy may revisit the value. A default
   build has no gRPC transport: `transport.type=grpc` is parsed and validated
   but environment allocation stores `IM001` and never connects; with the
-  `grpc` feature it connects `transport.endpoint`. `ipc.mode=pipe` remains the
-  pipe transport's own setting, not a transport switch.
+  `grpc` feature it connects `transport.endpoint`. `ipc.mode` is not a
+  configuration key and is ignored if present.
 - **ADR 0008 §6 `ABORT_GRACE` backstop is open.** The gRPC `abort` cancels the
   in-flight tokens and pushes an `IpcError::Aborted` sentinel, so the blocking
   `recv` returns deterministically; the five-second grace followed by channel

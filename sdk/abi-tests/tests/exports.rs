@@ -30198,12 +30198,12 @@ fn config_invalid_property_surfaces_im001_on_connect() {
 }
 
 #[test]
-fn config_unsupported_transport_surfaces_im001_on_connect() {
+fn config_unsupported_protocol_surfaces_im001_on_connect() {
     let temp = tempfile::tempdir().expect("tempdir");
     let config = temp.path().join("driver.properties");
     std::fs::write(
         &config,
-        "implementation.cmd=sidecar.exe\nprotocol.type=protobuf\nipc.mode=socket\n",
+        "implementation.cmd=sidecar.exe\nprotocol.type=carrier-pigeon\n",
     )
     .expect("write driver.properties");
     let _config = ConfigOverride::set(&config);
@@ -30256,6 +30256,12 @@ fn config_unsupported_transport_surfaces_im001_on_connect() {
         assert_eq!(
             &diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
             b"IM001"
+        );
+        let message = diagnostic_message(*get_diag_rec, SQL_HANDLE_DBC, dbc);
+        assert!(
+            String::from_utf8_lossy(&message).contains("protocol.type"),
+            "{}",
+            String::from_utf8_lossy(&message)
         );
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);

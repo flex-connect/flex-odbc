@@ -219,8 +219,11 @@ preserve when execute/fetch land.
 
 ### 7. Pipe is the only transport; remote/gRPC is not an `ipc.mode` switch
 
-`ipc.mode=pipe` remains the only implemented and accepted value. Anything else
-fails environment allocation.
+Pipe is selected by `transport.type` absent or `pipe`, together with
+`implementation.cmd` and `protocol.type`. `ipc.mode` is not a configuration key;
+unknown keys, including `ipc.mode`, are ignored, so a configuration that still
+sets `ipc.mode=pipe` keeps loading. Remote/gRPC is selected by
+`transport.type=grpc`, not by a mode value (ADR 0007).
 
 gRPC or a socket transport changes the trust boundary:
 
