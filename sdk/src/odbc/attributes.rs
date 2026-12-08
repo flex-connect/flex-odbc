@@ -409,7 +409,13 @@ impl StatementAttributes {
                 ))),
             },
             SQL_ATTR_CURSOR_SENSITIVITY => match value {
-                SQL_SENSITIVITY_UNSPECIFIED => Ok(AttributeSet::Applied),
+                // The consistency table has no implied cursor-type change for
+                // UNSPECIFIED; the application's value is simply read back.
+                SQL_SENSITIVITY_UNSPECIFIED => {
+                    self.sensitivity
+                        .store(SQL_SENSITIVITY_UNSPECIFIED, Ordering::Release);
+                    Ok(AttributeSet::Applied)
+                }
                 SQL_SENSITIVITY_INSENSITIVE if static_supported => {
                     self.requested_cursor_type
                         .store(SQL_CURSOR_STATIC, Ordering::Release);
@@ -885,6 +891,36 @@ mod tests {
             Ok(AttributeSet::Applied)
         );
         assert_eq!(attributes.cursor_type(), CursorType::ForwardOnly);
+    }
+
+    #[test]
+    fn unspecified_sensitivity_round_trips() {
+        let attributes = StatementAttributes::new();
+        assert_eq!(
+            attributes.set_with_capability(
+                SQL_ATTR_CURSOR_SENSITIVITY,
+                SQL_SENSITIVITY_INSENSITIVE,
+                true
+            ),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_CURSOR_SENSITIVITY),
+            Ok(AttributeValue::Integer(SQL_SENSITIVITY_INSENSITIVE))
+        );
+        assert_eq!(attributes.cursor_type(), CursorType::Static);
+
+        assert_eq!(
+            attributes.set(SQL_ATTR_CURSOR_SENSITIVITY, SQL_SENSITIVITY_UNSPECIFIED),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_CURSOR_SENSITIVITY),
+            Ok(AttributeValue::Integer(SQL_SENSITIVITY_UNSPECIFIED))
+        );
+        // UNSPECIFIED does not imply a cursor-type change (ADR 0010
+        // decision 2 has no implied row for it).
+        assert_eq!(attributes.cursor_type(), CursorType::Static);
     }
 
     #[test]

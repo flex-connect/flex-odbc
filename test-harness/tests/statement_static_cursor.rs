@@ -4,12 +4,15 @@
 //! lines: capability negotiation both ways, `static_cursor`/`row_limit` on
 //! execute, position-addressed fetch pages with `row_count`/`first_row`,
 //! bounded pages, snapshot replacement/release, and malformed snapshot
-//! rejection. The `SQLFetchScroll`/`SQLExtendedFetch` entrypoints and the
-//! orientation engine are later slices.
+//! rejection, plus the `SQLFetchScroll` orientation and `SQLGetInfo` cursor
+//! surface. A host-built `SQLGetTypeInfo` catalog is served locally without a
+//! sidecar fetch. The `SQLExtendedFetch` entrypoint is a later slice.
 
 use flex_odbc_test_harness::*;
 
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
+
+const SQL_ALL_TYPES: SQLSMALLINT = 0;
 
 const STATIC_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
 const MANY_QUERY: &[u8] = b"select n from many_rows\0";
@@ -510,4 +513,59 @@ fn statement_static_cursor() {
         free_all(env, dbc, stmt);
         config.clear_mode();
     }
+}
+
+/// A static cursor over the host-built `SQLGetTypeInfo` catalog serves every
+/// orientation from the buffered page and never sends a `FetchRequest`.
+#[test]
+fn static_host_catalog_is_served_locally() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_SUCCESS
+    );
+
+    // The catalog and its fetches are host-local: nothing reaches the mock.
+    clear_report(&config);
+    assert_eq!(get_type_info(stmt, SQL_ALL_TYPES), SQL_SUCCESS);
+
+    // `SQL_ALL_TYPES` orders the seven basic types starting with nvarchar.
+    assert_eq!(fetch_scroll_orientation(stmt, SQL_FETCH_FIRST), SQL_SUCCESS);
+    let (return_code, name, _) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(
+        (return_code, name.as_deref()),
+        (SQL_SUCCESS, Some("nvarchar"))
+    );
+
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 4), SQL_SUCCESS);
+    let (return_code, name, _) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(
+        (return_code, name.as_deref()),
+        (SQL_SUCCESS, Some("integer"))
+    );
+
+    assert_eq!(fetch_scroll_orientation(stmt, SQL_FETCH_LAST), SQL_SUCCESS);
+    let (return_code, name, _) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(
+        (return_code, name.as_deref()),
+        (SQL_SUCCESS, Some("timestamp"))
+    );
+
+    // Past the end is SQL_NO_DATA, and FIRST recovers.
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 8), SQL_NO_DATA);
+    assert_eq!(fetch_scroll_orientation(stmt, SQL_FETCH_FIRST), SQL_SUCCESS);
+
+    let reported = config.reported();
+    assert!(
+        !reported.lines().any(|line| line.starts_with("fetch")),
+        "a host-built catalog must not request a sidecar page: {reported}"
+    );
+    free_all(env, dbc, stmt);
 }

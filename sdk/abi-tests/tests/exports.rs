@@ -26537,8 +26537,9 @@ fn set_stmt_attr_row_status_and_rows_fetched_ptr_through_the_dll() {
     });
 }
 
-/// Column-wise and row-wise block fetch address arithmetic, the bind offset,
-/// a NULL cell, and a no-bindings fetch.
+/// `SQLFetchScroll` through the DLL: a static cursor fetches a bound rowset in
+/// each orientation (`FIRST`, `ABSOLUTE`, `LAST`, and the no-data edges), with
+/// the row status and rows-fetched buffers written.
 #[test]
 fn fetch_scroll_through_the_dll() {
     with_mock(|library| {

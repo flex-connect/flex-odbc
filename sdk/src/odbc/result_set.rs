@@ -367,18 +367,21 @@ impl Cursor {
         self.current = None;
     }
 
-    /// Consume the next row of the installed page at `absolute_number`.
+    /// Take the row at `absolute_number` from the installed page.
     ///
     /// Unlike [`Self::advance`], this does not maintain the forward-only
     /// `delivered` count or evaluate the `SQL_ATTR_MAX_ROWS` limit; a static
     /// snapshot was already clamped to the limit and the caller stops at
-    /// `last_result_row`.
+    /// `last_result_row`. The page is addressed by absolute row, so a page that
+    /// starts at row 1 (a host-built catalog) still answers `SQL_FETCH_ABSOLUTE`
+    /// and `SQL_FETCH_LAST`.
     pub fn take_positioned_row(&mut self, absolute_number: usize) -> Option<Row> {
-        if self.exhausted || self.next_row >= self.page.rows.len() {
+        if self.exhausted {
             return None;
         }
-        let row = self.page.rows[self.next_row].clone();
-        self.next_row += 1;
+        let index = absolute_number.checked_sub(self.first_row)?;
+        let row = self.page.rows.get(index)?.clone();
+        self.next_row = index + 1;
         self.current = Some(row.clone());
         self.current_number = absolute_number;
         self.reset_read_position();
@@ -572,6 +575,13 @@ pub struct ResultSet {
     pub cursor: Cursor,
     /// The cursor type snapshotted when this result set opened.
     pub cursor_type: CursorType,
+    /// The rows live in the host-built page rather than in a sidecar snapshot.
+    ///
+    /// `SQLGetTypeInfo` builds its catalog in the host, so no sidecar ever
+    /// received that result set. A static cursor over it serves every
+    /// orientation from the buffered page and never sends a `FetchRequest`
+    /// (ADR 0010 decision 3).
+    pub host_local: bool,
 }
 
 impl ResultSet {
@@ -580,6 +590,7 @@ impl ResultSet {
             result,
             cursor: Cursor::new(page),
             cursor_type: CursorType::ForwardOnly,
+            host_local: false,
         }
     }
 
@@ -591,6 +602,7 @@ impl ResultSet {
             result,
             cursor,
             cursor_type: CursorType::ForwardOnly,
+            host_local: false,
         }
     }
 
@@ -624,6 +636,7 @@ impl ResultSet {
             result,
             cursor,
             cursor_type,
+            host_local: false,
         })
     }
 
