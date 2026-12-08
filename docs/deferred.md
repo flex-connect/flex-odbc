@@ -2022,7 +2022,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: apply the update when writes under `.claude/` are permitted; the
   harness denies architect writes. No code change.
 
-### 2026-12-05 — Quoted cursor-name case sensitivity is not implemented — open
+### 2026-12-05 — Quoted cursor-name case sensitivity is not implemented — resolved (2026-12-08)
 - Found by: reviewer, while reviewing `SQLSetCursorName` (Phase 5)
 - Observed: `Statement::set_cursor_name` compares every duplicate with
   `eq_ignore_ascii_case`. The capture proves bare names are case-insensitive
@@ -2048,8 +2048,8 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   deviation moved to `PENDING_REPLAY` in the implementation, and the capture
   stays in the baseline unchanged. `"Foo"` vs bare `Foo` succeed (the capture
   is the oracle there because the reference is silent), and identical quoted
-  names stay `3C000`. Implementation tracked by
-  `feat/sql-set-cursor-name-quoted-case`; this item closes when it lands.
+  names stay `3C000`. Resolved by the implementation on
+  `feat/sql-set-cursor-name-quoted-case`.
 
 ### 2026-12-05 — `.claude/rules` are stale after SQLSetCursorName — open
 - Found by: architect, while landing `SQLSetCursorName` (Phase 5)
