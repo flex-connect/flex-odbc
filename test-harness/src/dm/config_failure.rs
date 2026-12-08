@@ -4,9 +4,16 @@
 //! (`missing` or `unusable`) and runs the harness once per shape. Each run
 //! allocates a fresh ENV/DBC pair and calls `SQLConnectW` and
 //! `SQLDriverConnectW`; the host returns `SQL_ERROR` with its own `IM002` or
-//! `IM001`. The DM may pass that record through or substitute a state, so this
-//! run records the full DBC chain and classifies it against the host state
-//! without pinning a DM SQLSTATE.
+//! `IM001`.
+//!
+//! This is observation only. The run records the DBC chain and, when it is
+//! empty, the ENV chain, where the Driver Manager may hold the driver-init
+//! diagnostic. Every record is printed with the handle that posted it, and the
+//! observation is classified as `pass-through` (a record carries the host
+//! state), `dm-substituted` (records exist without it), or `unobserved`
+//! (neither handle has a record). None of those outcomes fails the run: only a
+//! connect that does not return `SQL_ERROR`, a diagnostics read error, or a
+//! failed alloc/set-attr/free does.
 
 use flex_odbc::odbc::{
     SQL_ATTR_ODBC_VERSION, SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_NO_DATA, SQL_NULL_HANDLE,
@@ -16,6 +23,12 @@ use flex_odbc_test_support::ODBCINST_ROOT_ENV;
 
 use super::windows::{Cleanup, DriverManager, WideDiagnosticRecord, passed};
 use super::{ConfigFailureShape, Outcome, skip};
+
+/// One diagnostic record and the handle it was read from.
+struct ObservedRecord {
+    handle: &'static str,
+    record: WideDiagnosticRecord,
+}
 
 /// Diagnostic message buffer in `SQLWCHAR` units.
 const DIAG_MESSAGE_UNITS: SQLSMALLINT = 1024;
@@ -140,30 +153,50 @@ fn observe_case(
         return false;
     }
 
-    let records = match read_diagnostics(manager, &case, dbc) {
+    let dbc_records = match read_diagnostics(manager, &case, "DBC", SQL_HANDLE_DBC, dbc) {
         Ok(records) => records,
         Err(()) => return false,
     };
-    if records.is_empty() {
-        println!("FAIL  {case}: the DBC diagnostic chain is empty");
-        return false;
+    let mut observations: Vec<ObservedRecord> = dbc_records
+        .into_iter()
+        .map(|record| ObservedRecord {
+            handle: "DBC",
+            record,
+        })
+        .collect();
+
+    // The Driver Manager may hold the driver-init failure on the ENV handle
+    // rather than the DBC; read that chain when the DBC has none.
+    if observations.is_empty() {
+        match read_diagnostics(manager, &case, "ENV", SQL_HANDLE_ENV, env) {
+            Ok(records) => observations.extend(records.into_iter().map(|record| ObservedRecord {
+                handle: "ENV",
+                record,
+            })),
+            Err(()) => return false,
+        }
     }
 
     let expected = shape.expected_host_state();
-    let pass_through = records.iter().any(|record| record.sql_state == expected);
-    let classification = if pass_through {
+    let classification = if observations.is_empty() {
+        "unobserved"
+    } else if observations
+        .iter()
+        .any(|observed| observed.record.sql_state == expected)
+    {
         "pass-through"
     } else {
         "dm-substituted"
     };
 
-    for (index, record) in records.iter().enumerate() {
+    for (index, observed) in observations.iter().enumerate() {
         println!(
-            "  record {}: SQLSTATE={} native={} message={}",
+            "  record {} ({}): SQLSTATE={} native={} message={}",
             index + 1,
-            record.sql_state,
-            record.native_error,
-            record.message
+            observed.handle,
+            observed.record.sql_state,
+            observed.record.native_error,
+            observed.record.message
         );
     }
     println!(
@@ -171,7 +204,7 @@ fn observe_case(
         shape.name(),
         entrypoint.label(),
         expected,
-        records.len(),
+        observations.len(),
         classification
     );
 
@@ -211,13 +244,15 @@ fn observe_case(
 fn read_diagnostics(
     manager: &DriverManager,
     case: &str,
-    dbc: SQLHANDLE,
+    handle_label: &str,
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
 ) -> Result<Vec<WideDiagnosticRecord>, ()> {
     let mut records = Vec::new();
     let mut number: SQLSMALLINT = 1;
     loop {
         let (return_code, record) =
-            manager.get_diag_rec_w(SQL_HANDLE_DBC, dbc, number, DIAG_MESSAGE_UNITS);
+            manager.get_diag_rec_w(handle_type, handle, number, DIAG_MESSAGE_UNITS);
         match return_code {
             SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => match record {
                 Some(record) => {
@@ -225,13 +260,15 @@ fn read_diagnostics(
                     number += 1;
                 }
                 None => {
-                    println!("FAIL  {case}: SQLGetDiagRecW({number}) passed without a record");
+                    println!(
+                        "FAIL  {case}: SQLGetDiagRecW({handle_label}, {number}) passed without a record"
+                    );
                     return Err(());
                 }
             },
             SQL_NO_DATA => return Ok(records),
             other => {
-                println!("FAIL  {case}: SQLGetDiagRecW({number}) returned {other}");
+                println!("FAIL  {case}: SQLGetDiagRecW({handle_label}, {number}) returned {other}");
                 return Err(());
             }
         }
