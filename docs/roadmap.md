@@ -401,12 +401,15 @@ Phase 4 is the one place a deterministic `Workflow` pipeline (implement →
 review per function) is likely cheaper than sequential driver work, because the
 functions share an identical shape.
 
+Phase 9 is the scrollable-cursor design (ADR 0010): forward-only stays the
+default, static/insensitive scrollable cursors and `SQLExtendedFetch` are
+queued, and positioned updates and bookmarks stay out of scope.
+
 ### Explicitly out of scope / future
 
 These are not phases and have no implementation or capture today:
 
-- **Scrollable and positioned fetch/updates** — `SQLFetchScroll`,
-  `SQLExtendedFetch`, `SQLSetPos`, and `SQLBulkOperations`.
+- **Positioned fetch/updates** — `SQLSetPos` and `SQLBulkOperations`.
 - **Multiple result sets** — `SQLMoreResults` and multiple-result batches.
 - **Bookmarks** — `SQL_ATTR_USE_BOOKMARKS`, `SQL_C_BOOKMARK`/
   `SQL_C_VARBOOKMARK`, and binding column 0 (currently `07006`).
@@ -771,6 +774,7 @@ not change the ledger.
 | 6 | in progress (ADR 0005; setup dialog and prompting done, DM tier pending) | `main` (setup engine: schema/DSN, ODBC.INI registry, provider contract, mode matrix; setup DLL `ConfigDSN`/`ConfigDSNW` headless path; generic Win32 dialog with tabs, scrolling, masked secrets, provider precedence, and overwrite/remove confirmations; connect-time DSN resolution and `OutConnectionString` completion; handle-bearing `IM002`/`IM001` diagnostics for a bad driver entry, reported by the four connect entrypoints on a host-only DBC). `SQLDriverConnect` prompting, the dialog Test button, and the opt-in DM smoke are implemented | `docs/deferred.md` (Add-name read-only reference conflict, explicit DRIVER with DSN, database/schema enumeration, DM observation of the config-failure record) |
 | 7 | in progress (ADR 0007, ADR 0008; transport selector, framing, session fate, TLS/token client authentication, the Rust server SDK, and end-to-end gRPC conformance landed; the C#/Java server SDKs are queued) | `main` | `docs/deferred.md` (C#/Java server SDKs, the `ABORT_GRACE` channel-teardown backstop, server-side authorization policy) |
 | 8 | in progress (ADR 0009 accepted; data-source authentication design frozen; the test specs, wire and static auth, OAuth2 engine, interactive flow, connect integration, and docs pass are queued) | `feat/data-source-auth-adr` (ADR 0009) | `docs/deferred.md` (vendor OAuth2 presets, persistent token cache, mid-session refresh, device code, Windows integrated authentication, OAuth proxy/custom CA) |
+| 9 | in progress (ADR 0010 accepted; forward-only stays the default, static/insensitive scrollable cursors and `SQLExtendedFetch` designed, implementation queued) | `feat/scroll-fetch-adr` (ADR 0010) | `docs/deferred.md` (keyset/dynamic/mixed and sensitive/updatable cursors, bookmarks, positioned updates, `SQL_ATTR_SIMULATE_CURSOR`, `SQL_RD_OFF`, static self-update detection, eager snapshot release, cursor row-count diagnostics, per-row diagnostic ordering) |
 
 The Phase 3 entry keeps its three functions in one branch and PR. That is a
 delivery-boundary exception to D18: `SQLBindParameter`, `SQLNumParams`, and

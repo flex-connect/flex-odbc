@@ -46,7 +46,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 |---|---|---|
 | `SQLExecDirect`, `SQLExecDirectW` | Supported | Validates the text, snapshots the APD bindings, and installs the `Result` and first `Page`. |
 | `SQLExecute` | Supported | Re-runs a successful prepare with the current APD bindings; the statement stays re-executable after its cursor closes. |
-| `SQLFetch` | Supported | Forward-only paging over the buffered `Page`; writes column-wise, row-wise, and array bindings. `SQL_GD_BLOCK` is not advertised. |
+| `SQLFetch` | Supported | Forward-only paging over the buffered `Page`; writes column-wise, row-wise, and array bindings. Forward-only is the default cursor type; scrollable static cursors and `SQLFetchScroll` are designed in ADR 0010 but not exported. `SQL_GD_BLOCK` is not advertised. |
 | `SQLBindCol` | Supported | Host-local ARD binding written by `SQLFetch`; a null target unbinds. Known-but-deferred C targets bind but convert with `HYC00`. |
 | `SQLGetData` | Supported | `SQL_C_CHAR`/`SQL_C_WCHAR`, the integer family, float/double, bit, and date/time/timestamp targets; character part reads continue, fixed targets are consumed after one read. |
 | `SQLRowCount` | Partial | `-1` for a non-empty SELECT and a direct non-query, `0` for an empty initial page and a prepared non-query. Searched-DML counts are pending. |
@@ -123,7 +123,7 @@ forms because no accepted statement attribute is character-valued.
 | Surface | Status | Notes |
 |---|---|---|
 | `SQL_ATTR_ROW_BIND_TYPE`, `SQL_ATTR_ROW_BIND_OFFSET_PTR` | Supported | Store the ARD bind type and offset; `SQLFetch` applies the row-wise stride and offset. |
-| `SQL_ATTR_ROW_ARRAY_SIZE`, `SQL_ATTR_ROW_STATUS_PTR`, `SQL_ATTR_ROWS_FETCHED_PTR` | Supported | Store the ARD array size and IRD output pointers; `SQLFetch` writes a block rowset with per-row statuses and returns `SQL_NO_DATA` only when the next rowset starts past the end. |
+| `SQL_ATTR_ROW_ARRAY_SIZE`, `SQL_ATTR_ROW_STATUS_PTR`, `SQL_ATTR_ROWS_FETCHED_PTR` | Supported | Store the ARD array size and IRD output pointers; `SQLFetch` writes a block rowset with per-row statuses and returns `SQL_NO_DATA` only when the next rowset starts past the end. The same rowset model is the ADR 0010 basis for `SQLFetchScroll`/`SQLExtendedFetch`, which are not exported yet. |
 | `SQLGetData` while a block rowset is positioned | Partial | `HY109`, because `SQL_GD_BLOCK` is not advertised. |
 
 ## Wide (`SQL...W`) entrypoints
@@ -170,7 +170,8 @@ driver.
 
 | Function | Note |
 |---|---|
-| `SQLBulkOperations`, `SQLSetPos` | No positioned update/delete or bulk operations; the cursor is forward-only. |
+| `SQLBulkOperations`, `SQLSetPos` | No positioned update/delete or bulk operations. Scrollable static cursors are designed in ADR 0010; positioned updates remain out of scope. |
+| `SQLFetchScroll`, `SQLExtendedFetch` | Designed in ADR 0010 (forward-only and static/insensitive cursors) and queued; not exported yet. |
 | `SQLMoreResults` | One result set per execute. |
 | `SQLSpecialColumns` | No unique-row-identifier or row-version query; not exported. |
 | `SQLParamData`, `SQLPutData` | No data-at-execution; binding an output or streamed parameter is `HYC00`. |

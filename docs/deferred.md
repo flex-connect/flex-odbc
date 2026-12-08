@@ -2799,3 +2799,133 @@ driver behavior to resolve an item silently.
   sites.
 - Needed: a follow-up test-only PR.
 
+## Scrollable cursors (Phase 9)
+
+### 2026-12-07 — Keyset-driven, dynamic, and mixed cursors are out of v1 — open
+- Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
+- Observed: the ADR supports forward-only and static/insensitive cursors only.
+  Keyset-driven, dynamic, and mixed cursors need row identity or row versions,
+  delete/update detection, and a live re-fetch contract that neither the wire
+  nor the CSV samples have. A keyset or dynamic request is substituted with a
+  static cursor and `01S02`.
+- Expected: [Scrollable Cursor
+  Types](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/scrollable-cursor-types?view=sql-server-ver17)
+  and [SQL_ATTR_CURSOR_TYPE](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17).
+- Needed: a later ADR that adds row identity/version and change detection to
+  the wire.
+
+### 2026-12-07 — Bookmarks are out of v1 — open
+- Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
+- Observed: `SQL_ATTR_USE_BOOKMARKS` accepts only `SQL_UB_OFF`,
+  `SQL_ATTR_FETCH_BOOKMARK_PTR` is `HYC00`, and `SQL_FETCH_BOOKMARK` is
+  `HY106`. Binding column 0 remains `07006`.
+- Expected: [SQLFetchScroll
+  SQLSTATEs](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetchscroll-function?view=sql-server-ver17)
+  (`HY106` for `SQL_FETCH_BOOKMARK` with `SQL_UB_OFF`).
+- Needed: a bookmark design (fixed and variable bookmarks, column 0 binding,
+  `SQL_C_BOOKMARK`/`SQL_C_VARBOOKMARK`) before enabling the attribute.
+
+### 2026-12-07 — Positioned update/delete and bulk operations are out of v1 — open
+- Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
+- Observed: `SQLSetPos`, `SQLBulkOperations`, and `SQL_ATTR_ROW_OPERATION_PTR`
+  remain unsupported. A static cursor is read-only, so there is no positioned
+  update, delete, refresh, or bulk fetch path.
+- Expected: [SQLSetPos](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetpos-function?view=sql-server-ver17)
+  and [SQLBulkOperations](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbulkoperations-function?view=sql-server-ver17).
+- Needed: an updatable-cursor design (concurrency, row identity, simulation)
+  before either entrypoint can land.
+
+### 2026-12-07 — `SQL_ATTR_RETRIEVE_DATA = SQL_RD_OFF` is accepted but not honored — open
+- Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
+- Observed: `SQLSetStmtAttr` accepts and reads back `SQL_RD_OFF`, but
+  `SQLFetch`/`SQLFetchScroll` still retrieve bound data. The reference lets an
+  application position the cursor and inspect the row status without paying for
+  data retrieval.
+- Expected: [SQL_ATTR_RETRIEVE_DATA](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17).
+- Needed: suppress bound-column writes and `SQLGetData` read state for
+  `SQL_RD_OFF` while keeping the row positioned, with conformance coverage.
+
+### 2026-12-07 — Static cursors do not detect their own changes — open
+- Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
+- Observed: a static cursor reports `SQL_ROW_SUCCESS`/`SUCCESS_WITH_INFO`/
+  `ERROR`/`NOROW` only; `SQL_ROW_UPDATED`, `SQL_ROW_DELETED`, and
+  `SQL_ROW_ADDED` are never set because positioned updates are unsupported.
+  `SQL_CA2_SENSITIVITY_ADDITIONS`/`DELETIONS`/`UPDATES` are `0`.
+- Expected: [ODBC Static
+  Cursors](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/odbc-static-cursors?view=sql-server-ver17).
+- Needed: revisit with positioned updates.
+
+### 2026-12-07 — The sidecar static snapshot is not released on cursor close — open
+- Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
+- Observed: `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` stay host-local (D19)
+  and send nothing, so a static snapshot survives until the next execute or
+  prepare, or until `free_stmt`/`free_connect`/`free_env`. At most one snapshot
+  exists per statement, so the retention is bounded.
+- Expected: [SQLCloseCursor](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlclosecursor-function?view=sql-server-ver17).
+- Needed: a close-cursor wire message if a real backend holds a server-side
+  resource that must be released eagerly; this is the same follow-up as the
+  existing sidecar cursor-state item.
+
+### 2026-12-07 — The literal `SQLSetStmtOption`/`SQLSetScrollOptions` 2.x entrypoints are not exported — open
+- Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
+- Observed: the Driver Manager maps a 2.x `SQLSetStmtOption` call to
+  `SQLSetStmtAttr` with the option value passed through, so `SQLSetStmtAttr`
+  accepts the ODBC 2.x `SQL_ROWSET_SIZE` attribute as an alias for
+  `SQL_ATTR_ROW_ARRAY_SIZE`. The literal `SQLSetStmtOption` and
+  `SQLSetScrollOptions` entrypoints are not exported, so a direct-FFI 2.x
+  caller must use `SQLSetStmtAttr` (with either name).
+- Expected: [SQLSetStmtOption
+  Mapping](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sqlsetstmtoption-mapping?view=sql-server-ver17)
+  and [SQLExtendedFetch
+  Comments](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlextendedfetch-function?view=sql-server-ver17).
+- Needed: only if a direct-FFI 2.x caller needs the literal entrypoints; the
+  mapped path is the supported one.
+
+### 2026-12-07 — Sensitive/updatable cursors and `SQL_ATTR_SIMULATE_CURSOR` are out of v1 — open
+- Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
+- Observed: the driver supports only read-only, insensitive cursors.
+  `SQL_SENSITIVITY_SENSITIVE`, the updatable concurrencies
+  (`SQL_CONCUR_LOCK`/`ROWVER`/`VALUES`), and `SQL_ATTR_SIMULATE_CURSOR` are
+  substituted with `SQL_CONCUR_READ_ONLY`/`01S02` or rejected with `HYC00` as
+  the reference allows. There is no positioned update/delete to simulate.
+- Expected: [SQL_ATTR_CURSOR_SENSITIVITY and
+  SQL_ATTR_SIMULATE_CURSOR](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17).
+- Needed: an updatable-cursor design (concurrency, row identity, simulation)
+  before any of these can be supported.
+
+### 2026-12-07 — An `01S02` substitute does not revert when the cursor closes — open
+- Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
+- Observed: the reference makes an `01S02` substitute valid only until the
+  cursor closes, then reverts the statement attribute to its previous value.
+  The current statement-attribute store keeps the substituted value
+  permanently (for example, a substituted cursor type stays forward-only).
+- Expected: [SQLSetStmtAttr
+  `01S02`](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17).
+- Needed: track the requested and effective values and restore the requested
+  value on cursor close; the Phase 9 cursor attributes do this, and the
+  existing attributes follow in a later fix.
+
+
+### 2026-12-07 — `SQL_DIAG_CURSOR_ROW_COUNT` and the CRC bits are not implemented — open
+- Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
+- Observed: a static snapshot knows its exact row count (`row_count`), but
+  `SQL_DIAG_CURSOR_ROW_COUNT` is not exposed and `SQL_CA2_CRC_EXACT` is not
+  set. `SQL_CA2_CRC_APPROXIMATE` is also `0`.
+- Expected: [SQLGetInfo
+  SQL_CA2_CRC_EXACT](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
+  and [SQLGetDiagField](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdiagfield-function?view=sql-server-ver17).
+- Needed: expose the cursor row count through the diagnostic field and set the
+  matching bit; until then both CRC bits stay `0`.
+
+### 2026-12-07 — Per-row diagnostic ordering beyond `01S01` is bounded — open
+- Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
+- Observed: `SQLExtendedFetch` must put `01S01` first in each row's diagnostic
+  group. The diagnostic sink retains at most 16 records, so a large rowset with
+  many per-row warnings or errors cannot carry every detail record. The status
+  array still reports every row.
+- Expected: [SQLFetchScroll Error
+  Handling](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetchscroll-function?view=sql-server-ver17).
+- Needed: raise or redesign the record cap if a real application needs every
+  per-row detail; the `01S01` first record and the status array are the v1
+  contract.
+
