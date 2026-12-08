@@ -2602,13 +2602,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `supports_cancel=false` and never receive a cancel frame. A sample worker means
   sharing the borrow of `Backend` or a request queue, which is not worth doing
   before gRPC provides genuinely out-of-band requests.
-- **The Phase 4 `sql-get-functions` spec still calls id 1550 unsupported.**
-  `docs/test-specs/phase-4/sql-get-functions.md` and its
-  `get_functions_unsupported` scenario (1550 = `SQL_API_SQLCANCELHANDLE`, expected
-  `SQL_FALSE`) predate the cancellation exports. Slice 2a makes 1550 `true`, but
-  the captured scenario matches only the return code (`SQL_SUCCESS`), not the
-  `supported` value, so replay is unaffected. The tester should refresh the spec
-  and scenario in a new fixture commit; do not hand-edit the baseline.
+- **The Phase 4 `sql-get-functions` spec called id 1550 unsupported — resolved
+  (2026-12-08).** `docs/test-specs/phase-4/sql-get-functions.md` and its
+  `get_functions_unsupported` scenario (1550 = `SQL_API_SQLCANCELHANDLE`) predated
+  the cancellation exports; slice 2a makes 1550 `true`. The scenario keeps its
+  original name. The fixture re-records and re-verifies the 1550 capture
+  (`SQL_FALSE`) through the baseline tool's single-scenario merge; that value
+  stays reference-only (only the return code is matched). The host policy is
+  `SQL_SUCCESS`/`SQL_TRUE` because the host exports both `SQLCancel` and
+  `SQLCancelHandle`, pinned by `test-harness/tests/connection_get_functions.rs`.
 - **The sidecar cannot observe a host-local cursor close (2026-12-07).**
   `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` are host-local (D19) and send
   nothing, so the mock and the three CSV backends keep a connection's
