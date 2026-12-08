@@ -41,7 +41,6 @@ fn config_with(provider: Option<&str>) -> DriverConfig {
         transport_type: TransportType::Pipe,
         implementation_cmd: Some(String::new()),
         protocol_type: "protobuf".to_owned(),
-        ipc_mode: Some("pipe".to_owned()),
         transport_endpoint: None,
         grpc_auth: Default::default(),
         ipc_timeout_ms: 30_000,

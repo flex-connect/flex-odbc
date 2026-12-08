@@ -25,7 +25,6 @@ command is relative to that file, so it resolves from anywhere):
 ```properties
 implementation.cmd=..\target\debug\rust-sidecar.exe
 protocol.type=protobuf
-ipc.mode=pipe
 ```
 
 Select it with `FLEX_ODBC_CONFIG`:
