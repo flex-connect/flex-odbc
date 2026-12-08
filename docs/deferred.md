@@ -229,6 +229,29 @@ driver behavior to resolve an item silently.
 
 ## Setup engine
 
+### 2026-12-07 — `ES_NUMBER` still permits pasted non-digits and blocks a leading minus — open
+- Found by: coder, while implementing `6-setup-dialog-property-controls`
+- Observed: a numeric property renders as an `EDIT` with `ES_NUMBER`. Win32
+  still permits pasting non-digits into that control, and `ES_NUMBER` blocks a
+  leading minus, so a schema with a negative `min` cannot be entered as a
+  negative value.
+- Expected: `engine::validate_values` remains the authority for numeric input;
+  a pasted or otherwise out-of-range value is rejected on submit with the
+  matching `ProblemKind`, so the dialog never persists an invalid number.
+- Needed: none for this task; constraining input further needs an edit
+  subclass or `EN_CHANGE` validation, and negative bounds need a different
+  control style.
+
+### 2026-12-07 — A schema-valid secret enum renders as an unmasked dropdown — open
+- Found by: coder, while implementing `6-setup-dialog-property-controls`
+- Observed: an `enum` property with `"secret": true` is accepted by schema
+  validation but maps to the Enum branch of `control_kind`, so it renders as a
+  `CBS_DROPDOWNLIST` combo box with its selected value visible.
+- Expected: the frozen control-mapping precedence puts the Enum branch ahead of
+  `secret`; the value is a choice from a declared closed list, not free text.
+- Needed: decide whether a secret enum should be masked or rejected at schema
+  validation in a later change; no production change in this slice.
+
 ### 2026-12-07 — SQLPostInstallerError: Learn page says RETCODE, SDK header declares BOOL — resolved (G7 corrected)
 - Found by: tester, while authoring `6-setup-installer-bool`
 - Observed: the Microsoft Learn page shows `RETCODE SQLPostInstallerError(DWORD,

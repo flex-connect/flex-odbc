@@ -1008,6 +1008,7 @@ mod tests {
         "properties": [
           {"key": "Server", "label": "Server", "type": "string"},
           {"key": "Password", "label": "Password", "type": "password"},
+          {"key": "Token", "label": "Token", "type": "string", "secret": true},
           {"key": "PWD", "label": "PWD", "type": "string"},
           {"key": "Note", "label": "Note", "type": "string"}
         ]
@@ -1350,6 +1351,7 @@ mod tests {
         let persisted = engine.persistable_values(&values(&[
             ("server", "db"),
             ("Password", "secret"),
+            ("Token", "token-value"),
             ("PWD", "password"),
             ("Note", "  "),
             ("Extra", "x"),
