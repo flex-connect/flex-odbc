@@ -284,6 +284,7 @@ mod tests {
             request::Body::Connect(flex_odbc_proto::ConnectRequest {
                 connection_string: "DSN=mock".to_owned(),
                 connection_id,
+                auth: None,
             }),
         ));
         assert!(operation(&connect.response).success);
