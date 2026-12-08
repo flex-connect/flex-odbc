@@ -197,6 +197,7 @@ fn operation_success(request_id: u64) -> Response {
             result: None,
             page: None,
             status: OperationStatus::Success as i32,
+            affected_rows: None,
         }),
     )
 }

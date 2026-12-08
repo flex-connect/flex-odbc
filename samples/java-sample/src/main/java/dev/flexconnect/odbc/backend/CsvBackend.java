@@ -40,8 +40,10 @@ import dev.flexconnect.odbc.view.ResponseFactory;
 import dev.flexconnect.odbc.view.ResultProjection;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** A backend that answers the fixture queries from the source CSVs. */
 public final class CsvBackend implements SidecarBackend {
@@ -54,6 +56,8 @@ public final class CsvBackend implements SidecarBackend {
     // The one statement on a connection with results pending
     // (SQL_MAX_CONCURRENT_ACTIVITIES is 1).
     private final Map<Long, Long> activeStatement = new HashMap<>();
+    // Connections on which `set nocount on` suppresses affected-row counts.
+    private final Set<Long> nocount = new HashSet<>();
     private long nextConnectionId = 1;
 
     private CsvBackend(SampleData data) {
@@ -81,6 +85,7 @@ public final class CsvBackend implements SidecarBackend {
         cursors.clear();
         prepared.clear();
         activeStatement.clear();
+        nocount.clear();
         return ResponseFactory.success(0);
     }
 
@@ -187,6 +192,7 @@ public final class CsvBackend implements SidecarBackend {
             dropCursors(connectionId);
             dropPrepared(connectionId);
             activeStatement.remove(connectionId);
+            nocount.remove(connectionId);
             return ResponseFactory.success(connectionId);
         }
         return ResponseFactory.failure("08003", "connection not open");
@@ -198,6 +204,7 @@ public final class CsvBackend implements SidecarBackend {
         dropCursors(connectionId);
         dropPrepared(connectionId);
         activeStatement.remove(connectionId);
+        nocount.remove(connectionId);
         return ResponseFactory.success(connectionId);
     }
 
@@ -221,7 +228,9 @@ public final class CsvBackend implements SidecarBackend {
 
         // A non-query prepares without a result set, and unknown SQL also
         // succeeds with no metadata because validation is deferred to execute.
-        if (selected == null || selected.kind() == QueryCatalog.Kind.NON_QUERY) {
+        if (selected == null
+            || selected.kind() == QueryCatalog.Kind.NON_QUERY
+            || QueryCatalog.isSearchedDml(selected.kind())) {
             return ResponseFactory.success(connectionId);
         }
         return ResponseFactory.successWithResult(
@@ -265,16 +274,34 @@ public final class CsvBackend implements SidecarBackend {
         } catch (ParameterSubstitutionException error) {
             return ResponseFactory.failure(error.getSqlState(), error.getMessage());
         }
-        QueryCatalog.Spec selected =
-            QueryCatalog.lookup(QueryNormalizer.normalize(substituted));
+        String normalized = QueryNormalizer.normalize(substituted);
+        QueryCatalog.Spec selected = QueryCatalog.lookup(normalized);
         if (selected == null) {
             return ResponseFactory.failure("HY000", "unknown query");
+        }
+        // A searched DML reports its affected-row outcome, or NO_DATA when no
+        // row matched; its cursor is replaced by no result.
+        if (selected.kind() == QueryCatalog.Kind.AFFECTED_ROWS) {
+            cursors.remove(new Key(connectionId, statementId));
+            deactivate(connectionId, statementId);
+            return nocount.contains(connectionId)
+                ? ResponseFactory.success(connectionId)
+                : ResponseFactory.successWithAffectedRows(
+                    connectionId, selected.affectedRows());
+        }
+        if (selected.kind() == QueryCatalog.Kind.NO_ROWS_AFFECTED) {
+            cursors.remove(new Key(connectionId, statementId));
+            deactivate(connectionId, statementId);
+            return ResponseFactory.noData(connectionId);
         }
         // A non-query succeeds without a result set or page; its cursor is
         // replaced by no result, so it releases the connection's slot.
         if (selected.kind() == QueryCatalog.Kind.NON_QUERY) {
             cursors.remove(new Key(connectionId, statementId));
             deactivate(connectionId, statementId);
+            if (normalized.equals("set nocount on")) {
+                nocount.add(connectionId);
+            }
             return ResponseFactory.success(connectionId);
         }
         if (isBusy(connectionId, statementId)) {
@@ -321,11 +348,26 @@ public final class CsvBackend implements SidecarBackend {
         }
         // Executing the prepared statement replaces the statement's catalog
         // cursor, including when the statement is a non-query.
-        QueryCatalog.Spec selected =
-            QueryCatalog.lookup(QueryNormalizer.normalize(substituted));
+        String normalized = QueryNormalizer.normalize(substituted);
+        QueryCatalog.Spec selected = QueryCatalog.lookup(normalized);
         if (selected == null) {
             cursors.remove(new Key(connectionId, statementId));
             return ResponseFactory.failure("HY000", "unknown query");
+        }
+        // A searched DML reports its affected-row outcome, or NO_DATA when no
+        // row matched; the prepared query is kept for re-execution.
+        if (selected.kind() == QueryCatalog.Kind.AFFECTED_ROWS) {
+            cursors.remove(new Key(connectionId, statementId));
+            deactivate(connectionId, statementId);
+            return nocount.contains(connectionId)
+                ? ResponseFactory.success(connectionId)
+                : ResponseFactory.successWithAffectedRows(
+                    connectionId, selected.affectedRows());
+        }
+        if (selected.kind() == QueryCatalog.Kind.NO_ROWS_AFFECTED) {
+            cursors.remove(new Key(connectionId, statementId));
+            deactivate(connectionId, statementId);
+            return ResponseFactory.noData(connectionId);
         }
         // A non-query and an empty statement succeed without a result or page;
         // the prepared query is kept for a later re-execution.
@@ -333,6 +375,9 @@ public final class CsvBackend implements SidecarBackend {
             || selected.kind() == QueryCatalog.Kind.EMPTY) {
             cursors.remove(new Key(connectionId, statementId));
             deactivate(connectionId, statementId);
+            if (normalized.equals("set nocount on")) {
+                nocount.add(connectionId);
+            }
             return ResponseFactory.success(connectionId);
         }
         if (isBusy(connectionId, statementId)) {

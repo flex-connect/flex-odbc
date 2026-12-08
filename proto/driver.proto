@@ -120,4 +120,5 @@ message OperationResponse {
     Result result = 6;        // column metadata for a result set
     Page page = 7;            // the next bounded batch of rows
     OperationStatus status = 8; // falls back to `success` when UNSPECIFIED
+    optional uint64 affected_rows = 9; // rows affected by a searched DML; absent otherwise
 }

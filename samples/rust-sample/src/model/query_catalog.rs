@@ -5,6 +5,10 @@ use crate::model::{ColumnSpec, ResultSchema};
 pub enum QueryKind {
     Empty,
     NonQuery,
+    /// A searched DML that affected this many rows.
+    AffectedRows(u64),
+    /// A searched DML that matched no rows (`SQL_NO_DATA`).
+    NoRowsAffected,
     CustomerIds,
     CustomerNames,
     CustomerNameById(Option<i64>),
@@ -22,6 +26,13 @@ pub enum QueryKind {
     CreatedAtValues,
     Countries,
     CustomerMetadata,
+}
+
+impl QueryKind {
+    /// A searched DML reports an affected-row outcome and no result set.
+    pub fn is_searched_dml(&self) -> bool {
+        matches!(self, Self::AffectedRows(_) | Self::NoRowsAffected)
+    }
 }
 
 /// A matched query's kind and result descriptor.
@@ -53,6 +64,34 @@ impl QueryCatalog {
             },
             "set nocount on" => QuerySpec {
                 kind: QueryKind::NonQuery,
+                schema: ResultSchema::default(),
+            },
+            "create table #row_count_temp (id int not null, name varchar(20) null)" => QuerySpec {
+                kind: QueryKind::NonQuery,
+                schema: ResultSchema::default(),
+            },
+            "update customers set name = name where customer_id <= 2" => QuerySpec {
+                kind: QueryKind::AffectedRows(2),
+                schema: ResultSchema::default(),
+            },
+            "insert into #row_count_temp (id, name) values (1, 'a')" => QuerySpec {
+                kind: QueryKind::AffectedRows(1),
+                schema: ResultSchema::default(),
+            },
+            "insert into #row_count_temp (id, name) values (1, 'a'), (2, 'b')" => QuerySpec {
+                kind: QueryKind::AffectedRows(2),
+                schema: ResultSchema::default(),
+            },
+            "delete from #row_count_temp where id <= 2" => QuerySpec {
+                kind: QueryKind::AffectedRows(2),
+                schema: ResultSchema::default(),
+            },
+            "update #row_count_temp set name = name where id = 99" => QuerySpec {
+                kind: QueryKind::NoRowsAffected,
+                schema: ResultSchema::default(),
+            },
+            "delete from #row_count_temp where id = 99" => QuerySpec {
+                kind: QueryKind::NoRowsAffected,
                 schema: ResultSchema::default(),
             },
             "select customer_id from customers order by customer_id" => QuerySpec {

@@ -249,6 +249,91 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void SearchedDmlReportsItsAffectedRowCount()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse update = backend.ExecDirect(
+                connectionId,
+                1,
+                "update customers set name = name where customer_id <= 2",
+                0);
+            Assert.True(update.Success);
+            Assert.True(update.HasAffectedRows);
+            Assert.Equal(2UL, update.AffectedRows);
+            Assert.Null(update.Result);
+            Assert.Null(update.Page);
+
+            OperationResponse insert = backend.ExecDirect(
+                connectionId,
+                1,
+                "insert into #row_count_temp (id, name) values (1, 'a')",
+                0);
+            Assert.True(insert.HasAffectedRows);
+            Assert.Equal(1UL, insert.AffectedRows);
+
+            OperationResponse delete = backend.ExecDirect(
+                connectionId,
+                1,
+                "delete from #row_count_temp where id <= 2",
+                0);
+            Assert.True(delete.HasAffectedRows);
+            Assert.Equal(2UL, delete.AffectedRows);
+
+            // NOCOUNT is connection-scoped and suppresses the count.
+            Assert.True(backend.ExecDirect(connectionId, 1, "set nocount on", 0).Success);
+            OperationResponse suppressed = backend.ExecDirect(
+                connectionId,
+                1,
+                "update customers set name = name where customer_id <= 2",
+                0);
+            Assert.True(suppressed.Success);
+            Assert.False(suppressed.HasAffectedRows);
+        }
+
+        [Fact]
+        public void ZeroRowSearchedDmlIsNoData()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse update = backend.ExecDirect(
+                connectionId,
+                1,
+                "update #row_count_temp set name = name where id = 99",
+                0);
+            Assert.False(update.Success);
+            Assert.Equal(OperationStatus.NoData, update.Status);
+            Assert.Null(update.Result);
+            Assert.Null(update.Page);
+
+            OperationResponse delete = backend.ExecDirect(
+                connectionId,
+                1,
+                "delete from #row_count_temp where id = 99",
+                0);
+            Assert.False(delete.Success);
+            Assert.Equal(OperationStatus.NoData, delete.Status);
+        }
+
+        [Fact]
+        public void PreparedSearchedDmlReportsItsAffectedRowCount()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            Assert.True(
+                backend.Prepare(
+                    connectionId,
+                    1,
+                    "update customers set name = name where customer_id <= 2").Success);
+            OperationResponse executed = backend.Execute(connectionId, 1, 0);
+            Assert.True(executed.Success);
+            Assert.True(executed.HasAffectedRows);
+            Assert.Equal(2UL, executed.AffectedRows);
+            Assert.Null(executed.Result);
+            Assert.Null(executed.Page);
+        }
+
+        [Fact]
         public void QueryCasesReturnTheExpectedShapes()
         {
             (CsvBackend backend, ulong connectionId) = Connected();

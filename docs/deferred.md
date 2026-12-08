@@ -1704,9 +1704,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `NO_DATA`/`ERROR`), with `success` retained as the protocol-v1 fallback. The
   host maps the status in `handle_operation`, installs a `SUCCESS_WITH_INFO`
   payload like `SUCCESS`, and returns `SQL_NO_DATA` without a diagnostic for
-  `NO_DATA`. The spec is `docs/test-specs/phase-0/sql-exec-direct.md`. The
-  searched-DML affected-row counts and their `SQLRowCount` behavior remain with
-  task `1-sql-row-count-searched-dml`.
+  `NO_DATA`. The spec is `docs/test-specs/phase-0/sql-exec-direct.md`. Task
+  `1-sql-row-count-searched-dml` added `OperationResponse.affected_rows`
+  (field 9) and the `SQLRowCount` caching for searched DML, so the counts no
+  longer wait on this item.
 
 ### 2026-12-01 — C# OdbcBackend consumes a lookahead row to set has_more — open
 - Found by: reviewer, while reviewing `SQLExecDirect` (Phase 0)
@@ -2815,7 +2816,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   accept, or teach the samples the rewritten forms; resolve with the host SQL
   pipeline work.
 
-### 2026-12-02 — SQLRowCount for searched DML needs the response status shape — open
+### 2026-12-02 — SQLRowCount for searched DML needs the response status shape — resolved (task `1-sql-row-count-searched-dml`)
 - Found by: architect, while designing the metadata slice (ADR 0003)
 - Observed: the interim `SQLRowCount` returns `-1` for a non-empty SELECT and a
   successful non-query, and `0` for a zero-row result set.
@@ -2823,9 +2824,27 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `OperationResponse` cannot represent (see the existing SQLExecDirect item
   above).
 - Expected: [SQLRowCount reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlrowcount-function?view=sql-server-ver17).
-- Needed: extend the response with an explicit status/return code, then capture
-  searched-DML row counts from SQL Server; the non-empty-SELECT and non-query
-  `-1` behavior (with `0` for a zero-row result set) stands in the meantime.
+- Resolution: `OperationResponse.affected_rows` (field 9, `optional uint64`)
+  carries the count; `SQLExecDirect`/`SQLExecute` cache it, a `SQL_NO_DATA`
+  reply caches its explicit `0`, and a success-with-info reply caches its
+  count. The non-empty-SELECT and non-query fallbacks are unchanged. Six
+  captured scenarios replay green; the spec is
+  `docs/test-specs/phase-1/sql-row-count.md`.
+
+### 2026-12-08 — Prepared searched DML under SET NOCOUNT ON reports 0 instead of -1 — open
+- Found by: reviewer, while reviewing task `1-sql-row-count-searched-dml`
+- Observed: a searched DML replied without `affected_rows` (the sidecar honored
+  `SET NOCOUNT ON`) caches the page-less prepared fallback `0` when it was
+  prepared and run through `SQLExecute`. The reference says an unavailable
+  affected-row count is `-1`. The wire cannot distinguish this reply from the
+  captured prepared non-query (`0`), because both are a success with no count.
+- Expected: [SQLRowCount reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlrowcount-function?view=sql-server-ver17) —
+  "returns -1 if the number of rows affected is not available".
+- Needed: a wire signal that separates a count that was suppressed from one
+  that does not apply (for example an explicit status on the DML reply), then
+  capture a prepared searched DML under NOCOUNT and replay it. The directly
+  executed NOCOUNT scenario (`row_count_after_update_nocount`, `-1`) is
+  captured and green; no scenario exercises the prepared form yet.
 
 ## CI conformance
 

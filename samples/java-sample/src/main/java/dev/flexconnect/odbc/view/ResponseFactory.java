@@ -56,6 +56,25 @@ public final class ResponseFactory {
             .build();
     }
 
+    /** A searched DML success that reports its affected-row count. */
+    public static OperationResponse successWithAffectedRows(long connectionId, long affectedRows) {
+        return OperationResponse.newBuilder()
+            .setSuccess(true)
+            .setConnectionId(connectionId)
+            .setStatus(OperationStatus.OPERATION_STATUS_SUCCESS)
+            .setAffectedRows(affectedRows)
+            .build();
+    }
+
+    /** A searched DML that matched no rows: no diagnostic, no payload. */
+    public static OperationResponse noData(long connectionId) {
+        return OperationResponse.newBuilder()
+            .setSuccess(false)
+            .setConnectionId(connectionId)
+            .setStatus(OperationStatus.OPERATION_STATUS_NO_DATA)
+            .build();
+    }
+
     public static OperationResponse failure(String sqlState, String message) {
         return OperationResponse.newBuilder()
             .setSuccess(false)

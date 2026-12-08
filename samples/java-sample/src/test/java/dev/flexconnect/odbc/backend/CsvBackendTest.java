@@ -4,6 +4,7 @@ import dev.flexconnect.odbc.proto.Cell;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
+import dev.flexconnect.odbc.proto.OperationStatus;
 import dev.flexconnect.odbc.proto.Page;
 import dev.flexconnect.odbc.proto.Parameter;
 import dev.flexconnect.odbc.proto.Row;
@@ -295,6 +296,89 @@ class CsvBackendTest {
         assertTrue(response.getSuccess());
         assertFalse(response.hasResult());
         assertFalse(response.hasPage());
+    }
+
+    @Test
+    void searchedDmlReportsItsAffectedRowCount() {
+        Connected fixture = connected();
+
+        OperationResponse update = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "update customers set name = name where customer_id <= 2",
+            0);
+        assertTrue(update.getSuccess());
+        assertTrue(update.hasAffectedRows());
+        assertEquals(2L, update.getAffectedRows());
+        assertFalse(update.hasResult());
+        assertFalse(update.hasPage());
+
+        OperationResponse insert = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "insert into #row_count_temp (id, name) values (1, 'a')",
+            0);
+        assertTrue(insert.getSuccess());
+        assertEquals(1L, insert.getAffectedRows());
+
+        OperationResponse delete = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "delete from #row_count_temp where id <= 2",
+            0);
+        assertTrue(delete.getSuccess());
+        assertEquals(2L, delete.getAffectedRows());
+
+        // SET NOCOUNT ON suppresses the count for this connection only.
+        assertTrue(fixture.backend().execDirect(
+            fixture.connectionId(), 1, "set nocount on", 0).getSuccess());
+        OperationResponse suppressed = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "update customers set name = name where customer_id <= 2",
+            0);
+        assertTrue(suppressed.getSuccess());
+        assertFalse(suppressed.hasAffectedRows());
+    }
+
+    @Test
+    void zeroRowSearchedDmlIsNoData() {
+        Connected fixture = connected();
+
+        OperationResponse update = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "update #row_count_temp set name = name where id = 99",
+            0);
+        assertFalse(update.getSuccess());
+        assertEquals(OperationStatus.OPERATION_STATUS_NO_DATA, update.getStatus());
+        assertFalse(update.hasResult());
+        assertFalse(update.hasPage());
+
+        OperationResponse delete = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "delete from #row_count_temp where id = 99",
+            0);
+        assertFalse(delete.getSuccess());
+        assertEquals(OperationStatus.OPERATION_STATUS_NO_DATA, delete.getStatus());
+    }
+
+    @Test
+    void preparedSearchedDmlReportsItsAffectedRowCount() {
+        Connected fixture = connected();
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(),
+            1,
+            "update customers set name = name where customer_id <= 2").getSuccess());
+
+        OperationResponse executed = fixture.backend().execute(fixture.connectionId(), 1, 0);
+
+        assertTrue(executed.getSuccess());
+        assertTrue(executed.hasAffectedRows());
+        assertEquals(2L, executed.getAffectedRows());
+        assertFalse(executed.hasResult());
+        assertFalse(executed.hasPage());
     }
 
     @Test

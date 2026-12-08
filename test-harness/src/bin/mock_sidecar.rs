@@ -5,7 +5,7 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|stall-after-alloc-connect|slow|cancel-hang|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|stall-after-alloc-connect|slow|cancel-hang|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record`
 //!
 //! `hang` serves the handshake and `alloc_env`, then reads each later request
 //! and never replies; `stall-after-alloc-connect` serves the handshake,
@@ -21,7 +21,11 @@
 //!   `exec-no-data` answers an `exec_direct` with status `NO_DATA` and
 //!   `success = false`, `exec-success-with-info` answers it with status
 //!   `SUCCESS_WITH_INFO`, `success = true`, `01S02`, and a modeled
-//!   `Result`/`Page`, `execute-fail`
+//!   `Result`/`Page`, `exec-success-with-info-affected` answers it with status
+//!   `SUCCESS_WITH_INFO`, `success = true`, `01S02`, and an `affected_rows`
+//!   count of 2 with no result or page, `exec-affected-rows-overflow` answers
+//!   it with a successful operation whose `affected_rows` is `u64::MAX`, which
+//!   the host rejects as a malformed count, `execute-fail`
 //!   rejects every `execute`, `execute-no-data` answers an `execute` with
 //!   status `NO_DATA` and `success = false`, `prepare-fail` rejects every
 //!   `prepare`,
@@ -71,7 +75,7 @@
 //! single-column shapes answer the function-replay scenarios. `fetch` returns
 //! the next `Page`, or an empty one when nothing remains.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 
 use flex_odbc_proto::{
@@ -888,6 +892,8 @@ struct Session {
     /// After an auth mode accepts `connect`, the next data operation fails with
     /// this SQLSTATE and message (a token rejected after connect).
     late_reject: Option<(String, String)>,
+    /// Connections on which `set nocount on` suppresses affected-row counts.
+    nocount: HashSet<u64>,
 }
 
 /// One static cursor's full materialized rows.
@@ -1004,6 +1010,7 @@ impl Session {
             prepared: HashMap::new(),
             active_statement: HashMap::new(),
             late_reject: None,
+            nocount: HashSet::new(),
         }
     }
 
@@ -2350,8 +2357,76 @@ fn operation_with_status(
             result,
             page,
             status: status as i32,
+            affected_rows: None,
         }),
     )
+}
+
+/// A successful searched DML that affected `affected_rows` rows.
+fn affected_rows_operation(request_id: u64, connection_id: u64, affected_rows: u64) -> Response {
+    response(
+        request_id,
+        response::Body::Operation(OperationResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            connection_id,
+            result: None,
+            page: None,
+            status: OperationStatus::Success as i32,
+            affected_rows: Some(affected_rows),
+        }),
+    )
+}
+
+/// The searched-DML shapes the SQLRowCount scenarios use, matched on
+/// normalized SQL. Anything else is not modeled here.
+enum DmlReply {
+    /// The statement affected this many rows.
+    Affected(u64),
+    /// The statement is a non-query with no affected-row count (DDL, or a DML
+    /// under `SET NOCOUNT ON`).
+    NoCount,
+    /// The statement matched no rows: `NO_DATA` with no diagnostic.
+    NoData,
+}
+
+fn dml_reply(normalized: &str) -> Option<DmlReply> {
+    match normalized {
+        "update customers set name = name where customer_id <= 2" => Some(DmlReply::Affected(2)),
+        "create table #row_count_temp (id int not null, name varchar(20) null)" => {
+            Some(DmlReply::NoCount)
+        }
+        "insert into #row_count_temp (id, name) values (1, 'a')" => Some(DmlReply::Affected(1)),
+        "insert into #row_count_temp (id, name) values (1, 'a'), (2, 'b')" => {
+            Some(DmlReply::Affected(2))
+        }
+        "delete from #row_count_temp where id <= 2" => Some(DmlReply::Affected(2)),
+        "update #row_count_temp set name = name where id = 99" => Some(DmlReply::NoData),
+        "delete from #row_count_temp where id = 99" => Some(DmlReply::NoData),
+        _ => None,
+    }
+}
+
+/// Build the reply for a modeled searched DML. `SET NOCOUNT ON` suppresses the
+/// count, so an affected DML becomes an ordinary non-query (`-1` at the host).
+fn dml_operation(request_id: u64, connection_id: u64, reply: &DmlReply, nocount: bool) -> Response {
+    match reply {
+        DmlReply::NoData => operation_with_status(
+            request_id,
+            OperationStatus::NoData,
+            "",
+            "",
+            connection_id,
+            None,
+            None,
+        ),
+        DmlReply::NoCount => operation(request_id, true, "", "", connection_id, None),
+        DmlReply::Affected(_) if nocount => {
+            operation(request_id, true, "", "", connection_id, None)
+        }
+        DmlReply::Affected(rows) => affected_rows_operation(request_id, connection_id, *rows),
+    }
 }
 
 /// A failed operation for a connection that already has results pending on
@@ -2384,6 +2459,7 @@ fn result_operation(
             result: Some(result),
             page: Some(page),
             status: OperationStatus::Success as i32,
+            affected_rows: None,
         }),
     )
 }
@@ -2464,6 +2540,26 @@ fn exec_direct_response(
             Some(demo_result(query)),
             Some(demo_page(query)),
         )
+    } else if mode == "exec-success-with-info-affected" {
+        // A searched DML that warns: the affected count is cached and the
+        // warning SQLSTATE is posted. No result or page is carried.
+        response(
+            request_id,
+            response::Body::Operation(OperationResponse {
+                success: true,
+                sql_state: "01S02".to_owned(),
+                error_message: "Option value changed".to_owned(),
+                connection_id: exec.connection_id,
+                result: None,
+                page: None,
+                status: OperationStatus::SuccessWithInfo as i32,
+                affected_rows: Some(2),
+            }),
+        )
+    } else if mode == "exec-affected-rows-overflow" {
+        // A success reply whose affected-row count does not fit SQLLEN, so the
+        // host rejects the malformed count with HY000.
+        affected_rows_operation(request_id, exec.connection_id, u64::MAX)
     } else if query.contains("FAIL") {
         let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
         let message =
@@ -2492,7 +2588,8 @@ fn exec_direct_response(
         // A successful non-query has no result set and no page, so the host
         // reports a column count of 0. Its cursor is replaced by no result, so
         // the statement releases the connection's slot and any retained
-        // snapshot.
+        // snapshot. NOCOUNT is connection-scoped: a later DML suppresses its
+        // affected-row count.
         session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
         session
             .pending_fetch
@@ -2501,7 +2598,21 @@ fn exec_direct_response(
             .static_snapshots
             .remove(&(exec.connection_id, exec.statement_id));
         session.deactivate(exec.connection_id, exec.statement_id);
+        session.nocount.insert(exec.connection_id);
         operation(request_id, true, "", "", exec.connection_id, None)
+    } else if let Some(reply) = dml_reply(&normalize_sql(query)) {
+        // A searched DML is a non-query: it replaces the statement's cursor
+        // with no result and carries only its affected-row outcome.
+        session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
+        session
+            .pending_fetch
+            .remove(&(exec.connection_id, exec.statement_id));
+        session
+            .static_snapshots
+            .remove(&(exec.connection_id, exec.statement_id));
+        session.deactivate(exec.connection_id, exec.statement_id);
+        let nocount = session.nocount.contains(&exec.connection_id);
+        dml_operation(request_id, exec.connection_id, &reply, nocount)
     } else if session.is_busy(exec.connection_id, exec.statement_id) {
         // SQL_MAX_CONCURRENT_ACTIVITIES is 1: another statement already has
         // results pending. Leave every piece of state unchanged.
@@ -2791,9 +2902,17 @@ fn execute_prepared(
     ));
     if non_query {
         // A non-query replaces the statement's cursor with no result, so it
-        // releases the connection's slot.
+        // releases the connection's slot. NOCOUNT is connection-scoped.
         session.deactivate(connection_id, statement_id);
+        if normalized == "set nocount on" {
+            session.nocount.insert(connection_id);
+        }
         return operation(request_id, true, "", "", connection_id, None);
+    }
+    if let Some(reply) = dml_reply(&normalized) {
+        session.deactivate(connection_id, statement_id);
+        let nocount = session.nocount.contains(&connection_id);
+        return dml_operation(request_id, connection_id, &reply, nocount);
     }
     if modeled_query(query) {
         session.activate(connection_id, statement_id);
@@ -2838,6 +2957,7 @@ fn prepared_operation(request_id: u64, connection_id: u64, result: Option<Result
             result,
             page: None,
             status: OperationStatus::Success as i32,
+            affected_rows: None,
         }),
     )
 }
@@ -3563,6 +3683,7 @@ fn main() {
                             session.clear_catalog_cursors_connection(disconnect.connection_id);
                             session.clear_static_snapshots_connection(disconnect.connection_id);
                             session.clear_active_connection(disconnect.connection_id);
+                            session.nocount.remove(&disconnect.connection_id);
                             operation(request_id, true, "", "", disconnect.connection_id, None)
                         }
                         None => operation(
@@ -3585,6 +3706,7 @@ fn main() {
                 session.clear_catalog_cursors_connection(free.connection_id);
                 session.clear_static_snapshots_connection(free.connection_id);
                 session.clear_active_connection(free.connection_id);
+                session.nocount.remove(&free.connection_id);
                 operation(request_id, true, "", "", free.connection_id, None)
             }
             request::Body::GetInfo(get_info) => {

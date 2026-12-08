@@ -43,6 +43,35 @@ impl ResponseFactory {
             result,
             page,
             status: OperationStatus::Success as i32,
+            affected_rows: None,
+        }
+    }
+
+    /// A searched-DML success that reports how many rows it affected.
+    pub fn success_with_affected_rows(connection_id: u64, affected_rows: u64) -> OperationResponse {
+        OperationResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            connection_id,
+            result: None,
+            page: None,
+            status: OperationStatus::Success as i32,
+            affected_rows: Some(affected_rows),
+        }
+    }
+
+    /// A searched DML that matched no rows: no diagnostic and no payload.
+    pub fn no_data(connection_id: u64) -> OperationResponse {
+        OperationResponse {
+            success: false,
+            sql_state: String::new(),
+            error_message: String::new(),
+            connection_id,
+            result: None,
+            page: None,
+            status: OperationStatus::NoData as i32,
+            affected_rows: None,
         }
     }
 
@@ -55,6 +84,7 @@ impl ResponseFactory {
             result: None,
             page: None,
             status: OperationStatus::Error as i32,
+            affected_rows: None,
         }
     }
 

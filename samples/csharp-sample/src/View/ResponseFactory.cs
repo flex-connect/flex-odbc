@@ -51,6 +51,29 @@ namespace FlexOdbc.Sidecar.CSharp.View
             };
         }
 
+        /// <summary>A searched DML success that reports its affected-row count.</summary>
+        public static OperationResponse SuccessWithAffectedRows(ulong connectionId, ulong affectedRows)
+        {
+            return new OperationResponse
+            {
+                Success = true,
+                ConnectionId = connectionId,
+                Status = OperationStatus.Success,
+                AffectedRows = affectedRows,
+            };
+        }
+
+        /// <summary>A searched DML that matched no rows: no diagnostic, no payload.</summary>
+        public static OperationResponse NoData(ulong connectionId)
+        {
+            return new OperationResponse
+            {
+                Success = false,
+                ConnectionId = connectionId,
+                Status = OperationStatus.NoData,
+            };
+        }
+
         public static OperationResponse Failure(string sqlState, string message)
         {
             return new OperationResponse

@@ -636,6 +636,71 @@ internal static partial class Scenarios
             // The Driver Manager screens a null statement handle.
             context.RowCount(IntPtr.Zero, out _, ["return"]);
         }),
+        new("row_count_after_update", 1, "flex", "portable", context =>
+        {
+            // A searched UPDATE reports the number of affected rows. The
+            // self-assignment updates two rows without changing a value, so the
+            // persistent fixture is unchanged.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, UpdateCustomersSelfAssign, match: ["return"]);
+            context.RowCount(stmt, out _, ["return", "result"]);
+        }),
+        new("row_count_after_insert", 1, "flex", "portable", context =>
+        {
+            // A one-row INSERT reports 1. The connection-scoped #temp table
+            // keeps the persistent fixture untouched.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, CreateRowCountTemp, role: "setup");
+            context.ExecDirect(stmt, InsertRowCountTempOne, match: ["return"]);
+            context.RowCount(stmt, out _, ["return", "result"]);
+        }),
+        new("row_count_after_delete", 1, "flex", "portable", context =>
+        {
+            // A searched DELETE reports the number of deleted rows. The two
+            // rows live in the connection-scoped #temp table.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, CreateRowCountTemp, role: "setup");
+            context.ExecDirect(stmt, InsertRowCountTempTwo, role: "setup");
+            context.ExecDirect(stmt, DeleteRowCountTempTwo, match: ["return"]);
+            context.RowCount(stmt, out _, ["return", "result"]);
+        }),
+        new("row_count_after_zero_row_update", 1, "flex", "portable", context =>
+        {
+            // A searched UPDATE matching no rows is SQL_NO_DATA with no
+            // diagnostic; the cached affected-row count is still available.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, CreateRowCountTemp, role: "setup");
+            context.ExecDirect(stmt, UpdateRowCountTempNoRows, match: ["return", "sql_state"]);
+            context.RowCount(stmt, out _, ["return", "result"]);
+        }),
+        new("row_count_after_zero_row_delete", 1, "flex", "portable", context =>
+        {
+            // A searched DELETE matching no rows is SQL_NO_DATA with no
+            // diagnostic; the cached affected-row count is still available.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, CreateRowCountTemp, role: "setup");
+            context.ExecDirect(stmt, DeleteRowCountTempNoRows, match: ["return", "sql_state"]);
+            context.RowCount(stmt, out _, ["return", "result"]);
+        }),
+        new("row_count_after_execute_update", 1, "flex", "portable", context =>
+        {
+            // SQLExecute caches the prepared searched UPDATE's affected-row
+            // count, which SQLRowCount then reports.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, UpdateCustomersSelfAssign);
+            context.Execute(stmt, match: ["return", "sql_state"]);
+            context.RowCount(stmt, out _, ["return", "result"]);
+        }),
+        new("row_count_after_update_nocount", 1, "flex", "portable", context =>
+        {
+            // SET NOCOUNT ON suppresses the affected-row count, so SQLRowCount
+            // reports -1 (not available). NOCOUNT is connection-scoped, and this
+            // scenario has its own connection.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, NonQuerySql, role: "setup");
+            context.ExecDirect(stmt, UpdateCustomersSelfAssign, match: ["return"]);
+            context.RowCount(stmt, out _, ["return", "result"]);
+        }),
     ];
 
     private static void NumericAttributes(
@@ -671,4 +736,21 @@ internal static partial class Scenarios
         "select customer_id from customers where 1 = 0";
     private const string InvalidSqlWithReplayMarker =
         "select * from missing_table /* FAIL */";
+    // The searched-DML row-count probes. The UPDATE is a value-preserving
+    // self-assignment on the persistent fixture; the INSERT and DELETE use a
+    // connection-scoped #temp table so no persistent row is added or removed.
+    private const string UpdateCustomersSelfAssign =
+        "update customers set name = name where customer_id <= 2";
+    private const string CreateRowCountTemp =
+        "create table #row_count_temp (id int not null, name varchar(20) null)";
+    private const string InsertRowCountTempOne =
+        "insert into #row_count_temp (id, name) values (1, 'a')";
+    private const string InsertRowCountTempTwo =
+        "insert into #row_count_temp (id, name) values (1, 'a'), (2, 'b')";
+    private const string DeleteRowCountTempTwo =
+        "delete from #row_count_temp where id <= 2";
+    private const string UpdateRowCountTempNoRows =
+        "update #row_count_temp set name = name where id = 99";
+    private const string DeleteRowCountTempNoRows =
+        "delete from #row_count_temp where id = 99";
 }

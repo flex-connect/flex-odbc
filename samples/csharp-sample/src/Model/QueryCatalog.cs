@@ -5,6 +5,10 @@ namespace FlexOdbc.Sidecar.CSharp.Model
     {
         Empty,
         NonQuery,
+        /// <summary>A searched DML that affected a known number of rows.</summary>
+        AffectedRows,
+        /// <summary>A searched DML that matched no rows (SQL_NO_DATA).</summary>
+        NoRowsAffected,
         CustomerIds,
         CustomerNames,
         CustomerNameById,
@@ -25,11 +29,21 @@ namespace FlexOdbc.Sidecar.CSharp.Model
     }
 
     /// <summary>A matched query's kind and result descriptor.</summary>
-    public sealed record QuerySpec(QueryKind Kind, ResultSchema Schema, long? CustomerId = null);
+    public sealed record QuerySpec(
+        QueryKind Kind,
+        ResultSchema Schema,
+        long? CustomerId = null,
+        ulong? AffectedRows = null);
 
     /// <summary>Maps a normalized SQL string to its query kind and result descriptor.</summary>
     public static class QueryCatalog
     {
+        /// <summary>A searched DML reports an affected-row outcome and no result set.</summary>
+        public static bool IsSearchedDml(QueryKind kind)
+        {
+            return kind == QueryKind.AffectedRows || kind == QueryKind.NoRowsAffected;
+        }
+
         public static QuerySpec? Lookup(string query)
         {
             // The parameterized lookup shape after `?` substitution (ADR 0004).
@@ -55,6 +69,20 @@ namespace FlexOdbc.Sidecar.CSharp.Model
                     return new QuerySpec(QueryKind.Empty, ResultSchema.Empty);
                 case "set nocount on":
                     return new QuerySpec(QueryKind.NonQuery, ResultSchema.Empty);
+                case "create table #row_count_temp (id int not null, name varchar(20) null)":
+                    return new QuerySpec(QueryKind.NonQuery, ResultSchema.Empty);
+                case "update customers set name = name where customer_id <= 2":
+                    return new QuerySpec(QueryKind.AffectedRows, ResultSchema.Empty, null, 2);
+                case "insert into #row_count_temp (id, name) values (1, 'a')":
+                    return new QuerySpec(QueryKind.AffectedRows, ResultSchema.Empty, null, 1);
+                case "insert into #row_count_temp (id, name) values (1, 'a'), (2, 'b')":
+                    return new QuerySpec(QueryKind.AffectedRows, ResultSchema.Empty, null, 2);
+                case "delete from #row_count_temp where id <= 2":
+                    return new QuerySpec(QueryKind.AffectedRows, ResultSchema.Empty, null, 2);
+                case "update #row_count_temp set name = name where id = 99":
+                    return new QuerySpec(QueryKind.NoRowsAffected, ResultSchema.Empty);
+                case "delete from #row_count_temp where id = 99":
+                    return new QuerySpec(QueryKind.NoRowsAffected, ResultSchema.Empty);
                 case "select customer_id from customers order by customer_id":
                     return new QuerySpec(QueryKind.CustomerIds, CustomerIdResult());
                 case "select name from customers order by customer_id":
