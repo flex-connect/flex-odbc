@@ -709,6 +709,25 @@ pub fn encode_ansi(text: &str) -> Vec<u8> {
     text.as_bytes().to_vec()
 }
 
+/// Whether `byte` is a lead byte in the active ANSI code page.
+///
+/// A lead byte starts a two-byte character on a DBCS code page, so an ANSI
+/// `SQL_C_CHAR` part-read boundary must not split it from its trail byte. On a
+/// single-byte code page this is false for every byte.
+#[cfg(windows)]
+pub fn is_ansi_lead_byte(byte: u8) -> bool {
+    use windows_sys::Win32::Globalization::{CP_ACP, IsDBCSLeadByteEx};
+
+    // SAFETY: IsDBCSLeadByteEx has no preconditions; it only inspects its
+    // arguments.
+    unsafe { IsDBCSLeadByteEx(CP_ACP, byte) != 0 }
+}
+
+#[cfg(not(windows))]
+pub fn is_ansi_lead_byte(_byte: u8) -> bool {
+    false
+}
+
 /// A per-environment Job Object that kills every process in a sidecar tree.
 ///
 /// The sidecar command may be a wrapper (`cmd /c ...`, a launcher) whose

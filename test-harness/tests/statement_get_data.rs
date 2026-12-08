@@ -353,6 +353,136 @@ fn statement_get_data() {
     );
 }
 
+/// Execute a query through the wide entrypoint so a non-BMP literal survives;
+/// the ANSI `SQLGetData` read below still encodes the cell in the active code
+/// page.
+fn execute_wide(stmt: SQLHSTMT, query: &str) {
+    let units: Vec<u16> = query.encode_utf16().collect();
+    assert_eq!(exec_direct_w(stmt, &units, NTS), SQL_SUCCESS);
+}
+
+/// The encoded width of the character at `position`: two bytes for an active
+/// code page lead byte, one otherwise.
+fn character_width(encoded: &[u8], position: usize) -> usize {
+    if flex_odbc::platform::is_ansi_lead_byte(encoded[position]) && position + 1 < encoded.len() {
+        2
+    } else {
+        1
+    }
+}
+
+/// The longest whole-character prefix from `offset` that fits in `capacity`
+/// bytes.
+fn expected_prefix(encoded: &[u8], offset: usize, capacity: usize) -> usize {
+    let mut copied = 0;
+    let mut position = offset;
+    while position < encoded.len() {
+        let width = character_width(encoded, position);
+        if copied + width > capacity {
+            break;
+        }
+        copied += width;
+        position += width;
+    }
+    copied
+}
+
+#[test]
+fn statement_get_data_ansi_part_boundaries() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    // Derive the expected ANSI bytes from the active code page; the test does
+    // not assume a DBCS machine and does not change the system code page.
+    let encoded = flex_odbc::platform::encode_ansi("ab😀cd");
+    let buffer_length: SQLLEN = 3;
+    let capacity = buffer_length as usize - 1;
+
+    execute_wide(stmt, "select 'ab😀cd' as pair_text");
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+
+    // Part-read with a 3-byte buffer until the value is complete: each call
+    // copies the longest whole-character prefix that fits in two data bytes,
+    // writes a NUL, reports the bytes remaining at the start of the call, and
+    // warns 01004 until the final part.
+    let mut offset = 0;
+    let mut assembled = Vec::new();
+    loop {
+        let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_CHAR, buffer_length);
+        let remaining = encoded.len() - offset;
+        assert_eq!(
+            indicator, remaining as SQLLEN,
+            "indicator at offset {offset}"
+        );
+        let expected = expected_prefix(&encoded, offset, capacity);
+        assert!(expected > 0, "two data bytes always fit one character");
+        assert_eq!(&bytes[..expected], &encoded[offset..offset + expected]);
+        assert_eq!(bytes[expected], 0, "NUL terminator at offset {expected}");
+        assembled.extend_from_slice(&bytes[..expected]);
+        offset += expected;
+        if offset == encoded.len() {
+            assert_eq!(return_code, SQL_SUCCESS, "final part");
+            break;
+        }
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "part read");
+    }
+    assert_eq!(assembled, encoded);
+
+    // On a DBCS active code page, a two-byte character that does not fit in a
+    // one-byte capacity is held: the call writes only the terminator, the
+    // offset does not advance, and the next larger buffer copies it whole.
+    if let Some(first_two_byte) =
+        (0..encoded.len()).find(|&position| character_width(&encoded, position) == 2)
+    {
+        execute_wide(stmt, "select 'ab😀cd' as pair_text");
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+
+        let mut offset = 0;
+        loop {
+            let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_CHAR, 2);
+            let remaining = encoded.len() - offset;
+            assert_eq!(indicator, remaining as SQLLEN);
+            assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+            expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "one data byte");
+            if offset == first_two_byte {
+                assert_eq!(bytes[0], 0, "zero data bytes plus the terminator");
+                break;
+            }
+            assert_eq!(bytes[0], encoded[offset]);
+            assert_eq!(bytes[1], 0);
+            offset += 1;
+        }
+
+        // The next call resumes on the held character and copies it whole.
+        let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_CHAR, buffer_length);
+        let expected = expected_prefix(&encoded, offset, capacity);
+        assert!(expected >= 2, "the held two-byte character fits");
+        assert_eq!(&bytes[..2], &encoded[offset..offset + 2]);
+        assert_eq!(&bytes[..expected], &encoded[offset..offset + expected]);
+        assert_eq!(indicator, (encoded.len() - offset) as SQLLEN);
+        assert_eq!(
+            return_code,
+            if offset + expected == encoded.len() {
+                SQL_SUCCESS
+            } else {
+                SQL_SUCCESS_WITH_INFO
+            }
+        );
+    }
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
 #[test]
 fn statement_get_data_rejects_a_mismatched_cell() {
     let config = SidecarConfig::new(std::path::Path::new(env!(
