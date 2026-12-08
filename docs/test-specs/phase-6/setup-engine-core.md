@@ -606,8 +606,8 @@ touch a real DSN.
     property without a default, is `Outcome::Invalid` with `MissingRequired`;
     the registry is untouched.
 17. `run` add with a scripted `Submit` persists the submitted values; a
-    submitted `Some` name renames the DSN; `Cancel` is `Outcome::Cancelled`
-    and writes nothing.
+    submitted `Some` name is used when the request supplied none (a supplied
+    name is pinned); `Cancel` is `Outcome::Cancelled` and writes nothing.
 18. `run` configure reads the selected scope's values, applies explicit
     overrides, and writes the changes; a scripted submitted name is ignored;
     `Cancel` writes nothing.
@@ -643,9 +643,11 @@ unit tests. The test schema declares required `Server` (no default), `Port`
    registry read-back matches.
 5. `always-invalid` add: `EngineError::ProviderInvalid` with an
    `UnknownProperty` problem for `__invalid`; the registry is untouched.
-6. `rename` add: the returned name replaces the requested one in
-   `Outcome::Saved` and in the registry. `rename` configure: the submitted name
-   is ignored and the original DSN is updated.
+6. `rename` add: the returned name is ignored and the requested (supplied) name
+   is saved in `Outcome::Saved` and in the registry (the ConfigDSN reference
+   pins a supplied Add name; see `setup-configdsn-dialog.md`, Amendment
+   2026-12-08). `rename` configure: the submitted name is ignored and the
+   original DSN is updated.
 7. `malformed` and `empty` add: `EngineError::Provider(Malformed)`; the
    registry is untouched.
 8. `slow` add with a provider timed out through `SetupProvider::with_timeout`
