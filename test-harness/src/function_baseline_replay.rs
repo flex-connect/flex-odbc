@@ -3497,6 +3497,8 @@ mod tests {
                 "concurrency_limit_second_statement_busy",
                 "connect_reconnect",
                 "connect_truncated_output",
+                "copy_desc_apd_to_ipd_data_ptr_consistent",
+                "copy_desc_apd_to_ipd_data_ptr_inconsistent",
                 "copy_desc_ard_to_apd",
                 "copy_desc_ard_to_explicit_descriptor",
                 "copy_desc_explicit_to_explicit_round_trip",

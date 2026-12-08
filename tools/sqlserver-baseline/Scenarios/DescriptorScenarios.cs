@@ -1334,6 +1334,49 @@ internal static partial class Scenarios
                 ["return", "sql_state"],
                 targetName: "stale");
         }),
+        new("copy_desc_apd_to_ipd_data_ptr_inconsistent", 5, "flex","portable", context =>
+        {
+            // The source APD record's effective DATA_PTR travels with the copy.
+            // On an APD the record is a valid C description (SQL_C_SLONG, the
+            // 4-byte fixed size); on the IPD target -16 is not a valid SQL
+            // type, so the reference's target consistency check returns HY021
+            // and aborts the copy. SQLSRV32 accepts the copy and copies the
+            // record fields (the documented capture deviation).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr apd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, "apd", "setup");
+            context.SetDescFieldNumeric(
+                apd, 1, Odbc.SQL_DESC_CONCISE_TYPE, Odbc.SQL_C_SLONG);
+            context.SetDescFieldNumeric(apd, 1, Odbc.SQL_DESC_OCTET_LENGTH, 4);
+            context.SetDescFieldPointer(apd, 1, Odbc.SQL_DESC_DATA_PTR);
+            IntPtr ipd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_PARAM_DESC, "ipd", "setup");
+            context.CopyDesc(apd, ipd, ["return", "sql_state"]);
+            context.GetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_CONCISE_TYPE);
+            context.GetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_TYPE);
+            context.GetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_OCTET_LENGTH);
+        }),
+        new("copy_desc_apd_to_ipd_data_ptr_consistent", 5, "flex","portable", context =>
+        {
+            // SQL_C_BIT (-7) is also SQL_BIT, and OCTET_LENGTH 1 is the fixed
+            // size for both, so an APD record with DATA_PTR passes the target
+            // consistency check in either descriptor role. This pins that the
+            // check does not reject a cross-kind copy that is valid on both
+            // sides.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr apd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, "apd", "setup");
+            context.SetDescFieldNumeric(
+                apd, 1, Odbc.SQL_DESC_CONCISE_TYPE, Odbc.SQL_C_BIT);
+            context.SetDescFieldNumeric(apd, 1, Odbc.SQL_DESC_OCTET_LENGTH, 1);
+            context.SetDescFieldPointer(apd, 1, Odbc.SQL_DESC_DATA_PTR);
+            IntPtr ipd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_PARAM_DESC, "ipd", "setup");
+            context.CopyDesc(apd, ipd, ["return", "sql_state"]);
+            context.GetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_CONCISE_TYPE);
+            context.GetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_TYPE);
+            context.GetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_OCTET_LENGTH);
+        }),
 
         // SQLGetDescRec: the seven record fields (NAME, TYPE,
         // DATETIME_INTERVAL_CODE, OCTET_LENGTH, PRECISION, SCALE, NULLABLE) in

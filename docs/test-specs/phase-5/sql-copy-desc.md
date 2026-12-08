@@ -76,6 +76,31 @@ When **SQLCopyDesc** is called with a *SourceDescHandle* on one driver and a *Ta
 - The reference defines no `SQLCopyDescW`: the function takes only two handle arguments, so there is no wide form (D18, one function per branch).
 - The target IRD rejection, the source IRD HY007 precondition, the "all fields except SQL_DESC_ALLOC_TYPE" copy rule, the same-driver full-field copy, and the DATA_PTR consistency check are the behavior captured below.
 
+## Host rule: target `SQL_DESC_DATA_PTR` consistency check (`HY021`)
+
+The Comments sentence is normative: copying `SQL_DESC_DATA_PTR` performs a
+consistency check on the *target* descriptor; a failure is
+`SQL_ERROR`/`HY021`, the call is immediately aborted, and the target contents
+are undefined. The copy reuses `Descriptor::check_data_ptr_record` from the
+`SQLSetDescField` slice (`docs/test-specs/phase-5/sql-set-desc-field.md`).
+
+- **Fires** for each copied record whose effective `SQL_DESC_DATA_PTR` is
+  present. The check runs on the target record, using the target descriptor's
+  kind. A record with no effective `DATA_PTR` runs no check (the IRD copies and
+  the IPD copies below).
+- **Precedence.** The existing gates stay first: an IRD target is `HY016`
+  before any copy, and a source IRD whose statement is not prepared or
+  executed is `HY007`.
+- **Target rule.** An explicitly allocated application descriptor, an ARD, or
+  an APD target uses the C-type rule: the declared type must be a valid C type
+  with a matching fixed length. An IPD target uses the SQL-type rule: the
+  declared type must be a valid SQL type with a matching fixed length. An IRD
+  target never reaches the check (`HY016`).
+- **Failure.** `SQL_ERROR`/`HY021`, diagnostics post on the target descriptor,
+  and no scenario reads the target afterwards.
+- **Not copied.** `SQL_DESC_ALLOC_TYPE` is still excluded, as the reference
+  requires.
+
 ## Scenarios
 
 - `copy_desc_explicit_to_explicit_round_trip` - header and record 1 fields copied from one explicit descriptor to another overwrite the pre-set target values; the target keeps SQL_DESC_ALLOC_TYPE SQL_DESC_ALLOC_USER (2).
@@ -91,6 +116,8 @@ When **SQLCopyDesc** is called with a *SourceDescHandle* on one driver and a *Ta
 - `copy_desc_wrong_handle_type` - a statement handle passed as the source SQLHDESC is SQL_INVALID_HANDLE (Driver Manager).
 - `copy_desc_stale_source` - a freed descriptor handle used as the source is SQL_INVALID_HANDLE (Driver Manager).
 - `copy_desc_stale_target` - a freed descriptor handle used as the target is SQL_INVALID_HANDLE (Driver Manager).
+- `copy_desc_apd_to_ipd_data_ptr_inconsistent` - an APD record with `SQL_C_SLONG` (-16), `OCTET_LENGTH` 4, and `DATA_PTR` is valid as a C record but not as an IPD SQL record; the capture accepts the copy and copies the fields, while the reference's target check returns HY021 (conflict 7).
+- `copy_desc_apd_to_ipd_data_ptr_consistent` - the same cross-kind copy with `SQL_C_BIT` (-7, also `SQL_BIT`) and `OCTET_LENGTH` 1 is valid in both roles and passes the target check without over-triggering.
 
 ## Expected outcomes
 `result` is compared exactly by `step_matches`: `{"value": n}`, `{"set": bool}`, `{"text": "...", "stringLength": n}`, `{"handle": "non-null"|"null"}`. Every captured `SQLCopyDesc` step matches `return` and `sql_state`; a success step's `sql_state` is null (no diagnostic), and error steps assert the reported `sql_state` and read no target field.
@@ -120,24 +147,32 @@ When **SQLCopyDesc** is called with a *SourceDescHandle* on one driver and a *Ta
 | `copy_desc_wrong_handle_type`: SQLCopyDesc(stmt, desc) | SQL_INVALID_HANDLE | - | return, sql_state (null) |
 | `copy_desc_stale_source`: SQLCopyDesc(stale, dst) | SQL_INVALID_HANDLE | - | return, sql_state (null) |
 | `copy_desc_stale_target`: SQLCopyDesc(src, stale) | SQL_INVALID_HANDLE | - | return, sql_state (null) |
+| `copy_desc_apd_to_ipd_data_ptr_inconsistent`: SET APD rec 1 CONCISE_TYPE -16, OCTET_LENGTH 4, DATA_PTR buffer; SQLCopyDesc(apd, ipd); GET IPD rec 1 CONCISE_TYPE, TYPE, OCTET_LENGTH | SQL_SUCCESS (x7, capture) | - | return (x3); return, sql_state (null); return, result; -16, -16, 4 |
+| `copy_desc_apd_to_ipd_data_ptr_consistent`: SET APD rec 1 CONCISE_TYPE -7, OCTET_LENGTH 1, DATA_PTR buffer; SQLCopyDesc(apd, ipd); GET IPD rec 1 CONCISE_TYPE, TYPE, OCTET_LENGTH | SQL_SUCCESS (x7) | - | return (x3); return, sql_state (null); return, result; -7, -7, 1 |
 
-Setup (non-asserted) steps: allocate ENV/DBC/STM/extra STM; connect; SQLAllocHandle(DESC) for the explicit source/target; SQLSetDescField to seed the explicit source and pre-set the target; SQLBindCol; SQLBindParameter; SQLPrepare / SQLExecDirect; the owning statement's SQLGetStmtAttr descriptor reads; SQLFreeHandle(DESC) for the stale probes. Setup return codes are skipped by `step_matches`.
+The APD-to-IPD mismatch row records the capture (`SQL_SUCCESS`); the host rule
+returns `SQL_ERROR`/`HY021` (conflict 7), so after implementation the scenario
+is the documented deviation and moves to `PENDING_REPLAY`. The consistent row
+and every pre-existing row match the reference.
+
+Setup (non-asserted) steps: allocate ENV/DBC/STM/extra STM; connect; SQLAllocHandle(DESC) for the explicit source/target; SQLSetDescField to seed the explicit source, the APD record, and pre-set the target; SQLBindCol; SQLBindParameter; SQLPrepare / SQLExecDirect; the owning statement's SQLGetStmtAttr descriptor reads; SQLFreeHandle(DESC) for the stale probes. Setup return codes are skipped by `step_matches`; the `SQLSetDescField` calls that build the APD records are asserted `SQL_SUCCESS` because their writes are individually consistent.
 
 ## Replay plan
 - `DriverApi` methods needed in `test-harness/src/lib.rs`:
   - `copy_desc(&self, source: SQLHDESC, target: SQLHDESC) -> SQLRETURN` - calls SQLCopyDesc with the two handles. Implement it on both `DriverApi` impls (library and DLL).
 - Replay runner mapping in `test-harness/src/function_baseline_replay.rs`:
-  - Add `SQLCopyDesc` to `SUPPORTED_CALLS` (it is already in `KNOWN_CALLS`, added by the fixture commit so the catalog validates); do not add it in the fixture commit.
-  - `SQLCopyDesc` arm: resolve `args.source` and `args.target` through the existing `handle()` names (`src`, `dst`, `desc`, `ard`, `apd`, `ird`, `ipd`, `ipd2`; `null` and `stmt` for the probes), call `copy_desc`, and read diagnostics from `SQL_HANDLE_DESC` on the target (the invalid-source probe posts no SQLSTATE). The `stale` source/target scenarios are `portability: dm` and are never replayed, so their freed handle names need no runner state.
+  - `SQLCopyDesc` is already in `SUPPORTED_CALLS`; the two new scenarios need no new `DriverApi` method.
+  - The `SQLCopyDesc` arm resolves `args.source` and `args.target` through the existing `handle()` names. The new scenarios use the already-known `apd` and `ipd` names, call `copy_desc`, and read diagnostics from `SQL_HANDLE_DESC` on the target. The `stale` source/target scenarios are `portability: dm` and are never replayed, so their freed handle names need no runner state.
 - Replay test location and scenario filter: `test-harness/tests/function_baseline_replay.rs::function_baselines_replay_against_the_mock` (mock sidecar) plus the in-module tests `every_flex_portable_scenario_is_replayed_or_pending`, `pending_entries_name_real_flex_portable_scenarios`, and `replayable_scenarios_are_the_expected_set`. Run `cargo test -p flex-odbc-test-harness -- --test-threads=1`.
-- `PENDING_REPLAY` entries this spec adds or removes: **none**. The 8 flex/portable scenarios auto-pend today because `SQLCopyDesc` is in `KNOWN_CALLS` but not `SUPPORTED_CALLS`. When the arm is mapped, add those 8 names to the sorted golden array in `replayable_scenarios_are_the_expected_set` if they replay green; the 5 `dm` scenarios stay excluded by `replay_policy_allows`.
+- `PENDING_REPLAY` entries this fixture commit adds or removes: **none**. Both new scenarios replay green against the mock and join the sorted golden array in `replayable_scenarios_are_the_expected_set`. In the implementation commit, `copy_desc_apd_to_ipd_data_ptr_inconsistent` must move from that golden array to an explicit `PENDING_REPLAY` entry with the conflict-7 reason (the capture is `SQL_SUCCESS`; the host returns `HY021`). `copy_desc_apd_to_ipd_data_ptr_consistent` stays in the golden array.
 - Assertions: `step_matches` (exact `result` JSON, exact return code, exact SQLSTATE when matched). Never drop a `match` field to make a deviation pass.
 - Per-scenario outcome:
-  - auto-pending now on the unmapped `SQLCopyDesc`; green target (then in the golden array) once mapped (8): `copy_desc_explicit_to_explicit_round_trip`, `copy_desc_ard_to_apd`, `copy_desc_ird_to_ipd_after_execute`, `copy_desc_ard_to_explicit_descriptor`, `copy_desc_source_ird_before_prepare`, `copy_desc_source_ird_after_prepare`, `copy_desc_source_ipd_before_prepare`, `copy_desc_target_ird`.
+  - golden/green now (10): the pre-existing 8 flex/portable (`copy_desc_explicit_to_explicit_round_trip`, `copy_desc_ard_to_apd`, `copy_desc_ird_to_ipd_after_execute`, `copy_desc_ard_to_explicit_descriptor`, `copy_desc_source_ird_before_prepare`, `copy_desc_source_ird_after_prepare`, `copy_desc_source_ipd_before_prepare`, `copy_desc_target_ird`) plus `copy_desc_apd_to_ipd_data_ptr_inconsistent` (green now because the host has no copy check; the implementation commit moves it to `PENDING_REPLAY`) and `copy_desc_apd_to_ipd_data_ptr_consistent`.
   - never replayed (`portability: dm`, reference-only): `copy_desc_null_source`, `copy_desc_null_target`, `copy_desc_wrong_handle_type`, `copy_desc_stale_source`, `copy_desc_stale_target`.
 
 ## Conflicts / pending
-All 13 captured scenarios match the reference digest; one planned probe could not be captured and is reported for an architect decision (item 7).
+All 15 captured scenarios are recorded below. Fourteen match the reference
+digest; one cross-kind mismatch is the documented capture deviation (item 7).
 
 1. `copy_desc_source_ird_before_prepare` - SQL_ERROR/HY007, as the Returns/Comments require for an IRD whose statement was not prepared or executed. The SQLSTATE diagnostic comes from the Driver Manager; only `return` and `sql_state` are matched.
 2. `copy_desc_target_ird` - SQL_ERROR/HY016, as the *TargetDescHandle* rule requires. The aborted call reads no target field.
@@ -145,5 +180,5 @@ All 13 captured scenarios match the reference digest; one planned probe could no
 4. The SQLSetDescField capture deviations (IPD `SQL_DESC_NAME` HY092, IRD `SQL_DESC_ROWS_PROCESSED_PTR` HY016) do not surface here: no copy scenario addresses those fields, and the copies are accepted. A later scenario that copies one of them is out of scope for this function.
 5. `SQL_DESC_ALLOC_TYPE` is not copied: the target explicit descriptor still reports SQL_DESC_ALLOC_USER (2) after the copy, matching "All fields ... except SQL_DESC_ALLOC_TYPE ... are copied".
 6. ANSI only - the reference defines no wide form; `SQLCopyDesc` takes only two handles, so there is no `SQLCopyDescW` and no W scenario (D18).
-7. **Deferred (architect, 2026-12-06) - the SQL_DESC_DATA_PTR consistency check (HY021) did not surface.** (Update 2026-12-08: the shared type/length check is defined and captured in `docs/test-specs/phase-5/sql-set-desc-field.md`; SQLCopyDesc remains a separate queued task and will call that helper when it copies `DATA_PTR`.) The reference says copying SQL_DESC_DATA_PTR performs a consistency check on the target and returns HY021 when inconsistent. Probes did not reproduce it: an APD-to-IPD copy of SQLBindParameter's record (APD `SQL_C_SLONG` -16, DATA_PTR set) returns SQL_SUCCESS and leaves the IPD with `CONCISE_TYPE`/`TYPE` -16 and `OCTET_LENGTH` 4, and an IPD DATA_PTR read is SQL_ERROR/HY091; the reverse IPD-to-APD copy leaves the target DATA_PTR null. The host now has the shared `Descriptor::check_data_ptr_record` for `SQLSetDescField` (`docs/deferred.md`); `SQLCopyDesc` still copies DATA_PTR as a stored field without running it, and the queued SQLCopyDesc task will call the helper. No scenario is added and no `PENDING_REPLAY` entry is needed; the uncaptured HY021 rule is recorded in `docs/deferred.md`.
+7. `copy_desc_apd_to_ipd_data_ptr_inconsistent` (`SQL_DESC_DATA_PTR` target consistency check) - **resolved, follow the reference; capture is the documented deviation.** The reference says copying `SQL_DESC_DATA_PTR` performs a consistency check on the target descriptor, returns `SQL_ERROR`/`HY021` on a mismatch, and immediately aborts the copy. The target's kind decides the rule: an IRD target is already `HY016`, an explicitly allocated application descriptor uses the C-type rule, and an IPD requires a valid SQL type and a matching fixed length. Copying an APD record with `SQL_C_SLONG` (-16, 4-byte fixed, `OCTET_LENGTH` 4, `DATA_PTR` set) into an IPD is therefore inconsistent on the target because -16 is not a valid SQL type. SQLSRV32 accepts the copy with `SQL_SUCCESS` and leaves the IPD with `CONCISE_TYPE`/`TYPE` -16 and `OCTET_LENGTH` 4; the host returns `HY021` and aborts. The scenario is in the golden array in the fixture commit (the host has no copy check yet) and moves to explicit `PENDING_REPLAY` in the implementation commit. The clean positive is `copy_desc_apd_to_ipd_data_ptr_consistent`: `SQL_C_BIT` (-7, also `SQL_BIT`) with `OCTET_LENGTH` 1 is valid in both roles, so the target check passes. The target IRD `HY016` and source IRD `HY007` gates precede the check, and `SQL_DESC_ALLOC_TYPE` is still not copied. Recorded in `docs/deferred.md`.
 
