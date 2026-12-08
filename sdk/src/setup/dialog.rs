@@ -275,7 +275,9 @@ impl DialogModel {
     }
 
     pub fn set_dsn(&mut self, dsn: &str) {
-        self.dsn = dsn.to_owned();
+        if self.name_editable() {
+            self.dsn = dsn.to_owned();
+        }
     }
 
     pub fn name_editable(&self) -> bool {
@@ -1542,9 +1544,13 @@ mod tests {
     fn plan(mode: Mode, dsn: Option<&str>) -> DialogPlan {
         let schema = schema();
         let values = BTreeMap::new();
+        let mut policy = mode.policy();
+        if mode == Mode::Add && dsn.is_some_and(|name| !name.is_empty()) {
+            policy.name_field = NameField::ReadOnly;
+        }
         DialogPlan {
             mode,
-            policy: mode.policy(),
+            policy,
             driver: "Sample Driver".to_owned(),
             dsn: dsn.map(str::to_owned),
             scope: provider::SetupScope::User,
@@ -1667,7 +1673,7 @@ mod tests {
     #[test]
     fn name_field_and_terminal_label_follow_the_mode() {
         for (mode, editable, label) in [
-            (Mode::Add, true, "Save"),
+            (Mode::Add, false, "Save"),
             (Mode::Configure, false, "Save"),
             (Mode::Remove, false, "Remove"),
             (Mode::ConnectPrompt, false, "Connect"),
@@ -1678,13 +1684,38 @@ mod tests {
             assert_eq!(model.dsn(), "Sales", "{mode:?}");
         }
 
+        for dsn in [None, Some("")] {
+            let add = model_with(Mode::Add, dsn, &[]);
+            assert!(
+                add.name_editable(),
+                "an add without a supplied name is editable"
+            );
+        }
+
         let prompt = model_with(Mode::ConnectPrompt, None, &[]);
         assert_eq!(prompt.dsn(), "");
     }
 
     #[test]
+    fn a_supplied_add_name_is_read_only_and_stays_pinned() {
+        let mut model = model_with(Mode::Add, Some("Supplied"), &[("Server", "db")]);
+        assert!(!model.name_editable());
+        model.set_dsn("Renamed");
+        assert_eq!(model.dsn(), "Supplied");
+        let Some(DialogOutcome::Submit { dsn, .. }) = model.try_submit() else {
+            panic!("expected Submit");
+        };
+        assert_eq!(dsn.as_deref(), Some("Supplied"));
+
+        let mut editable = model_with(Mode::Add, None, &[("Server", "db")]);
+        assert!(editable.name_editable());
+        editable.set_dsn("Dialog Named");
+        assert_eq!(editable.dsn(), "Dialog Named");
+    }
+
+    #[test]
     fn editing_updates_declared_values_case_insensitively() {
-        let mut model = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        let mut model = model_with(Mode::Add, None, &[("Server", "db")]);
 
         model.set_text("server", "other");
         model.set_checked("ENCRYPT", true);
@@ -1798,13 +1829,14 @@ mod tests {
     }
 
     #[test]
-    fn add_validates_the_name_field() {
-        let mut blank = model_with(Mode::Add, Some("  "), &[("Server", "db")]);
+    fn add_validates_an_editable_name_field() {
+        let mut blank = model_with(Mode::Add, None, &[("Server", "db")]);
         assert!(blank.try_submit().is_none());
         assert_eq!(blank.problems()[0].key, "DSN");
         assert_eq!(blank.problems()[0].kind, ProblemKind::MissingRequired);
 
-        let mut invalid = model_with(Mode::Add, Some("Sales;Prod"), &[("Server", "db")]);
+        let mut invalid = model_with(Mode::Add, None, &[("Server", "db")]);
+        invalid.set_dsn("Sales;Prod");
         assert!(invalid.try_submit().is_none());
         assert_eq!(invalid.problems()[0].key, "DSN");
         assert_eq!(invalid.problems()[0].kind, ProblemKind::InvalidType);
@@ -1960,7 +1992,8 @@ mod tests {
     #[test]
     fn add_validates_the_dsn_name_before_testing() {
         for name in ["  ", "Sales;Prod"] {
-            let mut model = model_with(Mode::Add, Some(name), &[("Server", "db")]);
+            let mut model = model_with(Mode::Add, None, &[("Server", "db")]);
+            model.set_dsn(name);
             let mut tester = ScriptedConnectionTester::new([TestOutcome::Success]);
 
             assert_eq!(
@@ -1975,7 +2008,7 @@ mod tests {
 
     #[test]
     fn the_current_values_and_secrets_reach_the_tester_unchanged() {
-        let mut model = model_with(Mode::Add, Some("Sales"), &[("Server", "db")]);
+        let mut model = model_with(Mode::Add, None, &[("Server", "db")]);
         model.set_text("Port", "1433");
         model.set_checked("Encrypt", true);
         model.set_choice("Authentication", "windows");

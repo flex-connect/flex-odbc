@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flex_odbc::platform::registry as platform_registry;
 use flex_odbc::setup::engine::{
-    Confirmation, DialogOutcome, Mode, ScriptedConfirm, ScriptedDialog, SetupEngine,
+    Confirmation, DialogOutcome, Mode, NameField, ScriptedConfirm, ScriptedDialog, SetupEngine,
 };
 use flex_odbc::setup::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
 use flex_odbc_setup::attributes::Attributes;
@@ -595,14 +595,15 @@ fn provider_ok_cancel_retry_and_rename() {
     assert!(
         rename
             .ini
-            .read_dsn_in(Scope::User, "Sales-new")
+            .read_dsn_in(Scope::User, "Sales")
             .expect("read")
-            .is_some()
+            .is_some(),
+        "a supplied add name is pinned against a provider rename"
     );
     assert!(
         rename
             .ini
-            .read_dsn_in(Scope::User, "Sales")
+            .read_dsn_in(Scope::User, "Sales-new")
             .expect("read")
             .is_none()
     );
@@ -680,7 +681,7 @@ fn malformed_list_is_an_invalid_keyword_value() {
 #[test]
 fn dialog_submit_writes_the_dialog_values() {
     let fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
-    let attributes = attrs(&[("DSN", "Requested")]);
+    let attributes = empty_attributes();
     let mut dialog = dialog_submit("Sales", &[("Server", "dialog"), ("Port", "2222")]);
     let mut confirm = ScriptedConfirm::new([]);
 
@@ -710,6 +711,11 @@ fn dialog_submit_writes_the_dialog_values() {
     assert_eq!(observed.len(), 1);
     assert_eq!(observed[0].mode, Mode::Add);
     assert_eq!(
+        observed[0].policy.name_field,
+        NameField::Editable,
+        "an add without a supplied name lets the dialog name the DSN"
+    );
+    assert_eq!(
         observed[0].values.get("Encrypt").map(String::as_str),
         Some("true")
     );
@@ -719,6 +725,48 @@ fn dialog_submit_writes_the_dialog_values() {
     );
     assert!(observed[0].secret_keys.iter().any(|key| key == "PWD"));
     assert!(observed[0].secret_keys.iter().any(|key| key == "ApiKey"));
+}
+
+#[test]
+fn dialog_submit_cannot_rename_an_add_that_supplied_a_name() {
+    let fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
+    let attributes = attrs(&[("DSN", "Supplied")]);
+    let mut dialog = dialog_submit("Other", &[("Server", "db")]);
+    let mut confirm = ScriptedConfirm::new([]);
+
+    config_dsn_with(
+        Some(1234),
+        ODBC_ADD_DSN,
+        Some("Sample Driver"),
+        &attributes,
+        Some(&mut dialog),
+        Some(&mut confirm),
+    )
+    .expect("add");
+
+    let observed = dialog.observed();
+    assert_eq!(observed.len(), 1);
+    assert_eq!(
+        observed[0].policy.name_field,
+        NameField::ReadOnly,
+        "a supplied add name is displayed read-only"
+    );
+    assert_eq!(observed[0].dsn.as_deref(), Some("Supplied"));
+
+    let entry = fixture
+        .ini
+        .read_dsn_in(Scope::User, "Supplied")
+        .expect("read")
+        .expect("present");
+    assert_eq!(entry.get("Server"), Some("db"));
+    assert!(
+        fixture
+            .ini
+            .read_dsn_in(Scope::User, "Other")
+            .expect("read")
+            .is_none(),
+        "the dialog-submitted name is ignored"
+    );
 }
 
 #[test]
