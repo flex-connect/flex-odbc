@@ -25,10 +25,10 @@
 
 ## Context
 
-ADR 0002 §7 admits only `ipc.mode=pipe` and states that a socket or gRPC
-transport is not an `ipc.mode`: it changes the trust boundary and needs its own
-ADR and security model. This is that ADR. It records the decisions the code
-seam now makes possible and defers the implementation.
+ADR 0002 §7 states that a socket or gRPC transport is not an `ipc.mode`
+switch: it changes the trust boundary and needs its own ADR and security
+model. This is that ADR. It records the decisions the code seam now makes
+possible and defers the implementation.
 
 The message-level seam has landed:
 
@@ -67,11 +67,11 @@ kill. This is finding G2.
 
 ## Decisions
 
-### 1. The selector is a separate `transport.type`; `ipc.mode` stays pipe-only
+### 1. The selector is a separate `transport.type`; `ipc.mode` is removed
 
-`ipc.mode` remains the pipe transport's own setting and keeps its single
-accepted value, `pipe` (ADR 0002 §7, roadmap D12). A remote transport is
-selected by a new top-level key:
+`transport.type` selects the transport, and a pipe configuration is fully
+specified by `implementation.cmd` and `protocol.type` (ADR 0002 §7, roadmap
+D12). A remote transport is selected by the same top-level key:
 
 ```properties
 transport.type = pipe        # default when absent
@@ -79,7 +79,6 @@ transport.type = grpc
 
 # pipe only
 implementation.cmd = <full command line>
-ipc.mode = pipe
 protocol.type = protobuf
 
 # grpc only
@@ -97,8 +96,11 @@ protocol.type = protobuf
   remote configuration that also names a command is rejected rather than
   silently launching a local process, so an operator cannot confuse a local
   and a remote deployment.
-- `ipc.mode` is required only for `transport.type=pipe`. `ipc.timeout.ms`
-  applies to both: it is the per-request deadline in either transport.
+- `ipc.mode` is not a configuration key. It was required for
+  `transport.type=pipe` when this decision landed and was removed afterwards;
+  unknown keys are ignored, so an existing `ipc.mode=pipe` line still loads.
+  `ipc.timeout.ms` applies to both: it is the per-request deadline in either
+  transport.
 
 The shape of the new keys is decided here. Parsing, validation, and the
 `implementation.cmd`/spawn conditionality landed in `7-transport-config`
@@ -107,8 +109,8 @@ environment that stores `IM001` and never spawns a process.
 
 Rejected alternative: `ipc.mode=grpc`. It contradicts ADR 0002 §7 and D12 and
 conflates two different things, the channel type and the pipe's read/write
-mode. A selector that names the transport is clearer and leaves `ipc.mode`
-meaning exactly what it means today.
+mode. A selector that names the transport is clearer, and the pipe-only
+`ipc.mode` key was later removed entirely.
 
 Rejected alternative: a URL accepted in `implementation.cmd`. It keeps a
 mandatory executable-shaped key, makes the deployment kind implicit in the

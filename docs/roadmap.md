@@ -299,10 +299,10 @@ data request in flight per environment; cancellation is the only control
 exception (ADR 0002).
 
 **D12 — pipe is the only implemented transport.** `transport.type` is the
-transport selector: `pipe` when absent, or `grpc`. `ipc.mode=pipe` is the pipe
-transport's own setting and is not a transport switch. Only `pipe` is
+transport selector: `pipe` when absent, or `grpc`. `ipc.mode` is not a
+configuration key and is ignored if present. Only `pipe` is
 implemented; a `grpc` configuration parses and validates (requiring
-`transport.endpoint`, rejecting `implementation.cmd`/`ipc.mode`) but allocates
+`transport.endpoint`, rejecting `implementation.cmd`) but allocates
 a host-only environment reporting `IM001`. A socket/gRPC/remote sidecar changes
 the trust boundary and needs a separate ADR covering localhost exposure,
 per-spawn tokens, TLS/mTLS for remote, and authorization (ADR 0002). ADR 0007

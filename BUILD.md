@@ -8,8 +8,9 @@ frames on stdin/stdout.
 `grpc`. A default build compiles the pipe only; a `grpc` configuration
 connects `transport.endpoint` when the `flex-odbc` crate is built with the
 `grpc` feature, and otherwise parses and validates but stores `IM001` at
-environment allocation (ADR 0007). `ipc.mode=pipe` is the pipe transport's
-own setting, not a transport switch. `ipc.timeout.ms` (default 30000, `0` =
+environment allocation (ADR 0007). A `pipe` configuration requires
+`implementation.cmd` and `protocol.type`; `ipc.mode` is not a configuration key
+and is ignored if present. `ipc.timeout.ms` (default 30000, `0` =
 no deadline) bounds the wait for a response to every request: on expiry the
 pipe kills and reaps the sidecar, while gRPC cancels the in-flight RPC and
 keeps the session alive (ADR 0007 §3).
@@ -65,7 +66,7 @@ in this order (highest precedence first):
 2. The registry driver entry
    `HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` (64-bit view). The driver name is
    the fixed constant `flex-odbc`, matching what a setup DLL or installer
-   registers. The values are `SidecarCommand`, `ProtocolType`, and `IpcMode`
+   registers. The values are `SidecarCommand` and `ProtocolType`
    (`REG_SZ`; `REG_EXPAND_SZ` is expanded). Only `HKLM` is read: `HKCU` is
    never consulted, because `SidecarCommand` names an executable.
 3. `<dll>\config\driver.properties`, then `<dll>\driver.properties`.
@@ -74,9 +75,9 @@ A registry key that is present but omits a value falls through to
 `driver.properties` for that value; if neither source supplies a required
 value, environment allocation fails with the missing-property error on stderr.
 The required keys depend on `transport.type`: `protocol.type` is always
-required; `implementation.cmd` and `ipc.mode` are required for `pipe` and must
-be absent for `grpc`; `transport.endpoint` is required for `grpc` and must be
-absent for `pipe`. `transport.type`, `transport.endpoint`, and `ipc.timeout.ms`
+required; `implementation.cmd` is required for `pipe` and must be absent for
+`grpc`; `transport.endpoint` is required for `grpc` and must be absent for
+`pipe`. `transport.type`, `transport.endpoint`, and `ipc.timeout.ms`
 have no registry value and are read from `driver.properties` only. The process
 current directory is never searched. Relative sidecar commands resolve against the
 directory of the property file that was consulted, or against the DLL directory
@@ -101,7 +102,6 @@ New-ItemProperty -Path $key -Name Setup -Value 'C:\path\to\flex_odbc_setup.dll' 
 New-ItemProperty -Path $key -Name SetupSchema -Value 'C:\path\to\setup-schema.json' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $key -Name SidecarCommand -Value 'C:\path\to\sidecar.exe' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $key -Name ProtocolType -Value 'protobuf' -PropertyType String -Force | Out-Null
-New-ItemProperty -Path $key -Name IpcMode -Value 'pipe' -PropertyType String -Force | Out-Null
 ```
 
 ## Testing

@@ -48,8 +48,8 @@ A `grpc` configuration:
 
 - sets `transport.type=grpc` and `transport.endpoint=https://host[:port]`;
 - sets `protocol.type=protobuf`;
-- must **not** set `implementation.cmd` or `ipc.mode` (both are pipe settings
-  and are rejected as inapplicable, `IM001`);
+- must **not** set `implementation.cmd` (a pipe setting, rejected as
+  inapplicable, `IM001`); an `ipc.mode` line is ignored;
 - may set `ipc.timeout.ms` (the same per-request deadline as the pipe).
 
 Any authentication key present under `transport.type=pipe` is also

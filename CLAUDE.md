@@ -208,8 +208,8 @@ denies anything else.
   `grpc`; only `pipe` is implemented. `implementation.cmd` is a full command
   line, required for `pipe` and forbidden for `grpc`; relative programs resolve
   against the config directory, then the CWD. `protocol.type` must be
-  `protobuf` (case-insensitive) for both. `ipc.mode` must be `pipe` and is
-  required only for `pipe`. `transport.endpoint` is required for `grpc` and
+  `protobuf` (case-insensitive) for both. Unknown keys, including `ipc.mode`,
+  are ignored. `transport.endpoint` is required for `grpc` and
   forbidden for `pipe`. A `grpc` configuration allocates a host-only
   environment reporting `IM001` (ADR 0007; see also ADR 0002 §7).
 - Spawn at environment allocation with stderr off the protocol pipe.
