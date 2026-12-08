@@ -16,7 +16,9 @@ driver behavior. The oracle is the checked-in
 `--queries` tier uses), the ODBC reference's return-code and SQLSTATE rules
 for the statement calls, and the Rust sample's fixed result schemas. No
 scenario, `REQUIRED_SCENARIOS`, baseline, `PENDING_REPLAY`, mock-sidecar, or
-`tools/sqlserver-baseline` change; no odbc-tester.
+`tools/sqlserver-baseline` change. Task `6-dm-wide-entrypoint-case` later
+extends this spec with the wide entrypoint application case below; it likewise
+adds no baseline scenario, no capture, and no driver change.
 
 Normative sources, in order: the roadmap DM section, the descriptor and
 statement rules already frozen in `.claude/rules/odbc-behavior.md`, the ODBC
@@ -33,6 +35,14 @@ and the frozen decisions below. The prerequisite spec is
 - `test-harness/src/dm.rs` (or a `query` submodule beside it): Driver
   Manager wrappers for the statement entrypoints and the query-coverage run.
   It may reuse `crate::query_baselines::{query_cases, compare_rows}`.
+- `test-harness/src/dm.rs`, for the wide entrypoint case: a configurable
+  `SQLDriverConnectW` wrapper (explicit input pointer/length, output unit
+  capacity, and the returned `StringLength2Ptr`) and a numeric
+  `SQLColAttributeW` wrapper. The existing `driver_connect_w` /
+  `connect_w` lifecycle helpers keep their behavior.
+- `scripts/test-dm.ps1`: the healthy-run check under `-RequireRun` requires
+  the wide-entrypoint `PASS` lines named below, in addition to its existing
+  no-`SKIP:` and at-least-one-`PASS` rules.
 - `test-harness/src/main.rs`: `--dm` runs the lifecycle and then the query
   coverage; no new flag. Usage text updated.
 - Hermetic tests under `test-harness/tests/` and/or `#[cfg(test)]` for the
@@ -49,9 +59,16 @@ and the frozen decisions below. The prerequisite spec is
   on pass or skip and 1 on failure. The CLI conflicts and `--dsn` requirement
   are unchanged, so `test-harness/tests/dm_cli.rs` needs no new case unless the
   coder adds one.
-- One environment and one connection serve the whole run. The existing
+- One environment serves the whole run, and the lifecycle connection serves
+  every query, metadata, binding, fetch, and diagnostic step. The existing
   lifecycle steps and their `PASS` lines stay in order; statement/query
   coverage runs between `PASS  SQLConnectW` and `PASS  SQLDisconnect`.
+  Amendment for the wide entrypoint case: that case may allocate additional
+  connection handles (one per probe) under the same environment, because
+  `SQLDriverConnectW` on an already-connected handle is `08002`. Each probe
+  handle is disconnected (when connected) and freed inside the case; no probe
+  handle is live at `PASS  SQLDisconnect`, and the lifecycle connection remains
+  the only handle used for query, metadata, and diagnostic coverage.
 - Skip versus fail is unchanged: only a non-Windows host, an `odbc32.dll` load
   failure, or `SQLConnectW` failing with `IM002`/`IM003` in the first
   diagnostic record skip. Once connected, every statement, metadata, bind,
@@ -139,14 +156,286 @@ Through the DM, for each query case:
 - The known 2.x-DM bound-column `SQLGetData` `07009` is expected; the 3.x DM
   path returns the direct-ABI success instead, with a `NOTE`.
 
+## Wide entrypoint application case
+
+Task: `6-dm-wide-entrypoint-case`. This section extends the fixture above; it
+adds no new mode, no new flag, no capture, no baseline scenario, and no driver
+change. It drives `SQLDriverConnectW` and `SQLColAttributeW` through
+`odbc32.dll` at the application boundary, where the DM (not the direct-ABI
+tiers) performs the call.
+
+It is distinct from the existing wide checks: `check_wide_case` executes
+`SQLExecDirectW` and reads `SQLDescribeColW`/`SQLColAttributeW` names with ample
+buffers, and `check_wide_metadata_truncation` truncates a `SQLDescribeColW`
+surrogate name. This case instead drives `SQLDriverConnectW` with a
+deliberately short output buffer (unit-count thunking under truncation) and
+`SQLColAttributeW` with byte-counted character fields (argument validation and
+pair-safe truncation). Do not duplicate either existing check.
+
+### Reference digest (verbatim)
+
+`SQLDriverConnect`,
+https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldriverconnect-function?view=sql-server-ver17
+
+Returns:
+
+```text
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_NO_DATA, SQL_ERROR,
+SQL_INVALID_HANDLE, or SQL_STILL_EXECUTING.
+```
+
+SQLSTATE rows used below:
+
+```text
+01004: The buffer *OutConnectionString* was not large enough to return the
+entire connection string, so the connection string was truncated. The length
+of the untruncated connection string is returned in *StringLength2Ptr*.
+(Function returns SQL_SUCCESS_WITH_INFO.)
+
+08001: The driver was unable to establish a connection with the data source.
+
+08002: (DM) The specified *ConnectionHandle* had already been used to
+establish a connection with a data source, and the connection was still open.
+
+HY090: (DM) The value specified for argument *StringLength1* was less than
+0 and was not equal to SQL_NTS. (DM) The value specified for argument
+*BufferLength* was less than 0.
+```
+
+Argument rules used below:
+
+```text
+*OutConnectionString* [Output]: Pointer to a buffer for the completed
+connection string. ... If *OutConnectionString* is NULL, *StringLength2Ptr*
+will still return the total number of characters (excluding the
+null-termination character for character data) available to return in the
+buffer pointed to by *OutConnectionString*.
+
+*BufferLength* [Input]: Length of the *OutConnectionString* buffer, in
+characters.
+
+*StringLength2Ptr* [Output]: ... total number of characters (excluding the
+null-termination character) ... If the number of characters available to
+return is greater than or equal to *BufferLength*, the completed connection
+string in *OutConnectionString* is truncated to *BufferLength* minus the
+length of a null-termination character.
+```
+
+Driver Manager and driver copy rules, which make the echo deterministic:
+
+```text
+The Driver Manager does not modify the *InConnectionString* argument passed
+to it by the application.
+
+SQL_DRIVER_NOPROMPT: The Driver Manager copies the connection string
+specified by the application.
+
+SQL_DRIVER_NOPROMPT: If the connection string contains enough information,
+the driver connects to the data source and copies *InConnectionString* to
+*OutConnectionString*.
+```
+
+So for the provisioned `flex-odbc Test` DSN, the echoed string is exactly
+`DSN=flex-odbc Test;`: 19 SQLWCHAR units, and an exact fit needs 20 units
+(19 + the NUL).
+
+`SQLColAttribute`,
+https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcolattribute-function?view=sql-server-ver17
+
+Returns:
+
+```text
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or
+SQL_INVALID_HANDLE.
+```
+
+SQLSTATE rows used below:
+
+```text
+01004: The buffer *CharacterAttributePtr* was not large enough to return
+the entire string value, so the string value was truncated. The length of the
+untruncated string value is returned in *StringLengthPtr*. (Function
+returns SQL_SUCCESS_WITH_INFO.)
+
+HY090: (DM) *CharacterAttributePtr* is a character string, and
+*BufferLength* was less than 0 but not equal to SQL_NTS.
+```
+
+Argument rules used below:
+
+```text
+*CharacterAttributePtr* [Output]: Pointer to a buffer in which to return
+the value in the *FieldIdentifier* field of the *ColumnNumber* row of the
+IRD, if the field is a character string. Otherwise, the field is unused.
+
+*BufferLength* [Input]: If *FieldIdentifier* is an ODBC-defined field and
+*CharacterAttributePtr* points to a character string or binary buffer, this
+argument should be the length of *CharacterAttributePtr*. If
+*FieldIdentifier* is an ODBC-defined field and *CharacterAttributePtr is
+an integer, this field is ignored. If the *CharacterAttributePtr is a
+Unicode string (when calling SQLColAttributeW), the *BufferLength*
+argument must be an even number.
+
+*StringLengthPtr* [Output]: Pointer to a buffer in which to return the total
+number of bytes (excluding the null-termination byte for character data)
+available to return in *CharacterAttributePtr*. ... For character data, if
+the number of bytes available to return is greater than or equal to
+*BufferLength*, the descriptor information in *CharacterAttributePtr* is
+truncated to *BufferLength* minus the length of a null-termination
+character and is null-terminated by the driver. For all other types of data,
+the value of *BufferLength* is ignored and the driver assumes the size of
+*CharacterAttributePtr* is 32 bits.
+
+When information is returned in *NumericAttributePtr*, the driver ignores
+*CharacterAttributePtr*, *BufferLength*, and *StringLengthPtr*.
+```
+
+On `name`, `SQL_DESC_NAME` is 4 characters = 8 UTF-16 bytes (10 with the NUL),
+so `BufferLength` 6 keeps `6 - 2 = 4` bytes (`na`) and reports 8; `BufferLength`
+7 or -2 is `HY090` with nothing written; `SQL_DESC_COUNT` is numeric and
+ignores both.
+
+Note: the reference states the even-`BufferLength` requirement in the argument
+text but defines no `SQLSTATE` for an odd value. The driver's `HY090` for an odd
+`BufferLength` on a character field is the documented host rule (a reference
+gap, not a contradiction). The reference's `HY090` is a (DM) row, so the DM may
+screen the negative length before the driver; the host's documented
+`SQL_ERROR`-with-no-diagnostic for a negative `BufferLength` is the ANSI-parity
+deviation for the driver-side path.
+
+### Harness contract
+
+- Add a configurable wide-connect wrapper on `DriverManager`, for example
+  `driver_connect_w_units(dbc, input: Option<&str>, input_length: SQLSMALLINT,
+  output_units: Option<&mut [u16]>, buffer_length: SQLSMALLINT) ->
+  (SQLRETURN, Option<String>, SQLSMALLINT)`, returning the return code, the
+  decoded output text (or `None` for a null buffer), and `StringLength2Ptr`.
+  `None` input passes a null `InConnectionString`; a negative `input_length`
+  (other than `SQL_NTS`) and a negative `buffer_length` must reach the driver
+  unchanged. Keep `driver_connect_w`/`connect_w` for the lifecycle.
+- Add `col_attribute_numeric_w(stmt, column, field, buffer_length) ->
+  (SQLRETURN, SQLLEN)` that calls the `col_attribute_w` symbol with a null
+  `CharacterAttributePtr`, the raw `buffer_length`, a null `StringLengthPtr`,
+  and `NumericAttributePtr`; it mirrors `col_attribute_numeric` (which passes
+  zero) so the numeric-ignores-character-arguments rule is exercised on the
+  wide entrypoint. Reuse `col_attribute_character_w` for the character
+  scenarios.
+- Placement in `run()`: after `super::query::run_coverage(...)` and before
+  `super::diagnostics::run_diagnostics(...)`, still between `PASS  SQLConnectW`
+  and `PASS  SQLDisconnect`. The attribute scenarios execute
+  `select name from customers where 1 = 0` on a statement of the lifecycle
+  connection (metadata only, no rows). Each connect probe allocates its own
+  DBC under the shared ENV and frees it inside the case.
+- Emit these hyphen-free PASS lines (all three are required by
+  `scripts/test-dm.ps1 -RequireRun`):
+  - `PASS  SQLDriverConnectW (echo and truncation)`
+  - `PASS  SQLDriverConnectW (argument validation)`
+  - `PASS  SQLColAttributeW (byte counts and argument validation)`
+
+### Scenarios (one line each)
+
+Method names drop the `SQL` prefix. `text`/`units` are SQLWCHAR counts unless
+stated; attribute values are bytes.
+
+- `DriverConnect` echo truncation: `driver_connect_w_units(dbc, Some("DSN=flex-odbc Test;"), SQL_NTS, Some(&mut [0u16; 8]), 8)` with `SQL_DRIVER_NOPROMPT`.
+- `DriverConnect` exact fit: same input, `Some(&mut [0u16; 20])`, `20`.
+- `DriverConnect` null output: same input, `None`, `0`, with a non-null `StringLength2Ptr`.
+- `DriverConnect` null input: `driver_connect_w_units(dbc, None, 0, Some(&mut [0u16; 64]), 64)`.
+- `DriverConnect` negative input length: input `DSN=flex-odbc Test;`, `input_length = -1`, output 64 units.
+- `DriverConnect` negative buffer length: same input, `SQL_NTS`, `None`, `-1`.
+- `DriverConnect` zero buffer length: same input, `SQL_NTS`, `Some(&mut [0u16; 4])`, `0`.
+- `ColAttribute` character truncation: `select name from customers where 1 = 0`, `SQL_DESC_NAME` on column 1, `BufferLength` 6.
+- `ColAttribute` odd buffer length: same, `BufferLength` 7.
+- `ColAttribute` negative buffer length: same, `BufferLength` -2.
+- `ColAttribute` numeric ignores character args: `SQL_DESC_COUNT` on column 1 with `BufferLength` -2, then with 7.
+
+### Expected outcomes
+
+| # | Scenario | Return | SQLSTATE (first record) | Buffer / indicator | Connection |
+|---|---|---|---|---|---|
+| 1 | Echo truncation, `BufferLength` 8 | `SQL_SUCCESS_WITH_INFO` | `01004` | text `DSN=flex` (7 units + NUL); `StringLength2Ptr` 19 | established; `SQLAllocHandle(STMT)`, ANSI `select name from customers where 1 = 0`, free, disconnect, free DBC all succeed |
+| 2 | Exact fit, `BufferLength` 20 | `SQL_SUCCESS` | none | full `DSN=flex-odbc Test;` (19 units + NUL); `StringLength2Ptr` 19 | established; disconnect and free succeed |
+| 3 | Null output, `BufferLength` 0 | `SQL_SUCCESS` | none | no text buffer; `StringLength2Ptr` 19 | established; disconnect and free succeed |
+| 4 | Null input | `SQL_ERROR` | `08001` (driver) or `HY009`/`IM002` (DM-screened) | none | not established; free DBC |
+| 5 | Negative input length | `SQL_ERROR` | `HY090` | none | not established; free DBC |
+| 6 | Negative buffer length | `SQL_ERROR` | `HY090` (DM) or no diagnostic (driver) | nothing written | DM-screened: not established; driver-side: the connect already succeeded, so disconnect before free |
+| 7 | Zero buffer length | `SQL_SUCCESS` | none | no text; `StringLength2Ptr` 19 | established; disconnect and free succeed |
+| 8 | `SQL_DESC_NAME`, `BufferLength` 6 | `SQL_SUCCESS_WITH_INFO` | `01004` | `na` + NUL (4 bytes); `StringLengthPtr` 8 | lifecycle connection, statement freed |
+| 9 | `SQL_DESC_NAME`, `BufferLength` 7 | `SQL_ERROR` | `HY090` | nothing written | lifecycle connection, statement freed |
+| 10 | `SQL_DESC_NAME`, `BufferLength` -2 | `SQL_ERROR` | `HY090` | nothing written | lifecycle connection, statement freed |
+| 11 | `SQL_DESC_COUNT`, `BufferLength` -2 then 7 | `SQL_SUCCESS`, `SQL_SUCCESS` | none | numeric 1 both times; character arguments ignored | lifecycle connection, statement freed |
+
+Notes on the table:
+
+- Scenario 4 (null input): the reference does not define a null
+  `InConnectionString`; the host rule is `08001`. If the DM screens it first
+  with another SQLSTATE (`HY009` or `IM002`), accept that return, print a
+  `NOTE`, and record the observed state in `docs/deferred.md`. A `SKIP:` is
+  never correct here: `SQLConnectW` already proved the DSN is registered, so a
+  failure that leaves the probe unconnected is not a provisioning skip.
+- Scenario 6 (negative `BufferLength`): the reference row is (DM), so accept
+  `SQL_ERROR`/`HY090` (DM-screened) or `SQL_ERROR` with no diagnostic and no
+  text (driver-side ANSI parity). Print a `NOTE` when the driver-side path is
+  observed and record it in `docs/deferred.md`; do not relax the expectation to
+  success. The driver validates the output buffer only after the connect
+  succeeds, so on the driver-side path the probe is connected: disconnect it
+  before freeing the DBC rather than treating it as a never-connected handle.
+- Scenario 7 (zero `BufferLength`): the reference's truncation formula
+  degenerates at zero; the host returns `SQL_SUCCESS`, writes no text, and
+  reports the full count. Treat this as reference-silent, not a deviation; a
+  differing DM behavior is a `NOTE` plus `docs/deferred.md` entry. The
+  architect confirmed this expectation against `write_wide_output_string`,
+  which returns `SQL_SUCCESS` (after writing the full length) when
+  `BufferLength` is 0.
+- Scenarios 8-11: the reference states `BufferLength` must be even; the host
+  `HY090` on an odd value is a reference gap (no `SQLSTATE` row) and is
+  recorded as such, not as a contradiction.
+- No capture is consulted, so there is no reference-versus-capture conflict to
+  resolve.
+
+### PASS, SKIP, and FAIL policy
+
+- Unchanged skip set: only a non-Windows host, an `odbc32.dll` load failure, or
+  `SQLConnectW` failing with `IM002`/`IM003` in the first diagnostic record
+  skips. The wide case runs only after that connect succeeded.
+- A wrong return code, SQLSTATE, buffer, indicator, or a probe connection that
+  cannot be used is `FAIL <step>: <SQLSTATE> <message>` from the first
+  diagnostic on the failing probe handle, and the run exits 1.
+- Best-effort cleanup on failure, in order: free the probe statement, free any
+  live probe DBC (disconnect first when connected), then the existing
+  lifecycle cleanup order.
+- The probe DBCs and the attribute statement are all freed before the run
+  reaches `PASS  SQLDisconnect`; the environment and lifecycle connection
+  lifetimes are unchanged.
+
+### Replay plan and classification
+
+- Portability class: `dm` for all eleven scenarios. They run only through
+  `odbc32.dll` on Windows; they cannot run in the direct-ABI or hermetic tiers
+  and are not added to `REQUIRED_SCENARIOS`.
+- Replay: fixture-internal. There is no baseline scenario and no
+  `PENDING_REPLAY` entry; nothing in `test-data/expected/` changes. The
+  `--replay`/`--queries` golden tiers and `scripts/test.ps1` stay DM-free and
+  unchanged.
+- Execution: `.\scripts\test-dm.ps1 -Provision` runs all eleven and prints the
+  three required PASS lines. Without `-RequireRun`, a provisioning `SKIP:` still
+  exits 0; with it, a `SKIP:`, a nonzero exit, a missing PASS line, or a missing
+  wide-entrypoint PASS line fails.
+- `test-harness/tests/dm_cli.rs` needs no new case: there is no new flag.
+
 ## Acceptance
 
 - `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`, and
   `.\scripts\test.ps1` are green. `scripts/test.ps1` does not invoke the DM.
-- `.\scripts\test-dm.ps1 -Provision` passes the lifecycle and the query
-  coverage through `odbc32.dll` against the staged Rust sample sidecar, and
-  removes every registry key and value it created.
+- `.\scripts\test-dm.ps1 -Provision` passes the lifecycle, the query
+  coverage, and the eleven wide-entrypoint scenarios through `odbc32.dll`
+  against the staged Rust sample sidecar, prints the three wide-entrypoint
+  `PASS` lines, and removes every registry key and value it created. No probe
+  DBC or attribute statement is live at `PASS  SQLDisconnect`.
+- `.\scripts\test-dm.ps1 -Provision -RequireRun` fails when any required
+  wide-entrypoint `PASS` line is missing, in addition to its existing
+  no-`SKIP:` and nonzero-exit rules.
 - A second `.\scripts\test-dm.ps1` with those keys removed prints `SKIP:` and
   exits 0; so does `flex-odbc-test-harness --dm --dsn <unregistered>`.
 - Hermetic unit/CLI tests run without `odbc32.dll` or the registry.
