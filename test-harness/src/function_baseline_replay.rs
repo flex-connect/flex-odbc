@@ -404,6 +404,18 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "known capture/host deviation: SQLSRV32 returns 07006 for record 0 on an explicitly allocated application descriptor; the host has no bookmark record model and returns 07009 (docs/deferred.md)",
     ),
     (
+        "set_desc_rec_inconsistent_length",
+        "known capture/host deviation: SQLSRV32 accepts SQL_C_SLONG with octet length 2; the host follows the reference's SQL_DESC_DATA_PTR consistency check and returns HY021 (docs/deferred.md)",
+    ),
+    (
+        "set_desc_rec_negative_length",
+        "known capture/host deviation: SQLSRV32 accepts a negative octet length; the host follows the reference's SQL_DESC_DATA_PTR consistency check and returns HY021 (docs/deferred.md)",
+    ),
+    (
+        "set_desc_rec_ipd_inconsistent_length",
+        "known capture/host deviation: SQLSRV32 accepts an IPD SQL_INTEGER record with octet length 2; the host follows the reference's SQL_DESC_DATA_PTR consistency check and returns HY021 (docs/deferred.md)",
+    ),
+    (
         "set_cursor_type_keyset",
         "permanent capture deviation: SQLSRV32 supports keyset-driven cursors natively; flex per ADR 0010 substitutes the requested keyset-driven type with static when the sidecar supports it and returns 01S02 (docs/deferred.md)",
     ),
@@ -3901,11 +3913,8 @@ mod tests {
                 "set_desc_rec_explicit_numeric_precision_scale",
                 "set_desc_rec_explicit_record_round_trip",
                 "set_desc_rec_implicit_ard_round_trip",
-                "set_desc_rec_inconsistent_length",
                 "set_desc_rec_ipd_bookmark_rec_number",
-                "set_desc_rec_ipd_inconsistent_length",
                 "set_desc_rec_ird_handle",
-                "set_desc_rec_negative_length",
                 "set_desc_rec_negative_rec_number",
                 "set_desc_rec_null_pointers",
                 "set_env_attr_after_alloc_connect",
