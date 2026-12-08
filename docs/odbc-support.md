@@ -1,7 +1,7 @@
 # ODBC support matrix
 
 flex-odbc targets **ODBC 3.5** conformance (the Microsoft ODBC 3.5
-Programmer's Reference). The host DLL exports 86 entrypoints; a sidecar
+Programmer's Reference). The host DLL exports 88 entrypoints; a sidecar
 supplies the database-specific work over the configured transport. This page
 groups the entrypoints by use case and records what is supported, partial, or
 not supported. The per-function SQLSTATE rules and test of record are in
