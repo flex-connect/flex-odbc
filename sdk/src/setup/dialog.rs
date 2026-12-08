@@ -52,6 +52,45 @@ pub struct DialogTab {
     pub fields: Vec<DialogField>,
 }
 
+/// The input control a field renders as.
+///
+/// This is window-free so the schema-to-control mapping is unit-testable; the
+/// Win32 adapter chooses the class and styles from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlKind {
+    /// A plain `EDIT`.
+    Text,
+    /// An `EDIT` with `ES_PASSWORD`.
+    Password,
+    /// An `EDIT` with `ES_NUMBER`.
+    Number,
+    /// A `BUTTON` with `BS_AUTOCHECKBOX`.
+    Checkbox,
+    /// A `COMBOBOX` with `CBS_DROPDOWNLIST`.
+    Dropdown,
+}
+
+/// The control for a field.
+///
+/// Bool, Enum, and Int take precedence; then a secret (password type,
+/// `secret: true`, or the `PWD` key) renders masked; a plain String or Path is
+/// a text edit. Schema validation already rejects `secret` on Int and Bool.
+pub fn control_kind(field: &DialogField) -> ControlKind {
+    match field.kind {
+        schema::PropertyType::Bool => ControlKind::Checkbox,
+        schema::PropertyType::Enum => ControlKind::Dropdown,
+        schema::PropertyType::Int => ControlKind::Number,
+        schema::PropertyType::Password => ControlKind::Password,
+        schema::PropertyType::String | schema::PropertyType::Path => {
+            if field.secret {
+                ControlKind::Password
+            } else {
+                ControlKind::Text
+            }
+        }
+    }
+}
+
 /// The current inline Test state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TestStatus {
@@ -486,9 +525,10 @@ mod win32 {
         ShowWindow, TranslateMessage, WNDCLASSW,
     };
 
-    use super::{DialogModel, DialogOutcome, DialogPlan, HELP_HEIGHT, ROW_HEIGHT};
+    use super::{
+        ControlKind, DialogModel, DialogOutcome, DialogPlan, HELP_HEIGHT, ROW_HEIGHT, control_kind,
+    };
     use crate::odbc::ffi::HostConnectionTester;
-    use crate::setup::schema::PropertyType;
 
     // Window styles and messages; pinned so the adapter does not depend on the
     // SDK header spellings.
@@ -585,7 +625,7 @@ mod win32 {
     struct Control {
         id: i32,
         key: String,
-        kind: PropertyType,
+        kind: ControlKind,
         choices: Vec<String>,
         label: HWND,
         help: HWND,
@@ -850,8 +890,9 @@ mod win32 {
                 Some(text) => unsafe { child(hwnd, "STATIC", text, 0, id + 2000) },
                 None => ptr::null_mut(),
             };
-            let input = match field.kind {
-                PropertyType::Bool => {
+            let kind = control_kind(field);
+            let input = match kind {
+                ControlKind::Checkbox => {
                     // SAFETY: `hwnd` is a live parent and the class is terminated.
                     let input = unsafe { child(hwnd, "BUTTON", "", BS_AUTOCHECKBOX, id) };
                     // SAFETY: `input` is the live button just created.
@@ -865,7 +906,7 @@ mod win32 {
                     }
                     input
                 }
-                PropertyType::Enum => {
+                ControlKind::Dropdown => {
                     // SAFETY: `hwnd` is a live parent and the class is terminated.
                     let input = unsafe {
                         child(hwnd, "COMBOBOX", "", CBS_DROPDOWNLIST | CBS_HASSTRINGS, id)
@@ -889,16 +930,20 @@ mod win32 {
                     }
                     input
                 }
-                _ => {
-                    let mut style = WS_BORDER | ES_AUTOHSCROLL;
-                    if field.secret {
-                        style |= ES_PASSWORD;
-                    }
-                    if field.kind == PropertyType::Int {
-                        style |= ES_NUMBER;
-                    }
+                ControlKind::Number => {
+                    let style = WS_BORDER | ES_AUTOHSCROLL | ES_NUMBER;
                     // SAFETY: `hwnd` is a live parent and the class/text are
                     // terminated.
+                    unsafe { child(hwnd, "EDIT", &field.text, style, id) }
+                }
+                ControlKind::Password => {
+                    let style = WS_BORDER | ES_AUTOHSCROLL | ES_PASSWORD;
+                    // SAFETY: as above.
+                    unsafe { child(hwnd, "EDIT", &field.text, style, id) }
+                }
+                ControlKind::Text => {
+                    let style = WS_BORDER | ES_AUTOHSCROLL;
+                    // SAFETY: as above.
                     unsafe { child(hwnd, "EDIT", &field.text, style, id) }
                 }
             };
@@ -916,7 +961,7 @@ mod win32 {
             state.controls.push(Control {
                 id,
                 key: field.key.clone(),
-                kind: field.kind,
+                kind,
                 choices: field.choices.clone(),
                 label,
                 help,
@@ -1059,7 +1104,7 @@ mod win32 {
             // SAFETY: each handle is a live control owned by `state`.
             unsafe {
                 MoveWindow(control.label, MARGIN, row_top, LABEL_WIDTH, 18, 1);
-                if control.kind == PropertyType::Bool {
+                if control.kind == ControlKind::Checkbox {
                     MoveWindow(control.input, MARGIN + LABEL_WIDTH, row_top, 20, 22, 1);
                 } else {
                     MoveWindow(
@@ -1363,13 +1408,13 @@ mod win32 {
             )
         };
         match kind {
-            PropertyType::Bool => {
+            ControlKind::Checkbox => {
                 // SAFETY: `input` is the live checkbox control.
                 let checked =
                     unsafe { SendMessageW(input, BM_GETCHECK, 0, 0) } == BST_CHECKED as isize;
                 state.model.set_checked(&key, checked);
             }
-            PropertyType::Enum => {
+            ControlKind::Dropdown => {
                 // SAFETY: `input` is the live combo box control.
                 let selected = unsafe { SendMessageW(input, CB_GETCURSEL, 0, 0) };
                 if selected >= 0
@@ -2051,5 +2096,248 @@ mod tests {
         let text = model.test_status_text();
         assert!(!text.is_empty());
         assert!(!text.contains("hunter2"), "{text}");
+    }
+
+    fn field_of(kind: schema::PropertyType, secret: bool) -> DialogField {
+        DialogField {
+            key: "K".to_owned(),
+            label: "L".to_owned(),
+            kind,
+            required: false,
+            disabled: false,
+            secret,
+            choices: Vec::new(),
+            help: None,
+            text: String::new(),
+            checked: false,
+        }
+    }
+
+    #[test]
+    fn control_kinds_follow_the_mapping_table() {
+        use schema::PropertyType;
+
+        assert_eq!(
+            control_kind(&field_of(PropertyType::String, false)),
+            ControlKind::Text
+        );
+        assert_eq!(
+            control_kind(&field_of(PropertyType::Path, false)),
+            ControlKind::Text
+        );
+        assert_eq!(
+            control_kind(&field_of(PropertyType::Int, false)),
+            ControlKind::Number
+        );
+        assert_eq!(
+            control_kind(&field_of(PropertyType::Bool, false)),
+            ControlKind::Checkbox
+        );
+        assert_eq!(
+            control_kind(&field_of(PropertyType::Password, false)),
+            ControlKind::Password,
+            "a password type is always masked"
+        );
+        assert_eq!(
+            control_kind(&field_of(PropertyType::Enum, false)),
+            ControlKind::Dropdown
+        );
+    }
+
+    #[test]
+    fn secret_masks_text_but_never_overrides_bool_enum_or_int() {
+        use schema::PropertyType;
+
+        assert_eq!(
+            control_kind(&field_of(PropertyType::String, true)),
+            ControlKind::Password
+        );
+        assert_eq!(
+            control_kind(&field_of(PropertyType::Path, true)),
+            ControlKind::Password
+        );
+        assert_eq!(
+            control_kind(&field_of(PropertyType::Bool, true)),
+            ControlKind::Checkbox
+        );
+        assert_eq!(
+            control_kind(&field_of(PropertyType::Int, true)),
+            ControlKind::Number
+        );
+        assert_eq!(
+            control_kind(&field_of(PropertyType::Enum, true)),
+            ControlKind::Dropdown,
+            "the enum branch precedes secret"
+        );
+    }
+
+    #[test]
+    fn pwd_is_masked_only_when_declared() {
+        let typed: schema::Schema = schema::Schema::parse(
+            r#"{
+              "version": 1,
+              "groups": [{
+                "name": "G",
+                "properties": [
+                  {"key": "PWD", "label": "PWD", "type": "string"},
+                  {"key": "Token", "label": "Token", "type": "string", "secret": true}
+                ]
+              }]
+            }"#,
+        )
+        .expect("typed schema");
+        let mut typed_plan = plan(Mode::Add, Some("Sales"));
+        typed_plan.schema = typed;
+        let typed_model = DialogModel::new(&typed_plan);
+        let fields = &typed_model.tabs()[0].fields;
+        assert!(fields[0].secret);
+        assert_eq!(control_kind(&fields[0]), ControlKind::Password);
+        assert_eq!(control_kind(&fields[1]), ControlKind::Password);
+
+        let undeclared: schema::Schema = schema::Schema::parse(
+            r#"{"version":1,"groups":[{"name":"G","properties":[
+              {"key":"Server","label":"Server","type":"string"}]}]}"#,
+        )
+        .expect("schema");
+        let mut undeclared_plan = plan(Mode::Add, Some("Sales"));
+        undeclared_plan.schema = undeclared;
+        let undeclared_model = DialogModel::new(&undeclared_plan);
+        assert!(
+            undeclared_model
+                .tabs()
+                .iter()
+                .flat_map(|tab| &tab.fields)
+                .all(|field| !field.key.eq_ignore_ascii_case("PWD")),
+            "an undeclared PWD produces no control"
+        );
+    }
+
+    #[test]
+    fn every_declared_property_maps_to_a_control_kind() {
+        let model = model_with(Mode::Add, Some("Sales"), &[]);
+        let kinds: Vec<ControlKind> = model
+            .tabs()
+            .iter()
+            .flat_map(|tab| &tab.fields)
+            .map(control_kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ControlKind::Text,
+                ControlKind::Number,
+                ControlKind::Checkbox,
+                ControlKind::Dropdown,
+                ControlKind::Password,
+                ControlKind::Password,
+                ControlKind::Number,
+                ControlKind::Text,
+            ]
+        );
+    }
+
+    #[test]
+    fn prefill_shows_text_checked_and_choice_values() {
+        let model = model_with(
+            Mode::Add,
+            Some("Sales"),
+            &[
+                ("Server", "db"),
+                ("Port", "1234"),
+                ("Encrypt", "false"),
+                ("Authentication", "windows"),
+            ],
+        );
+        let fields = &model.tabs()[0].fields;
+        assert_eq!(fields[0].text, "db");
+        assert_eq!(fields[1].text, "1234");
+        assert!(!fields[2].checked);
+        assert_eq!(fields[3].text, "windows");
+        assert_eq!(
+            fields[3].choices,
+            vec!["sql".to_owned(), "windows".to_owned()]
+        );
+
+        let unparseable = model_with(Mode::Add, Some("Sales"), &[("Encrypt", "maybe")]);
+        assert!(
+            !unparseable.tabs()[0].fields[2].checked,
+            "an unparseable bool is unchecked"
+        );
+    }
+
+    #[test]
+    fn an_empty_property_schema_renders_no_fields() {
+        let empty = schema::Schema::parse(r#"{"version":1,"groups":[]}"#).expect("schema");
+        let mut empty_plan = plan(Mode::Add, Some("Sales"));
+        empty_plan.schema = empty;
+        assert!(DialogModel::new(&empty_plan).tabs().is_empty());
+
+        let group =
+            schema::Schema::parse(r#"{"version":1,"groups":[{"name":"G","properties":[]}]}"#)
+                .expect("schema");
+        let mut group_plan = plan(Mode::Add, Some("Sales"));
+        group_plan.schema = group;
+        let tabs = DialogModel::new(&group_plan).tabs();
+        assert_eq!(tabs.len(), 1);
+        assert!(tabs[0].fields.is_empty());
+    }
+
+    #[test]
+    fn shipped_schema_declares_every_representative_type() {
+        const SHIPPED: &str = include_str!("../../../config/setup-schema.json");
+        let shipped = schema::Schema::parse(SHIPPED).expect("the shipped setup schema parses");
+        let properties: Vec<&schema::Property> = shipped
+            .groups
+            .iter()
+            .flat_map(|group| &group.properties)
+            .collect();
+
+        assert!(
+            properties.iter().any(|property| matches!(
+                property.kind,
+                schema::PropertyType::String | schema::PropertyType::Path
+            )),
+            "a text property"
+        );
+        assert!(
+            properties.iter().any(|property| property.is_secret()),
+            "a masked secret property"
+        );
+        assert!(
+            properties
+                .iter()
+                .any(|property| property.kind == schema::PropertyType::Int),
+            "an int property"
+        );
+        assert!(
+            properties
+                .iter()
+                .any(|property| property.kind == schema::PropertyType::Bool),
+            "a bool property"
+        );
+        assert!(
+            properties.iter().all(|property| !property.required),
+            "every shipped property is optional"
+        );
+
+        let mut shipped_plan = plan(Mode::Add, Some("Sales"));
+        shipped_plan.schema = shipped;
+        let kinds: Vec<ControlKind> = DialogModel::new(&shipped_plan)
+            .tabs()
+            .iter()
+            .flat_map(|tab| &tab.fields)
+            .map(control_kind)
+            .collect();
+        for expected in [
+            ControlKind::Text,
+            ControlKind::Password,
+            ControlKind::Number,
+            ControlKind::Checkbox,
+        ] {
+            assert!(
+                kinds.contains(&expected),
+                "{expected:?} from the shipped schema"
+            );
+        }
     }
 }
