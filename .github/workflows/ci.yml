@@ -168,6 +168,54 @@ jobs:
       - name: DLL query tier over gRPC
         run: target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll --grpc --queries
 
+  grpc-mtls-conformance:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+
+      # `grpc` is a compile-time Cargo feature, so keep its target cache apart
+      # from the default pipe build.
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-grpc-mtls-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-grpc-mtls-
+            ${{ runner.os }}-cargo-grpc-
+            ${{ runner.os }}-cargo-
+
+      - name: Rust mutual-TLS conformance
+        run: cargo test -p flex-odbc-test-harness --features grpc --test grpc_conformance mutual_tls -- --test-threads=1
+
+      - name: Install .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+          cache: true
+          cache-dependency-path: samples/csharp-sample/**/*.csproj
+
+      - name: C# mutual-TLS conformance
+        run: dotnet test samples/csharp-sample/test/Sidecar.Tests.csproj --nologo --filter "FullyQualifiedName~MutualTls"
+
+      - name: Install Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Java mutual-TLS conformance
+        run: mvn -B -f samples/java-sample/pom.xml -Dtest=GrpcServerTest#mutualTlsRequiresATrustedClientCertificate test
+
   dm-tier:
     name: Driver Manager tier (provisioned)
     needs: build-test

@@ -290,6 +290,20 @@ fn mutual_tls_requires_a_client_certificate() {
         "mutual TLS without a client certificate",
     );
     wait_for_live(&server, 0);
+
+    let started = Instant::now();
+    assert_eq!(connect(&driver, dbc), SQL_ERROR);
+    flex_odbc_test_harness::expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08001",
+        "mutual TLS without a client certificate retry",
+    );
+    assert!(
+        started.elapsed() < WAIT,
+        "a host-only environment retries without I/O"
+    );
+
     free_quietly(&driver, SQL_HANDLE_DBC, dbc);
     free_quietly(&driver, SQL_HANDLE_ENV, env);
     drop(without_cert);
@@ -317,6 +331,51 @@ fn mutual_tls_requires_a_client_certificate() {
     free_quietly(&driver, SQL_HANDLE_ENV, env);
     wait_for_live(&server, 0);
     drop(with_cert);
+}
+
+#[test]
+fn mutual_tls_rejects_an_untrusted_client_certificate() {
+    let pki = Pki::generate();
+    let untrusted = Pki::generate();
+    let server = start_csv_server(&pki, None, Some(&pki.client_cert));
+
+    let untrusted_identity = GrpcConfig::new(
+        server.local_addr(),
+        GrpcConfigOptions {
+            ca_pem: &pki.server_cert,
+            token: None,
+            client: Some((&untrusted.client_cert, &untrusted.client_key)),
+            timeout_ms: None,
+        },
+    );
+    let driver = driver();
+    let env = allocate_env(&driver);
+    let dbc = allocate_dbc(&driver, env);
+    assert_eq!(connect(&driver, dbc), SQL_ERROR);
+    flex_odbc_test_harness::expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08001",
+        "mutual TLS with an untrusted client certificate",
+    );
+    wait_for_live(&server, 0);
+
+    let started = Instant::now();
+    assert_eq!(connect(&driver, dbc), SQL_ERROR);
+    flex_odbc_test_harness::expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08001",
+        "untrusted client certificate retry",
+    );
+    assert!(
+        started.elapsed() < WAIT,
+        "a host-only environment retries without I/O"
+    );
+
+    free_quietly(&driver, SQL_HANDLE_DBC, dbc);
+    free_quietly(&driver, SQL_HANDLE_ENV, env);
+    drop(untrusted_identity);
 }
 
 #[test]

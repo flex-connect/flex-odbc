@@ -49,9 +49,13 @@ final class GrpcTestSupport {
     }
 
     static GrpcServerConfig config(TestPki pki, String token) {
+        return config(pki, token, null);
+    }
+
+    static GrpcServerConfig config(TestPki pki, String token, byte[] clientCaPem) {
         return new GrpcServerConfig(
             new InetSocketAddress("127.0.0.1", 0),
-            new TlsIdentity(pki.certPem, pki.keyPem, null),
+            new TlsIdentity(pki.certPem, pki.keyPem, clientCaPem),
             token == null
                 ? null
                 : AuthToken.fromFirstLine(token.getBytes(StandardCharsets.UTF_8)),
@@ -60,8 +64,16 @@ final class GrpcTestSupport {
 
     static TestChannel channel(GrpcServer.BoundServer bound, TestPki pki)
             throws Exception {
-        SslContext ssl = GrpcSslContexts.configure(
-                SslContextBuilder.forClient(), SslProvider.JDK)
+        return channel(bound, pki, null);
+    }
+
+    static TestChannel channel(GrpcServer.BoundServer bound, TestPki pki,
+            TestPki client) throws Exception {
+        SslContextBuilder clientBuilder = SslContextBuilder.forClient();
+        if (client != null) {
+            clientBuilder.keyManager(client.certFile, client.keyFile);
+        }
+        SslContext ssl = GrpcSslContexts.configure(clientBuilder, SslProvider.JDK)
             .trustManager(pki.certFile)
             .build();
         ManagedChannel channel = NettyChannelBuilder
@@ -155,14 +167,16 @@ final class GrpcTestSupport {
     static final class TestPki implements AutoCloseable {
         private final SelfSignedCertificate certificate;
         final File certFile;
+        final File keyFile;
         final byte[] certPem;
         final byte[] keyPem;
 
         TestPki() throws Exception {
             certificate = new SelfSignedCertificate("localhost");
             certFile = certificate.certificate();
+            keyFile = certificate.privateKey();
             certPem = Files.readAllBytes(certFile.toPath());
-            keyPem = Files.readAllBytes(certificate.privateKey().toPath());
+            keyPem = Files.readAllBytes(keyFile.toPath());
         }
 
         @Override

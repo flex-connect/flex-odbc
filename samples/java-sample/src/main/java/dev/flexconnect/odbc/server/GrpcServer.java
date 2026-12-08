@@ -182,6 +182,9 @@ public final class GrpcServer {
 
         @Override
         public void transportTerminated(Attributes transportAttrs) {
+            if (transportAttrs == null) {
+                return;
+            }
             String id = transportAttrs.get(SESSION_ID);
             if (id == null) {
                 return;
