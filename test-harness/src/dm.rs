@@ -1140,10 +1140,8 @@ mod windows {
             );
         }
         let value = decode_ansi(nul_terminated(&version));
-        if !value.starts_with("03") {
-            println!(
-                "FAIL  SQLGetInfo(SQL_DRIVER_ODBC_VER): expected an 03 major version, got {value:?}"
-            );
+        if value != "03.50" {
+            println!("FAIL  SQLGetInfo(SQL_DRIVER_ODBC_VER): expected 03.50, got {value:?}");
             return Outcome::Failure;
         }
         println!("PASS  SQLGetInfo(SQL_DRIVER_ODBC_VER) = {value}");

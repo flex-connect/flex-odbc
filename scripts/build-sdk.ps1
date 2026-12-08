@@ -71,7 +71,7 @@ function Register-Driver {
         Setup            = $SetupDll
         APILevel         = '1'
         ConnectFunctions = 'YYN'
-        DriverODBCVer    = '03.52'
+        DriverODBCVer    = '03.50'
         FileUsage        = '0'
         SQLLevel         = '0'
         SetupSchema      = $SetupSchema

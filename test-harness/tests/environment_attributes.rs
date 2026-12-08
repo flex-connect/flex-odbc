@@ -117,6 +117,20 @@ fn environment_attributes() {
     expect_sqlstate(SQL_HANDLE_ENV, env, "HY024", "invalid ODBC version");
     assert_eq!(get_version(env), (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER));
 
+    // --- ODBC 3.8 is above the ODBC 3.5 conformance target: rejected and
+    // never stored, so the getter keeps reporting the previous 2.x value ---
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC3_80 as SQLLEN),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_ENV,
+        env,
+        "HY024",
+        "SQL_OV_ODBC3_80 on an ODBC 3.5 driver",
+    );
+    assert_eq!(get_version(env), (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER));
+
     // --- A connection does not change the stored version ---
     let dbc = alloc_connect(env);
     assert_eq!(get_version(env), (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER));
