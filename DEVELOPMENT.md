@@ -715,7 +715,8 @@ diagnostics: a statement error is
 triggered and its records are walked with `SQLGetDiagRec`/`SQLGetDiagField`
 (header and record fields, ANSI and wide, and ANSI/wide truncation). Finally it
 checks the disconnect/cleanup sequence: freeing the ENV with a live DBC is
-`HY010`, freeing the DBC while connected is `HY010`, the first disconnect
+`HY010`, freeing a connected DBC with no statements is `HY010`, freeing the
+DBC with a live statement is `HY010`, the first disconnect
 succeeds, and a second disconnect is `08003`. It prints `PASS` per step and
 exits 0, prints `SKIP` with the reason and exits 0 when the host or the
 registration is unavailable, and prints `FAIL <step>: <SQLSTATE> <message>` and
