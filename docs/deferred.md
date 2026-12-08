@@ -2935,3 +2935,18 @@ driver behavior to resolve an item silently.
   per-row detail; the `01S01` first record and the status array are the v1
   contract.
 
+## SQLGetEnvAttr (Phase 5)
+
+### 2026-12-08 — `SQLSetEnvAttr` rejects `SQL_ATTR_OUTPUT_NTS = SQL_TRUE` — open
+- Found by: architect, while implementing `SQLGetEnvAttr`
+  (`5-sql-get-env-attr`)
+- Observed: `SQLGetEnvAttr` reports the documented fixed
+  `SQL_ATTR_OUTPUT_NTS` (`SQL_TRUE`), but the landed `SQLSetEnvAttr` accepts
+  only `SQL_ATTR_ODBC_VERSION`; setting `SQL_ATTR_OUTPUT_NTS` to `SQL_TRUE`
+  returns `HY092`. The reference's attribute table says that set returns
+  `SQL_SUCCESS` and that `SQL_FALSE` is `HYC00`.
+- Expected: [SQLSetEnvAttr
+  `SQL_ATTR_OUTPUT_NTS`](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetenvattr-function?view=sql-server-ver17).
+- Needed: a separate setter fix (one function per PR, D18). The getter's
+  fixed value is independent and does not depend on the setter state.
+
