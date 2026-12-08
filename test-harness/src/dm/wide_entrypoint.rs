@@ -14,12 +14,10 @@ use flex_odbc::odbc::{
 };
 
 use super::query::{Failure, Statement};
-use super::windows::{DiagnosticRecord, DriverManager, passed};
+use super::windows::{DiagnosticRecord, DriverManager, nul_terminated_units, passed};
 
 /// `SQL_DESC_NAME` on `name` is 4 characters, 8 UTF-16 bytes without the NUL.
 const NAME_BYTE_COUNT: SQLSMALLINT = 8;
-/// The exact-fit buffer: 19 units plus the NUL terminator.
-const EXACT_FIT_UNITS: usize = 20;
 /// The full output buffer for a non-truncating call.
 const FULL_BUFFER_UNITS: usize = 64;
 /// The truncated output buffer for the echo.
@@ -68,6 +66,13 @@ fn scenario_echo_truncation(
 ) -> Result<(), Failure> {
     let step = "SQLDriverConnectW (echo truncation)";
     let mut output = [0u16; ECHO_BUFFER_UNITS];
+    let full_units = input.encode_utf16().count();
+    let expected_text = String::from_utf16_lossy(
+        &input
+            .encode_utf16()
+            .take(ECHO_BUFFER_UNITS - 1)
+            .collect::<Vec<u16>>(),
+    );
     let mut probe = Probe::allocate(manager, env)?;
     let (return_code, text, length) =
         manager.driver_connect_w_units(probe.dbc, Some(input), SQL_NTS, Some(&mut output), 8);
@@ -87,16 +92,16 @@ fn scenario_echo_truncation(
             format!("expected 01004, got {:?}", first_state(record.as_ref())),
         ));
     }
-    if text.as_deref() != Some("DSN=flex") {
+    if text.as_deref() != Some(expected_text.as_str()) {
         return Err(mismatch(
             step,
-            format!("expected \"DSN=flex\", got {text:?}"),
+            format!("expected {expected_text:?}, got {text:?}"),
         ));
     }
-    if length != 19 {
+    if usize::try_from(length).ok() != Some(full_units) {
         return Err(mismatch(
             step,
-            format!("expected StringLength2Ptr 19, got {length}"),
+            format!("expected StringLength2Ptr {full_units}, got {length}"),
         ));
     }
 
@@ -129,14 +134,16 @@ fn scenario_echo_truncation(
 /// Scenario 2: an exact-fit buffer returns the full echo with `SQL_SUCCESS`.
 fn scenario_exact_fit(manager: &DriverManager, env: SQLHANDLE, input: &str) -> Result<(), Failure> {
     let step = "SQLDriverConnectW (exact fit)";
-    let mut output = [0u16; EXACT_FIT_UNITS];
+    let full_units = input.encode_utf16().count();
+    let buffer_units = full_units + 1;
+    let mut output = vec![0u16; buffer_units];
     let mut probe = Probe::allocate(manager, env)?;
     let (return_code, text, length) = manager.driver_connect_w_units(
         probe.dbc,
         Some(input),
         SQL_NTS,
         Some(&mut output),
-        EXACT_FIT_UNITS as SQLSMALLINT,
+        SQLSMALLINT::try_from(buffer_units).unwrap_or(SQLSMALLINT::MAX),
     );
     let record = first_record(manager, SQL_HANDLE_DBC, probe.dbc);
     probe.connected = passed(return_code);
@@ -160,10 +167,10 @@ fn scenario_exact_fit(manager: &DriverManager, env: SQLHANDLE, input: &str) -> R
     if text.as_deref() != Some(input) {
         return Err(mismatch(step, format!("expected {input:?}, got {text:?}")));
     }
-    if length != 19 {
+    if usize::try_from(length).ok() != Some(full_units) {
         return Err(mismatch(
             step,
-            format!("expected StringLength2Ptr 19, got {length}"),
+            format!("expected StringLength2Ptr {full_units}, got {length}"),
         ));
     }
 
@@ -178,6 +185,7 @@ fn scenario_null_output(
     input: &str,
 ) -> Result<(), Failure> {
     let step = "SQLDriverConnectW (null output)";
+    let full_units = input.encode_utf16().count();
     let mut probe = Probe::allocate(manager, env)?;
     let (return_code, text, length) =
         manager.driver_connect_w_units(probe.dbc, Some(input), SQL_NTS, None, 0);
@@ -197,10 +205,10 @@ fn scenario_null_output(
             format!("expected no output buffer, got {text:?}"),
         ));
     }
-    if length != 19 {
+    if usize::try_from(length).ok() != Some(full_units) {
         return Err(mismatch(
             step,
-            format!("expected StringLength2Ptr 19, got {length}"),
+            format!("expected StringLength2Ptr {full_units}, got {length}"),
         ));
     }
 
@@ -359,13 +367,14 @@ fn scenario_zero_buffer_length(
     input: &str,
 ) -> Result<(), Failure> {
     let step = "SQLDriverConnectW (zero buffer length)";
+    let full_units = input.encode_utf16().count();
     let mut output = [0u16; ZERO_BUFFER_UNITS];
     let probe = Probe::allocate(manager, env)?;
     let (return_code, text, length) =
         manager.driver_connect_w_units(probe.dbc, Some(input), SQL_NTS, Some(&mut output), 0);
 
     let expected = return_code == SQL_SUCCESS
-        && length == 19
+        && usize::try_from(length).ok() == Some(full_units)
         && text.as_deref() == Some("")
         && output.iter().all(|unit| *unit == 0);
     if !expected {
@@ -373,7 +382,7 @@ fn scenario_zero_buffer_length(
         // reference-silent: note a differing Driver Manager behavior instead of
         // failing it.
         println!(
-            "NOTE {step}: the Driver Manager returned {return_code} with StringLength2Ptr {length} and buffer {output:?}; the host rule is SQL_SUCCESS with no text and StringLength2Ptr 19"
+            "NOTE {step}: the Driver Manager returned {return_code} with StringLength2Ptr {length} and buffer {output:?}; the host rule is SQL_SUCCESS with no text and StringLength2Ptr {full_units}"
         );
     }
 
@@ -408,8 +417,9 @@ fn attribute_checks(manager: &DriverManager, dbc: SQLHANDLE) -> Result<(), Failu
 
     // Scenario 8: 6 bytes keeps 4 bytes (`na`) and reports the full 8.
     let step = "SQLColAttributeW (SQL_DESC_NAME, BufferLength 6)";
-    let (return_code, text, length) =
-        manager.col_attribute_character_w(handle, 1, SQL_DESC_NAME, 6);
+    let mut buffer = [0u16; 3];
+    let (return_code, length) =
+        manager.col_attribute_character_w_into(handle, 1, SQL_DESC_NAME, &mut buffer, 6);
     let record = first_record(manager, SQL_HANDLE_STMT, handle);
     if return_code != SQL_SUCCESS_WITH_INFO {
         return Err(return_problem(
@@ -425,7 +435,8 @@ fn attribute_checks(manager: &DriverManager, dbc: SQLHANDLE) -> Result<(), Failu
             format!("expected 01004, got {:?}", first_state(record.as_ref())),
         ));
     }
-    if text.as_deref() != Some("na") {
+    let text = String::from_utf16_lossy(nul_terminated_units(&buffer));
+    if text != "na" {
         return Err(mismatch(step, format!("expected \"na\", got {text:?}")));
     }
     if length != NAME_BYTE_COUNT {
@@ -435,9 +446,12 @@ fn attribute_checks(manager: &DriverManager, dbc: SQLHANDLE) -> Result<(), Failu
         ));
     }
 
-    // Scenario 9: an odd BufferLength on a character field is HY090.
+    // Scenario 9: an odd BufferLength on a character field is HY090 and writes
+    // nothing.
     let step = "SQLColAttributeW (SQL_DESC_NAME, BufferLength 7)";
-    let (return_code, text, _) = manager.col_attribute_character_w(handle, 1, SQL_DESC_NAME, 7);
+    let mut buffer = [u16::MAX; 4];
+    let (return_code, _) =
+        manager.col_attribute_character_w_into(handle, 1, SQL_DESC_NAME, &mut buffer, 7);
     let record = first_record(manager, SQL_HANDLE_STMT, handle);
     if return_code != SQL_ERROR {
         return Err(return_problem(
@@ -453,16 +467,19 @@ fn attribute_checks(manager: &DriverManager, dbc: SQLHANDLE) -> Result<(), Failu
             format!("expected HY090, got {:?}", first_state(record.as_ref())),
         ));
     }
-    if text.is_some() {
+    if buffer != [u16::MAX; 4] {
         return Err(mismatch(
             step,
-            format!("expected nothing written, got {text:?}"),
+            format!("expected the buffer untouched, got {buffer:?}"),
         ));
     }
 
-    // Scenario 10: a negative BufferLength on a character field is HY090.
+    // Scenario 10: a negative BufferLength on a character field is HY090 and
+    // writes nothing.
     let step = "SQLColAttributeW (SQL_DESC_NAME, BufferLength -2)";
-    let (return_code, text, _) = manager.col_attribute_character_w(handle, 1, SQL_DESC_NAME, -2);
+    let mut buffer = [u16::MAX; 1];
+    let (return_code, _) =
+        manager.col_attribute_character_w_into(handle, 1, SQL_DESC_NAME, &mut buffer, -2);
     let record = first_record(manager, SQL_HANDLE_STMT, handle);
     if return_code != SQL_ERROR {
         return Err(return_problem(
@@ -478,10 +495,10 @@ fn attribute_checks(manager: &DriverManager, dbc: SQLHANDLE) -> Result<(), Failu
             format!("expected HY090, got {:?}", first_state(record.as_ref())),
         ));
     }
-    if text.is_some() {
+    if buffer != [u16::MAX; 1] {
         return Err(mismatch(
             step,
-            format!("expected nothing written, got {text:?}"),
+            format!("expected the buffer untouched, got {buffer:?}"),
         ));
     }
 

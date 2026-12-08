@@ -858,7 +858,7 @@ mod windows {
             field: SQLUSMALLINT,
             buffer_length: SQLSMALLINT,
         ) -> (SQLRETURN, Option<String>, SQLSMALLINT) {
-            let units = usize::try_from(buffer_length).unwrap_or(0) / 2;
+            let units = usize::try_from(buffer_length).unwrap_or(0).div_ceil(2);
             let mut buffer = name_buffer_wide(SQLSMALLINT::try_from(units).unwrap_or(0));
             let mut length: SQLSMALLINT = 0;
             // SAFETY: `stmt` is live and the text output buffer is writable for
@@ -876,6 +876,39 @@ mod windows {
             };
             let text = passed(return_code).then(|| wide_text(&buffer));
             (return_code, text, length)
+        }
+
+        /// `SQLColAttributeW` for a character field, writing into the caller's
+        /// buffer.
+        ///
+        /// `buffer` is the caller's buffer and `buffer_length` the raw byte
+        /// count passed to the entrypoint, so an error path can show that
+        /// nothing was written. The caller sizes `buffer` as
+        /// `ceil(buffer_length / 2)` units. Returns the return code and
+        /// `StringLengthPtr` without decoding.
+        pub fn col_attribute_character_w_into(
+            &self,
+            stmt: SQLHSTMT,
+            column: SQLUSMALLINT,
+            field: SQLUSMALLINT,
+            buffer: &mut [u16],
+            buffer_length: SQLSMALLINT,
+        ) -> (SQLRETURN, SQLSMALLINT) {
+            let mut length: SQLSMALLINT = 0;
+            // SAFETY: `stmt` is live and `buffer` is writable for at least
+            // `ceil(buffer_length / 2)` units.
+            let return_code = unsafe {
+                (self.col_attribute_w)(
+                    stmt,
+                    column,
+                    field,
+                    buffer.as_mut_ptr().cast(),
+                    buffer_length,
+                    &mut length,
+                    std::ptr::null_mut(),
+                )
+            };
+            (return_code, length)
         }
 
         /// `SQLRowCount`.
