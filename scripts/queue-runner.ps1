@@ -39,9 +39,9 @@ history only; no network or `gh`.
 .NOTES
 `-QueueNumber 1|2` is required for a run and for `-SetLane`; `-Plan`,
 `-Status`, `-Progress`, `-Unblock`, and `-Checkpoint` work without it.
-`-Status` lists pending tasks; add `-All` to include finished tasks.
-`-Status -QueueNumber N` filters to one lane; `-Progress -QueueNumber N`
-filters the report the same way.
+`-Status` lists unfinished tasks (pending, claimed, blocked); add `-All` to
+include finished tasks. `-Status -QueueNumber N` filters to one lane;
+`-Progress -QueueNumber N` filters the report the same way.
 
 Use `-Checkpoint <task-id> [-Event <slug>] [-Detail <text>] [-Stage <stage>]`
 for every queue write outside a run: it takes the shared lock, re-reads the
@@ -1247,7 +1247,7 @@ if ($Status) {
     foreach ($task in $tasks) {
         $lane = Get-TaskLane $task
         if ($laneFilter -and $lane -ne $laneFilter) { continue }
-        if (-not $All -and $task.status -ne 'pending') { continue }
+        if (-not $All -and $task.status -eq 'done') { continue }
         $printed = $true
         $laneText = if ($task.PSObject.Properties['queue'] -and $null -ne $task.queue) { [string]$lane } else { "$lane (absent)" }
         $pr = if ($task.pr) { $task.pr } else { 'none' }
@@ -1262,7 +1262,7 @@ if ($Status) {
         if ($color) { Write-Host $line -ForegroundColor $color } else { Write-Host $line }
     }
     if (-not $printed) {
-        if ($All) { Write-Host '(no tasks in the selected lane)' } else { Write-Host '(no pending tasks)' }
+        if ($All) { Write-Host '(no tasks in the selected lane)' } else { Write-Host '(no unfinished tasks)' }
     }
     return
 }
