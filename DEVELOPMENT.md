@@ -539,8 +539,9 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
 The `grpc` Cargo feature is compile-time, so `grpc-conformance` uses a
 feature-specific `cargo-grpc-` cache key while the default-feature jobs keep
 the shared `cargo-` key; the two feature sets do not overwrite each other's
-`target`. With the Driver Manager tier absorbed into `build-test`, the
-cargo-cached jobs draw on two caches rather than a separate DM-job restore.
+`target`. `build-test` also runs the Driver Manager tier, so the cargo-cached
+jobs are `build-test`/`rust-sample` on the shared key and `grpc-conformance`
+on the grpc key.
 
 The C# and Java samples implement the same version-1 interface with the same
 layers as the Rust sample:

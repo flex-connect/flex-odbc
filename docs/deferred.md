@@ -28,6 +28,19 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-08 — Stale `dm-tier` references after the DM tier moved into `build-test` — open
+- Found by: reviewer, while reviewing `5-ci-optimize-workflow` (Phase 5)
+- Observed: `build-test` now runs the Driver Manager steps and `dm-tier` is a
+  required-check gate, but `BUILD.md:57`, `docs/odbc-support.md:38`,
+  `scripts/build-sdk.ps1:6`, and `scripts/test-dm.ps1:2` still describe a
+  separate DM job. The resolved `dm-tier` entries below and
+  `docs/test-specs/phase-6/dm-ci.md` are historical records of the original
+  job.
+- Expected: the current-facing references should name `build-test` as the DM
+  runner and the `dm-tier` gate as the check-name holder.
+- Needed: a follow-up documentation pass; outside this task's `touches`
+  (`.github/workflows/ci.yml`, `DEVELOPMENT.md`).
+
 ### 2026-12-07 — `.claude/rules/wire-protocol.md` still describes the pipe-only wire — open
 - Found by: architect, while writing `7-grpc-deployment-docs`
 - Observed: the path-scoped rule covers the 4-byte frame, one process per

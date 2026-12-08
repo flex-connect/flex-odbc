@@ -145,6 +145,7 @@ jobs:
           key: ${{ runner.os }}-cargo-grpc-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-grpc-
+            ${{ runner.os }}-cargo-
 
       - name: Lint SDK with grpc
         run: cargo clippy -p flex-odbc --features grpc --all-targets -- -D warnings
