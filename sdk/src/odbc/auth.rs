@@ -14,6 +14,11 @@ use flex_odbc_proto::{
     AuthMethod, BasicAuth, BearerAuth, OAuth2Auth, OAuth2Provider, UidOnlyAuth, auth_material,
 };
 
+use crate::oauth::cache::{CacheKey, TokenCache};
+use crate::oauth::config::{Flow, OAuth2Config};
+use crate::oauth::http::HttpTransport;
+use crate::oauth::pkce::{self, CodeVerifier};
+use crate::oauth::{InteractiveConsent, discovery, token};
 use crate::secret::Secret;
 use crate::setup::dsn::{ConnectionString, quote_value};
 
@@ -21,12 +26,17 @@ use crate::setup::dsn::{ConnectionString, quote_value};
 pub const STATE_CONFIG: &str = "IM001";
 /// A malformed auth-config reply or auth material (ADR 0009 decision 8).
 pub const STATE_PROTOCOL: &str = "HY000";
+/// A data-source connection-establishment failure (ADR 0009 decision 8).
+pub const STATE_CONNECTION: &str = "08001";
+/// An invalid authorization specification (ADR 0009 decision 8).
+pub const STATE_AUTHORIZATION: &str = "28000";
 
 /// A host-side auth failure with the SQLSTATE the connect entrypoint posts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthError {
     pub sql_state: &'static str,
     pub message: String,
+    invalid_grant: bool,
 }
 
 impl AuthError {
@@ -34,6 +44,7 @@ impl AuthError {
         Self {
             sql_state: STATE_CONFIG,
             message: message.into(),
+            invalid_grant: false,
         }
     }
 
@@ -41,7 +52,40 @@ impl AuthError {
         Self {
             sql_state: STATE_PROTOCOL,
             message: message.into(),
+            invalid_grant: false,
         }
+    }
+
+    /// A token or discovery endpoint could not be reached (network or TLS).
+    pub fn connection(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: STATE_CONNECTION,
+            message: message.into(),
+            invalid_grant: false,
+        }
+    }
+
+    /// A credential the authorization server or data source rejected.
+    pub fn authorization(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: STATE_AUTHORIZATION,
+            message: message.into(),
+            invalid_grant: false,
+        }
+    }
+
+    /// An OAuth `invalid_grant` response, which permits a fresh-flow fallback.
+    pub fn invalid_grant(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: STATE_AUTHORIZATION,
+            message: message.into(),
+            invalid_grant: true,
+        }
+    }
+
+    /// Whether the authorization server answered `invalid_grant`.
+    pub fn is_invalid_grant(&self) -> bool {
+        self.invalid_grant
     }
 }
 
@@ -370,7 +414,7 @@ pub fn build_validated_material(
 /// The file source reads the first line and trims ASCII whitespace; a relative
 /// path resolves against `config_base`, never the process CWD. A selected
 /// source that cannot yield a value is `IM001`; lower sources are not tried.
-fn resolve_token_source(
+pub(crate) fn resolve_token_source(
     connection_string: &ConnectionString,
     config_base: Option<&Path>,
     literal_key: &str,
@@ -579,6 +623,150 @@ pub fn merge_provider_defaults(
 /// completed application string is returned unchanged.
 pub fn echo_connection_string(completed: &str) -> &str {
     completed
+}
+
+/// The endpoints a flow needs after discovery fills any absent value.
+struct Endpoints {
+    issuer: Option<String>,
+    authorization: Option<String>,
+    token: String,
+}
+
+/// Resolve the token endpoint (and, for authorization code, the authorization
+/// endpoint), fetching OIDC discovery only when an endpoint is absent.
+fn resolve_endpoints(
+    config: &OAuth2Config,
+    transport: &dyn HttpTransport,
+) -> Result<Endpoints, AuthError> {
+    let needs_authorization = config.flow == Flow::AuthorizationCode;
+    if let Some(token) = config.token_endpoint.clone()
+        && (!needs_authorization || config.authorization_endpoint.is_some())
+    {
+        return Ok(Endpoints {
+            issuer: config.issuer.clone(),
+            authorization: config.authorization_endpoint.clone(),
+            token,
+        });
+    }
+
+    let Some(issuer) = config.issuer.as_deref() else {
+        return Err(AuthError::config(
+            "the OAuth2 flow requires an endpoint or an issuer for discovery",
+        ));
+    };
+    let metadata = discovery::discover(issuer, transport, config.http_timeout)?;
+    Ok(Endpoints {
+        issuer: Some(metadata.issuer),
+        authorization: config
+            .authorization_endpoint
+            .clone()
+            .or(Some(metadata.authorization_endpoint)),
+        token: config
+            .token_endpoint
+            .clone()
+            .unwrap_or(metadata.token_endpoint),
+    })
+}
+
+/// Acquire one OAuth2 access token for the host connect slice (ADR 0009
+/// decisions 5-7).
+///
+/// The engine is not wired into a connect entrypoint yet. `8-oauth-host` calls
+/// this with the resolved configuration, the HTTP transport, and, for the
+/// authorization-code flow, an [`InteractiveConsent`] implementation from
+/// `8-oauth-interactive`.
+#[allow(dead_code)]
+pub(crate) fn acquire_oauth2(
+    config: &OAuth2Config,
+    transport: &dyn HttpTransport,
+    cache: &TokenCache,
+    now: u64,
+    uid: Option<&str>,
+    allow_interactive: bool,
+    interactive: Option<&dyn InteractiveConsent>,
+) -> Result<ResolvedAuth, AuthError> {
+    // A pre-acquired access token skips discovery and acquisition entirely.
+    if let Some(access_token) = &config.access_token {
+        return Ok(ResolvedAuth::OAuth2 {
+            access_token: access_token.clone(),
+            token_type: "Bearer".to_owned(),
+            expires_at_unix_seconds: 0,
+            scope: config.scope.clone().unwrap_or_default(),
+            issuer: config.issuer.clone().unwrap_or_default(),
+        });
+    }
+
+    let endpoints = resolve_endpoints(config, transport)?;
+    let token_endpoint = endpoints.token.clone();
+    let issuer = endpoints.issuer.clone();
+    let key = CacheKey::new(
+        issuer.as_deref().unwrap_or(&token_endpoint),
+        config.client_id.as_deref().unwrap_or_default(),
+        config.scope.as_deref().unwrap_or_default(),
+        config.flow,
+        config.client_secret.as_ref(),
+        uid,
+    );
+
+    let entry = cache.acquire(
+        &key,
+        now,
+        allow_interactive,
+        || {
+            if let Some(refresh_token) = &config.refresh_token {
+                let request =
+                    token::refresh_request(config, &token_endpoint, refresh_token.expose())?;
+                return token::exchange(transport, &request, config.http_timeout);
+            }
+            match config.flow {
+                Flow::ClientCredentials => {
+                    let request = token::client_credentials_request(config, &token_endpoint)?;
+                    token::exchange(transport, &request, config.http_timeout)
+                }
+                Flow::AuthorizationCode => {
+                    let Some(interactive) = interactive else {
+                        return Err(AuthError::authorization(
+                            "interactive consent is required for the OAuth2 authorization-code flow",
+                        ));
+                    };
+                    if !allow_interactive {
+                        return Err(AuthError::authorization(
+                            "interactive consent is required for the OAuth2 authorization-code flow",
+                        ));
+                    }
+                    let verifier = CodeVerifier::generate()?;
+                    let state = pkce::generate_state()?;
+                    let mut endpoint_config = config.clone();
+                    endpoint_config.authorization_endpoint = endpoints.authorization.clone();
+                    let url = pkce::authorization_url(&endpoint_config, &verifier, &state)?;
+                    let code = interactive.authorize(&url, &verifier)?;
+                    let request = token::authorization_code_request(
+                        config,
+                        &token_endpoint,
+                        &code,
+                        verifier.expose(),
+                    )?;
+                    token::exchange(transport, &request, config.http_timeout)
+                }
+            }
+        },
+        |refresh_token| {
+            let request = token::refresh_request(config, &token_endpoint, refresh_token)?;
+            token::exchange(transport, &request, config.http_timeout)
+        },
+    )?;
+
+    Ok(ResolvedAuth::OAuth2 {
+        access_token: entry.access_token.clone(),
+        token_type: entry.token_type.clone(),
+        expires_at_unix_seconds: entry.expires_at as i64,
+        scope: if entry.scope.is_empty() {
+            config.scope.clone().unwrap_or_default()
+        } else {
+            entry.scope.clone()
+        },
+        issuer: issuer.unwrap_or_default(),
+    })
 }
 
 #[cfg(test)]

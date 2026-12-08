@@ -28,8 +28,11 @@ grpc = [
 ]
 
 [dependencies]
+base64.workspace = true
 flex-odbc-proto = { path = "../crates/flex-odbc-proto" }
+getrandom.workspace = true
 prost.workspace = true
+sha2.workspace = true
 rustls-native-certs = { version = "0.8", optional = true }
 rustls-pemfile = { workspace = true, optional = true }
 serde.workspace = true
@@ -44,6 +47,7 @@ windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_System_Environment",
     "Win32_System_LibraryLoader",

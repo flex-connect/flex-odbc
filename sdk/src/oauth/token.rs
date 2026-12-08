@@ -1,0 +1,489 @@
+//! OAuth2 token request construction and response parsing (ADR 0009 decision
+//! 6; RFC 6749 §2.3.1, §4.1.3, §4.4, §6).
+//!
+//! The client secret is presented with HTTP Basic (the default) or
+//! `client_secret_post`. A public client sends only its `client_id`. A token
+//! response must carry an access token and a `Bearer` token type; an OAuth
+//! `error` response is classified by its code, never by echoing the body.
+
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use serde_json::{Map, Value};
+use zeroize::Zeroizing;
+
+use crate::oauth::config::{ClientAuth, OAuth2Config};
+use crate::oauth::http::{FormRequest, HttpResponse, HttpTransport};
+use crate::odbc::auth::AuthError;
+use crate::secret::Secret;
+
+/// One successful token response.
+#[derive(Debug, Clone)]
+pub(crate) struct AccessToken {
+    pub access_token: Secret<String>,
+    pub token_type: String,
+    pub expires_in: Option<u64>,
+    pub refresh_token: Option<Secret<String>>,
+    pub scope: Option<String>,
+}
+
+/// Build the client-credentials form.
+pub(crate) fn client_credentials_request(
+    config: &OAuth2Config,
+    token_endpoint: &str,
+) -> Result<FormRequest, AuthError> {
+    let mut fields = vec![("grant_type".to_owned(), "client_credentials".to_owned())];
+    if let Some(scope) = config.scope.as_deref().filter(|scope| !scope.is_empty()) {
+        fields.push(("scope".to_owned(), scope.to_owned()));
+    }
+    let basic_authorization = apply_client_auth(config, &mut fields)?;
+    Ok(FormRequest {
+        url: token_endpoint.to_owned(),
+        fields,
+        basic_authorization,
+    })
+}
+
+/// Build the authorization-code exchange form.
+pub(crate) fn authorization_code_request(
+    config: &OAuth2Config,
+    token_endpoint: &str,
+    code: &str,
+    code_verifier: &str,
+) -> Result<FormRequest, AuthError> {
+    let mut fields = vec![
+        ("grant_type".to_owned(), "authorization_code".to_owned()),
+        ("code".to_owned(), code.to_owned()),
+        ("redirect_uri".to_owned(), config.redirect_uri.clone()),
+        ("code_verifier".to_owned(), code_verifier.to_owned()),
+    ];
+    let basic_authorization = apply_client_auth(config, &mut fields)?;
+    Ok(FormRequest {
+        url: token_endpoint.to_owned(),
+        fields,
+        basic_authorization,
+    })
+}
+
+/// Build the refresh-grant form.
+pub(crate) fn refresh_request(
+    config: &OAuth2Config,
+    token_endpoint: &str,
+    refresh_token: &str,
+) -> Result<FormRequest, AuthError> {
+    let mut fields = vec![
+        ("grant_type".to_owned(), "refresh_token".to_owned()),
+        ("refresh_token".to_owned(), refresh_token.to_owned()),
+    ];
+    let basic_authorization = apply_client_auth(config, &mut fields)?;
+    Ok(FormRequest {
+        url: token_endpoint.to_owned(),
+        fields,
+        basic_authorization,
+    })
+}
+
+/// RFC 6749 §2.3.1 / HTML 4.01 Appendix B
+/// `application/x-www-form-urlencoded` encoding for the Basic credentials: a
+/// space is `+`, the ASCII alphanumerics and `*`, `-`, `.`, `_` are literal,
+/// and every other byte is `%HH`. This differs from the RFC 3986 query encoder
+/// in `http.rs`, which leaves `~` and uses `%20` for a space.
+fn form_urlencode_component(value: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
+                encoded.push(byte as char);
+            }
+            b' ' => encoded.push('+'),
+            _ => {
+                encoded.push('%');
+                encoded.push(HEX[(byte >> 4) as usize] as char);
+                encoded.push(HEX[(byte & 0x0F) as usize] as char);
+            }
+        }
+    }
+    encoded
+}
+
+/// Add the client identity and authentication to `fields`.
+fn apply_client_auth(
+    config: &OAuth2Config,
+    fields: &mut Vec<(String, String)>,
+) -> Result<Option<Secret<String>>, AuthError> {
+    let client_id = config
+        .client_id
+        .as_deref()
+        .filter(|client_id| !client_id.is_empty())
+        .ok_or_else(|| AuthError::config("the OAuth2 flow requires OAuth2ClientId"))?;
+    fields.push(("client_id".to_owned(), client_id.to_owned()));
+
+    let Some(secret) = &config.client_secret else {
+        return Ok(None);
+    };
+    match config.client_auth {
+        ClientAuth::Basic => {
+            let credentials = Zeroizing::new(format!(
+                "{}:{}",
+                form_urlencode_component(client_id),
+                form_urlencode_component(secret.expose())
+            ));
+            let encoded = Zeroizing::new(STANDARD.encode(credentials.as_bytes()));
+            Ok(Some(Secret::new(format!("Basic {}", encoded.as_str()))))
+        }
+        ClientAuth::Post => {
+            fields.push(("client_secret".to_owned(), secret.expose().clone()));
+            Ok(None)
+        }
+    }
+}
+
+/// Send a token request and parse the response.
+pub(crate) fn exchange(
+    transport: &dyn HttpTransport,
+    request: &FormRequest,
+    timeout: Duration,
+) -> Result<AccessToken, AuthError> {
+    let response = transport.post_form(request, timeout).map_err(|error| {
+        AuthError::connection(format!(
+            "the OAuth2 token request failed: {}",
+            error.message
+        ))
+    })?;
+    parse_token_response(&response)
+}
+
+/// Parse one token response, classifying an OAuth error by its code.
+pub(crate) fn parse_token_response(response: &HttpResponse) -> Result<AccessToken, AuthError> {
+    if !(200..300).contains(&response.status) {
+        if let Some(code) = oauth_error(&response.body) {
+            return Err(classify(&code));
+        }
+        return Err(AuthError::connection(format!(
+            "the OAuth2 token endpoint returned HTTP {}",
+            response.status
+        )));
+    }
+
+    let value: Value = serde_json::from_slice(&response.body)
+        .map_err(|_| AuthError::protocol("the OAuth2 token response is not valid JSON"))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| AuthError::protocol("the OAuth2 token response is not a JSON object"))?;
+
+    if let Some(code) = object.get("error").and_then(Value::as_str) {
+        return Err(classify(code));
+    }
+
+    let access_token = required_string(object, "access_token")?;
+    let token_type = required_string(object, "token_type")?;
+    if !token_type.eq_ignore_ascii_case("Bearer") {
+        return Err(AuthError::protocol(
+            "the OAuth2 token_type must be Bearer (case-insensitive)",
+        ));
+    }
+
+    let expires_in = match object.get("expires_in") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(number)) => Some(number.as_u64().ok_or_else(|| {
+            AuthError::protocol("the OAuth2 expires_in is not a non-negative integer")
+        })?),
+        Some(Value::String(text)) => Some(text.parse::<u64>().map_err(|_| {
+            AuthError::protocol("the OAuth2 expires_in is not a non-negative integer")
+        })?),
+        Some(_) => {
+            return Err(AuthError::protocol(
+                "the OAuth2 expires_in is not a non-negative integer",
+            ));
+        }
+    };
+    let refresh_token = object
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .filter(|token| !token.is_empty())
+        .map(|token| Secret::new(token.to_owned()));
+    let scope = object
+        .get("scope")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+
+    Ok(AccessToken {
+        access_token: Secret::new(access_token),
+        token_type,
+        expires_in,
+        refresh_token,
+        scope,
+    })
+}
+
+fn required_string(object: &Map<String, Value>, field: &str) -> Result<String, AuthError> {
+    object
+        .get(field)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            AuthError::protocol(format!(
+                "the OAuth2 token response is missing the required '{field}' field"
+            ))
+        })
+}
+
+fn oauth_error(body: &[u8]) -> Option<String> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    value
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+fn classify(code: &str) -> AuthError {
+    let message = format!("the authorization server rejected the request: {code}");
+    if code == "invalid_grant" {
+        AuthError::invalid_grant(message)
+    } else {
+        AuthError::authorization(message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::oauth::http::{HttpError, HttpResponse};
+    use crate::setup::dsn::ConnectionString;
+
+    fn config(text: &str) -> OAuth2Config {
+        OAuth2Config::parse(
+            &ConnectionString::parse(text).expect("connection string"),
+            None,
+        )
+        .expect("config")
+    }
+
+    fn field<'a>(request: &'a FormRequest, name: &str) -> Option<&'a str> {
+        request
+            .fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn decode_basic(value: &str) -> String {
+        let encoded = value.strip_prefix("Basic ").expect("Basic prefix");
+        String::from_utf8(STANDARD.decode(encoded).expect("base64")).expect("utf8")
+    }
+
+    #[test]
+    fn client_credentials_posts_grant_type_scope_and_client_auth() {
+        let basic = config(
+            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://issuer/token;OAuth2ClientId=client;OAuth2ClientSecret=secret;OAuth2Scope=read write",
+        );
+        let request =
+            client_credentials_request(&basic, "https://issuer/token").expect("basic request");
+        assert_eq!(field(&request, "grant_type"), Some("client_credentials"));
+        assert_eq!(field(&request, "scope"), Some("read write"));
+        assert_eq!(field(&request, "client_id"), Some("client"));
+        assert_eq!(field(&request, "client_secret"), None);
+        let authorization = request
+            .basic_authorization
+            .as_ref()
+            .expect("Basic authorization")
+            .expose()
+            .clone();
+        assert_eq!(decode_basic(&authorization), "client:secret");
+
+        let post = config(
+            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://issuer/token;OAuth2ClientId=client;OAuth2ClientSecret=secret;OAuth2ClientAuth=post",
+        );
+        let request =
+            client_credentials_request(&post, "https://issuer/token").expect("post request");
+        assert_eq!(field(&request, "grant_type"), Some("client_credentials"));
+        assert_eq!(field(&request, "client_secret"), Some("secret"));
+        assert!(request.basic_authorization.is_none());
+
+        // A public client has no secret; only the client id is sent.
+        let mut public = config(
+            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://issuer/token;OAuth2ClientId=client;OAuth2ClientSecret=secret",
+        );
+        public.client_secret = None;
+        let request =
+            client_credentials_request(&public, "https://issuer/token").expect("public request");
+        assert_eq!(field(&request, "client_id"), Some("client"));
+        assert!(request.basic_authorization.is_none());
+    }
+
+    #[test]
+    fn basic_client_authentication_uses_form_urlencoded_credentials() {
+        let config = config(
+            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://issuer/token;OAuth2ClientId=id with space+colon:tilde~percent%;OAuth2ClientSecret=sec ret+colon:~%",
+        );
+        let request = client_credentials_request(&config, "https://issuer/token").expect("request");
+        let authorization = request
+            .basic_authorization
+            .as_ref()
+            .expect("Basic authorization")
+            .expose()
+            .clone();
+        // RFC 6749 §2.3.1 / HTML 4.01 Appendix B: space is '+', '*' '-' '.'
+        // '_' are literal, and '+', ':', '~', and '%' are percent-encoded.
+        assert_eq!(
+            decode_basic(&authorization),
+            "id+with+space%2Bcolon%3Atilde%7Epercent%25:sec+ret%2Bcolon%3A%7E%25"
+        );
+    }
+
+    #[test]
+    fn authorization_code_exchanges_code_with_verifier_and_configured_secret() {
+        let config = config(
+            "OAuth2Preset=authorization_code;OAuth2AuthorizationEndpoint=https://issuer/authorize;OAuth2TokenEndpoint=https://issuer/token;OAuth2ClientId=client;OAuth2ClientSecret=secret;OAuth2ClientAuth=post;OAuth2Scope=openid",
+        );
+        let verifier = crate::oauth::pkce::CodeVerifier::generate().expect("verifier");
+        let request = authorization_code_request(
+            &config,
+            "https://issuer/token",
+            "authorization-code",
+            verifier.expose(),
+        )
+        .expect("exchange request");
+        assert_eq!(field(&request, "grant_type"), Some("authorization_code"));
+        assert_eq!(field(&request, "code"), Some("authorization-code"));
+        assert_eq!(
+            field(&request, "redirect_uri"),
+            Some(config.redirect_uri.as_str())
+        );
+        assert_eq!(field(&request, "client_id"), Some("client"));
+        assert_eq!(field(&request, "code_verifier"), Some(verifier.expose()));
+        assert_eq!(field(&request, "client_secret"), Some("secret"));
+
+        let transport = FakeTransport::responding(
+            200,
+            r#"{"access_token":"access","token_type":"Bearer","expires_in":3600}"#,
+        );
+        let token = exchange(&transport, &request, Duration::from_secs(5)).expect("exchange");
+        assert_eq!(token.access_token.expose(), "access");
+        let sent = (*transport.request.lock().expect("request")).clone();
+        assert_eq!(sent.url, "https://issuer/token");
+        assert_eq!(
+            sent.fields
+                .iter()
+                .find(|(name, _)| name == "code_verifier")
+                .map(|(_, value)| value.as_str()),
+            Some(verifier.expose())
+        );
+    }
+
+    #[test]
+    fn token_response_requires_access_token_and_bearer_type() {
+        for body in [
+            r#"{"token_type":"Bearer"}"#,
+            r#"{"access_token":"","token_type":"Bearer"}"#,
+            r#"{"access_token":"a"}"#,
+            r#"{"access_token":"a","token_type":"MAC"}"#,
+            "not json",
+        ] {
+            let response = HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: body.as_bytes().to_vec(),
+            };
+            let error = parse_token_response(&response).expect_err(body);
+            assert_eq!(error.sql_state, "HY000", "{body}");
+        }
+
+        let response = HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: br#"{"access_token":"a","token_type":"bearer","expires_in":60}"#.to_vec(),
+        };
+        let token = parse_token_response(&response).expect("valid");
+        assert_eq!(token.token_type, "bearer");
+        assert_eq!(token.expires_in, Some(60));
+        assert!(token.refresh_token.is_none());
+    }
+
+    #[test]
+    fn token_error_is_classified_by_error_code_never_the_body() {
+        let invalid_grant = HttpResponse {
+            status: 400,
+            headers: Vec::new(),
+            body: br#"{"error":"invalid_grant","error_description":"body-sentinel"}"#.to_vec(),
+        };
+        let error = parse_token_response(&invalid_grant).expect_err("invalid grant");
+        assert_eq!(error.sql_state, "28000");
+        assert!(error.is_invalid_grant());
+        assert!(error.message.contains("invalid_grant"), "{}", error.message);
+        assert!(
+            !error.message.contains("body-sentinel"),
+            "{}",
+            error.message
+        );
+
+        let access_denied = HttpResponse {
+            status: 400,
+            headers: Vec::new(),
+            body: br#"{"error":"access_denied"}"#.to_vec(),
+        };
+        let error = parse_token_response(&access_denied).expect_err("access denied");
+        assert_eq!(error.sql_state, "28000");
+        assert!(!error.is_invalid_grant());
+
+        // A non-success status without an OAuth error is an endpoint failure,
+        // and the raw body is never echoed.
+        let body_sentinel = HttpResponse {
+            status: 500,
+            headers: Vec::new(),
+            body: b"body-sentinel".to_vec(),
+        };
+        let error = parse_token_response(&body_sentinel).expect_err("http error");
+        assert_eq!(error.sql_state, "08001");
+        assert!(
+            !error.message.contains("body-sentinel"),
+            "{}",
+            error.message
+        );
+    }
+
+    struct FakeTransport {
+        status: u16,
+        body: String,
+        request: Mutex<FormRequest>,
+    }
+
+    impl FakeTransport {
+        fn responding(status: u16, body: &str) -> Self {
+            Self {
+                status,
+                body: body.to_owned(),
+                request: Mutex::new(FormRequest {
+                    url: String::new(),
+                    fields: Vec::new(),
+                    basic_authorization: None,
+                }),
+            }
+        }
+    }
+
+    impl HttpTransport for FakeTransport {
+        fn get_json(&self, _: &str, _: Duration) -> Result<HttpResponse, HttpError> {
+            panic!("a token exchange must not GET")
+        }
+
+        fn post_form(&self, request: &FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
+            let copy = FormRequest {
+                url: request.url.clone(),
+                fields: request.fields.clone(),
+                basic_authorization: request.basic_authorization.clone(),
+            };
+            *self.request.lock().expect("request") = copy;
+            Ok(HttpResponse {
+                status: self.status,
+                headers: Vec::new(),
+                body: self.body.as_bytes().to_vec(),
+            })
+        }
+    }
+}
