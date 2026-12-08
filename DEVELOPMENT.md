@@ -344,11 +344,12 @@ created.
 `-VerifyCleanup` fails when any resource this invocation created is still
 present after that cleanup. `-SetupSmoke` keeps the interactive
 `SystemRoot\System32\odbcad32.exe` Test-button flow unchanged; it rejects the
-32-bit SysWOW64 administrator and verifies that no DSN was left behind. CI's
-required `dm-tier` job runs `.\scripts\build-sdk.ps1` and then
-`.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on a
-GitHub-hosted `windows-latest` runner (the
-`CI / Driver Manager tier (provisioned)` check). The default hermetic gate
+32-bit SysWOW64 administrator and verifies that no DSN was left behind.
+`build-test` runs `.\scripts\build-sdk.ps1` and then
+`.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` at the end on a
+GitHub-hosted `windows-latest` runner. The small required `dm-tier` gate job
+preserves the `CI / Driver Manager tier (provisioned)` status-check name, which
+branch protection requires. The default hermetic gate
 stays DM-free: the CLI argument validation and the skip/fail SQLSTATE
 classification are ordinary `cargo test --workspace` cases, and a real connect
 is never attempted there.
@@ -535,6 +536,13 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   DLL mode against one `--sidecar` command: a base lifecycle invocation plus
   `--replay --queries`.
 
+The `grpc` Cargo feature is compile-time, so `grpc-conformance` uses a
+feature-specific `cargo-grpc-` cache key while the default-feature jobs keep
+the shared `cargo-` key; the two feature sets do not overwrite each other's
+`target`. `build-test` also runs the Driver Manager tier, so the cargo-cached
+jobs are `build-test`/`rust-sample` on the shared key and `grpc-conformance`
+on the grpc key.
+
 The C# and Java samples implement the same version-1 interface with the same
 layers as the Rust sample:
 
@@ -634,13 +642,16 @@ errors after that fail. `--dm` conflicts with `--library`, `--dll`, `--replay`,
 `--queries`, and `--sidecar`, `--dsn` requires `--dm`, and the Driver Manager
 path requires
 no sidecar command because the driver discovers its own.
-`scripts/test-dm.ps1` provisions the registration and invokes it. The
-required `dm-tier` job runs it on every push to `main` and every pull request
-against a GitHub-hosted `windows-latest` runner: `.\scripts\build-sdk.ps1`
-stages the DLLs and config, then
+`scripts/test-dm.ps1` provisions the registration and invokes it. `build-test`
+runs it at the end on every push to `main` and every pull request against a
+GitHub-hosted `windows-latest` runner: `.\scripts\build-sdk.ps1` stages the
+DLLs and config, then
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` requires an
 elevated runner, registers the driver under HKLM and the test DSN as a user
-DSN under HKCU, requires the run to pass, and verifies the cleanup.
+DSN under HKCU, requires the run to pass, and verifies the cleanup. The small
+required `dm-tier` gate job preserves the
+`CI / Driver Manager tier (provisioned)` status-check name, which branch
+protection requires.
 
 ### Running
 
@@ -659,7 +670,7 @@ mvn -B -f samples\java-sample\pom.xml verify                   # Java sample, in
 .\scripts\cleanup-local.ps1 -Register                          # re-register from the primary main checkout, then clean up
 .\scripts\test-dm.ps1                                          # DM lifecycle + query coverage against an already-provisioned DSN
 .\scripts\test-dm.ps1 -Provision                               # create the missing HKLM driver and HKCU DSN (elevated), run, clean up
-.\scripts\build-sdk.ps1; .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup   # the CI dm-tier job sequence
+.\scripts\build-sdk.ps1; .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup   # the DM sequence CI build-test runs at the end
 .\scripts\test-dm.ps1 -SetupSmoke                              # interactive odbcad32 Test-button smoke (local only)
 dotnet run --project tools\sqlserver-baseline -c Release -- all   # re-capture both baselines
 ```
