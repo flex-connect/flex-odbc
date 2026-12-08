@@ -465,6 +465,10 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "extended_fetch_bind_offset_ignored",
         "permanent capture deviation: SQLSRV32 applies SQL_ATTR_ROW_BIND_OFFSET_PTR on SQLExtendedFetch; flex per the reference ignores it and writes customer_id 1 at the binding pointer (docs/deferred.md)",
     ),
+    (
+        "get_info_reserved_undefined_info_type",
+        "known capture/host deviation: SQLSRV32 returns HYC00 for InfoType 999; the reference requires HY096 because 999 is in the ODBC-reserved low block 0-999 and ODBC 3.5 defines no InfoType 999 (docs/deferred.md)",
+    ),
 ];
 
 /// Whether the replay policy admits a scenario.
@@ -2684,6 +2688,15 @@ fn info_type_code(name: &str) -> Result<SQLUSMALLINT, String> {
         "SQL_DBMS_VER" => Ok(crate::SQL_DBMS_VER),
         "SQL_DRIVER_ODBC_VER" => Ok(crate::SQL_DRIVER_ODBC_VER),
         "SQL_GETDATA_EXTENSIONS" => Ok(crate::SQL_GETDATA_EXTENSIONS),
+        // Default-value and range scenarios. The values come from um/sql.h and
+        // um/sqlext.h in the Windows SDK, the same source the capture tool
+        // uses; the SDK crate does not export these symbols.
+        "SQL_MAX_DRIVER_CONNECTIONS" => Ok(0),
+        "SQL_DRIVER_HDBC" => Ok(3),
+        "SQL_SEARCH_PATTERN_ESCAPE" => Ok(14),
+        "SQL_ROW_UPDATES" => Ok(11),
+        "SQL_STRING_FUNCTIONS" => Ok(50),
+        "SQL_ASYNC_MODE" => Ok(10021),
         other => {
             let number = other
                 .strip_prefix("InfoType(")
@@ -2730,6 +2743,18 @@ fn get_info_result(
             let value = bytes
                 .get(..4)
                 .map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+                .unwrap_or(0);
+            serde_json::json!({ "value": value, "stringLength": string_length })
+        }
+        crate::SQL_DRIVER_HDBC => {
+            let value = bytes
+                .get(..8)
+                .map(|bytes| {
+                    u64::from_le_bytes([
+                        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6],
+                        bytes[7],
+                    ])
+                })
                 .unwrap_or(0);
             serde_json::json!({ "value": value, "stringLength": string_length })
         }
@@ -3460,8 +3485,14 @@ mod tests {
                 "get_info_buffer_length_zero",
                 "get_info_dbms_name",
                 "get_info_dbms_ver",
+                "get_info_default_async_mode",
+                "get_info_default_max_driver_connections",
+                "get_info_default_row_updates_yn",
+                "get_info_default_search_pattern_escape",
+                "get_info_default_string_functions",
                 "get_info_driver_name",
                 "get_info_driver_odbc_ver",
+                "get_info_driver_specific_info_type",
                 "get_info_driver_ver",
                 "get_info_getdata_extensions",
                 "get_info_invalid_info_type",

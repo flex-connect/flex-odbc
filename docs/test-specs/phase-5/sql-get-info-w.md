@@ -132,7 +132,9 @@ otherwise.
 
 The host implements the five character types and two numeric types below; the
 ODBC 2.0 alias shares InfoType 1 with its ODBC 3.0 name. Every other InfoType
-is `HYC00` in this slice (see "Resolved decisions", item 8).
+follows the ANSI classification: a defined ODBC 3.5 type returns the reference
+default at its named width, an ODBC-reserved value ODBC 3.5 does not define is
+`HY096`, and an unsupported driver-specific value is `HYC00`.
 
 | InfoType (host) | ABI value | Reference description (verbatim) | Return type |
 | --- | --- | --- | --- |
@@ -285,8 +287,8 @@ Decided for `SQLGetInfoW`, character output with a non-null `InfoValuePtr`:
   partial-unit write; `write_wide_output_string_bytes` already rejects negative
   and odd lengths, and the adapter posts `HY090` explicitly because the helper
   returns only `SQL_ERROR`.
-- The check runs **after** `info::get_info`, so an unsupported InfoType
-  (`HYC00`) or a sidecar failure wins over `HY090`.
+- The check runs **after** `info::get_info`, so an undefined or unsupported
+  InfoType (`HY096`/`HYC00`) or a sidecar failure wins over `HY090`.
 
 The reference marks both HY090 rows "(DM)"; the host still produces both for
 direct-FFI callers, exactly as the ANSI host already produces the negative
@@ -322,14 +324,17 @@ ANSI helper (`write_bytes`) succeeds with a zero length; the W form matches.
   is written to a non-null `StringLengthPtr`.
 - There is no `HY009` for either pointer.
 
-### 8. Unsupported `InfoType`
+### 8. Unsupported, undefined, and defaulted `InfoType`
 
-A value the host does not implement (for example 9999, or a defined ODBC type
-outside the eight names above) is `SQL_ERROR`/`HYC00` ("Optional field not
-implemented"), with nothing written. The wide form **mirrors ANSI exactly**: there
-is no wide-only default-value rule. The reference's default-value behavior for
-defined-but-unimplemented types and the `HY096` range distinction are deferred
-(`docs/deferred.md`, "SQLGetInfo (Phase 4)") and are not changed here.
+The wide form inherits the ANSI three-way classification. A defined ODBC 3.5
+type the host does not implement returns `SQL_SUCCESS` with the reference
+default at the named C width (Y/N character -> `"N"`, other character -> empty
+string, `SQLUSMALLINT` -> 0, `SQLUINTEGER` -> 0, `SQLULEN` -> 0). An
+ODBC-reserved value ODBC 3.5 does not define (0-999 and 10000-19999) is
+`SQL_ERROR`/`HY096`; an unsupported driver-specific value (1000-9999 and 20000
+and above) is `SQL_ERROR`/`HYC00`, with nothing written. A driver-specific
+value such as 9999 stays `HYC00`. There is no wide-only default-value rule;
+`docs/test-specs/phase-4/sql-get-info.md` carries the catalog and the ranges.
 
 ### 9. Connection state and sidecar failures
 
@@ -358,8 +363,9 @@ defined-but-unimplemented types and the `HY096` range distinction are deferred
    DBC -> `SQL_ERROR`/`08003`, nothing written; host-owned values are allowed
    on a never-connected DBC.
 4. **Resolve the value.** `info::get_info`: host table first, then the sidecar
-   for 17/18. Unsupported -> `HYC00`; sidecar errors as in item 9. This
-   precedes every buffer check.
+   for 17/18, then the ANSI defined-InfoType default table. An ODBC-reserved
+   undefined value -> `HY096`; an unsupported driver-specific value -> `HYC00`;
+   sidecar errors as in item 9. This precedes every buffer check.
 5. Character category: if `InfoValuePtr` is non-null, reject `BufferLength < 0`
    or odd with `HY090`, writing nothing; otherwise call
    `write_wide_output_string_bytes` with length 0 for a null destination (so
@@ -369,7 +375,8 @@ defined-but-unimplemented types and the `HY096` range distinction are deferred
    (when non-null) and the value to `InfoValuePtr` (when non-null); it never
    inspects `BufferLength`.
 
-The order makes `HYC00`, `08003`, and sidecar states win over `HY090`.
+The order makes `HY096`, `HYC00`, `08003`, and sidecar states win over
+`HY090`.
 
 ## Host behavior contract
 
@@ -677,10 +684,10 @@ None required. The byte-counted writer is already covered by
   affected.
 - **`HY096` vs `HYC00`.** The reference reserves `HY096` for InfoTypes not valid
   for the supported ODBC version and `HYC00` for driver-specific values the
-  driver does not support. The host answers every unimplemented InfoType with
-  `HYC00` in this slice; the default-value rule and `HY096` are deferred
-  (`docs/deferred.md`, "SQLGetInfo (Phase 4)") and are not changed here. The
-  wide form mirrors ANSI.
+  driver does not support. The ANSI fixture now implements the default-value
+  rule and the `HY096` range distinction
+  (`docs/test-specs/phase-4/sql-get-info.md`); the wide form mirrors ANSI
+  through the shared `info::get_info` resolution.
 - **`SQL_DRIVER_HDESC`/`SQL_DRIVER_HSTMT` in/out InfoTypes** (`HY024`) are not
   implemented by this host; `InfoValuePtr` is output-only for every supported
   InfoType, so the wide form is too.

@@ -505,6 +505,14 @@ unsafe fn get_info(
                 .set("HYC00", 0, "Optional feature not implemented");
             SQL_ERROR
         }
+        Err(InfoError::Reserved) => {
+            dbc.diags.set(
+                "HY096",
+                0,
+                "Information type out of range for the supported ODBC version",
+            );
+            SQL_ERROR
+        }
         Err(InfoError::NoEnvironment) => {
             dbc.diags
                 .set("08001", 0, "The environment is not available");
@@ -568,6 +576,10 @@ unsafe fn write_number(
             InfoValue::Integer(value) => {
                 // SAFETY: as above.
                 unsafe { destination.cast::<SQLUINTEGER>().write_unaligned(value) };
+            }
+            InfoValue::Size(value) => {
+                // SAFETY: as above.
+                unsafe { destination.cast::<SQLULEN>().write_unaligned(value) };
             }
             InfoValue::Text(_) => {}
         }

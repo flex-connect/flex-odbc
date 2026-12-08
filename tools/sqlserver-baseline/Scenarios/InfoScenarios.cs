@@ -100,10 +100,11 @@ internal static partial class Scenarios
         }),
         new("get_info_invalid_info_type", 4, "flex", "portable", context =>
         {
-            // 9999 is an out-of-range, driver-specific value, so the reference's
-            // HYC00 applies; the capture confirms SQL_ERROR/HYC00. The host
-            // slice's planned HY096 path and this deviation are recorded in
-            // docs/deferred.md and the test spec.
+            // 9999 is in the driver-specific low range 1000-9999 and is not an
+            // ODBC-defined InfoType, so the reference's HYC00 applies. The
+            // capture confirms SQL_ERROR/HYC00, which matches the host rule.
+            // The boundary comes from um/sql.h; the reference states the
+            // ranges exist but gives no numeric values.
             (_, IntPtr dbc) = Setup(context);
             context.GetInfo(dbc, 9999, 256, match: ["return", "sql_state"]);
         }),
@@ -150,6 +151,86 @@ internal static partial class Scenarios
         {
             // The Driver Manager screens a null connection handle.
             context.GetInfo(IntPtr.Zero, Odbc.SQL_DRIVER_NAME, 256, match: ["return"]);
+        }),
+        new("get_info_default_row_updates_yn", 4, "flex", "portable", context =>
+        {
+            // Y/N character category: SQL_ROW_UPDATES is a defined ODBC 1.0
+            // information type, so a driver that does not apply it returns the
+            // reference default "N". The capture is SQL Server's own answer;
+            // only the return is asserted.
+            (_, IntPtr dbc) = Setup(context);
+            context.GetInfo(dbc, Odbc.SQL_ROW_UPDATES, 256);
+        }),
+        new("get_info_default_search_pattern_escape", 4, "flex", "portable", context =>
+        {
+            // Other character-string category: SQL_SEARCH_PATTERN_ESCAPE is a
+            // defined ODBC 1.0 information type whose inapplicable default is
+            // the empty string. The capture is SQL Server's own answer; only
+            // the return is asserted.
+            (_, IntPtr dbc) = Setup(context);
+            context.GetInfo(dbc, Odbc.SQL_SEARCH_PATTERN_ESCAPE, 256);
+        }),
+        new("get_info_default_max_driver_connections", 4, "flex", "portable", context =>
+        {
+            // SQLUSMALLINT category: SQL_MAX_DRIVER_CONNECTIONS is a defined
+            // ODBC 1.0 information type whose inapplicable default is 0 at the
+            // 2-byte C width. BufferLength is recorded but ignored.
+            (_, IntPtr dbc) = Setup(context);
+            context.GetInfo(dbc, Odbc.SQL_MAX_DRIVER_CONNECTIONS, sizeof(ushort));
+        }),
+        new("get_info_default_string_functions", 4, "flex", "portable", context =>
+        {
+            // SQLUINTEGER bitmask category: SQL_STRING_FUNCTIONS is a defined
+            // ODBC 1.0 information type whose inapplicable default is 0L at the
+            // 4-byte C width. BufferLength is recorded but ignored.
+            (_, IntPtr dbc) = Setup(context);
+            context.GetInfo(dbc, Odbc.SQL_STRING_FUNCTIONS, sizeof(uint));
+        }),
+        new("get_info_default_async_mode", 4, "flex", "portable", context =>
+        {
+            // Plain SQLUINTEGER category: SQL_ASYNC_MODE is a defined ODBC 3.0
+            // information type. It is not in the reference's fallback table,
+            // so the architect decision is 0 at the 4-byte C width.
+            (_, IntPtr dbc) = Setup(context);
+            context.GetInfo(dbc, Odbc.SQL_ASYNC_MODE, sizeof(uint));
+        }),
+        new("get_info_default_driver_hdbc", 4, "flex", "dm", context =>
+        {
+            // SQLULEN category: SQL_DRIVER_HDBC is a defined ODBC 1.0
+            // information type. The reference says the Driver Manager
+            // implements it alone, so the driver never sees the call; the
+            // capture proves only the DM path and never replays. The host's
+            // direct-FFI SQLULEN default (0 at 8 bytes) is pinned by the
+            // host-only conformance test.
+            (_, IntPtr dbc) = Setup(context);
+            context.GetInfo(dbc, Odbc.SQL_DRIVER_HDBC, sizeof(ulong));
+        }),
+        new("get_info_reserved_undefined_info_type", 4, "flex", "portable", context =>
+        {
+            // 999 is in the ODBC-reserved low range 0-999 (SQL_INFO_LAST is
+            // 114, the last ODBC 2.x value, and SQL_INFO_DRIVER_START is 1000)
+            // and is not defined by ODBC 3.5, so the reference requires
+            // SQL_ERROR/HY096. SQL Server's own answer is captured; if it
+            // differs, the host follows the reference and the scenario is an
+            // explicit PENDING_REPLAY entry.
+            (_, IntPtr dbc) = Setup(context);
+            context.GetInfo(
+                dbc,
+                999,
+                256,
+                match: ["return", "sql_state"]);
+        }),
+        new("get_info_driver_specific_info_type", 4, "flex", "portable", context =>
+        {
+            // SQL_INFO_DRIVER_START (1000) begins the driver-specific low range
+            // and is not supported by the driver, so the reference requires
+            // SQL_ERROR/HYC00. The capture and the host agree.
+            (_, IntPtr dbc) = Setup(context);
+            context.GetInfo(
+                dbc,
+                Odbc.SQL_INFO_DRIVER_START,
+                256,
+                match: ["return", "sql_state"]);
         }),
     ];
 }

@@ -278,12 +278,25 @@ pub const SQL_ROW_NOROW: SQLUSMALLINT = 3;
 /// `SQL_ACTIVE_STATEMENTS` share one value (roadmap D17).
 pub const SQL_MAX_CONCURRENT_ACTIVITIES: SQLUSMALLINT = 1;
 pub const SQL_ACTIVE_STATEMENTS: SQLUSMALLINT = 1;
+pub const SQL_MAX_DRIVER_CONNECTIONS: SQLUSMALLINT = 0;
+pub const SQL_DRIVER_HDBC: SQLUSMALLINT = 3;
 pub const SQL_DRIVER_NAME: SQLUSMALLINT = 6;
 pub const SQL_DRIVER_VER: SQLUSMALLINT = 7;
+pub const SQL_ROW_UPDATES: SQLUSMALLINT = 11;
+pub const SQL_SEARCH_PATTERN_ESCAPE: SQLUSMALLINT = 14;
 pub const SQL_DBMS_NAME: SQLUSMALLINT = 17;
 pub const SQL_DBMS_VER: SQLUSMALLINT = 18;
+pub const SQL_STRING_FUNCTIONS: SQLUSMALLINT = 50;
 pub const SQL_DRIVER_ODBC_VER: SQLUSMALLINT = 77;
 pub const SQL_GETDATA_EXTENSIONS: SQLUSMALLINT = 81;
+pub const SQL_ASYNC_MODE: SQLUSMALLINT = 10021;
+
+/// Information type range boundaries from `um/sql.h`: the ODBC-reserved low
+/// block runs through `SQL_INFO_DRIVER_START - 1`, and the driver-specific low
+/// block starts at `SQL_INFO_DRIVER_START`.
+pub const SQL_INFO_FIRST: SQLUSMALLINT = 0;
+pub const SQL_INFO_LAST: SQLUSMALLINT = 114;
+pub const SQL_INFO_DRIVER_START: SQLUSMALLINT = 1000;
 
 /// `SQL_GETDATA_EXTENSIONS` bits the host implements: an `SQLGetData` call may
 /// read any result column in any order.

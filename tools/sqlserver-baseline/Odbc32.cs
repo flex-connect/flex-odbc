@@ -178,26 +178,44 @@ internal static class Odbc
     internal const ushort SQL_DBMS_VER = 18;
     internal const ushort SQL_DRIVER_ODBC_VER = 77;
     internal const ushort SQL_GETDATA_EXTENSIONS = 81;
+    // Information types for the reference default-value categories and the
+    // InfoType range boundaries, from um/sql.h and um/sqlext.h in the Windows
+    // SDK. SQL_DRIVER_HDBC is an SQLULEN output implemented by the Driver
+    // Manager alone; SQL_ASYNC_MODE is a plain SQLUINTEGER value; the rest
+    // cover the Y/N character, other character, SQLUSMALLINT, and SQLUINTEGER
+    // bitmask categories. SQL_INFO_LAST (114) is the last ODBC 2.x low-range
+    // InfoType; SQL_INFO_DRIVER_START (1000) begins the driver-specific low
+    // range, so 0-999 is ODBC-reserved, 1000-9999 is driver-specific,
+    // 10000-19999 is ODBC-reserved, and 20000 and above is driver-specific.
+    // The SQLGetInfo reference states the ranges exist but gives no numbers.
+    internal const ushort SQL_MAX_DRIVER_CONNECTIONS = 0;
+    internal const ushort SQL_DRIVER_HDBC = 3;
+    internal const ushort SQL_SEARCH_PATTERN_ESCAPE = 14;
+    internal const ushort SQL_STRING_FUNCTIONS = 50;
+    internal const ushort SQL_ASYNC_MODE = 10021;
+    internal const ushort SQL_INFO_LAST = 114;
+    internal const ushort SQL_INFO_DRIVER_START = 1000;
     // Cursor and scroll information types (ADR 0010 section 8). The ODBC 2.x
     // SQL_FETCH_DIRECTION, SQL_SCROLL_CONCURRENCY, and SQL_STATIC_SENSITIVITY
-    // are deprecated in 3.x but a 3.x driver must still answer them; the
+    // (83) are deprecated in 3.x but a 3.x driver must still answer them; the
     // SQLGetInfo page lists them as deprecated without repeating their value
-    // tables, so the values come from um/sql.h.
+    // tables, so the values come from um/sql.h. The 3.x cursor-attribute
+    // values also come from um/sql.h.
     internal const ushort SQL_FETCH_DIRECTION = 8;
     internal const ushort SQL_CURSOR_COMMIT_BEHAVIOR = 23;
     internal const ushort SQL_CURSOR_ROLLBACK_BEHAVIOR = 24;
     internal const ushort SQL_SCROLL_CONCURRENCY = 43;
     internal const ushort SQL_SCROLL_OPTIONS = 44;
-    internal const ushort SQL_ROW_UPDATES = 49;
-    internal const ushort SQL_STATIC_SENSITIVITY = 53;
+    internal const ushort SQL_ROW_UPDATES = 11;
+    internal const ushort SQL_STATIC_SENSITIVITY = 83;
     internal const ushort SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1 = 146;
     internal const ushort SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2 = 147;
-    internal const ushort SQL_STATIC_CURSOR_ATTRIBUTES1 = 148;
-    internal const ushort SQL_STATIC_CURSOR_ATTRIBUTES2 = 149;
+    internal const ushort SQL_STATIC_CURSOR_ATTRIBUTES1 = 167;
+    internal const ushort SQL_STATIC_CURSOR_ATTRIBUTES2 = 168;
     internal const ushort SQL_KEYSET_CURSOR_ATTRIBUTES1 = 150;
     internal const ushort SQL_KEYSET_CURSOR_ATTRIBUTES2 = 151;
-    internal const ushort SQL_DYNAMIC_CURSOR_ATTRIBUTES1 = 152;
-    internal const ushort SQL_DYNAMIC_CURSOR_ATTRIBUTES2 = 153;
+    internal const ushort SQL_DYNAMIC_CURSOR_ATTRIBUTES1 = 144;
+    internal const ushort SQL_DYNAMIC_CURSOR_ATTRIBUTES2 = 145;
 
     // SQLGetInfo cursor bitmasks and the SQL_CB_* behavior values.
     internal const uint SQL_SO_FORWARD_ONLY = 0x00000001;
