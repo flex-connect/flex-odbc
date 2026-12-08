@@ -133,6 +133,13 @@ runs under the lock.)
 
 Do not hand-edit `tasks.json`; use `-Checkpoint`, `-SetLane`, and `-Unblock`.
 
+## Task order
+
+`Save-Queue` keeps the list ordered: done tasks stay together at the front in
+completion order, and a task that becomes done moves to the end of that
+finished block. Open tasks keep their planned order, so finishing one task does
+not change which task runs next.
+
 ## Branch and delivery
 
 A lane worktree must not check out local `main`: the other worktree may have
