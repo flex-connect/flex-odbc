@@ -144,8 +144,9 @@ The resolved rule:
   ignored, and the supplied name is persisted.
 - `Mode::policy()` keeps its base matrix (`Add` -> `Editable`); the engine's
   `dialog_plan` narrows the plan's `policy.name_field` to `ReadOnly` for an
-  Add whose DSN is present and non-empty. Configure, Remove, and ConnectPrompt
-  are unchanged.
+  Add whose DSN is present and non-empty. Configure and Remove are unchanged.
+  `ConnectPrompt` follows the same supplied-name rule: a non-empty supplied
+  DSN is read-only, and an absent or empty one keeps the name row absent.
 
 ### Amendment 2026-12-08 — dialog rendering and the Test connection string
 

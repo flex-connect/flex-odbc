@@ -274,8 +274,9 @@ of that name would persist a second, conflicting description under the DSN key.
 - **Root cause: (a) the shipped schema content only.** Independently verified:
   `rebuild_fields` iterates `DialogModel::tabs()` and creates one control per
   field for every declared type, and `dialog_plan` carries the loaded schema.
-  `config/setup-schema.json` declares only `Description` (`string`), so a real
-  registered dialog has one text input and no connection-property inputs. There
+  Before this task, `config/setup-schema.json` declared only `Description`
+  (`string`), so a real registered dialog had one text input and no
+  connection-property inputs. There
   is no rendering-path bug in the model or the Win32 adapter; the fix is schema
   content plus a testable control-kind seam.
 - No reference/capture conflict: there is no SQL Server capture for setup UI.

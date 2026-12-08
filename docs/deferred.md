@@ -476,11 +476,16 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   DSN must pass `SQLValidDSN` (blank-only is invalid).
 - Expected: the ConfigDSN reference.
 - Resolved: the dialog sets a DSN's name when the source is created; it does
-  not rename an existing source. Renaming stays remove-then-add, which matches
-  the reference's guidance. A supplied blank-only `DSN` is invalid
-  (`ODBC_ERROR_INVALID_DSN`), not "no name", because a caller that sent `DSN=`
-  meant to name a source. A connect prompt displays a supplied name read-only
-  and omits the row when no name was supplied; it never edits a name.
+  not rename an existing source. The ConfigDSN `lpszAttributes` rule displays a
+  supplied name without allowing the user to change it, and the "Modifying a
+  Data Source" section describes renaming as the caller removing the old DSN
+  and adding the new one, not as a dialog edit. Configure therefore keeps the
+  name read-only; a caller that wants a rename does remove-then-add. This is
+  recorded because the reference describes renaming only in that caller-side
+  form. A supplied blank-only `DSN` is invalid (`ODBC_ERROR_INVALID_DSN`), not
+  "no name", because a caller that sent `DSN=` meant to name a source. A
+  connect prompt displays a supplied name read-only and omits the row when no
+  name was supplied; it never edits a name.
 - Also resolved in the same change: the setup schema no longer declares a
   `Description` property. The DSN description shown in `[ODBC Data Sources]`
   is registry metadata, and a same-named property persisted a conflicting
