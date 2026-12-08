@@ -427,6 +427,30 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "get_info_reserved_undefined_info_type",
         "known capture/host deviation: SQLSRV32 returns HYC00 for InfoType 999; the reference requires HY096 because 999 is in the ODBC-reserved low block 0-999 and ODBC 3.5 defines no InfoType 999 (docs/deferred.md)",
     ),
+    (
+        "row_count_after_update",
+        "pending implementation: searched-DML affected-row caching (OperationResponse.affected_rows and the mock DML replies) lands in task 1-sql-row-count-searched-dml; SQLRowCount still reports the SELECT/non-query fallback",
+    ),
+    (
+        "row_count_after_insert",
+        "pending implementation: searched-DML affected-row caching (OperationResponse.affected_rows and the mock DML replies) lands in task 1-sql-row-count-searched-dml; SQLRowCount still reports the SELECT/non-query fallback",
+    ),
+    (
+        "row_count_after_delete",
+        "pending implementation: searched-DML affected-row caching (OperationResponse.affected_rows and the mock DML replies) lands in task 1-sql-row-count-searched-dml; SQLRowCount still reports the SELECT/non-query fallback",
+    ),
+    (
+        "row_count_after_zero_row_update",
+        "pending implementation: SQL_NO_DATA for a zero-row searched DML plus affected-row caching lands in task 1-sql-row-count-searched-dml; SQLRowCount still reports the SELECT/non-query fallback",
+    ),
+    (
+        "row_count_after_zero_row_delete",
+        "pending implementation: SQL_NO_DATA for a zero-row searched DML plus affected-row caching lands in task 1-sql-row-count-searched-dml; SQLRowCount still reports the SELECT/non-query fallback",
+    ),
+    (
+        "row_count_after_execute_update",
+        "pending implementation: SQLExecute caches the prepared searched-DML affected-row count only after OperationResponse.affected_rows lands in task 1-sql-row-count-searched-dml",
+    ),
 ];
 
 /// Whether the replay policy admits a scenario.
@@ -3771,6 +3795,7 @@ mod tests {
                 "row_count_after_free_stmt_close",
                 "row_count_after_non_query",
                 "row_count_after_prepare",
+                "row_count_after_update_nocount",
                 "row_count_before_execute",
                 "row_count_empty_result_set",
                 "row_count_for_select",
