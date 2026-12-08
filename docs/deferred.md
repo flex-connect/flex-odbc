@@ -2952,7 +2952,7 @@ driver behavior to resolve an item silently.
 
 ## SQLSpecialColumns (Phase 5)
 
-### 2026-12-08 — Review fallout: stale export counts/lists and the untested mock failure mode — open
+### 2026-12-08 — Review fallout: stale export counts/lists and the untested mock failure mode — resolved
 - Found by: reviewer, while reviewing `SQLSpecialColumns`
   (`5-sql-special-columns`)
 - Observed: the entrypoint is complete and the gate is green, but (1)
@@ -2964,8 +2964,10 @@ driver behavior to resolve an item silently.
   `special-columns-fail` mode has no conformance test exercising the
   operation-reply mapping (the host path is the same code as the tested
   catalog functions).
-- Needed: a docs/count sweep and a
-  `test-harness/tests/statement_special_columns.rs` conformance test (or drop
-  the mode). Deferred to keep this PR to one function pair; no driver behavior
-  is affected.
+- Resolved by `5-sql-special-columns-w` (`feat/sql-special-columns-w`): the
+  wide slice performs the docs/count sweep (86 exports, 30 wide, both
+  `SQLSpecialColumns` and `SQLSpecialColumnsW` in every list) and
+  `sdk/abi-tests/tests/exports.rs::special_columns_w_through_the_dll` exercises
+  the `special-columns-fail` mapping through the DLL. The ANSI host code path
+  is unchanged.
 

@@ -1,4 +1,4 @@
-# Conformance matrix: the 84 exports
+# Conformance matrix: the 86 exports
 
 Compiled from `.claude/rules/odbc-behavior.md`, the per-function specs in
 `docs/test-specs/`, the captured baselines in `test-data/expected/`, and the
@@ -84,6 +84,8 @@ verified.
 | `SQLPrimaryKeysW` | UTF-16LE filters; `NameLength1..3` count `SQLWCHAR` units; all three names are literal values (never patterns); a null catalog/schema is the unconstrained filter (`""` denotes the empty catalog/schema); a null `TableName` is `HY009`; a negative length other than `SQL_NTS` on a non-null pointer is `HY090`; an open cursor is `24000` before the filter reads and the required check; the identical six-column result set; and the inherited `HYT00`/`HY000`/`08S01` mappings. Reference-derived | ABI `primary_keys_w_through_the_dll` |
 | `SQLForeignKeys` | Both `PKTableName` and `FKTableName` null is `HY009`; a null catalog/schema is unconstrained; a negative filter length other than `SQL_NTS` on a non-null pointer is `HY090`; all six names are literal values (never patterns); an open cursor is `24000` before any state change; a successful call clears prepared state; the fourteen reference columns (`PKTABLE_CAT` through `DEFERRABILITY`); and the inherited `HYT00`/`HY000`/`08S01` mappings | SDK `statement_foreign_keys`, `function_baseline_replay` (`sql_foreign_keys_*`); ABI `exports_all_entrypoints` |
 | `SQLForeignKeysW` | UTF-16LE filters; `NameLength1..6` count `SQLWCHAR` units; all six names are literal values (never patterns); both table names null is `HY009` and a single null table is the mode selector (a null catalog/schema is unconstrained; `""` denotes the empty catalog/schema/table); a negative length other than `SQL_NTS` on a non-null pointer is `HY090`; the open-cursor `24000` gate precedes the filter reads and the both-null check; the identical fourteen-column result set; and the inherited `HYT00`/`HY000`/`08S01` mappings. Reference-derived | ABI `foreign_keys_w_through_the_dll` |
+| `SQLSpecialColumns` | `TableName` is required (null `HY009`), the catalog/schema null pointer is unconstrained, a negative filter length other than `SQL_NTS` is `HY090`, all three names are literal values (`c%`/`order_` match no table), an invalid `IdentifierType` is `HY097` before the filter reads, `Scope`/`Nullable` are forwarded verbatim, an open cursor is `24000` before any state change, a successful call clears prepared state, the eight reference columns (`SCOPE` through `PSEUDO_COLUMN`), and the `HYT00`/`HY000`/`08S01` mappings | SDK `function_baseline_replay` (`sql_special_columns_*`); ABI `special_columns_through_the_dll` |
+| `SQLSpecialColumnsW` | UTF-16LE filters; `NameLength1..3` count `SQLWCHAR` units; `IdentifierType`/`Scope`/`Nullable` stay `SQLSMALLINT` numerics forwarded verbatim; all three names are literal values (never patterns); a null `TableName` is `HY009` and a null catalog/schema is the unconstrained filter (`""` denotes the empty catalog/schema); a negative length other than `SQL_NTS` on a non-null pointer is `HY090`; an invalid `IdentifierType` is `HY097` before the filter reads; the open-cursor `24000` gate precedes the identifier check and the filter reads; the identical eight-column result set; and the inherited `HYT00`/`HY000`/`08S01` mappings. Reference-derived | ABI `special_columns_w_through_the_dll` |
 | `SQLStatistics` | `TableName` is required (null `HY009`), the catalog/schema null pointer is unconstrained, a negative filter length other than `SQL_NTS` is `HY090`, all three names are literal values (`c%`/`order_` match no table), the `Unique`/`Reserved` options are forwarded verbatim, an open cursor is `24000` before any state change, a successful call clears prepared state, the thirteen reference columns (`TABLE_CAT` through `FILTER_CONDITION`), and the `HYT00`/`HY000`/`08S01` mappings | SDK `statement_statistics`, `function_baseline_replay` (`sql_statistics_*`); ABI `statistics_through_the_dll` |
 | `SQLStatisticsW` | UTF-16LE filters; `NameLength1..3` count `SQLWCHAR` units; `Unique`/`Reserved` stay `SQLUSMALLINT` numerics forwarded verbatim; all three names are literal values (never patterns); a null `TableName` is `HY009` and a null catalog/schema is the unconstrained filter (`""` denotes the empty catalog/schema); a negative length other than `SQL_NTS` on a non-null pointer is `HY090`; the open-cursor `24000` gate precedes the filter reads and the required check; the identical thirteen-column result set; and the inherited `HYT00`/`HY000`/`08S01` mappings. Reference-derived | ABI `statistics_w_through_the_dll` |
 | `SQLProcedures` | All three filters may be null (unconstrained); `CatalogName` is a literal value and `SchemaName`/`ProcName` are search patterns the backend interprets, a null filter is unconstrained while `""` denotes procedures without a catalog or schema and matches only the empty procedure name, a negative length other than `SQL_NTS` is `HY090`, an open cursor is `24000` before any state change, a successful call clears prepared state, the eight reference columns (`PROCEDURE_CAT` through `PROCEDURE_TYPE`), and the `HYT00`/`HY000`/`08S01` mappings | SDK `statement_procedures`, `function_baseline_replay` (`sql_procedures_*`); ABI `procedures_through_the_dll` |
@@ -135,13 +137,14 @@ differ from a strict reading or are not exercised by a capture; each is in
   data-at-execution) are `HYC00`.
 - Catalog replies that are malformed but successful are not yet hardened to
   `HY000`.
-- `SQL_C_WCHAR` in `SQLBindCol` is Phase 5; twenty-nine wide entrypoints —
+- `SQL_C_WCHAR` in `SQLBindCol` is Phase 5; thirty wide entrypoints —
   `SQLDriverConnectW`, `SQLConnectW`,
   `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`,
   `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`,
   `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`,
   `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`,
-  `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLStatisticsW`, `SQLProceduresW`,
+  `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSpecialColumnsW`,
+  `SQLStatisticsW`, `SQLProceduresW`,
   `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`,
   `SQLGetDescFieldW`, `SQLSetDescFieldW`, `SQLGetDescRecW`,
   `SQLProcedureColumnsW`, `SQLTablePrivilegesW`, and
@@ -154,7 +157,8 @@ differ from a strict reading or are not exercised by a capture; each is in
   `SQLSetDescFieldW` count
   `BufferLength`/`StringLengthPtr` in bytes, not `SQLWCHAR` units as
   `SQLDescribeColW`, `SQLGetDiagRecW`, `SQLTablesW`, `SQLColumnsW`,
-  `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLStatisticsW`, `SQLProceduresW`,
+  `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSpecialColumnsW`, `SQLStatisticsW`,
+  `SQLProceduresW`,
   `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`,
   `SQLGetDescRecW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW`, and
   `SQLColumnPrivilegesW` do;

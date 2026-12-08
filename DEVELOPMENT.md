@@ -123,7 +123,8 @@ reference is [docs/grpc-deployment.md](docs/grpc-deployment.md).
   `SQLCopyDesc`,
   `SQLGetTypeInfo`, `SQLGetTypeInfoW`, `SQLTables`, `SQLTablesW`, `SQLColumns`,
   `SQLColumnsW`, `SQLPrimaryKeys`, `SQLPrimaryKeysW`, `SQLForeignKeys`,
-  `SQLForeignKeysW`, `SQLStatistics`, `SQLStatisticsW`, `SQLProcedures`,
+  `SQLForeignKeysW`, `SQLStatistics`, `SQLStatisticsW`, `SQLSpecialColumns`,
+  `SQLSpecialColumnsW`, `SQLProcedures`,
   `SQLProcedureColumns`, `SQLProcedureColumnsW`, `SQLTablePrivileges`,
   `SQLTablePrivilegesW`, `SQLColumnPrivileges`, `SQLColumnPrivilegesW`) are exported from
   `ffi/statement.rs`; the
@@ -137,14 +138,16 @@ reference is [docs/grpc-deployment.md](docs/grpc-deployment.md).
   `ffi/statement.rs` and builds its
   basic-type catalog in `odbc/type_info.rs`; `SQLTables` (with its wide
   `SQLTablesW`), `SQLColumns` (with its wide `SQLColumnsW`), `SQLPrimaryKeys`,
-  `SQLForeignKeys`, the ANSI `SQLStatistics`, the ANSI `SQLProcedures`,
+  `SQLForeignKeys`, the ANSI `SQLStatistics`, the ANSI `SQLSpecialColumns`
+  (with its wide `SQLSpecialColumnsW`), the ANSI `SQLProcedures`,
   `SQLProcedureColumns` (with its wide `SQLProcedureColumnsW`), the ANSI
   `SQLTablePrivileges`, and the ANSI `SQLColumnPrivileges` share
   `ffi/statement.rs`, keep their filter state on the statement
   (`handles/statement.rs`), and leave the catalogs and pattern/literal
   semantics to the sidecar backends (`samples/*/model/table_catalog*`,
   `column_catalog*`, `column_privileges_catalog*`, `primary_key_catalog*`,
-  `foreign_key_catalog*`, `statistics_catalog*`, `procedures_catalog*`,
+  `foreign_key_catalog*`, `statistics_catalog*`, `special_columns_catalog*`,
+  `procedures_catalog*`,
   `procedure_columns_catalog*`, and `table_privileges_catalog*`).
 - Exported functions keep the exact ODBC name (`SQLFetch`, `SQLGetData`).
   Internal wrappers and helpers drop the `SQL` prefix and are named for what
@@ -224,7 +227,7 @@ The test tiers are:
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 432 | One module, including private items |
 | Unit | `setup/src/**` (crate `flex-odbc-setup`) | 9 | Attribute grammar, scope resolution |
 | Unit | `samples/rust-sample/src/**` | 95 | CSV backend, data parsing, envelope handling, parameter substitution |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 60 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 90 | The built `flex_odbc.dll`, resolved via `libloading` |
 | Integration / ABI | `sdk/abi-tests/tests/setup_exports.rs` | 3 | The built `flex_odbc_setup.dll` exports, the request-error post, and the high-code `GENERAL_ERR` fallback |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
@@ -264,7 +267,7 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 102 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 97 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
 
-`docs/conformance-matrix.md` maps each of the 84 exports to the SQLSTATEs and
+`docs/conformance-matrix.md` maps each of the 86 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
 The gRPC end-to-end tier is feature-gated because it needs the server SDK,
