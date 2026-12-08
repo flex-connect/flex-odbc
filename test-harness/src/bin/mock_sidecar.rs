@@ -5,7 +5,7 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|stall-after-alloc-connect|slow|cancel-hang|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|stall-after-alloc-connect|slow|cancel-hang|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record`
 //!
 //! `hang` serves the handshake and `alloc_env`, then reads each later request
 //! and never replies; `stall-after-alloc-connect` serves the handshake,
@@ -3131,6 +3131,32 @@ fn legacy_connect(
             connect.connection_id,
             None,
         );
+    }
+    if mode == "connect-success-with-info" {
+        // A warning connect still opened the data source; the host must report
+        // SQL_SUCCESS_WITH_INFO and still echo the connection string.
+        return match session.connections.get_mut(&connect.connection_id) {
+            Some(connected) => {
+                *connected = true;
+                operation_with_status(
+                    request_id,
+                    OperationStatus::SuccessWithInfo,
+                    "01000",
+                    "mock connection warning",
+                    connect.connection_id,
+                    None,
+                    None,
+                )
+            }
+            None => operation(
+                request_id,
+                false,
+                "HY000",
+                "unknown connection id",
+                connect.connection_id,
+                None,
+            ),
+        };
     }
     match session.connections.get_mut(&connect.connection_id) {
         Some(connected) => {

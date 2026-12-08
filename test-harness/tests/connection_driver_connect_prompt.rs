@@ -1320,6 +1320,57 @@ fn driver_connect_prompt_w_mirrors_ansi() {
 }
 
 #[test]
+fn driver_connect_warning_success_still_writes_echo() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    fixture.sidecar.set_mode("connect-success-with-info");
+    let env = alloc_env();
+    let dbc_ansi = alloc_connect(env);
+    let dbc_wide = alloc_connect(env);
+    let mut out = [0u8; 256];
+    let mut out_wide = [0u16; 256];
+
+    let (ansi_code, ansi_length) = connect_ansi(
+        dbc_ansi,
+        std::ptr::null_mut(),
+        "Server=db;",
+        &mut out,
+        SQL_DRIVER_NOPROMPT,
+    );
+    assert_eq!(
+        ansi_code,
+        SQL_SUCCESS_WITH_INFO,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc_ansi)
+    );
+    assert_eq!(diag_state(dbc_ansi), "01000");
+    let ansi = text(&out);
+    assert!(ansi.contains("Server=db;"), "{ansi}");
+    assert_eq!(ansi_length as usize, ansi.len());
+
+    let (wide_code, wide_length) = connect_wide(
+        dbc_wide,
+        std::ptr::null_mut(),
+        "Server=db;",
+        &mut out_wide,
+        SQL_DRIVER_NOPROMPT,
+    );
+    assert_eq!(
+        wide_code,
+        SQL_SUCCESS_WITH_INFO,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc_wide)
+    );
+    assert_eq!(diag_state(dbc_wide), "01000");
+    let wide = wide_text(&out_wide);
+    assert_eq!(wide, ansi);
+    assert_eq!(wide_length as usize, ansi.encode_utf16().count());
+
+    free_dbc(dbc_ansi);
+    free_dbc(dbc_wide);
+    free_env(env);
+}
+
+#[test]
 fn driver_connect_prompt_w_pair_safe_truncation() {
     let _fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
     let env = alloc_env();

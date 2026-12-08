@@ -1227,6 +1227,10 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
         // row; a forward-only cursor keeps the next-page request (`start_row`
         // 0). The value is read under the result lock and carried out of it.
         let mut next_start_row = 0u64;
+        // A warning carried by a successful page reply is posted by
+        // `handle_operation_ref`; it survives the row writes below and only
+        // upgrades an otherwise successful rowset outcome.
+        let mut fetch_return = SQL_SUCCESS;
         loop {
             let mut need_page = false;
             {
@@ -1282,10 +1286,11 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
                 max_rows: PAGE_SIZE,
                 start_row: next_start_row,
             });
-            let page = match env.request(request) {
+            let (page, page_return) = match env.request(request) {
                 Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+                    let page_return = handle_operation_ref(&stmt.diags, &operation);
                     match operation.page {
-                        Some(page) => page,
+                        Some(page) => (page, page_return),
                         None => {
                             stmt.diags
                                 .set("HY000", 0, "The sidecar returned no page for fetch");
@@ -1313,6 +1318,9 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
                     return SQL_ERROR;
                 }
             };
+            if page_return == SQL_SUCCESS_WITH_INFO {
+                fetch_return = SQL_SUCCESS_WITH_INFO;
+            }
 
             let mut result_set = handles::lock(&stmt.result);
             let Some(result_set) = result_set.as_mut() else {
@@ -1414,7 +1422,12 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
             unsafe { *(rows_fetched_pointer as *mut SQLULEN) = rows.len() as SQLULEN };
         }
 
-        let return_code = rowset_return_code(&outcomes);
+        let mut return_code = rowset_return_code(&outcomes);
+        // A sidecar warning on the page reply is not lost when every bound row
+        // converted cleanly; an error or richer warning still wins.
+        if return_code == SQL_SUCCESS {
+            return_code = fetch_return;
+        }
         stmt.diags.record_return(return_code);
         return_code
     })

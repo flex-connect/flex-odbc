@@ -245,7 +245,9 @@ pub unsafe extern "system" fn SQLDriverConnect(
                 (return_code, Some(completed))
             }
         };
-        if return_code != SQL_SUCCESS {
+        // A warning connect still echoes the connection string; only a failure
+        // skips the output buffer.
+        if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
             return return_code;
         }
         let echo = completed.as_deref().unwrap_or(&connection_string);
@@ -261,8 +263,12 @@ pub unsafe extern "system" fn SQLDriverConnect(
         };
         if write_return == SQL_SUCCESS_WITH_INFO {
             dbc.diags.push("01004", 0, "String data, right truncated");
+            return SQL_SUCCESS_WITH_INFO;
         }
-        write_return
+        if write_return == SQL_ERROR {
+            return SQL_ERROR;
+        }
+        return_code
     })
 }
 
@@ -334,7 +340,9 @@ pub unsafe extern "system" fn SQLDriverConnectW(
                 (return_code, Some(completed))
             }
         };
-        if return_code != SQL_SUCCESS {
+        // A warning connect still echoes the connection string; only a failure
+        // skips the output buffer.
+        if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
             return return_code;
         }
         let echo = completed.as_deref().unwrap_or(&connection_string);
@@ -350,8 +358,12 @@ pub unsafe extern "system" fn SQLDriverConnectW(
         };
         if write_return == SQL_SUCCESS_WITH_INFO {
             dbc.diags.push("01004", 0, "String data, right truncated");
+            return SQL_SUCCESS_WITH_INFO;
         }
-        write_return
+        if write_return == SQL_ERROR {
+            return SQL_ERROR;
+        }
+        return_code
     })
 }
 
@@ -1457,7 +1469,7 @@ fn allocate_test_connection(
     }
     match env.request(request::Body::AllocConnect(AllocConnectRequest {})) {
         Ok(response::Body::Operation(operation))
-            if operation.success && operation.connection_id != 0 =>
+            if operation_succeeded(&operation) && operation.connection_id != 0 =>
         {
             handles::alloc_dbc(env_id, operation.connection_id).ok_or_else(unavailable)
         }
