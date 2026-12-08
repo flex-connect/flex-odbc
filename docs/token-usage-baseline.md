@@ -38,11 +38,20 @@ raw JSON snapshot stays under `target/` and is not committed.
 
 ## Observations
 
+> **The provider mix is historical.** The five-day window includes traffic from
+> before the `deepseek-sweet-spot` preset was narrowed. Its designated version
+> 24 (2026-12-07 03:24 UTC) allows only `pareto-inference/fp8`,
+> `cohere/fp8`, and `tenstorrent/fp8`, with `allow_fallbacks: true` falling back
+> within that set. The extra endpoints below (`ambient/fp4`,
+> `sail-research`, `coreweave`, `wafer`, `relace`) come from earlier preset
+> versions. Re-measure after a full post-update day.
+
 - Prompt caching is already effective: 94.8% to 99.1% per day. The lever is
   requests multiplied by context, not cache enablement.
-- Provider sprawl is wider than the tuning doc assumed: eight DeepSeek
-  endpoints, not two. `ambient/fp4` is the cache outlier (90.4%) and the
-  second-largest cost; `sail-research/fp4/us` has the best cache ratio (98.8%).
+- The window shows wider provider sprawl than the tuning doc assumed: eight
+  DeepSeek endpoints, not two. `ambient/fp4` is the cache outlier (90.4%) and
+  the second-largest cost; `sail-research/fp4/us` has the best cache ratio
+  (98.8%). Both predate the three-provider preset.
 - It is not one model. Claude Opus 5.5 (44 requests) and GLM 5.3 flash
   (278 requests) also appear; the Opus calls are worth tracing.
 - Reasoning is 56% to 80% of completion tokens per day, matching the tuning

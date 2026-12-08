@@ -104,9 +104,17 @@ other items can be measured.
 The log already shows 97% cache and the settings contain no
 `DISABLE_PROMPT_CACHING*`. The proposed `provider.order: ["anthropic"]` is wrong
 here: the model is `deepseek/deepseek-v4.1-flash` via
-`@preset/deepseek-sweet-spot`. If provider switching (the log shows Pareto and
-Cohere) is losing cache, pin the **DeepSeek** provider with
-`allow_fallbacks: false` in that preset.
+`@preset/deepseek-sweet-spot`.
+
+The preset's designated version 24 (2026-12-07 03:24 UTC) already restricts
+routing: `only`/`order` are `pareto-inference/fp8`, `cohere/fp8`, and
+`tenstorrent/fp8`, with `allow_fallbacks: true`. Per the OpenRouter schema,
+`only` is the allowlist and `allow_fallbacks` chooses the next provider
+*within* it; the wider provider mix in the log (ambient, sail-research,
+coreweave, wafer, relace) is historical, from earlier preset versions. Keep the
+three-provider `only` list and `allow_fallbacks: true` for availability; set
+`allow_fallbacks: false` only for a hard pin to `pareto-inference`, accepting
+upstream errors when it is unavailable.
 
 ### 6. Five-minute cache gaps / `ENABLE_PROMPT_CACHING_1H` — **Agree, conditional**
 
