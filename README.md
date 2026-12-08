@@ -39,7 +39,14 @@ out-of-band `SQLCancel` are tracked in
 `grpc`; a default build compiles the pipe only, and a build with the `grpc`
 feature connects a TLS-only remote sidecar with mTLS or file-based bearer-token
 authentication (ADR 0007, ADR 0008; see
-[docs/grpc-deployment.md](docs/grpc-deployment.md)). Configuration comes only
+[docs/grpc-deployment.md](docs/grpc-deployment.md)). Data-source
+authentication is host-side and independent of the transport: the family is
+inferred from the connection string (anonymous, Basic, UID-only, bearer, API
+key, or OAuth2 with PKCE), secrets come from a file, an environment variable,
+or a literal, and a sidecar can advertise its accepted methods and OAuth2
+provider metadata (ADR 0009; see
+[docs/adr/0009-data-source-auth.md](docs/adr/0009-data-source-auth.md)).
+Configuration comes only
 from the `ODBCINST.INI` driver key: a `pipe` configuration requires
 `SidecarCommand` and `ProtocolType`. There is no `driver.properties` or
 `FLEX_ODBC_CONFIG`.

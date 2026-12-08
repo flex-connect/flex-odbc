@@ -127,6 +127,10 @@ driver behavior to resolve an item silently.
 
 ## Data-source authentication (Phase 8)
 
+The v1 implementation landed in Phase 8 (ADR 0009; `sdk/src/odbc/auth.rs`,
+`sdk/src/oauth/`, and the connect wiring). The entries below are the remaining
+v1 limitations and follow-ups, not unimplemented Phase 8 slices.
+
 ### 2026-12-07 — Vendor OAuth2 presets are not built into the host — open
 - Found by: architect, while writing ADR 0009
 - Observed: v1 presets are flow bundles (`oidc`, `authorization_code`,
@@ -140,10 +144,11 @@ driver behavior to resolve an item silently.
 
 ### 2026-12-07 — The OAuth2 token cache is in-memory only — open
 - Found by: architect, while writing ADR 0009
-- Observed: ADR 0009 decision 6 caches access/refresh tokens per process,
-  partitioned by client identity, and persists nothing. Save-password and a
-  protected store are not implemented (ADR 0005 already defers secret
-  persistence).
+- Observed: the landed v1 cache (`sdk/src/oauth/cache.rs`) is in-memory and
+  process-global, partitioned by a SHA-256 key over the client identity and
+  grant, with a 60-second reuse margin, single-flight, and refresh. It
+  persists nothing; save-password and a protected store are not implemented
+  (ADR 0005 already defers secret persistence).
 - Expected: a persistent, protected cache would need a storage design and a
   threat model; v1 accepts one interactive consent per process lifetime.
 - Needed: decide the store (DPAPI, Credential Manager, or none) in a later
@@ -178,19 +183,29 @@ driver behavior to resolve an item silently.
 - Needed: design the family, the `AuthMaterial` variant, and the SSPI/UI
   behavior before adding either.
 
+### 2026-12-08 — Encrypted client secrets and protected credential storage are deferred — open
+- Found by: architect, while completing the Phase 8 docs pass
+- Observed: `OAuth2ClientSecret` and the token values are held behind `Secret`
+  and zeroized, but there is no encrypted-at-rest client-secret store, no
+  Windows Credential Manager integration, and no certificate-store selection.
+  A DSN persists no secret (ADR 0005), and the token cache is in-memory only.
+- Expected: ADR 0009 decision 10; a protected store needs a storage design and
+  a threat model.
+- Needed: choose DPAPI, Credential Manager, or none in a later ADR; no Phase 8
+  behavior depends on it.
+
 ### 2026-12-07 — OAuth2 HTTP proxy and custom CA configuration are deferred — open
 - Found by: architect, while writing ADR 0009
 - Observed: the OAuth2 HTTP client uses the Windows system trust store and
   system proxy, and endpoints must be https. There is no `OAuth2Proxy` or
-  `OAuth2TlsCa` key. Integration tests use a local HTTPS mock OIDC server
-  whose test CA the harness installs and removes, or the injected transport
-  seam for unit tests.
+  `OAuth2TlsCa` key. The tests use the in-process `ScriptedTransport` seam
+  instead of a local HTTPS server, so no test CA is installed.
 - Expected: ADR 0009 decision 6 and the deferred list; enterprise IdPs with a
   private CA or a required proxy need a key.
 - Needed: add the keys with a certificate-validation design; do not add an
   insecure or plaintext mode.
 
-### 2026-12-08 — The mock OIDC server is an in-process transport, not a local HTTPS server — open
+### 2026-12-08 — The mock OIDC server is an in-process transport, not a local HTTPS server — resolved
 - Found by: architect, while planning `8-oauth-host`
 - Observed: the Phase-8 test contract describes a hermetic mock OIDC server
   that binds `127.0.0.1:0` over HTTPS with a test CA the harness installs and
@@ -203,7 +218,10 @@ driver behavior to resolve an item silently.
   `discovery-*` / token modes and record only non-secret request fields; the
   `test-harness` OAuth2 tests drive it in-process. It satisfies the
   "no real network" determinism rule without a certificate store change.
-- Needed: if a test ever needs real TLS through `WinHttpTransport`, add a
+- Needed: none. The landed `ScriptedTransport` seam in `sdk/src/oauth/http.rs`
+  covers the frozen discovery and token modes, records only non-secret request
+  fields, and the `test-harness/tests/oauth_flows.rs` tier drives it
+  in-process. If a test ever needs real TLS through `WinHttpTransport`, add a
   GH-runner-only tier that provisions a test CA explicitly; the default gate
   stays hermetic.
 
@@ -223,6 +241,17 @@ driver behavior to resolve an item silently.
 - Expected: ADR 0009 decision 7; a timeout is `HY008`.
 - Needed: decide whether a connection-handle cancel should interrupt the
   consent wait, and whether the reference permits it.
+
+### 2026-12-08 — Custom-scheme OAuth2 redirect URIs are deferred — open
+- Found by: architect, while completing the Phase 8 docs pass
+- Observed: the interactive authorization-code flow accepts only `http`
+  loopback redirect URIs (`127.0.0.1`, `[::1]`, or `localhost`, no query or
+  fragment, path defaulting to `/callback`). A custom application scheme and
+  its app-registered protocol handler are not implemented.
+- Expected: ADR 0009 decision 10; a native-app custom scheme needs a
+  registration and callback design beyond the loopback listener.
+- Needed: design the custom-scheme registration and callback before accepting
+  one.
 
 ### 2026-12-07 — Data-source authorization policy and audit are sidecar-owned — open
 - Found by: architect, while writing ADR 0009

@@ -24,13 +24,32 @@ executable jar only. The shaded jar's manifest class is
 
 ## Use it with the driver
 
-```properties
-implementation.cmd=java -jar ..\samples\java-sample\target\java-sidecar.jar
+The driver reads only the registered `ODBCINST.INI` driver key. Register it
+with `scripts\build-sdk.ps1 -Register`, or create
+`HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` by hand and set:
+
+```text
+SidecarCommand = java -jar ..\samples\java-sample\target\java-sidecar.jar
+ProtocolType   = protobuf
 ```
+
+There is no `driver.properties` and no `FLEX_ODBC_CONFIG`; the process current
+directory is never searched.
 
 The CSV backend loads `customers.csv` and `orders.csv` from the directory named
 by `FLEX_ODBC_SAMPLE_DATA` at startup; an unset variable, missing file, or
 malformed CSV is a startup failure on stderr with a non-zero exit.
+
+## Data-source authentication
+
+The sidecar advertises `supports_auth_material` and `supports_auth_config` in
+its hello reply (ADR 0009). It answers `auth_config` with anonymous and Basic
+as the accepted methods and no required family, and `connect` accepts
+`AnonymousAuth` or `BasicAuth`; any other received family is rejected with
+`28000`. A malformed `AuthMaterial` (no single kind, an empty required field,
+or a non-`Bearer` token type) is `HY000`. When the host sends no `auth` field,
+the sample keeps its legacy connection-string parse. The sidecar never logs
+the connection string or the material.
 
 ## gRPC mode
 
