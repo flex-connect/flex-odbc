@@ -22,6 +22,7 @@ compile_error!(
 pub mod config;
 pub mod error;
 pub mod ipc;
+pub(crate) mod oauth;
 pub mod odbc;
 pub mod platform;
 pub mod secret;

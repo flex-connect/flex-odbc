@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 
 use crate::error::PlatformError;
 
+/// Blocking WinHTTP requests used by the OAuth2 HTTP client.
+#[cfg(windows)]
+pub(crate) mod winhttp;
+
 /// Windows registry access used by configuration discovery.
 ///
 /// All Win32 registry FFI lives here so `config.rs` stays discovery, precedence,

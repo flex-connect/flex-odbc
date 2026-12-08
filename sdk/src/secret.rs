@@ -27,6 +27,12 @@ impl<T: Zeroize> Secret<T> {
     pub fn expose(&self) -> &T {
         &self.value
     }
+
+    /// Overwrite the value in place. Owners call this before dropping a
+    /// composite that holds several secrets.
+    pub(crate) fn zeroize(&mut self) {
+        self.value.zeroize();
+    }
 }
 
 impl<T: Zeroize> Drop for Secret<T> {
