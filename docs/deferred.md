@@ -624,7 +624,31 @@ driver behavior to resolve an item silently.
 
 ## SQLGetInfo (Phase 4)
 
-### 2026-12-02 — Unimplemented InfoTypes return HYC00 instead of the reference default values — open
+### 2026-12-08 — InfoType 999 (ODBC-reserved, undefined) returns HYC00 in the capture; the host returns HY096 — open
+- Found by: tester, capturing `get_info_reserved_undefined_info_type` (Phase 4)
+- Observed: SQLSRV32 returns SQL_ERROR/HYC00 for InfoType 999. In the Windows
+  SDK headers (`um/sql.h`, read through the windows-sys-generated constants),
+  `SQL_INFO_FIRST` is 0, `SQL_INFO_LAST` is 114, and
+  `SQL_INFO_DRIVER_START` is 1000; the ODBC-reserved low block therefore runs
+  0-999, and 999 is a literal probe inside it, not `SQL_INFO_LAST`. The
+  supported version (the driver reports "03.52") defines no InfoType 999. The
+  reference page gives no numeric boundary; the header values are the source.
+- Expected: the [SQLGetInfo
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
+  Comments say SQLGetInfo returns SQLSTATE HY096 (Invalid argument value) for
+  values in the range reserved by ODBC but not defined by the supported
+  version, and HYC00 (Optional feature not implemented) for unsupported
+  driver-specific values.
+- Decision (architect): the host returns HY096 for ODBC-reserved-undefined
+  values and HYC00 for driver-specific values (1000 and 9999). The capture is
+  kept as a documented deviation. The scenario replays green today because the
+  host still answers every unimplemented InfoType with HYC00; when the HY096
+  rule lands it turns red and must move to `PENDING_REPLAY`.
+- Needed: implement the HY096 branch; then move
+  `get_info_reserved_undefined_info_type` from the golden list to
+  `PENDING_REPLAY` with this reason.
+
+### 2026-12-02 — Unimplemented InfoTypes return HYC00 instead of the reference default values — resolved
 - Found by: tester, while capturing `SQLGetInfo` (Phase 4)
 - Observed: the host slice implements only SQL_DRIVER_NAME, SQL_DRIVER_VER,
   SQL_DBMS_NAME, SQL_DBMS_VER, SQL_DRIVER_ODBC_VER, SQL_GETDATA_EXTENSIONS,
@@ -643,14 +667,21 @@ driver behavior to resolve an item silently.
   matches the captured InfoType 9999; `get_info_invalid_info_type` therefore
   replays green. The reference defaults and the HY096 case for
   ODBC-reserved-undefined values are deferred together.
-- Needed: implement the ODBC 3.5-defined InfoTypes (with their defaults) in a
-  later slice; capture the default values before pinning them.
+- Resolved (architect, 2026-12-08): the follow-up slice implements the reference
+  default rule for every ODBC 3.5-defined InfoType that does not apply and the
+  HY096 rule for ODBC-reserved-undefined values; the plain-SQLUINTEGER and
+  SQLULEN defaults are an architect decision (0 at the named width). The
+  fixtures are in `docs/test-specs/phase-4/sql-get-info.md`
+  (`get_info_default_*`, `get_info_reserved_undefined_info_type`). The 999
+  capture deviation stays as its own open item above.
+- Needed: none; the coder implements the spec.
 
 ### 2026-12-02 — Invalid InfoType 9999 returns HYC00, not the planned HY096 — resolved
 - Found by: tester, while capturing `get_info_invalid_info_type` (Phase 4)
 - Observed: InfoType 9999 returns SQL_ERROR/HYC00 from the SQL Server driver.
-  Ad-hoc probes (not in the checked-in catalog) of the ODBC-reserved gaps (16,
-  150, 155, 160, 165, 173) returned SQL_SUCCESS with defaults; 200, 1000, and
+  Ad-hoc probes (not in the checked-in catalog) were illustrative only; the
+  checked-in 999 scenario also returns HYC00 where the reference requires
+  HY096. 200, 1000, and
   9999 returned HYC00. The checked-in `get_info_invalid_info_type` scenario
   pins the 9999 case; the probe values are illustrative only, not captured
   expectations. The capture therefore cannot pin HY096. The host slice plan
@@ -660,10 +691,11 @@ driver behavior to resolve an item silently.
   reserves HY096 for values in the ODBC-reserved range that the supported
   version does not define, and HYC00 for driver-specific values it does not
   support.
-- Decision (architect): follow the capture and the reference — unsupported
-  InfoTypes return HYC00 in this slice, so the scenario replays green. The host
-  does not yet distinguish ODBC-reserved-undefined values (HY096); that and the
-  default-value rule are recorded in the item above.
+- Decision (architect): follow the capture and the reference. 9999 is at or
+  above `SQL_INFO_DRIVER_START` (1000) in the Windows SDK `um/sql.h`, so it is
+  a driver-specific value the driver does not support and HYC00 is correct;
+  the scenario replays green. The ODBC-reserved-undefined case (999) is the
+  separate deviation above; the default-value rule is the item below.
 - Needed: none for this slice.
 
 ### 2026-12-02 — Character StringLengthPtr is wide bytes on the DM truncation paths — open

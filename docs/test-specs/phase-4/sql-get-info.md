@@ -3,115 +3,433 @@
 ## Reference
 
 - [SQLGetInfo function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
-  — syntax, arguments, return codes, diagnostics, the character-vs-numeric
-  buffer rules, and the "Information Types" table.
+  - syntax, arguments, return codes, diagnostics, the character-vs-numeric
+  buffer rules, the "Information Types" table, and the default values for
+  unsupported or inapplicable information types.
 - [SQLGetData function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17)
-  — `SQL_GETDATA_EXTENSIONS` bits (`SQL_GD_ANY_COLUMN` 0x1,
+  - `SQL_GETDATA_EXTENSIONS` bits (`SQL_GD_ANY_COLUMN` 0x1,
   `SQL_GD_ANY_ORDER` 0x2, `SQL_GD_BLOCK` 0x4, `SQL_GD_BOUND` 0x8).
-- `um/sql.h` and `um/sqlext.h` (Windows SDK 10.0.26100.0) — the numeric
-  InfoType defines and the `SQL_GD_*` bit values. The tool already cites the
-  Windows SDK headers for its numeric defines (see `Odbc32.cs`).
+- `um/sql.h` and `um/sqlext.h` (Windows SDK 10.0.26100.0), read through the
+  windows-sys-generated constants in
+  `target/info-types/windows-sys-search.rs` - the numeric InfoType defines
+  (`SQL_INFO_FIRST` 0, `SQL_INFO_LAST` 114, `SQL_INFO_DRIVER_START` 1000) and
+  the `SQL_GD_*` bit values. The reference page states that the reserved and
+  driver-specific ranges exist but gives no numeric boundary; the header values
+  are the numeric source.
 
 The reference page named `appendixes/sqlgetinfo-information-types` in the
 task returns HTTP 404; the InfoType descriptions are on the function page's
 "Information Types" table, which is the source used here.
 
-ANSI `SQLGetInfo` only. `SQLGetInfoW` is Phase 5 and out of scope.
+ANSI `SQLGetInfo` fixtures. `SQLGetInfoW` inherits the same InfoType
+classification through `info::get_info` and differs only in UTF-16LE output and
+byte-counted `BufferLength`/`StringLengthPtr` (Phase 5 fixture work).
+
+## Reference digest
+
+Verbatim from the page above. Do not paraphrase.
+
+### Returns
+
+| Return code | Description |
+|---|---|
+| `SQL_SUCCESS` | Function completed successfully. |
+| `SQL_SUCCESS_WITH_INFO` | Function completed successfully, but additional diagnostic information is available. |
+| `SQL_ERROR` | Function failed. |
+| `SQL_INVALID_HANDLE` | The handle was invalid. |
+
+### SQLSTATE
+
+| SQLSTATE | Error | Description |
+|---|---|---|
+| `01000` | General warning | Driver-specific informational message. (Function returns `SQL_SUCCESS_WITH_INFO`.) |
+| `01004` | String data, right truncated | Buffer not large enough for the information; the untruncated length of the string is returned in `*StringLengthPtr`. |
+| `08003` | Connection not open | The connection was not open. A connection is open for the duration of the `SQLConnect`, `SQLDriverConnect`, and `SQLBrowseConnect` functions. Only `SQL_ODBC_VER` can be returned without an open connection. |
+| `08S01` | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| `HY000` | General error | An error occurred for which there was no specific SQLSTATE. The error message returned by `SQLGetDiagRec` in the `*MessageText` argument describes the error and its cause. |
+| `HY001` | Memory allocation error | The driver was unable to allocate memory that is required to support execution or completion of the function. |
+| `HY010` | Function sequence error | (DM) The function was called while `SQLExecute`, `SQLExecDirect`, or `SQLMoreResults` returned `SQL_PARAM_DATA_AVAILABLE` and not all streamed parameters were retrieved. |
+| `HY013` | Memory management error | The function could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| `HY024` | Invalid attribute value | (DM) The `SQL_DRIVER_HSTMT` or `SQL_DRIVER_HDESC` value specified for `InfoValuePtr` was not a valid handle. |
+| `HY090` | Invalid string or buffer length | (DM) The value specified for `BufferLength` was less than 0, or the value specified for `BufferLength` was an odd number when `*InfoValuePtr` was a Unicode string. |
+| `HY096` | Information type out of range | The information type specified in the `InfoType` argument was not valid for the version of ODBC supported by the driver. |
+| `HY117` | Connection is suspended due to unknown transaction state | (DM) Only disconnect and read-only functions are allowed. |
+| `HYC00` | Optional field not implemented | The information type specified in `InfoType` is in the range of information types reserved for driver-specific use, but was not supported by the driver. |
+| `HYT01` | Connection timeout expired | The connection timed out. |
+| `IM001` | Driver does not support this function | (DM) The driver does not support this function. |
+
+The page is internally inconsistent about `HYC00`: the SQLSTATE table says
+"Optional field not implemented", while the Comments paragraph says "Optional
+feature not implemented". The captured driver message also uses "feature". The
+SQLSTATE is `HYC00` either way; only the state is asserted.
+
+### Argument rules
+
+- `ConnectionHandle` - connection handle. An open connection is required,
+  except that `SQL_ODBC_VER` can be returned without one (see `08003`).
+- `InfoType` - type of information.
+- `InfoValuePtr` - pointer to the buffer in which to return the information.
+- `BufferLength` - length of `*InfoValuePtr`. For a character string it must be
+  large enough to hold the null-termination character. If `*InfoValuePtr` is a
+  null pointer, `BufferLength` is ignored. If the information type is not a
+  character string, `BufferLength` is ignored and the driver assumes that
+  `*InfoValuePtr` is the size of the data type indicated by the information
+  type.
+- `StringLengthPtr` - pointer to a buffer in which to return the total number
+  of bytes (excluding the null-termination character) available to return in
+  `*InfoValuePtr`. If `*InfoValuePtr` is a null pointer, `StringLengthPtr`
+  still returns the length. If this is a null pointer, no length is returned.
+
+### Output formats
+
+> The format of the information returned in `*InfoValuePtr` depends on the
+> InfoType requested. SQLGetInfo will return information in one of five
+> different formats: A null-terminated character string; An SQLUSMALLINT value;
+> An SQLUINTEGER bitmask; An SQLUINTEGER value; A SQLUINTEGER binary value.
+
+### Default values for unsupported or inapplicable information types
+
+> A driver must return a value for each information type that is defined in the
+> following tables. If an information type does not apply to the driver or data
+> source, the driver returns one of the values listed in the following table.
+
+| Type of information | Default value |
+|---|---|
+| Character string (`"Y"` or `"N"`) | `"N"` |
+| Character string (not `"Y"` or `"N"`) | Empty string |
+| `SQLUSMALLINT` | 0 |
+| `SQLUINTEGER` bitmask or `SQLUINTEGER` binary value | 0L |
+
+The table does not cover a plain `SQLUINTEGER` value (not a bitmask or binary
+value) or `SQLULEN`. The architect decision fills that gap: 0 at the C width
+the InfoType names (4 bytes for `SQLUINTEGER`, 8 bytes for `SQLULEN` on x64).
+See "Reference-derived rules".
+
+### Information type ranges
+
+> SQLGetInfo returns SQLSTATE HY096 (Invalid argument value) for values of
+> InfoType that are in the range of information types reserved for use by ODBC
+> but are not defined by the version of ODBC supported by the driver. To
+> determine what version of ODBC a driver complies with, an application calls
+> SQLGetInfo with the SQL_DRIVER_ODBC_VER information type. SQLGetInfo returns
+> SQLSTATE HYC00 (Optional feature not implemented) for values of InfoType that
+> are in the range of information types reserved for driver-specific use but
+> are not supported by the driver.
+
+## Defined InfoTypes (ODBC 3.5)
+
+One row per InfoType introduced in ODBC 1.0 through 3.5, including the
+deprecated ODBC 2.x types. The symbol, version, and output format are from the
+reference page's Information Types table; ODBC 2.0 alias names that share one
+numeric value are merged into the ODBC 3.x row. The numeric value is from the
+`windows-sys` 0.61.2 crate's `Windows.Win32.System.Search` module, whose
+constants are generated from the Windows SDK 10.0.26100.0 `um/sql.h` /
+`um/sqlext.h` (`pub const SQL_<NAME>: u32 = <value>u32;`). An alias takes its
+canonical 3.x symbol's value.
+
+**Numeric verification.** Every symbol in the table is present in the
+windows-sys-generated constants, and the values agree with the capture tool's
+`Odbc32.cs` and the captured scenarios. Do not change a row without changing
+the header-backed source.
+
+Output-format legend: `Y/N char` = character string whose only values are
+`"Y"`/`"N"`; `other char` = any other character string; `UINTEGER bitmask`;
+`UINTEGER binary`; `plain UINTEGER` = an `SQLUINTEGER` value that is not a
+bitmask (including enumerated values); `SQLULEN`.
+
+| InfoType (ODBC 2.0 alias) | InfoType # | Introduced | Output format |
+|---|---|---|---|
+| `SQL_ACCESSIBLE_PROCEDURES` | 20 | 1.0 | Y/N char |
+| `SQL_ACCESSIBLE_TABLES` | 19 | 1.0 | Y/N char |
+| `SQL_ACTIVE_ENVIRONMENTS` | 116 | 3.0 | SQLUSMALLINT |
+| `SQL_AGGREGATE_FUNCTIONS` | 169 | 3.0 | UINTEGER bitmask |
+| `SQL_ALTER_DOMAIN` | 117 | 3.0 | UINTEGER bitmask |
+| `SQL_ALTER_TABLE` | 86 | 2.0 | UINTEGER bitmask |
+| `SQL_ASYNC_MODE` | 10021 | 3.0 | plain UINTEGER |
+| `SQL_BATCH_ROW_COUNT` | 120 | 3.0 | UINTEGER bitmask |
+| `SQL_BATCH_SUPPORT` | 121 | 3.0 | UINTEGER bitmask |
+| `SQL_BOOKMARK_PERSISTENCE` | 82 | 2.0 | UINTEGER bitmask |
+| `SQL_CATALOG_LOCATION` (`SQL_QUALIFIER_LOCATION`) | 114 | 2.0 | SQLUSMALLINT |
+| `SQL_CATALOG_NAME` | 10003 | 3.0 | Y/N char |
+| `SQL_CATALOG_NAME_SEPARATOR` (`SQL_QUALIFIER_NAME_SEPARATOR`) | 41 | 1.0 | other char |
+| `SQL_CATALOG_TERM` (`SQL_QUALIFIER_TERM`) | 42 | 1.0 | other char |
+| `SQL_CATALOG_USAGE` (`SQL_QUALIFIER_USAGE`) | 92 | 2.0 | UINTEGER bitmask |
+| `SQL_COLLATION_SEQ` | 10004 | 3.0 | other char |
+| `SQL_COLUMN_ALIAS` | 87 | 2.0 | Y/N char |
+| `SQL_CONCAT_NULL_BEHAVIOR` | 22 | 1.0 | SQLUSMALLINT |
+| `SQL_CONVERT_BIGINT` | 53 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_BINARY` | 54 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_BIT` | 55 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_CHAR` | 56 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_GUID` | 173 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_DATE` | 57 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_DECIMAL` | 58 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_DOUBLE` | 59 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_FLOAT` | 60 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_INTEGER` | 61 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_INTERVAL_YEAR_MONTH` | 124 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_INTERVAL_DAY_TIME` | 123 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_LONGVARBINARY` | 71 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_LONGVARCHAR` | 62 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_NUMERIC` | 63 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_REAL` | 64 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_SMALLINT` | 65 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_TIME` | 66 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_TIMESTAMP` | 67 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_TINYINT` | 68 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_VARBINARY` | 69 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_VARCHAR` | 70 | 1.0 | UINTEGER bitmask |
+| `SQL_CONVERT_FUNCTIONS` | 48 | 1.0 | UINTEGER bitmask |
+| `SQL_CORRELATION_NAME` | 74 | 1.0 | SQLUSMALLINT |
+| `SQL_CREATE_ASSERTION` | 127 | 3.0 | UINTEGER bitmask |
+| `SQL_CREATE_CHARACTER_SET` | 128 | 3.0 | UINTEGER bitmask |
+| `SQL_CREATE_COLLATION` | 129 | 3.0 | UINTEGER bitmask |
+| `SQL_CREATE_DOMAIN` | 130 | 3.0 | UINTEGER bitmask |
+| `SQL_CREATE_SCHEMA` | 131 | 3.0 | UINTEGER bitmask |
+| `SQL_CREATE_TABLE` | 132 | 3.0 | UINTEGER bitmask |
+| `SQL_CREATE_TRANSLATION` | 133 | 3.0 | UINTEGER bitmask |
+| `SQL_CREATE_VIEW` | 134 | 3.0 | UINTEGER bitmask |
+| `SQL_CURSOR_COMMIT_BEHAVIOR` | 23 | 1.0 | SQLUSMALLINT |
+| `SQL_CURSOR_ROLLBACK_BEHAVIOR` | 24 | 1.0 | SQLUSMALLINT |
+| `SQL_CURSOR_SENSITIVITY` | 10001 | 3.0 | plain UINTEGER |
+| `SQL_DATA_SOURCE_NAME` | 2 | 1.0 | other char |
+| `SQL_DATA_SOURCE_READ_ONLY` | 25 | 1.0 | Y/N char |
+| `SQL_DATABASE_NAME` | 16 | 1.0 | other char |
+| `SQL_DATETIME_LITERALS` | 119 | 3.0 | UINTEGER bitmask |
+| `SQL_DBMS_NAME` | 17 | 1.0 | other char |
+| `SQL_DBMS_VER` | 18 | 1.0 | other char |
+| `SQL_DDL_INDEX` | 170 | 3.0 | plain UINTEGER |
+| `SQL_DEFAULT_TXN_ISOLATION` | 26 | 1.0 | plain UINTEGER |
+| `SQL_DESCRIBE_PARAMETER` | 10002 | 3.0 | Y/N char |
+| `SQL_DM_VER` | 171 | 3.0 | other char |
+| `SQL_DRIVER_HDBC` | 3 | 1.0 | SQLULEN |
+| `SQL_DRIVER_HENV` | 4 | 1.0 | SQLULEN |
+| `SQL_DRIVER_HDESC` | 135 | 3.0 | SQLULEN |
+| `SQL_DRIVER_HLIB` | 76 | 2.0 | SQLULEN |
+| `SQL_DRIVER_HSTMT` | 5 | 1.0 | SQLULEN |
+| `SQL_DRIVER_NAME` | 6 | 1.0 | other char |
+| `SQL_DRIVER_ODBC_VER` | 77 | 2.0 | other char |
+| `SQL_DRIVER_VER` | 7 | 1.0 | other char |
+| `SQL_DROP_ASSERTION` | 136 | 3.0 | UINTEGER bitmask |
+| `SQL_DROP_CHARACTER_SET` | 137 | 3.0 | UINTEGER bitmask |
+| `SQL_DROP_COLLATION` | 138 | 3.0 | UINTEGER bitmask |
+| `SQL_DROP_DOMAIN` | 139 | 3.0 | UINTEGER bitmask |
+| `SQL_DROP_SCHEMA` | 140 | 3.0 | UINTEGER bitmask |
+| `SQL_DROP_TABLE` | 141 | 3.0 | UINTEGER bitmask |
+| `SQL_DROP_TRANSLATION` | 142 | 3.0 | UINTEGER bitmask |
+| `SQL_DROP_VIEW` | 143 | 3.0 | UINTEGER bitmask |
+| `SQL_DYNAMIC_CURSOR_ATTRIBUTES1` | 144 | 3.0 | UINTEGER bitmask |
+| `SQL_DYNAMIC_CURSOR_ATTRIBUTES2` | 145 | 3.0 | UINTEGER bitmask |
+| `SQL_EXPRESSIONS_IN_ORDERBY` | 27 | 1.0 | Y/N char |
+| `SQL_FETCH_DIRECTION` (deprecated) | 8 | 2.0 | UINTEGER bitmask |
+| `SQL_FILE_USAGE` | 84 | 2.0 | SQLUSMALLINT |
+| `SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1` | 146 | 3.0 | UINTEGER bitmask |
+| `SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2` | 147 | 3.0 | UINTEGER bitmask |
+| `SQL_GETDATA_EXTENSIONS` | 81 | 2.0 | UINTEGER bitmask |
+| `SQL_GROUP_BY` | 88 | 2.0 | SQLUSMALLINT |
+| `SQL_IDENTIFIER_CASE` | 28 | 1.0 | SQLUSMALLINT |
+| `SQL_IDENTIFIER_QUOTE_CHAR` | 29 | 1.0 | other char |
+| `SQL_INDEX_KEYWORDS` | 148 | 3.0 | UINTEGER bitmask |
+| `SQL_INFO_SCHEMA_VIEWS` | 149 | 3.0 | UINTEGER bitmask |
+| `SQL_INSERT_STATEMENT` | 172 | 3.0 | UINTEGER bitmask |
+| `SQL_INTEGRITY` (`SQL_ODBC_SQL_OPT_IEF`) | 73 | 1.0 | Y/N char |
+| `SQL_KEYSET_CURSOR_ATTRIBUTES1` | 150 | 3.0 | UINTEGER bitmask |
+| `SQL_KEYSET_CURSOR_ATTRIBUTES2` | 151 | 3.0 | UINTEGER bitmask |
+| `SQL_KEYWORDS` | 89 | 2.0 | other char |
+| `SQL_LIKE_ESCAPE_CLAUSE` | 113 | 2.0 | Y/N char |
+| `SQL_LOCK_TYPES` (deprecated) | 78 | 2.0 | UINTEGER bitmask |
+| `SQL_MAX_ASYNC_CONCURRENT_STATEMENTS` | 10022 | 3.0 | plain UINTEGER |
+| `SQL_MAX_BINARY_LITERAL_LEN` | 112 | 2.0 | plain UINTEGER |
+| `SQL_MAX_CATALOG_NAME_LEN` (`SQL_MAX_QUALIFIER_NAME_LEN`) | 34 | 1.0 | SQLUSMALLINT |
+| `SQL_MAX_CHAR_LITERAL_LEN` | 108 | 2.0 | plain UINTEGER |
+| `SQL_MAX_COLUMN_NAME_LEN` | 30 | 1.0 | SQLUSMALLINT |
+| `SQL_MAX_COLUMNS_IN_GROUP_BY` | 97 | 2.0 | SQLUSMALLINT |
+| `SQL_MAX_COLUMNS_IN_INDEX` | 98 | 2.0 | SQLUSMALLINT |
+| `SQL_MAX_COLUMNS_IN_ORDER_BY` | 99 | 2.0 | SQLUSMALLINT |
+| `SQL_MAX_COLUMNS_IN_SELECT` | 100 | 2.0 | SQLUSMALLINT |
+| `SQL_MAX_COLUMNS_IN_TABLE` | 101 | 2.0 | SQLUSMALLINT |
+| `SQL_MAX_CONCURRENT_ACTIVITIES` (`SQL_ACTIVE_STATEMENTS`) | 1 | 1.0 | SQLUSMALLINT |
+| `SQL_MAX_CURSOR_NAME_LEN` | 31 | 1.0 | SQLUSMALLINT |
+| `SQL_MAX_DRIVER_CONNECTIONS` (`SQL_ACTIVE_CONNECTIONS`) | 0 | 1.0 | SQLUSMALLINT |
+| `SQL_MAX_IDENTIFIER_LEN` | 10005 | 3.0 | SQLUSMALLINT |
+| `SQL_MAX_INDEX_SIZE` | 102 | 2.0 | plain UINTEGER |
+| `SQL_MAX_PROCEDURE_NAME_LEN` | 33 | 1.0 | SQLUSMALLINT |
+| `SQL_MAX_ROW_SIZE` | 104 | 2.0 | plain UINTEGER |
+| `SQL_MAX_ROW_SIZE_INCLUDES_LONG` | 103 | 3.0 | Y/N char |
+| `SQL_MAX_SCHEMA_NAME_LEN` (`SQL_MAX_OWNER_NAME_LEN`) | 32 | 1.0 | SQLUSMALLINT |
+| `SQL_MAX_STATEMENT_LEN` | 105 | 2.0 | plain UINTEGER |
+| `SQL_MAX_TABLE_NAME_LEN` | 35 | 1.0 | SQLUSMALLINT |
+| `SQL_MAX_TABLES_IN_SELECT` | 106 | 2.0 | SQLUSMALLINT |
+| `SQL_MAX_USER_NAME_LEN` | 107 | 2.0 | SQLUSMALLINT |
+| `SQL_MULT_RESULT_SETS` | 36 | 1.0 | Y/N char |
+| `SQL_MULTIPLE_ACTIVE_TXN` | 37 | 1.0 | Y/N char |
+| `SQL_NEED_LONG_DATA_LEN` | 111 | 2.0 | Y/N char |
+| `SQL_NON_NULLABLE_COLUMNS` | 75 | 1.0 | SQLUSMALLINT |
+| `SQL_NULL_COLLATION` | 85 | 2.0 | SQLUSMALLINT |
+| `SQL_NUMERIC_FUNCTIONS` | 49 | 1.0 | UINTEGER bitmask |
+| `SQL_ODBC_API_CONFORMANCE` (deprecated) | 9 | 1.0 | SQLUSMALLINT |
+| `SQL_ODBC_INTERFACE_CONFORMANCE` | 152 | 3.0 | plain UINTEGER |
+| `SQL_ODBC_SQL_CONFORMANCE` (deprecated) | 15 | 1.0 | SQLUSMALLINT |
+| `SQL_ODBC_VER` | 10 | 1.0 | other char |
+| `SQL_OJ_CAPABILITIES` | 115 | 2.01 | UINTEGER bitmask |
+| `SQL_ORDER_BY_COLUMNS_IN_SELECT` | 90 | 2.0 | Y/N char |
+| `SQL_OUTER_JOINS` | 38 | 1.0 | other char |
+| `SQL_PARAM_ARRAY_ROW_COUNTS` | 153 | 3.0 | plain UINTEGER |
+| `SQL_PARAM_ARRAY_SELECTS` | 154 | 3.0 | plain UINTEGER |
+| `SQL_POS_OPERATIONS` | 79 | 2.0 | UINTEGER bitmask |
+| `SQL_POSITIONED_STATEMENTS` (deprecated) | 80 | 2.0 | UINTEGER bitmask |
+| `SQL_PROCEDURE_TERM` | 40 | 1.0 | other char |
+| `SQL_PROCEDURES` | 21 | 1.0 | Y/N char |
+| `SQL_QUOTED_IDENTIFIER_CASE` | 93 | 2.0 | SQLUSMALLINT |
+| `SQL_ROW_UPDATES` | 11 | 1.0 | Y/N char |
+| `SQL_SCHEMA_TERM` (`SQL_OWNER_TERM`) | 39 | 1.0 | other char |
+| `SQL_SCHEMA_USAGE` (`SQL_OWNER_USAGE`) | 91 | 2.0 | UINTEGER bitmask |
+| `SQL_SCROLL_CONCURRENCY` (deprecated) | 43 | 2.0 | UINTEGER bitmask |
+| `SQL_SCROLL_OPTIONS` | 44 | 1.0 | UINTEGER bitmask |
+| `SQL_SEARCH_PATTERN_ESCAPE` | 14 | 1.0 | other char |
+| `SQL_SERVER_NAME` | 13 | 1.0 | other char |
+| `SQL_SPECIAL_CHARACTERS` | 94 | 2.0 | other char |
+| `SQL_SQL_CONFORMANCE` | 118 | 3.0 | plain UINTEGER |
+| `SQL_SQL92_DATETIME_FUNCTIONS` | 155 | 3.0 | UINTEGER bitmask |
+| `SQL_SQL92_FOREIGN_KEY_DELETE_RULE` | 156 | 3.0 | UINTEGER bitmask |
+| `SQL_SQL92_FOREIGN_KEY_UPDATE_RULE` | 157 | 3.0 | UINTEGER bitmask |
+| `SQL_SQL92_GRANT` | 158 | 3.0 | UINTEGER bitmask |
+| `SQL_SQL92_NUMERIC_VALUE_FUNCTIONS` | 159 | 3.0 | UINTEGER bitmask |
+| `SQL_SQL92_PREDICATES` | 160 | 3.0 | UINTEGER bitmask |
+| `SQL_SQL92_RELATIONAL_JOIN_OPERATORS` | 161 | 3.0 | UINTEGER bitmask |
+| `SQL_SQL92_REVOKE` | 162 | 3.0 | UINTEGER bitmask |
+| `SQL_SQL92_ROW_VALUE_CONSTRUCTOR` | 163 | 3.0 | UINTEGER bitmask |
+| `SQL_SQL92_STRING_FUNCTIONS` | 164 | 3.0 | UINTEGER bitmask |
+| `SQL_SQL92_VALUE_EXPRESSIONS` | 165 | 3.0 | UINTEGER bitmask |
+| `SQL_STANDARD_CLI_CONFORMANCE` | 166 | 3.0 | UINTEGER bitmask |
+| `SQL_STATIC_CURSOR_ATTRIBUTES1` | 167 | 3.0 | UINTEGER bitmask |
+| `SQL_STATIC_CURSOR_ATTRIBUTES2` | 168 | 3.0 | UINTEGER bitmask |
+| `SQL_STATIC_SENSITIVITY` (deprecated) | 83 | 2.0 | UINTEGER bitmask |
+| `SQL_STRING_FUNCTIONS` | 50 | 1.0 | UINTEGER bitmask |
+| `SQL_SUBQUERIES` | 95 | 2.0 | UINTEGER bitmask |
+| `SQL_SYSTEM_FUNCTIONS` | 51 | 1.0 | UINTEGER bitmask |
+| `SQL_TABLE_TERM` | 45 | 1.0 | other char |
+| `SQL_TIMEDATE_ADD_INTERVALS` | 109 | 2.0 | UINTEGER bitmask |
+| `SQL_TIMEDATE_DIFF_INTERVALS` | 110 | 2.0 | UINTEGER bitmask |
+| `SQL_TIMEDATE_FUNCTIONS` | 52 | 1.0 | UINTEGER bitmask |
+| `SQL_TXN_CAPABLE` | 46 | 1.0 | SQLUSMALLINT |
+| `SQL_TXN_ISOLATION_OPTION` | 72 | 1.0 | UINTEGER bitmask |
+| `SQL_UNION` | 96 | 2.0 | UINTEGER bitmask |
+| `SQL_USER_NAME` | 47 | 1.0 | other char |
+| `SQL_XOPEN_CLI_YEAR` | 10000 | 3.0 | other char |
+
+Row count: 178.
+
+### Not defined by 3.5 (HY096)
+
+These three are introduced in ODBC 3.8, so an ODBC 3.5 driver treats their
+values as ODBC-reserved and undefined (`SQL_ERROR`/`HY096`). Their values
+(10023, 10025, and 10024) fall in the ODBC-reserved 10000-19999 block.
+
+- `SQL_ASYNC_DBC_FUNCTIONS` (3.8, 10023, plain `SQLUINTEGER`)
+- `SQL_ASYNC_NOTIFICATION` (3.8, 10025, plain `SQLUINTEGER`)
+- `SQL_DRIVER_AWARE_POOLING_SUPPORTED` (3.8, 10024, plain `SQLUINTEGER`)
 
 ## Scope of this slice
 
-The host implements these eight information types:
+The host keeps these eight implemented values:
 
 | InfoType | Value | Output | Owner |
 |---|---|---|---|
 | `SQL_ACTIVE_STATEMENTS` (ODBC 2.0 alias) | 1 | `SQLUSMALLINT` | host |
+| `SQL_MAX_CONCURRENT_ACTIVITIES` | 1 | `SQLUSMALLINT` | host |
 | `SQL_DRIVER_NAME` | 6 | character string | host |
 | `SQL_DRIVER_VER` | 7 | character string | host |
 | `SQL_DBMS_NAME` | 17 | character string | sidecar (forwarded) |
 | `SQL_DBMS_VER` | 18 | character string | sidecar (forwarded) |
-| `SQL_MAX_CONCURRENT_ACTIVITIES` | 1 | `SQLUSMALLINT` | host |
 | `SQL_DRIVER_ODBC_VER` | 77 | character string | host |
 | `SQL_GETDATA_EXTENSIONS` | 81 | `SQLUINTEGER` bitmask | host |
 
-Every other InfoType is answered `SQL_ERROR`/`HYC00` in this slice. This is the
-reference's answer for driver-specific values the driver does not support and
-matches the captured InfoType 9999. The reference's default-value rule for
-ODBC-3.5-defined-but-unimplemented types, and the `HY096` distinction for
-ODBC-reserved values the supported version does not define, are deferred
-(`docs/deferred.md`).
+The eight information types implemented before this slice keep their current
+values. This slice adds the reference's three-way classification for every
+other `InfoType`:
 
-`SQL_DBMS_NAME` and `SQL_DBMS_VER` cross the process boundary through a new
-`get_info` request; the host forwards them to the sidecar. Everything else is
-host-local.
+1. **Defined by the supported ODBC version (3.5; the driver reports
+   `"03.52"`) but inapplicable** - `SQL_SUCCESS` with the reference default at
+   the InfoType's output width.
+2. **ODBC-reserved range, not defined by ODBC 3.5** - `SQL_ERROR`/`HY096`.
+3. **Driver-specific range, unsupported by the driver** - `SQL_ERROR`/`HYC00`.
 
-Captured SQL Server values are driver/back-end specific and are **not**
-asserted: every scenario matches only `return` (plus `sql_state` where an error
-or warning is the point). The values the host must return are pinned by a
-host-only conformance test the coder writes (see "Host-only conformance test").
+The numeric ranges come from `um/sql.h`, read through the
+windows-sys-generated constants: `SQL_INFO_FIRST` 0 and `SQL_INFO_LAST` 114
+bound the ODBC 1.0/2.0 low block, which remains ODBC-reserved through 999;
+`SQL_INFO_DRIVER_START` 1000 begins the driver-specific low block, which ends
+at 9999. ODBC 3.x-defined types occupy the 10000-19999 block (for example the
+repo-verified `SQL_ASYNC_MODE` 10021), and 20000 and above is driver-specific
+again. The reference page states that both kinds of range exist but gives no
+numbers. A driver-specific value the driver actually supports would return its
+own value, but this driver supports none in that range.
+
+`SQL_DBMS_NAME` and `SQL_DBMS_VER` cross the process boundary through the
+`get_info` request; everything else is host-local.
 
 ## Scenarios
 
 All scenarios live in `tools/sqlserver-baseline/Scenarios/InfoScenarios.cs`
 and are appended to `Catalog.All` after `Bind`.
 
-- `get_info_driver_name` — connected, `SQL_DRIVER_NAME`, 256-byte buffer;
-  success returns a character string.
-- `get_info_driver_ver` — `SQL_DRIVER_VER`; character string.
-- `get_info_driver_odbc_ver` — `SQL_DRIVER_ODBC_VER`; character string the
-  driver controls (the DM does not rewrite it).
-- `get_info_dbms_name` — `SQL_DBMS_NAME`; character string from the sidecar.
-- `get_info_dbms_ver` — `SQL_DBMS_VER`; character string from the sidecar.
-- `get_info_getdata_extensions` — `SQL_GETDATA_EXTENSIONS`; `SQLUINTEGER`
-  bitmask, `BufferLength` 4.
-- `get_info_max_concurrent_activities` — `SQL_MAX_CONCURRENT_ACTIVITIES`;
-  `SQLUSMALLINT`, `BufferLength` 2.
-- `get_info_active_statements` — the ODBC 2.0 alias for
-  `SQL_MAX_CONCURRENT_ACTIVITIES`; also `SQLUSMALLINT`. The rename kept the
-  value, so both names send InfoType 1; the step records the alias symbol the
-  scenario intends.
-- `get_info_name_truncated` — `SQL_DRIVER_NAME` in a 4-byte buffer; the
-  driver keeps three bytes plus the terminator and returns
-  `SQL_SUCCESS_WITH_INFO`/`01004` with the untruncated length.
-- `get_info_buffer_length_zero` — `SQL_DRIVER_NAME` with `BufferLength` 0; the
-  capture is `SQL_SUCCESS` with no text and the available length (no SQLSTATE).
-- `get_info_null_info_value` — `SQL_DRIVER_NAME` with a null `InfoValuePtr`;
-  the reference defines success with only `StringLengthPtr` written.
-- `get_info_invalid_info_type` — InfoType 9999; the capture is
-  `SQL_ERROR`/`HYC00` (see Conflicts).
-- `get_info_before_connect` — allocated but not connected DBC; DM-screened
-  `08003`. The host answers host-owned values before the first connect for the
-  DM's classification probe; see Connection state and the host-only test.
-- `get_info_after_disconnect` — connect, disconnect, then `SQLGetInfo`;
-  DM-screened `08003`.
-- `get_info_negative_buffer_length` — `SQL_DRIVER_NAME` with
-  `BufferLength` -1; DM-screened `HY090`.
-- `get_info_invalid_handle` — null connection handle; DM-screened
-  `SQL_INVALID_HANDLE`.
+- `get_info_driver_name` - connected, `SQL_DRIVER_NAME`, 256-byte buffer; success returns a character string.
+- `get_info_driver_ver` - `SQL_DRIVER_VER`; character string.
+- `get_info_driver_odbc_ver` - `SQL_DRIVER_ODBC_VER`; character string the driver controls (the DM does not rewrite it).
+- `get_info_dbms_name` - `SQL_DBMS_NAME`; character string from the sidecar.
+- `get_info_dbms_ver` - `SQL_DBMS_VER`; character string from the sidecar.
+- `get_info_getdata_extensions` - `SQL_GETDATA_EXTENSIONS`; `SQLUINTEGER` bitmask, `BufferLength` 4.
+- `get_info_max_concurrent_activities` - `SQL_MAX_CONCURRENT_ACTIVITIES`; `SQLUSMALLINT`, `BufferLength` 2.
+- `get_info_active_statements` - the ODBC 2.0 alias for `SQL_MAX_CONCURRENT_ACTIVITIES`; also `SQLUSMALLINT`; the rename kept the value, so both names send InfoType 1.
+- `get_info_name_truncated` - `SQL_DRIVER_NAME` in a 4-byte buffer; keeps three bytes plus the terminator and returns `SQL_SUCCESS_WITH_INFO`/`01004` with the untruncated length.
+- `get_info_buffer_length_zero` - `SQL_DRIVER_NAME` with `BufferLength` 0; success with no text and the available length.
+- `get_info_null_info_value` - `SQL_DRIVER_NAME` with a null `InfoValuePtr`; success with only `StringLengthPtr` written.
+- `get_info_invalid_info_type` - InfoType 9999 (driver-specific range); `SQL_ERROR`/`HYC00`.
+- `get_info_before_connect` - allocated but not connected DBC; DM-screened `08003`.
+- `get_info_after_disconnect` - connect, disconnect, then `SQLGetInfo`; DM-screened `08003`.
+- `get_info_negative_buffer_length` - `SQL_DRIVER_NAME` with `BufferLength` -1; DM-screened `HY090`.
+- `get_info_invalid_handle` - null connection handle; DM-screened `SQL_INVALID_HANDLE`.
+- `get_info_default_row_updates_yn` - `SQL_ROW_UPDATES` (11), Y/N character category; inapplicable default is `"N"`.
+- `get_info_default_search_pattern_escape` - `SQL_SEARCH_PATTERN_ESCAPE` (14), other-character category; inapplicable default is the empty string.
+- `get_info_default_max_driver_connections` - `SQL_MAX_DRIVER_CONNECTIONS` (0), `SQLUSMALLINT` category; inapplicable default is 0 at 2 bytes.
+- `get_info_default_string_functions` - `SQL_STRING_FUNCTIONS` (50), `SQLUINTEGER` bitmask category; inapplicable default is 0L at 4 bytes.
+- `get_info_default_async_mode` - `SQL_ASYNC_MODE` (10021, ODBC 3.0), plain `SQLUINTEGER` (not in the fallback table); architect default 0 at 4 bytes.
+- `get_info_default_driver_hdbc` - `SQL_DRIVER_HDBC` (3, ODBC 1.0), `SQLULEN` (not in the fallback table); architect default 0 at 8 bytes. The Driver Manager implements this type alone, so the capture never reaches the driver and the scenario never replays; the host direct-FFI default is pinned by the host-only test.
+- `get_info_reserved_undefined_info_type` - 999, a literal value in the ODBC-reserved low block 0-999 (`SQL_INFO_LAST` is 114 and `SQL_INFO_DRIVER_START` is 1000), undefined by ODBC 3.5; the reference requires `SQL_ERROR`/`HY096`.
+- `get_info_driver_specific_info_type` - `SQL_INFO_DRIVER_START` (1000), the first driver-specific value, unsupported; `SQL_ERROR`/`HYC00`.
 
 ## Expected outcomes
 
 Captured from the SQL Server ODBC driver (`SQLSRV32.DLL` 10.00.26100 in this
-environment). The `Match` column is the fixture's matcher policy; `result`
-is never matched.
+environment). The `Match` column is the fixture's matcher policy; `result` is
+never matched.
 
 | Scenario | InfoType | Buffer | Return | SQLSTATE | Match | Classification |
 |---|---|---|---|---|---|---|
-| `get_info_driver_name` | 6 | 256 | `SQL_SUCCESS` | — | return | flex / portable |
-| `get_info_driver_ver` | 7 | 256 | `SQL_SUCCESS` | — | return | flex / portable |
-| `get_info_driver_odbc_ver` | 77 | 256 | `SQL_SUCCESS` | — | return | flex / portable |
-| `get_info_dbms_name` | 17 | 256 | `SQL_SUCCESS` | — | return | flex / portable |
-| `get_info_dbms_ver` | 18 | 256 | `SQL_SUCCESS` | — | return | flex / portable |
-| `get_info_getdata_extensions` | 81 | 4 | `SQL_SUCCESS` | — | return | flex / portable |
-| `get_info_max_concurrent_activities` | 1 | 2 | `SQL_SUCCESS` | — | return | flex / portable |
-| `get_info_active_statements` | 1 | 2 | `SQL_SUCCESS` | — | return | flex / portable |
+| `get_info_driver_name` | 6 | 256 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_driver_ver` | 7 | 256 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_driver_odbc_ver` | 77 | 256 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_dbms_name` | 17 | 256 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_dbms_ver` | 18 | 256 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_getdata_extensions` | 81 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_max_concurrent_activities` | 1 | 2 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_active_statements` | 1 | 2 | `SQL_SUCCESS` | - | return | flex / portable |
 | `get_info_name_truncated` | 6 | 4 | `SQL_SUCCESS_WITH_INFO` | `01004` | return, sql_state | flex / portable |
-| `get_info_buffer_length_zero` | 6 | 0 | `SQL_SUCCESS` | — | return | flex / portable |
-| `get_info_null_info_value` | 6 | 256 (null ptr) | `SQL_SUCCESS` | — | return | flex / portable |
+| `get_info_buffer_length_zero` | 6 | 0 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_null_info_value` | 6 | 256 (null ptr) | `SQL_SUCCESS` | - | return | flex / portable |
 | `get_info_invalid_info_type` | 9999 | 256 | `SQL_ERROR` | `HYC00` | return, sql_state | flex / portable |
 | `get_info_before_connect` | 6 | 256 | `SQL_ERROR` | `08003` | return, sql_state | flex / dm |
 | `get_info_after_disconnect` | 6 | 256 | `SQL_ERROR` | `08003` | return, sql_state | flex / dm |
 | `get_info_negative_buffer_length` | 6 | -1 | `SQL_ERROR` | `HY090` | return, sql_state | flex / dm |
-| `get_info_invalid_handle` | 6 | 256 | `SQL_INVALID_HANDLE` | — | return | flex / dm |
+| `get_info_invalid_handle` | 6 | 256 | `SQL_INVALID_HANDLE` | - | return | flex / dm |
+| `get_info_default_row_updates_yn` | 11 | 256 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_default_search_pattern_escape` | 14 | 256 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_default_max_driver_connections` | 0 | 2 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_default_string_functions` | 50 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_default_async_mode` | 10021 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
+| `get_info_default_driver_hdbc` | 3 | 8 | `SQL_SUCCESS` | - | return | flex / dm |
+| `get_info_reserved_undefined_info_type` | 999 | 256 | `SQL_ERROR` | `HYC00` (capture) | return, sql_state | flex / portable |
+| `get_info_driver_specific_info_type` | 1000 | 256 | `SQL_ERROR` | `HYC00` | return, sql_state | flex / portable |
 
 Values recorded for reference only (never matched):
 
@@ -128,157 +446,216 @@ Values recorded for reference only (never matched):
 | `get_info_name_truncated` | text `"SQL"`, `stringLength` 24 (DM wide-byte artifact) |
 | `get_info_buffer_length_zero` | text `""`, `stringLength` 24 (DM wide-byte artifact) |
 | `get_info_null_info_value` | `stringLength` 24 (DM wide-byte artifact) |
+| `get_info_default_row_updates_yn` | text `"N"`, `stringLength` 1 |
+| `get_info_default_search_pattern_escape` | text `"\\"`, `stringLength` 1 |
+| `get_info_default_max_driver_connections` | value 0, `stringLength` 2 |
+| `get_info_default_string_functions` | value 5242879, `stringLength` 4 |
+| `get_info_default_async_mode` | value 2 (`SQL_AM_STATEMENT`), `stringLength` 4 |
+| `get_info_default_driver_hdbc` | value 2689641324720, `stringLength` 8 |
+| `get_info_reserved_undefined_info_type` | `HYC00`, native 0, "Optional feature not implemented" |
+| `get_info_driver_specific_info_type` | `HYC00`, native 0, "Optional feature not implemented" |
 
 ## Reference-derived rules
 
-- **Output formats.** `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`,
-  `SQL_DBMS_NAME`, `SQL_DBMS_VER`, and `SQL_DRIVER_ODBC_VER` are
-  null-terminated character strings. `SQL_MAX_CONCURRENT_ACTIVITIES` and its
-  ODBC 2.0 alias `SQL_ACTIVE_STATEMENTS` are `SQLUSMALLINT` values.
-  `SQL_GETDATA_EXTENSIONS` is an `SQLUINTEGER` bitmask.
+- **Default values.** For an information type defined by the supported ODBC
+  version (3.5) that does not apply, return `SQL_SUCCESS` with the reference
+  default at the InfoType's C width: Y/N character -> `"N"` (length 1, plus
+  terminator); other character -> empty string (length 0, plus terminator);
+  `SQLUSMALLINT` -> 0 (2 bytes); `SQLUINTEGER` bitmask or binary -> 0L
+  (4 bytes). The plain-`SQLUINTEGER` default (0 at 4 bytes) and `SQLULEN`
+  default (0 at 8 bytes on x64) are the architect decision for the two formats
+  the reference table omits. `StringLengthPtr` reports the written width
+  (2/4/8) for numeric output.
+- **InfoType ranges.** `um/sql.h`, read through the windows-sys-generated
+  constants, defines `SQL_INFO_FIRST` 0, `SQL_INFO_LAST` 114, and
+  `SQL_INFO_DRIVER_START` 1000. The ODBC-reserved blocks are 0-999 and
+  10000-19999 (the ODBC 3.x definitions; `SQL_ASYNC_MODE` 10021 is
+  repo-verified); a value there that ODBC 3.5 does not define is
+  `SQL_ERROR`/`HY096`. The driver-specific blocks are 1000-9999 and 20000 and
+  above; an unsupported value there is `SQL_ERROR`/`HYC00`. The reference page
+  gives no numeric boundary. `InfoType` is an unsigned `SQLUSMALLINT`, so there
+  are no negative values.
+- **Defined InfoTypes.** The host needs a catalog of the ODBC 3.5 information
+  types with their ODBC version and output format, keyed by the numeric values
+  in `um/sql.h`/`um/sqlext.h`. The reference page's "Information Types" table
+  is the source for the version and format; the coder fetches the page only if
+  the digest leaves a question open.
+- **Output formats.** `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`, `SQL_DBMS_NAME`,
+  `SQL_DBMS_VER`, and `SQL_DRIVER_ODBC_VER` are null-terminated character
+  strings. `SQL_MAX_CONCURRENT_ACTIVITIES` and `SQL_ACTIVE_STATEMENTS` are
+  `SQLUSMALLINT`. `SQL_GETDATA_EXTENSIONS` is an `SQLUINTEGER` bitmask.
+  `SQL_ASYNC_MODE` is a plain `SQLUINTEGER` value. `SQL_DRIVER_HDBC` is
+  `SQLULEN`.
 - **BufferLength.** Used only for character output; must not be negative.
   For numeric output it is ignored and the driver assumes the C width named by
-  the InfoType.
+  the InfoType. A null `InfoValuePtr` ignores it.
 - **StringLengthPtr.** The total number of bytes available excluding the
   terminator, even when `InfoValuePtr` is NULL. On character truncation the
   driver writes `BufferLength - 1` bytes plus a terminator and reports the
   untruncated length with `SQL_SUCCESS_WITH_INFO`/`01004`.
-- **Null InfoValuePtr.** Reference-defined: no value is written, but
-  `StringLengthPtr` still receives the available length; the return is
-  `SQL_SUCCESS`.
 - **Connection state.** Forwarded values (`SQL_DBMS_NAME`, `SQL_DBMS_VER`)
   need an open connection; before connect and after disconnect the reference's
   `08003` applies. Host-owned values are available on an
   allocated-but-never-connected DBC because the Windows DM probes
   `SQL_DRIVER_ODBC_VER` before connect to classify the driver as ODBC 3.x;
   this is a documented DM-required deviation from the reference's
-  open-connection rule. After a successful connect and a later disconnect,
-  `08003` applies again. The Windows DM screens its own pre-connect paths.
+  open-connection rule. After a later disconnect, `08003` applies again.
 - **Error precedence.** A negative `BufferLength` is `HY090` for character
   output with a non-null `InfoValuePtr` (DM-screened); numeric output and a
   null `InfoValuePtr` ignore `BufferLength`. A null handle is
-  `SQL_INVALID_HANDLE` (DM-screened). Values in the ODBC-reserved range that
-  the supported version does not define are `HY096`; driver-specific values
-  the driver does not support are `HYC00`.
-- **Default values.** For an information type defined by the supported ODBC
-  version that does not apply, the driver returns `"N"`, an empty string, `0`,
-  or `0L`. Deferred in this slice (see Conflicts).
+  `SQL_INVALID_HANDLE` (DM-screened). The `HY096`/`HYC00` range check applies
+  to the InfoType numeric value; an InfoType with a valid range but a null
+  `InfoValuePtr` still succeeds with the default length.
 
 ## Replay plan
 
-- **`DriverApi` surface.** The coder chooses the shape of
-  `DriverApi::get_info`; the harness needs a call taking the DBC handle, the
-  numeric InfoType, a mutable output buffer, `BufferLength`, and returning the
-  return code plus the `StringLengthPtr` value (and reading the buffer as the
+- **`DriverApi` surface.** `DriverApi::get_info` takes the DBC handle, the
+  numeric InfoType, a mutable output buffer, and `BufferLength`, and returns
+  the return code plus the `StringLengthPtr` value (and reads the buffer as the
   InfoType's C width).
 - **Call decoding.** The step args are `handle` (`"dbc"`/`"null"`),
   `infoType` (the numeric value, authoritative), `infoTypeName` (the symbolic
-  name; map it to the same number for readability/validation),
-  `bufferLength`, and `infoValue: "null"` when a null `InfoValuePtr` was
-  passed. `diagnostic` records which diagnostic record the asserted SQLSTATE
-  came from, as elsewhere. Numeric reads use `SQLUSMALLINT` (2 bytes) for
-  InfoType 1 and `SQLUINTEGER` (4 bytes) for InfoType 81; character reads use
+  name, mapped to the same number for readability/validation), `bufferLength`,
+  and `infoValue: "null"` when a null `InfoValuePtr` was passed. `diagnostic`
+  records which diagnostic record the asserted SQLSTATE came from. Numeric
+  reads use `SQLUSMALLINT` (2 bytes) or `SQLUINTEGER` (4 bytes) by InfoType,
+  and `SQLULEN` (8 bytes) for `SQL_DRIVER_HDBC`; character reads use
   `BufferLength`.
-- **Replay test location/filter.** The existing runner in
-  `test-harness/src/function_baseline_replay.rs` replays every
-  `replay == "flex" && portability == "portable"` scenario. Add `"SQLGetInfo"`
-  to `SUPPORTED_CALLS` and an `execute_step` arm when the entrypoint lands;
-  the capture already lists it in `KNOWN_CALLS`.
-- **PENDING_REPLAY.** No explicit entries are added by this fixture commit.
-  `SQLGetInfo` is in `KNOWN_CALLS` but not `SUPPORTED_CALLS`, so all twelve
-  flex/portable scenarios are auto-pending on the missing mapping and the
-  harness tests stay green.
-- **Mock/sidecar.** `SQL_DBMS_NAME`/`SQL_DBMS_VER` are forwarded to the
-  sidecar; the mock sidecar must answer the new `get_info` request for those
-  two scenarios to replay. Host-local types never cross the wire.
+- **Replay test location/filter.** `test-harness/src/function_baseline_replay.rs`
+  replays every `replay == "flex" && portability == "portable"` scenario.
+  `SQLGetInfo` is already in `SUPPORTED_CALLS`; the default scenarios use the
+  same `execute_step` arm.
+- **PENDING_REPLAY entries added by this fixture.** Five explicit entries,
+  each red today because the host still returns `SQL_ERROR`/`HYC00` where the
+  capture is `SQL_SUCCESS`:
+  `get_info_default_row_updates_yn`,
+  `get_info_default_search_pattern_escape`,
+  `get_info_default_max_driver_connections`,
+  `get_info_default_string_functions`, and
+  `get_info_default_async_mode`. Each reason names the reference default the
+  host must return. Remove each entry when the defaults slice lands and the
+  scenario replays green.
+- **No PENDING_REPLAY entries removed.** `get_info_invalid_info_type` and
+  `get_info_driver_specific_info_type` are already golden.
+- **Mock/sidecar.** `SQL_DBMS_NAME`/`SQL_DBMS_VER` are forwarded; the mock
+  sidecar answers the `get_info` request. Defaults, `HY096`, and `HYC00` are
+  host-local and never cross the wire.
 - **Assertions.** `step_matches`; `match` is `["return"]` for success and
-  `["return", "sql_state"]` for the truncation, invalid-type, and error
+  `["return", "sql_state"]` for the truncation, invalid-type, and range-error
   scenarios. No `result` field is matched.
 
 Per-scenario replay outcome:
 
-| Scenario | Now | After `SQLGetInfo` lands |
+| Scenario | Now | After this slice lands |
 |---|---|---|
-| `get_info_driver_name` | pending (no mapping) | green |
-| `get_info_driver_ver` | pending | green |
-| `get_info_driver_odbc_ver` | pending | green |
-| `get_info_dbms_name` | pending | green (needs mock `get_info`) |
-| `get_info_dbms_ver` | pending | green (needs mock `get_info`) |
-| `get_info_getdata_extensions` | pending | green |
-| `get_info_max_concurrent_activities` | pending | green |
-| `get_info_active_statements` | pending | green |
-| `get_info_name_truncated` | pending | green |
-| `get_info_buffer_length_zero` | pending | green |
-| `get_info_null_info_value` | pending | green |
-| `get_info_invalid_info_type` | pending | green (the host returns HYC00 for an unsupported InfoType) |
-| `get_info_before_connect` | never replays (dm) | never replays; host-only test pins host-owned values succeeding pre-connect and forwarded values `08003` |
+| `get_info_driver_name` | green | green; value unchanged |
+| `get_info_driver_ver` | green | green; value unchanged |
+| `get_info_driver_odbc_ver` | green | green; value unchanged |
+| `get_info_dbms_name` | green | green; value unchanged |
+| `get_info_dbms_ver` | green | green; value unchanged |
+| `get_info_getdata_extensions` | green | green; value unchanged |
+| `get_info_max_concurrent_activities` | green | green; value unchanged |
+| `get_info_active_statements` | green | green; value unchanged |
+| `get_info_name_truncated` | green | green |
+| `get_info_buffer_length_zero` | green | green |
+| `get_info_null_info_value` | green | green |
+| `get_info_invalid_info_type` (9999) | green (`HYC00`) | green (`HYC00`) |
+| `get_info_before_connect` | never replays (dm) | never replays; host-only test pins `08003` |
 | `get_info_after_disconnect` | never replays (dm) | never replays; host-only test pins `08003` |
 | `get_info_negative_buffer_length` | never replays (dm) | never replays; host-only test pins `HY090` |
 | `get_info_invalid_handle` | never replays (dm) | never replays; host-only test pins `SQL_INVALID_HANDLE` |
+| `get_info_default_row_updates_yn` | `PENDING_REPLAY` (host `HYC00`) | green (`SQL_SUCCESS`, `"N"`); remove the entry |
+| `get_info_default_search_pattern_escape` | `PENDING_REPLAY` (host `HYC00`) | green (`SQL_SUCCESS`, `""`); remove the entry |
+| `get_info_default_max_driver_connections` | `PENDING_REPLAY` (host `HYC00`) | green (`SQL_SUCCESS`, 0); remove the entry |
+| `get_info_default_string_functions` | `PENDING_REPLAY` (host `HYC00`) | green (`SQL_SUCCESS`, 0L); remove the entry |
+| `get_info_default_async_mode` | `PENDING_REPLAY` (host `HYC00`) | green (`SQL_SUCCESS`, 0); remove the entry |
+| `get_info_default_driver_hdbc` | never replays (dm) | never replays; host-only test pins the `SQLULEN` default |
+| `get_info_reserved_undefined_info_type` (999) | green (host `HYC00` matches the capture) | red: the host follows the reference `HY096`, the capture is the deviation; move it to `PENDING_REPLAY` |
+| `get_info_driver_specific_info_type` (1000) | green | green (`HYC00`) |
 
 ## Host-only conformance test
 
-The coder writes a direct-FFI conformance test (for example
-`test-harness/tests/connection_get_info.rs`) that pins the host-defined values
-and the DM-screened reference behavior, because the SQL Server capture cannot
-portably assert them:
+The coder extends the direct-FFI conformance test (for example
+`test-harness/tests/connection_get_info.rs`) to pin behavior the SQL Server
+capture cannot portably assert:
 
-- `SQL_DRIVER_NAME` → `"flex_odbc.dll"`.
-- `SQL_DRIVER_VER` → the crate version in `##.##.####` form (the workspace
-  version is `0.1.0`, so `"00.01.0000"`), optionally with a description
-  appended.
-- `SQL_DRIVER_ODBC_VER` → `"03.52"` (the project's ODBC 3.5 conformance
-  target; the reference's `"03.00"` example is for an ODBC 3.0 driver).
-- `SQL_GETDATA_EXTENSIONS` → `SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER == 3`.
-- `SQL_MAX_CONCURRENT_ACTIVITIES` and `SQL_ACTIVE_STATEMENTS` (both InfoType
-  1) → `SQLUSMALLINT` `1` (roadmap D17).
+- The eight existing values are unchanged:
+  `SQL_DRIVER_NAME` -> `"flex_odbc.dll"`; `SQL_DRIVER_VER` -> the crate
+  version in `##.##.####` form; `SQL_DRIVER_ODBC_VER` -> `"03.52"`;
+  `SQL_GETDATA_EXTENSIONS` -> `SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER == 3`;
+  `SQL_MAX_CONCURRENT_ACTIVITIES`/`SQL_ACTIVE_STATEMENTS` -> `SQLUSMALLINT` 1;
+  the sidecar-backed names -> forwarded values.
+- Defaults per category: `SQL_ROW_UPDATES` -> `"N"` with `StringLengthPtr` 1;
+  `SQL_SEARCH_PATTERN_ESCAPE` -> empty string with length 0;
+  `SQL_MAX_DRIVER_CONNECTIONS` -> `SQLUSMALLINT` 0 with length 2;
+  `SQL_STRING_FUNCTIONS` -> `SQLUINTEGER` 0 with length 4;
+  `SQL_ASYNC_MODE` -> plain `SQLUINTEGER` 0 with length 4;
+  `SQL_DRIVER_HDBC` -> `SQLULEN` 0 with length 8 (direct FFI; the DM intercepts
+  this type in the DM path).
+- Every other ODBC 3.5-defined-but-inapplicable InfoType follows the same
+  default rule at its named width. A value in the reserved blocks (0-999 or
+  10000-19999) that ODBC 3.5 does not define (for example 999) ->
+  `SQL_ERROR`/`HY096`. A value in the driver-specific blocks (1000-9999 or
+  20000 and above) that the driver does not support (for example 1000 and
+  9999) -> `SQL_ERROR`/`HYC00`.
 - Character semantics: a too-small buffer is `SQL_SUCCESS_WITH_INFO`/`01004`
-  with the untruncated **ANSI** byte length in `StringLengthPtr`; a null
-  `InfoValuePtr` is `SQL_SUCCESS` with the length and no value; `BufferLength`
-  0 is `SQL_SUCCESS` with the length and no text.
+  with the untruncated **ANSI** byte length; a null `InfoValuePtr` is
+  `SQL_SUCCESS` with the length and no value; `BufferLength` 0 is
+  `SQL_SUCCESS` with the length and no text.
 - Numeric semantics: `BufferLength` is ignored; the buffer is read as
-  `SQLUSMALLINT`/`SQLUINTEGER` by InfoType.
-- Unimplemented InfoTypes → `SQL_ERROR`/`HYC00` in this slice.
+  `SQLUSMALLINT`/`SQLUINTEGER`/`SQLULEN` by InfoType.
 - Direct-FFI error paths the DM screens: forwarded values on an
-  unconnected/after-disconnect connection → `SQL_ERROR`/`08003`; host-owned
-  values are available before the first connect (the DM classification probe)
-  and are `08003` after a later disconnect; a negative `BufferLength` on
-  character output with a non-null `InfoValuePtr` → `SQL_ERROR`/`HY090`
-  (numeric output and a null `InfoValuePtr` ignore it); null connection handle
-  → `SQL_INVALID_HANDLE`.
+  unconnected/after-disconnect connection -> `SQL_ERROR`/`08003`; host-owned
+  values are available before the first connect and are `08003` after a later
+  disconnect; a negative `BufferLength` on character output with a non-null
+  `InfoValuePtr` -> `SQL_ERROR`/`HY090` (numeric output and a null
+  `InfoValuePtr` ignore it); null connection handle ->
+  `SQL_INVALID_HANDLE`.
 
 ## Conflicts / pending
 
-- **Numeric InfoType values in the plan were wrong.** The task named
-  `SQL_MAX_CONCURRENT_ACTIVITIES` as 23 and `SQL_ACTIVE_STATEMENTS` as 0.
-  `um/sql.h` defines `SQL_MAX_CONCURRENT_ACTIVITIES` as 1 and `um/sqlext.h`
-  defines `SQL_ACTIVE_STATEMENTS` as 1; 0 is `SQL_MAX_DRIVER_CONNECTIONS` and
-  23 is `SQL_CURSOR_COMMIT_BEHAVIOR`. Capturing 0/23 measured the wrong
-  information types. The tool now uses 1 for both, per the reference/header
-  rule of truth. The two names share one ABI value, so the two scenarios are
-  the same driver call; both are kept and each records the symbol it intends.
-- **`SQL_MAX_CONCURRENT_ACTIVITIES` width.** The scenario list said
-  `SQLUINTEGER`; the reference says `SQLUSMALLINT`. The capture reads
-  `SQLUSMALLINT` (2 bytes).
-- **InfoType 9999 → HYC00, not HY096.** The capture and the reference agree
-  (driver-specific value → `HYC00`). Decision (architect): the host answers
-  every unimplemented InfoType with `SQL_ERROR`/`HYC00` in this slice, so
-  `get_info_invalid_info_type` replays green. The ODBC-defined default-value
-  rule and the `HY096` case for ODBC-reserved-undefined values are deferred in
-  `docs/deferred.md`; no capture change is needed.
+- **InfoType 999: capture deviates from the reference.** SQLSRV32 returns
+  `SQL_ERROR`/`HYC00`; the reference requires `HY096` because 999 is a literal
+  value in the ODBC-reserved low block 0-999 (`SQL_INFO_LAST` is 114 and
+  `SQL_INFO_DRIVER_START` is 1000) and ODBC 3.5 defines no InfoType 999.
+  The host follows the reference. The fixture keeps the capture (per the
+  rule that a contradicting capture stays as a documented deviation, never the
+  host expectation) and `get_info_reserved_undefined_info_type` replays green
+  only while the host still returns `HYC00`; when the `HY096` branch lands it
+  turns red and moves to `PENDING_REPLAY`. Recorded in `docs/deferred.md`.
+- **InfoType 9999 is driver-specific, not reserved.** 9999 is in the
+  driver-specific block 1000-9999 that begins at `SQL_INFO_DRIVER_START` (1000)
+  in `um/sql.h`, so the reference's `HYC00` applies. The capture agrees and the
+  scenario stays golden. The boundary source is the Windows SDK header, read
+  through `target/info-types/windows-sys-search.rs`; the reference page states
+  the ranges exist but gives no numbers.
+- **InfoType 1000 is driver-specific.** `SQL_INFO_DRIVER_START` begins the
+  1000-9999 driver-specific block; unsupported -> `HYC00`. Capture and
+  reference agree; golden now and after implementation.
+- **Plain `SQLUINTEGER` and `SQLULEN` defaults are an architect decision.**
+  The reference's fallback table covers only Y/N character, other character,
+  `SQLUSMALLINT`, and `SQLUINTEGER` bitmask/binary. `SQL_ASYNC_MODE`
+  (`SQLUINTEGER`, ODBC 3.0) defaults to 0 at 4 bytes by decision;
+  `SQL_DRIVER_HDBC` (`SQLULEN`) defaults to 0 at 8 bytes by decision and is
+  DM-only, so only the host-only test can pin it.
+- **Numeric InfoType values in the original plan were wrong.**
+  `SQL_MAX_CONCURRENT_ACTIVITIES` is 1 (not 23) and `SQL_ACTIVE_STATEMENTS`
+  is 1 (not 0) in the Windows SDK headers; 0 is
+  `SQL_MAX_DRIVER_CONNECTIONS` and 23 is `SQL_CURSOR_COMMIT_BEHAVIOR`. The
+  tool uses 1 for both. The two names share one ABI value, so they are the
+  same driver call.
+- **`SQL_MAX_CONCURRENT_ACTIVITIES` width.** The original plan said
+  `SQLUINTEGER`; the reference says `SQLUSMALLINT`. The capture reads 2 bytes.
 - **DM `StringLengthPtr` wide-byte artifact.** Truncation, zero-buffer, and
   null-`InfoValuePtr` reads report 24 (UTF-16 bytes) where the reference wants
-  12 (ANSI bytes). Same artifact as SQLColAttribute; `result` is not matched
-  and the host should implement the reference's ANSI count. Recorded in
-  `docs/deferred.md`.
+  12 (ANSI bytes). `result` is not matched; the host implements ANSI counts.
+  Recorded in `docs/deferred.md`.
 - **DM-screened paths are reference-only.** `08003` (before connect, after
   disconnect), `HY090` (negative buffer), and `SQL_INVALID_HANDLE` (null
   handle) are produced by the Windows Driver Manager and never reach the
-  driver; those scenarios are `portability: "dm"` and never replay. Direct-FFI
-  callers still need the host behavior, so the host-only test pins it.
-- **Default values for unimplemented InfoTypes are deferred.** See
-  `docs/deferred.md`.
-- **Captured values are not portable.** `"SQLSRV32.DLL"`, `"10.00.26100"`,
-  `"03.52"`, `"Microsoft SQL Server"`, `"16.00.4245"`, the
-  `SQL_GETDATA_EXTENSIONS` value 4 (`SQL_GD_BLOCK`), and the driver's
-  activity limit are recorded but never asserted.
+  driver; those scenarios are `portability: "dm"` and never replay.
+- **Captured values are not portable.** The SQL Server file name, versions,
+  DBMS name, `SQL_GETDATA_EXTENSIONS` value 4, `SQL_ROW_UPDATES` `"N"`,
+  `SQL_SEARCH_PATTERN_ESCAPE` `\`, `SQL_MAX_DRIVER_CONNECTIONS` 0,
+  `SQL_STRING_FUNCTIONS` 5242879, `SQL_ASYNC_MODE` 2, and `SQL_DRIVER_HDBC`
+  2689641324720 are recorded but never asserted.

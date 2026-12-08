@@ -1416,8 +1416,8 @@ internal sealed class ScenarioContext
 
     /// <summary>
     /// Read one SQLGetInfo information type. The buffer is interpreted as the
-    /// C width the InfoType defines: a character string, an SQLUSMALLINT, or an
-    /// SQLUINTEGER bitmask. <c>BufferLength</c> is recorded but only a
+    /// C width the InfoType defines: a character string, an SQLUSMALLINT, an
+    /// SQLUINTEGER, or an SQLULEN. <c>BufferLength</c> is recorded but only a
     /// character output uses it; the reference ignores it for the numeric
     /// widths. A <paramref name="nullInfoValue"/> call passes a null
     /// <c>InfoValuePtr</c>, which the reference defines as returning the length
@@ -1445,12 +1445,18 @@ internal sealed class ScenarioContext
                 or Odbc.SQL_KEYSET_CURSOR_ATTRIBUTES1
                 or Odbc.SQL_KEYSET_CURSOR_ATTRIBUTES2
                 or Odbc.SQL_DYNAMIC_CURSOR_ATTRIBUTES1
-                or Odbc.SQL_DYNAMIC_CURSOR_ATTRIBUTES2 => InfoShape.UInteger,
+                or Odbc.SQL_DYNAMIC_CURSOR_ATTRIBUTES2
+                or Odbc.SQL_STRING_FUNCTIONS
+                or Odbc.SQL_ASYNC_MODE => InfoShape.UInteger,
             // SQL_ACTIVE_STATEMENTS and SQL_MAX_CONCURRENT_ACTIVITIES are the
             // same ODBC value (1), so one arm covers both.
             Odbc.SQL_MAX_CONCURRENT_ACTIVITIES
+                or Odbc.SQL_MAX_DRIVER_CONNECTIONS
                 or Odbc.SQL_CURSOR_COMMIT_BEHAVIOR
                 or Odbc.SQL_CURSOR_ROLLBACK_BEHAVIOR => InfoShape.UShort,
+            // SQL_DRIVER_HDBC is the only SQLULEN information type a scenario
+            // can ask for; the Driver Manager implements it alone.
+            Odbc.SQL_DRIVER_HDBC => InfoShape.Size,
             _ => InfoShape.Character,
         };
         int allocation = nullInfoValue
@@ -1459,6 +1465,7 @@ internal sealed class ScenarioContext
             {
                 InfoShape.Character => Math.Max((int)bufferLength, 1),
                 InfoShape.UShort => sizeof(ushort),
+                InfoShape.Size => sizeof(ulong),
                 _ => sizeof(uint),
             };
         IntPtr buffer = nullInfoValue ? IntPtr.Zero : AllocateZeroed(allocation);
@@ -1515,6 +1522,10 @@ internal sealed class ScenarioContext
                         else if (shape == InfoShape.UShort)
                         {
                             result["value"] = (int)(ushort)Marshal.ReadInt16(buffer);
+                        }
+                        else if (shape == InfoShape.Size)
+                        {
+                            result["value"] = Marshal.ReadInt64(buffer);
                         }
                         else
                         {
@@ -6153,6 +6164,11 @@ internal sealed class ScenarioContext
             Odbc.SQL_DBMS_VER => "SQL_DBMS_VER",
             Odbc.SQL_DRIVER_ODBC_VER => "SQL_DRIVER_ODBC_VER",
             Odbc.SQL_GETDATA_EXTENSIONS => "SQL_GETDATA_EXTENSIONS",
+            Odbc.SQL_MAX_DRIVER_CONNECTIONS => "SQL_MAX_DRIVER_CONNECTIONS",
+            Odbc.SQL_DRIVER_HDBC => "SQL_DRIVER_HDBC",
+            Odbc.SQL_SEARCH_PATTERN_ESCAPE => "SQL_SEARCH_PATTERN_ESCAPE",
+            Odbc.SQL_STRING_FUNCTIONS => "SQL_STRING_FUNCTIONS",
+            Odbc.SQL_ASYNC_MODE => "SQL_ASYNC_MODE",
             Odbc.SQL_FETCH_DIRECTION => "SQL_FETCH_DIRECTION",
             Odbc.SQL_CURSOR_COMMIT_BEHAVIOR => "SQL_CURSOR_COMMIT_BEHAVIOR",
             Odbc.SQL_CURSOR_ROLLBACK_BEHAVIOR => "SQL_CURSOR_ROLLBACK_BEHAVIOR",
@@ -6420,4 +6436,5 @@ internal enum InfoShape
     Character,
     UShort,
     UInteger,
+    Size,
 }
