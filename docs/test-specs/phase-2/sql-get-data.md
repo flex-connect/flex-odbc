@@ -157,6 +157,86 @@ Notes drawn from the reference:
   different column invalidates the earlier offset. The offset resets when the
   cursor moves to a new row.
 
+### Retrieving Variable-Length Data in Parts
+
+**SQLGetData** can be used to retrieve data from a column that contains
+variable-length data in parts - that is, when the identifier of the SQL data
+type of the column is SQL_CHAR, SQL_VARCHAR, SQL_LONGVARCHAR, SQL_WCHAR,
+SQL_WVARCHAR, SQL_WLONGVARCHAR, SQL_BINARY, SQL_VARBINARY, SQL_LONGVARBINARY,
+or a driver-specific identifier for a variable-length type.
+
+To retrieve data from a column in parts, the application calls **SQLGetData**
+multiple times in succession for the same column. On each call, **SQLGetData**
+returns the next part of the data. It is up to the application to reassemble the
+parts, taking care to remove the null-termination character from intermediate
+parts of character data. If there is more data to return or not enough buffer
+was allocated for the terminating character, **SQLGetData** returns
+SQL_SUCCESS_WITH_INFO and SQLSTATE 01004 (Data truncated). When it returns the
+last part of the data, **SQLGetData** returns SQL_SUCCESS. Neither SQL_NO_TOTAL
+nor zero can be returned on the last valid call to retrieve data from a column,
+because the application would then have no way of knowing how much of the data
+in the application buffer is valid. If **SQLGetData** is called after this, it
+returns SQL_NO_DATA. For more information, see the next section, "Retrieving
+Data with SQLGetData."
+
+Variable-length bookmarks can be returned in parts by **SQLGetData**. As with
+other data, a call to **SQLGetData** to return variable-length bookmarks in
+parts will return SQLSTATE 01004 (String data, right truncated) and
+SQL_SUCCESS_WITH_INFO when there is more data to be returned. This is different
+than the case when a variable-length bookmark is truncated by a call to
+**SQLFetch** or **SQLFetchScroll**, which returns SQL_ERROR and SQLSTATE 22001
+(String data, right truncated).
+
+**SQLGetData** cannot be used to return fixed-length data in parts. If
+**SQLGetData** is called more than one time in a row for a column containing
+fixed-length data, it returns SQL_NO_DATA for all calls after the first.
+
+### Retrieving Data with SQLGetData: steps 5, 7, and 8
+
+5. If the data was converted to a variable-length data type, such as character
+   or binary, **SQLGetData** checks whether the length of the data exceeds
+   *BufferLength*. If the length of character data (including the
+   null-termination character) exceeds *BufferLength*, **SQLGetData** truncates
+   the data to *BufferLength* less the length of a null-termination character.
+   It then null-terminates the data. If the length of binary data exceeds the
+   length of the data buffer, **SQLGetData** truncates it to *BufferLength*
+   bytes.
+
+   If the data buffer supplied is too small to hold the null-termination
+   character, **SQLGetData** returns SQL_SUCCESS_WITH_INFO and SQLSTATE 01004.
+
+   **SQLGetData** never truncates data converted to fixed-length data types; it
+   always assumes that the length of \**TargetValuePtr* is the size of the data
+   type.
+7. Places the length of the data in \**StrLen_or_IndPtr*. If
+   *StrLen_or_IndPtr* was a null pointer, **SQLGetData** does not return the
+   length.
+
+   - For character or binary data, this is the length of the data after
+     conversion and before truncation due to *BufferLength*. If the driver
+     cannot determine the length of the data after conversion, as is sometimes
+     the case with long data, it returns SQL_SUCCESS_WITH_INFO and sets the
+     length to SQL_NO_TOTAL. (The last call to **SQLGetData** must always return
+     the length of the data, not zero or SQL_NO_TOTAL.) If data was truncated
+     due to the SQL_ATTR_MAX_LENGTH statement attribute, the value of this
+     attribute - as opposed to the actual length - is placed in
+     \**StrLen_or_IndPtr*. This is because this attribute is designed to
+     truncate data on the server before conversion, so the driver has no way of
+     figuring out what the actual length is. When **SQLGetData** is called
+     multiple times in succession for the same column, this is the length of the
+     data available at the start of the current call; that is, the length
+     decreases with each subsequent call.
+   - For all other data types, this is the length of the data after conversion;
+     that is, it is the size of the type to which the data was converted.
+8. If the data is truncated without loss of significance during conversion (for
+   example, the real number 1.234 is truncated when converted to the integer 1)
+   or because *BufferLength* is too small (for example, the string "abcdef" is
+   placed in a 4-byte buffer), **SQLGetData** returns SQLSTATE 01004 (Data
+   truncated) and SQL_SUCCESS_WITH_INFO. If data is truncated without loss of
+   significance due to the SQL_ATTR_MAX_LENGTH statement attribute,
+   **SQLGetData** returns SQL_SUCCESS and does not return SQLSTATE 01004 (Data
+   truncated).
+
 ## Scenarios
 
 Existing (kept; used by this spec):
@@ -475,3 +555,195 @@ Driver Manager:
   returns `HY009` for the null target at both `BufferLength` values.
 - `get_data_null_indicator` is pending only on the coder's mapping variant and
   the host `22002` check; the capture itself is final.
+
+## ANSI SQL_C_CHAR part-read character boundaries (this fixture commit)
+
+Resolves the `docs/deferred.md` item of 2026-12-01, "SQLGetData partial reads
+use CP_ACP byte offsets — open". `get_data` encodes the cell to the active code
+page and `write_character` copies `BufferLength - 1` raw bytes, so on a DBCS
+active code page a part-read boundary can fall between a lead byte and its
+trail byte and the next call resumes mid-character. The reference truncates in
+bytes and is silent on multibyte boundaries (step 5 above); this section adds a
+character-aware boundary as the task decision.
+
+No SQL Server capture covers a DBCS split (see "Capture check"). The contract
+below is therefore the task decision, not a capture. Scope is the ANSI
+`SQL_C_CHAR` part-read path only: `SQL_C_WCHAR` pair safety is already specified
+in `sql-get-data-c-data-types.md`, and the one-shot bound-column
+(`SQLFetch`/`SQLBindCol`) truncation is out of scope.
+
+### Decided contract
+
+1. **Detection.** A two-byte character begins with a byte for which
+   `IsDBCSLeadByteEx(CP_ACP, byte)` is true; the production predicate is
+   implemented in `sdk/src/platform.rs`. The boundary chooser is a pure helper in
+   `sdk/src/odbc/convert/text.rs` that takes the encoded bytes, the start
+   offset, the data capacity, and an injected `is_lead_byte` predicate, so unit
+   tests pin DBCS behavior deterministically on any machine.
+2. **Whole-character copy.** On each ANSI `SQL_C_CHAR` part-read call the driver
+   copies the longest prefix of whole encoded characters starting at the
+   current offset whose bytes fit in `BufferLength - 1` (capacity clamped at
+   0). A character is one byte when its first byte is not a lead byte and two
+   bytes when it is; valid encoded data always has the trail byte. The driver
+   never copies a lead byte without its trail byte.
+3. **Next character does not fit.** If the next character's encoded length
+   exceeds the remaining capacity, the driver copies zero data bytes for that
+   position. When `BufferLength >= 1` it writes only the NUL terminator at
+   buffer offset 0 and leaves every later byte untouched; when `BufferLength`
+   is 0 it writes nothing. It keeps `*StrLen_or_IndPtr` = the encoded bytes
+   remaining at the start of the call and returns `SQL_SUCCESS_WITH_INFO` /
+   `01004`. The offset does not advance, so a later larger buffer completes the
+   character.
+4. **Terminator.** `BufferLength` counts bytes and still reserves one byte for
+   the NUL terminator. After the copied whole characters the driver writes one
+   NUL byte whenever `BufferLength >= 1`; the copy bound of rule 2 leaves that
+   byte free. `BufferLength` 0 state and the negative-length `HY090` path are
+   unchanged.
+5. **Indicator, consumption, and warning.** `*StrLen_or_IndPtr` keeps its
+   existing meaning: the encoded bytes remaining at the start of the call,
+   reported before this call's truncation (5 for `"Alice"`, then 3 on the
+   continuation). It decreases by the bytes copied. `01004` /
+   `SQL_SUCCESS_WITH_INFO` fires whenever the value does not completely fit in
+   this call; the last valid call returns the remaining length and
+   `SQL_SUCCESS`. Successive parts continue at the character boundary and
+   reassemble to the complete encoded value.
+6. **Single-byte code pages are behaviorally unchanged.** When the predicate is
+   false for every byte (a single-byte active ACP), the helper is exactly the
+   current byte-prefix copy: `"Alice"` in a 3-byte buffer still yields `"Al"`
+   with indicator 5, and the follow-up 64-byte call yields `"ice"` with
+   indicator 3.
+7. **Precedence is unchanged.** A negative `BufferLength` stays `HY090`, a null
+   target stays `HY009`, null data without an indicator stays `22002`, and a
+   conversion warning (`01S07`) still outranks the truncation warning. Only the
+   copy length chosen for a character part read changes.
+
+Reference step 5 states an upper bound: truncate character data to
+`BufferLength` less the null-termination character, then null-terminate.
+Copying fewer bytes so a two-byte character is never split stays within that
+bound. The page never mentions lead bytes, DBCS, or a multibyte boundary, so it
+is silent rather than contradictory.
+
+### Scenarios
+
+Unit tests in `sdk/src/odbc/convert/text.rs`, with a synthetic lead-byte
+predicate (lead bytes `0x81..=0x9F` and `0xE0..=0xFC`, trail bytes
+`0x40..=0xFC`, the union of the Windows DBCS code pages; the exact synthetic
+sets are the test's choice):
+
+- `ansi_part_boundary_keeps_a_whole_character` — encoded `A 81 40 42` with
+  capacity 2 copies only `A`; the lead byte and its trail byte are held for the
+  next call (a byte-prefix copy would return `A 81`).
+- `ansi_part_boundary_copies_zero_when_the_next_character_does_not_fit` —
+  encoded `81 40 41` with capacity 1 copies zero data bytes; the caller writes
+  only the terminator and keeps the indicator at 3.
+- `ansi_part_boundary_continuation_resumes_on_the_character` — from the offset
+  left by the first case, capacity 2 copies `81 40`; the second part starts at
+  the held character and does not split it.
+- `ansi_part_boundary_exact_fit_consumes_the_value` — encoded `81 40` with
+  capacity 2 copies both bytes and reports the value complete, with no warning.
+- `ansi_part_boundary_single_byte_code_page_is_unchanged` — predicate always
+  false; `"Alice"` with capacity 2 copies `Al` at offset 0, `ic` at offset 2,
+  and `e` (consumed) at offset 4.
+
+Harness test in `test-harness/tests/statement_get_data.rs`:
+
+- `statement_get_data_ansi_part_boundaries` — executes the existing mock query
+  `select 'ab😀cd' as pair_text` (already present; this slice changes no mock
+  query), fetches, and part-reads column 1 with `SQL_C_CHAR`, using
+  `get_data_bytes` (raw bytes, not a decoded string). The test derives
+  `E = flex_odbc::platform::encode_ansi("ab😀cd")` at run time and does not
+  assume the CI machine is DBCS; it does not change the system code page. With
+  `BufferLength` 3 it loops until `SQL_SUCCESS` and asserts:
+  - each call copies the longest whole-character prefix of the remaining `E`
+    that fits in `BufferLength - 1` bytes, writes a NUL, reports the remaining
+    byte count, and returns `01004` until the value is complete; the final call
+    is `SQL_SUCCESS`;
+  - when the encoding has a two-byte character at a `BufferLength - 1`
+    boundary (only on a DBCS ACP; the test mirrors the lead-byte range and
+    branches on `GetACP`), the call copies the backed-off prefix and the next
+    call resumes at that character; with capacity 1 before a two-byte character
+    it copies zero data bytes and writes only the NUL;
+  - concatenating the data bytes (excluding each terminator) across calls
+    equals `E`; on a single-byte ACP `E` has no two-byte character, so the same
+    test reduces to plain prefix copies and indicator decrements.
+
+### Expected outcomes
+
+Unit helper cases (expected data bytes copied from `offset` at `capacity`):
+
+| Case | Encoded bytes | Offset | Capacity | Copied | Complete |
+|---|---|---|---|---|---|
+| keep a whole character | `41 81 40 42` | 0 | 2 | `41` | no |
+| next character does not fit | `81 40 41` | 0 | 1 | (none) | no |
+| continuation resumes | `41 81 40 42` | 1 | 2 | `81 40` | no |
+| exact fit consumes | `81 40` | 0 | 2 | `81 40` | yes |
+| single-byte unchanged | `41 6c 69 63 65` | 0 | 2 | `41 6c` | no |
+| single-byte unchanged | `41 6c 69 63 65` | 2 | 2 | `69 63` | no |
+| single-byte unchanged | `41 6c 69 63 65` | 4 | 2 | `65` | yes |
+
+Harness cases, with `E = encode_ansi("ab😀cd")`, `n = len(E)`, and every call
+on the first row of `pair_text`:
+
+| Call | `BufferLength` | Return | SQLSTATE | Data bytes | Indicator |
+|---|---|---|---|---|---|
+| 1 | 3 | `01004` unless call 1 consumes all | `01004` | longest whole-character prefix of `E` fitting 2 bytes | `n` |
+| 2..k | 3 | `01004` until the last part | `01004` | next whole-character prefix | bytes remaining |
+| last | 3 | `SQL_SUCCESS` | — | final whole-character prefix | bytes remaining at the start of that call |
+| special | 2 | `SQL_SUCCESS_WITH_INFO` | `01004` | empty when the next character is two bytes | bytes remaining |
+| special + 1 | 3 | as derived | as derived | that two-byte character | bytes remaining |
+
+On the capture/CI machine (ACP 1252) `E` is single-byte, so the `BufferLength`
+3 calls copy two bytes each and the indicator steps down by two; on a DBCS ACP
+the special rows apply only where the derived encoding actually has a two-byte
+character at the boundary. Exact bytes are derived from `E`; the test must not
+hard-code a DBCS expectation that a single-byte machine cannot produce.
+
+### Replay plan
+
+- `DriverApi` methods needed: none beyond the existing `get_data_bytes` used by
+  the SDK-tier `statement_get_data` test.
+- Replay test location and scenario filter: this section adds no
+  `ScenarioDefinition`, so `function_baseline_replay` and the golden suite are
+  untouched. The tests are host-local SDK-tier tests:
+  `cargo test -q -p flex-odbc --lib -- --test-threads=1`
+  (`convert::text` unit tests) and
+  `cargo test -q -p flex-odbc-test-harness --test statement_get_data --
+  --test-threads=1`.
+- `PENDING_REPLAY` entries this spec adds or removes: **none**. No
+  `test-data/expected/*`, `function-baselines.json`, `query-baselines.json`,
+  `REQUIRED_SCENARIOS`, golden-set, or `PENDING_REPLAY` change; no capture is
+  added.
+- Assertions: the unit tests compare the helper's copied length and completion;
+  `statement_get_data_ansi_part_boundaries` compares the raw returned bytes,
+  indicator, return code, and SQLSTATE with the derived encoding.
+- Regression guard: `statement_get_data` (the existing test) keeps `"Alice"`
+  with `BufferLength` 3 returning `"Al"`/indicator 5 and then `"ice"`/indicator
+  3, and `get_data_truncation` stays green, proving single-byte behavior did
+  not change.
+
+### Capture check
+
+Checked the capture machine with `Get-Culture`: en-US, LCID 1033, so its active
+ANSI code page is single-byte Windows-1252 (matching the existing
+`ansi_uses_the_active_code_page` comment). The capture returns ANSI
+`SQL_C_CHAR` bytes in the client's active code page, so a DBCS split cannot be
+exercised here. Per the plan,
+no baseline scenario was added merely to record single-byte non-ASCII data, and
+no DBCS expectation was guessed.
+
+### Conflicts / pending
+
+- **Reference silence, not a conflict.** The reference defines truncation only
+  in bytes and does not mention multibyte boundaries. The no-split rule is the
+  task decision; it stays within step 5's `BufferLength - 1` upper bound. No
+  `docs/deferred.md` deviation entry is needed for the rule itself.
+- **No DBCS capture.** The active ANSI code page on the capture machine is
+  1252. If a DBCS environment later captures a split, compare that capture with
+  this contract; do not change this fixture on the strength of a single-byte
+  capture.
+- **Deferred item closure.** The `docs/deferred.md` item of 2026-12-01,
+  "SQLGetData partial reads use CP_ACP byte offsets — open", is resolved by
+  this contract. The implementation commit marks it resolved.
+- **Out of scope.** `SQL_C_WCHAR` pair safety (already specified),
+  bound-column one-shot truncation (`SQLFetch`/`SQLBindCol`), and any `proto`,
+  mock-sidecar, sample, or wire change.

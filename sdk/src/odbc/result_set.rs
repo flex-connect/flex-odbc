@@ -9,6 +9,7 @@ use flex_odbc_proto::{Column, Page, Result as ResultMeta, Row};
 
 use crate::odbc::SQLSMALLINT;
 use crate::odbc::convert::TargetData;
+use crate::odbc::convert::text::ansi_part_boundary;
 use crate::odbc::convert::types::{c_type_size, is_deferred_c_type, is_known_c_type};
 use crate::odbc::convert::{
     SQL_STATE_FRACTIONAL_TRUNCATION, SQL_STATE_STRING_TRUNCATION, SqlValue, convert,
@@ -17,7 +18,7 @@ use crate::odbc::convert::{
 use crate::odbc::descriptor::ColumnBinding;
 use crate::odbc::diag::DiagSink;
 use crate::odbc::*;
-use crate::platform::encode_ansi;
+use crate::platform::{encode_ansi, is_ansi_lead_byte};
 
 /// The progress of a `SQLGetData` read on the current row. A read is keyed by
 /// the column and the C target type, so changing either starts over.
@@ -1221,6 +1222,11 @@ unsafe fn write_bound_character(
 /// Copy the next part of an encoded character target and report its
 /// indicator, truncation warning, and consumption.
 ///
+/// For a `SQL_C_CHAR` target (`unit` 1), the copy stops on a whole-character
+/// boundary in the active ANSI code page: a two-byte character that does not
+/// fit in `BufferLength - 1` bytes is held for the next call. On a single-byte
+/// code page this is the plain byte prefix.
+///
 /// For a `SQL_C_WCHAR` target (`unit` 2), a part-read boundary that would end
 /// after the high surrogate of a non-BMP code point backs off that unit so the
 /// pair stays whole for the next call; the indicator and `01004` rule still
@@ -1260,7 +1266,13 @@ unsafe fn write_character(
         0
     };
     let capacity_bytes = capacity_units * unit;
-    let mut copied = capacity_bytes.min(remaining);
+    let mut copied = if unit == 1 {
+        // ANSI part reads stop on an active-code-page character boundary; on a
+        // single-byte code page this is the plain byte prefix.
+        ansi_part_boundary(&encoded, offset, capacity_bytes, is_ansi_lead_byte)
+    } else {
+        capacity_bytes.min(remaining)
+    };
 
     // Pair safety: a `SQL_C_WCHAR` part read must not end after a high
     // surrogate when the value continues, so hold that unit for the next call.

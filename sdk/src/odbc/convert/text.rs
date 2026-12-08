@@ -63,6 +63,42 @@ pub fn cell_text(cell: &Cell) -> Result<String, ConvertError> {
     render_sql_c_char(&value)
 }
 
+/// Number of whole encoded ANSI characters at `offset` that fit in `capacity`
+/// bytes.
+///
+/// A character is two bytes when its first byte satisfies `is_lead_byte` and
+/// one byte otherwise. A two-byte character that does not fit in the remaining
+/// capacity is held for the next call, so the driver never copies a lead byte
+/// without its trail byte. `capacity` is the data capacity of the caller's
+/// buffer (`BufferLength - 1`, clamped at zero); the terminator is the caller's
+/// responsibility. On a single-byte code page, whose predicate is false for
+/// every byte, this is the plain byte prefix.
+pub fn ansi_part_boundary(
+    encoded: &[u8],
+    offset: usize,
+    capacity: usize,
+    is_lead_byte: impl Fn(u8) -> bool,
+) -> usize {
+    let mut copied = 0;
+    let mut position = offset;
+    while position < encoded.len() {
+        // Valid encoded data always has a trail byte. A dangling lead byte
+        // cannot occur from the host's encoder; treat it as one byte so it is
+        // not dropped forever.
+        let width = if is_lead_byte(encoded[position]) && position + 1 < encoded.len() {
+            2
+        } else {
+            1
+        };
+        if copied + width > capacity {
+            break;
+        }
+        copied += width;
+        position += width;
+    }
+    copied
+}
+
 /// Render a non-NULL value as canonical ODBC character text and name the
 /// source category that governs the buffer-length rules.
 pub fn render_character_text(
@@ -191,7 +227,7 @@ fn render_timestamp(timestamp: &TimestampValue) -> Result<String, ConvertError> 
 mod tests {
     use flex_odbc_proto::{DecimalValue, TimestampValue, Value, value};
 
-    use super::{cell_text, render_sql_c_char};
+    use super::{ansi_part_boundary, cell_text, render_sql_c_char};
     use crate::odbc::convert::SqlValue;
 
     fn timestamp(nanosecond: u32) -> TimestampValue {
@@ -313,5 +349,52 @@ mod tests {
             value: None,
         };
         assert!(cell_text(&cell).is_err());
+    }
+
+    /// The union of the Windows DBCS lead-byte ranges: `0x81..=0x9F` and
+    /// `0xE0..=0xFC`. The trail-byte set is not needed to choose a boundary.
+    fn dbcs_lead_byte(byte: u8) -> bool {
+        (0x81..=0x9F).contains(&byte) || (0xE0..=0xFC).contains(&byte)
+    }
+
+    #[test]
+    fn ansi_part_boundary_keeps_a_whole_character() {
+        // A byte-prefix copy would return `A 81`, splitting the lead byte.
+        let encoded = [0x41, 0x81, 0x40, 0x42];
+        assert_eq!(ansi_part_boundary(&encoded, 0, 2, dbcs_lead_byte), 1);
+    }
+
+    #[test]
+    fn ansi_part_boundary_copies_zero_when_the_next_character_does_not_fit() {
+        let encoded = [0x81, 0x40, 0x41];
+        assert_eq!(ansi_part_boundary(&encoded, 0, 1, dbcs_lead_byte), 0);
+    }
+
+    #[test]
+    fn ansi_part_boundary_continuation_resumes_on_the_character() {
+        // The offset left by the first case: the held lead byte and its trail.
+        let encoded = [0x41, 0x81, 0x40, 0x42];
+        assert_eq!(ansi_part_boundary(&encoded, 1, 2, dbcs_lead_byte), 2);
+    }
+
+    #[test]
+    fn ansi_part_boundary_exact_fit_consumes_the_value() {
+        let encoded = [0x81, 0x40];
+        let copied = ansi_part_boundary(&encoded, 0, 2, dbcs_lead_byte);
+        assert_eq!(copied, 2);
+        assert_eq!(copied, encoded.len());
+    }
+
+    #[test]
+    fn ansi_part_boundary_single_byte_code_page_is_unchanged() {
+        let encoded = b"Alice";
+        let single_byte = |_: u8| false;
+        assert_eq!(ansi_part_boundary(encoded, 0, 2, single_byte), 2);
+        assert_eq!(&encoded[..2], b"Al");
+        assert_eq!(ansi_part_boundary(encoded, 2, 2, single_byte), 2);
+        assert_eq!(&encoded[2..4], b"ic");
+        let copied = ansi_part_boundary(encoded, 4, 2, single_byte);
+        assert_eq!(copied, 1);
+        assert_eq!(&encoded[4..4 + copied], b"e");
     }
 }
