@@ -162,6 +162,107 @@ internal static class Odbc
     internal const ushort SQL_DBMS_VER = 18;
     internal const ushort SQL_DRIVER_ODBC_VER = 77;
     internal const ushort SQL_GETDATA_EXTENSIONS = 81;
+    // Cursor and scroll information types (ADR 0010 section 8). The ODBC 2.x
+    // SQL_FETCH_DIRECTION, SQL_SCROLL_CONCURRENCY, and SQL_STATIC_SENSITIVITY
+    // are deprecated in 3.x but a 3.x driver must still answer them; the
+    // SQLGetInfo page lists them as deprecated without repeating their value
+    // tables, so the values come from um/sql.h.
+    internal const ushort SQL_FETCH_DIRECTION = 8;
+    internal const ushort SQL_CURSOR_COMMIT_BEHAVIOR = 23;
+    internal const ushort SQL_CURSOR_ROLLBACK_BEHAVIOR = 24;
+    internal const ushort SQL_SCROLL_CONCURRENCY = 43;
+    internal const ushort SQL_SCROLL_OPTIONS = 44;
+    internal const ushort SQL_ROW_UPDATES = 49;
+    internal const ushort SQL_STATIC_SENSITIVITY = 53;
+    internal const ushort SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1 = 146;
+    internal const ushort SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2 = 147;
+    internal const ushort SQL_STATIC_CURSOR_ATTRIBUTES1 = 148;
+    internal const ushort SQL_STATIC_CURSOR_ATTRIBUTES2 = 149;
+    internal const ushort SQL_KEYSET_CURSOR_ATTRIBUTES1 = 150;
+    internal const ushort SQL_KEYSET_CURSOR_ATTRIBUTES2 = 151;
+    internal const ushort SQL_DYNAMIC_CURSOR_ATTRIBUTES1 = 152;
+    internal const ushort SQL_DYNAMIC_CURSOR_ATTRIBUTES2 = 153;
+
+    // SQLGetInfo cursor bitmasks and the SQL_CB_* behavior values.
+    internal const uint SQL_SO_FORWARD_ONLY = 0x00000001;
+    internal const uint SQL_SO_KEYSET_DRIVEN = 0x00000002;
+    internal const uint SQL_SO_DYNAMIC = 0x00000004;
+    internal const uint SQL_SO_MIXED = 0x00000008;
+    internal const uint SQL_SO_STATIC = 0x00000010;
+    internal const uint SQL_SCCO_READ_ONLY = 0x00000001;
+    internal const uint SQL_FD_FETCH_NEXT = 0x00000001;
+    internal const uint SQL_FD_FETCH_FIRST = 0x00000002;
+    internal const uint SQL_FD_FETCH_LAST = 0x00000004;
+    internal const uint SQL_FD_FETCH_PRIOR = 0x00000008;
+    internal const uint SQL_FD_FETCH_ABSOLUTE = 0x00000010;
+    internal const uint SQL_FD_FETCH_RELATIVE = 0x00000020;
+    internal const uint SQL_FD_FETCH_RESUME = 0x00000040;
+    internal const uint SQL_FD_FETCH_BOOKMARK = 0x00000080;
+    internal const uint SQL_SENSITIVITY_UNSPECIFIED = 0x00000000;
+    internal const uint SQL_SENSITIVITY_INSENSITIVE = 0x00000001;
+    internal const uint SQL_SENSITIVITY_SENSITIVE = 0x00000002;
+    internal const uint SQL_CA1_NEXT = 0x00000001;
+    internal const uint SQL_CA1_ABSOLUTE = 0x00000002;
+    internal const uint SQL_CA1_RELATIVE = 0x00000004;
+    internal const uint SQL_CA1_BOOKMARK = 0x00000008;
+    internal const uint SQL_CA2_READ_ONLY_CONCURRENCY = 0x00000001;
+    internal const uint SQL_CA2_MAX_ROWS_SELECT = 0x00000080;
+    internal const uint SQL_CA2_MAX_ROWS_CATALOG = 0x00000800;
+    internal const ushort SQL_CB_CLOSE = 1;
+    internal const ushort SQL_CB_PRESERVE = 2;
+
+    // Statement attributes and their values for scrollable cursors (ADR 0010
+    // sections 1 and 2). SQL_ROWSET_SIZE is the ODBC 2.x alias of
+    // SQL_ATTR_ROW_ARRAY_SIZE; both address the same ARD header.
+    internal const int SQL_ATTR_MAX_ROWS = 1;
+    internal const int SQL_ATTR_ROW_BIND_TYPE = 5;
+    internal const int SQL_ATTR_CURSOR_TYPE = 6;
+    internal const int SQL_ATTR_CONCURRENCY = 7;
+    internal const int SQL_ATTR_KEYSET_SIZE = 8;
+    internal const int SQL_ROWSET_SIZE = 9;
+    internal const int SQL_ATTR_USE_BOOKMARKS = 12;
+    internal const int SQL_ATTR_ROW_NUMBER = 14;
+    internal const int SQL_ATTR_ROW_BIND_OFFSET_PTR = 23;
+    internal const int SQL_ATTR_ROW_STATUS_PTR = 25;
+    internal const int SQL_ATTR_ROWS_FETCHED_PTR = 26;
+    internal const int SQL_ATTR_ROW_ARRAY_SIZE = 27;
+    internal const int SQL_ATTR_CURSOR_SCROLLABLE = -1;
+    internal const int SQL_ATTR_CURSOR_SENSITIVITY = -2;
+    internal const int SQL_CURSOR_FORWARD_ONLY = 0;
+    internal const int SQL_CURSOR_KEYSET_DRIVEN = 1;
+    internal const int SQL_CURSOR_DYNAMIC = 2;
+    internal const int SQL_CURSOR_STATIC = 3;
+    internal const int SQL_CONCUR_READ_ONLY = 1;
+    internal const int SQL_CONCUR_LOCK = 2;
+    internal const int SQL_CONCUR_ROWVER = 3;
+    internal const int SQL_CONCUR_VALUES = 4;
+    internal const int SQL_UB_OFF = 0;
+    internal const int SQL_UB_ON = 1;
+    internal const int SQL_UB_VARIABLE = 2;
+    internal const int SQL_NONSCROLLABLE = 0;
+    internal const int SQL_SCROLLABLE = 1;
+    internal const int SQL_SENSITIVITY_UNSPECIFIED_VALUE = 0;
+    internal const int SQL_SENSITIVITY_INSENSITIVE_VALUE = 1;
+    internal const int SQL_SENSITIVITY_SENSITIVE_VALUE = 2;
+
+    // Fetch orientations (um/sqlext.h).
+    internal const short SQL_FETCH_NEXT = 1;
+    internal const short SQL_FETCH_FIRST = 2;
+    internal const short SQL_FETCH_LAST = 3;
+    internal const short SQL_FETCH_PRIOR = 4;
+    internal const short SQL_FETCH_ABSOLUTE = 5;
+    internal const short SQL_FETCH_RELATIVE = 6;
+    internal const short SQL_FETCH_RESUME = 7;
+    internal const short SQL_FETCH_BOOKMARK = 8;
+
+    // Row status array values (um/sql.h).
+    internal const ushort SQL_ROW_SUCCESS = 0;
+    internal const ushort SQL_ROW_DELETED = 1;
+    internal const ushort SQL_ROW_UPDATED = 2;
+    internal const ushort SQL_ROW_NOROW = 3;
+    internal const ushort SQL_ROW_ADDED = 4;
+    internal const ushort SQL_ROW_ERROR = 5;
+    internal const ushort SQL_ROW_SUCCESS_WITH_INFO = 6;
 
     // SQLGetFunctions FunctionId selectors and output values, from um/sql.h
     // and um/sqlext.h in the Windows SDK. SQL_API_ALL_FUNCTIONS (0) is the
@@ -421,6 +522,31 @@ internal static class Odbc
 
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLFetch(IntPtr statementHandle);
+
+    /// <summary>
+    /// Fetch a rowset at an orientation. <c>FetchOrientation</c> is
+    /// SQLSMALLINT and <c>FetchOffset</c> is SQLLEN. The Driver Manager maps
+    /// the call to SQLExtendedFetch for a 2.x driver.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLFetchScroll(
+        IntPtr statementHandle,
+        short fetchOrientation,
+        nint fetchOffset);
+
+    /// <summary>
+    /// The ODBC 2.x rowset fetch. <c>FetchOrientation</c> is SQLUSMALLINT,
+    /// <c>FetchOffset</c> is SQLLEN, <c>RowCountPtr</c> is SQLULEN*, and
+    /// <c>RowStatusArray</c> is SQLUSMALLINT*. The caller passes a null status
+    /// pointer to capture the reference's undefined case.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLExtendedFetch(
+        IntPtr statementHandle,
+        ushort fetchOrientation,
+        nint fetchOffset,
+        out nuint rowCount,
+        IntPtr rowStatusArray);
 
     /// <summary>
     /// Read one descriptor field. <c>RecNumber</c> and <c>FieldIdentifier</c>

@@ -1,0 +1,637 @@
+# SQLFetchScroll and the scrollable-cursor surface (Phase 9)
+
+This spec covers the `SQLFetchScroll` entrypoint, the cursor and rowset
+statement attributes that shape it, and the `SQLGetInfo` cursor values that
+advertise it. It is frozen against ADR 0010 (decisions 1-9) and the Microsoft
+ODBC 3.5 Programmer's Reference. `SQLExtendedFetch` is specified separately in
+`docs/test-specs/phase-9/sql-extended-fetch.md`.
+
+Scope:
+
+- the two cursor types flex supports: forward-only (the default) and static
+  (the only scrollable type), capability-gated by
+  `supports_static_cursor`;
+- the reference's cursor positioning rules, rowset/status/rows-fetched
+  semantics, and SQLSTATEs;
+- the attribute consistency rules and the `01S02`/`HYC00`/`HY024`/`24000`/
+  `HY011` outcomes for the cursor and rowset attributes;
+- the `SQLGetInfo` values from ADR 0010 section 8;
+- `SQLFetch` parity (`SQLFetch` is `SQLFetchScroll(SQL_FETCH_NEXT)` and may be
+  mixed with it).
+
+Out of scope: positioned update/delete and bulk operations, bookmarks,
+sensitive and keyset-driven cursors, and dynamic cursors.
+
+## Reference
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetchscroll-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetstmtattr-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetch-function?view=sql-server-ver17
+
+### SQLFetchScroll reference digest (verbatim)
+
+Signature:
+
+```c
+SQLRETURN SQLFetchScroll(
+    SQLHSTMT      StatementHandle,
+    SQLSMALLINT   FetchOrientation,
+    SQLLEN        FetchOffset);
+```
+
+Argument rules:
+
+> *FetchOrientation* [Input] Type of fetch: SQL\_FETCH\_NEXT,
+> SQL\_FETCH\_PRIOR, SQL\_FETCH\_FIRST, SQL\_FETCH\_LAST,
+> SQL\_FETCH\_ABSOLUTE, SQL\_FETCH\_RELATIVE, SQL\_FETCH\_BOOKMARK.
+>
+> *FetchOffset* [Input] Number of the row to fetch. The interpretation of this
+> argument depends on the value of the *FetchOrientation* argument.
+
+Returns:
+
+> SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_NO\_DATA,
+> SQL\_STILL\_EXECUTING, SQL\_ERROR, or SQL\_INVALID\_HANDLE.
+
+Diagnostics SQLSTATE table (verbatim):
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 01004 | String data, right truncated | String or binary data returned for a column resulted in the truncation of nonblank character or non-NULL binary data. If it was a string value, it was right-truncated. |
+| 01S01 | Error in row | An error occurred while fetching one or more rows. (If this SQLSTATE is returned when an ODBC 3\*.x\* application is working with an ODBC 2\*.x\* driver, it can be ignored.) |
+| 01S06 | Attempt to fetch before the result set returned the first rowset | The requested rowset overlapped the start of the result set when FetchOrientation was SQL\_FETCH\_PRIOR, the current position was beyond the first row, and the number of the current row is less than or equal to the rowset size. The requested rowset overlapped the start of the result set when FetchOrientation was SQL\_FETCH\_PRIOR, the current position was beyond the end of the result set, and the rowset size was greater than the result set size. The requested rowset overlapped the start of the result set when FetchOrientation was SQL\_FETCH\_RELATIVE, FetchOffset was negative, and the absolute value of FetchOffset was less than or equal to the rowset size. The requested rowset overlapped the start of the result set when FetchOrientation was SQL\_FETCH\_ABSOLUTE, FetchOffset was negative, and the absolute value of FetchOffset was greater than the result set size but less than or equal to the rowset size. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 01S07 | Fractional truncation | The data returned for a column was truncated. For numeric data types, the fractional part of the number was truncated. For time, timestamp, and interval data types containing a time component, the fractional portion of the time was truncated. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 07006 | Restricted data type attribute violation | The data value of a column in the result set could not be converted to the data type specified by *TargetType* in **SQLBindCol**. Column 0 was bound with a data type of SQL\_C\_BOOKMARK, and the SQL\_ATTR\_USE\_BOOKMARKS statement attribute was set to SQL\_UB\_VARIABLE. Column 0 was bound with a data type of SQL\_C\_VARBOOKMARK, and the SQL\_ATTR\_USE\_BOOKMARKS statement attribute was not set to SQL\_UB\_VARIABLE. |
+| 07009 | Invalid descriptor index | The driver was an ODBC 2\*.x\* driver that does not support **SQLExtendedFetch**, and a column number specified in the binding for a column was 0. Column 0 was bound, and the SQL\_ATTR\_USE\_BOOKMARKS statement attribute was set to SQL\_UB\_OFF. |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| 22001 | String data, right truncated | A variable-length bookmark returned for a column was truncated. |
+| 22002 | Indicator variable required but not supplied | NULL data was fetched into a column whose *StrLen\_or\_IndPtr* set by **SQLBindCol** (or SQL\_DESC\_INDICATOR\_PTR set by **SQLSetDescField** or **SQLSetDescRec**) was a null pointer. |
+| 22003 | Numeric value out of range | Returning the numeric value (as numeric or string) for one or more bound columns would have caused the whole (as opposed to fractional) part of the number to be truncated. |
+| 22007 | Invalid datetime format | A character column in the result set was bound to a date, time, or timestamp C structure, and a value in the column was, respectively, an invalid date, time, or timestamp. |
+| 22012 | Division by zero | A value from an arithmetic expression was returned, which resulted in division by zero. |
+| 22015 | Interval field overflow | Assigning from an exact numeric or interval SQL type to an interval C type caused a loss of significant digits in the leading field. When fetching data to an interval C type, there was no representation of the value of the SQL type in the interval C type. |
+| 22018 | Invalid character value for cast specification | A character column in the result set was bound to a character C buffer, and the column contained a character for which there was no representation in the character set of the buffer. The C type was an exact or approximate numeric, a datetime, or an interval data type; the SQL type of the column was a character data type; and the value in the column was not a valid literal of the bound C type. |
+| 24000 | Invalid cursor state | The *StatementHandle* was in an executed state but no result set was associated with the *StatementHandle*. |
+| 40001 | Serialization failure | The transaction in which the fetch was executed was terminated to prevent deadlock. |
+| 40003 | Statement completion unknown | The associated connection failed during the execution of this function, and the state of the transaction cannot be determined. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY008 | Operation canceled | Asynchronous processing was enabled for the *StatementHandle*. ... |
+| HY010 | Function sequence error | (DM) ... (DM) The specified *StatementHandle* was not in an executed state. ... (DM) **SQLFetch** was called for the *StatementHandle* after **SQLExtendedFetch** was called and before **SQLFreeStmt** with the SQL\_CLOSE option was called. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY090 | Invalid string or buffer length | The SQL\_ATTR\_USE\_BOOKMARK statement attribute was set to SQL\_UB\_VARIABLE, and column 0 was bound to a buffer whose length was not equal to the maximum length for the bookmark for this result set. |
+| HY106 | Fetch type out of range | (DM) The value specified for the argument FetchOrientation was invalid. (DM) The argument FetchOrientation was SQL\_FETCH\_BOOKMARK, and the SQL\_ATTR\_USE\_BOOKMARKS statement attribute was set to SQL\_UB\_OFF. The value of the SQL\_ATTR\_CURSOR\_TYPE statement attribute was SQL\_CURSOR\_FORWARD\_ONLY, and the value of argument FetchOrientation was not SQL\_FETCH\_NEXT. The value of the SQL\_ATTR\_CURSOR\_SCROLLABLE statement attribute was SQL\_NONSCROLLABLE, and the value of argument FetchOrientation was not SQL\_FETCH\_NEXT. |
+| HY107 | Row value out of range | The value specified with the SQL\_ATTR\_CURSOR\_TYPE statement attribute was SQL\_CURSOR\_KEYSET\_DRIVEN, but the value specified with the SQL\_ATTR\_KEYSET\_SIZE statement attribute was greater than 0 and less than the value specified with the SQL\_ATTR\_ROW\_ARRAY\_SIZE statement attribute. |
+| HY111 | Invalid bookmark value | The argument FetchOrientation was SQL\_FETCH\_BOOKMARK, and the bookmark pointed to by the value in the SQL\_ATTR\_FETCH\_BOOKMARK\_PTR statement attribute was not valid or was a null pointer. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) ... |
+| HYC00 | Optional feature not implemented | The driver or data source does not support the conversion specified by the combination of the *TargetType* in **SQLBindCol** and the SQL data type of the corresponding column. |
+| HYT00 | Timeout expired | The query timeout period expired before the data source returned the requested result set. |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+| IM017 | Polling is disabled in asynchronous notification mode | Whenever the notification model is used, polling is disabled. |
+| IM018 | **SQLCompleteAsync** has not been called to complete the previous asynchronous operation on this handle. | If the previous function call on the handle returns SQL\_STILL\_EXECUTING and if notification mode is enabled, **SQLCompleteAsync** must be called on the handle to do post-processing and complete the operation. |
+
+Comments (verbatim, the parts this spec relies on):
+
+> **SQLFetchScroll** returns a specified rowset from the result set. Rowsets
+> can be specified by absolute or relative position or by bookmark.
+> **SQLFetchScroll** can be called only while a result set exists - that is,
+> after a call that creates a result set and before the cursor over that
+> result set is closed. ... Calls to **SQLFetchScroll** can be mixed with calls
+> to **SQLFetch** but cannot be mixed with calls to **SQLExtendedFetch**.
+
+> The SQL\_ATTR\_ROW\_ARRAY\_SIZE statement attribute specifies the number of
+> rows in the rowset. If the rowset being fetched by **SQLFetchScroll**
+> overlaps the end of the result set, **SQLFetchScroll** returns a partial
+> rowset. That is, if S + R - 1 is greater than L, where S is the starting row
+> of the rowset being fetched, R is the rowset size, and L is the last row in
+> the result set, then only the first L - S + 1 rows of the rowset are valid.
+> The remaining rows are empty and have a status of SQL\_ROW\_NOROW.
+>
+> After **SQLFetchScroll** returns, the current row is the first row of the
+> rowset.
+
+> Furthermore, if the cursor is forward-only and FetchOrientation is not
+> SQL\_FETCH\_NEXT, **SQLFetchScroll** returns SQLSTATE HY106 (Fetch type out
+> of range).
+
+Cursor positioning rules (verbatim; `C` = current rowset start, `R` = rowset
+size, `L` = last result row, `O` = FetchOffset):
+
+- `SQL_FETCH_NEXT`: before start -> 1; `C + R_prev <= L` -> `C + R_prev`;
+  otherwise after end.
+- `SQL_FETCH_PRIOR`: before start or `C = 1` -> before start; `1 < C <= R` ->
+  1 with `01S06`; `C > R` -> `C - R`; after end and `L < R` -> 1 with
+  `01S06`; after end and `L >= R` -> `L - R + 1`.
+- `SQL_FETCH_RELATIVE O`: before start with `O > 0`, or after end with `O < 0`
+  -> resolve as `SQL_FETCH_ABSOLUTE O`; before start with `O <= 0`, or `C = 1`
+  with `O < 0` -> before start; `C + O < 1` with `|O| > R` -> before start;
+  `C + O < 1` with `|O| <= R` -> 1 with `01S06`; `1 <= C + O <= L` ->
+  `C + O`; `C + O > L`, or after end with `O >= 0` -> after end.
+- `SQL_FETCH_ABSOLUTE O`: `O < 0` and `|O| <= L` -> `L + O + 1`; `O < 0`,
+  `|O| > L`, and `|O| > R` -> before start; `O < 0`, `|O| > L`, and
+  `|O| <= R` -> 1 with `01S06`; `O = 0` -> before start; `1 <= O <= L` -> `O`;
+  `O > L` -> after end.
+- `SQL_FETCH_FIRST`: 1. `SQL_FETCH_LAST`: `R <= L` -> `L - R + 1`, otherwise 1.
+- `SQL_FETCH_BOOKMARK`: with bookmarks off, `HY106`.
+
+> A before-start or after-end result returns SQL\_NO\_DATA, writes 0 to the
+> rows-fetched buffer (when set), and leaves the row status array undefined.
+
+SQLFetchScroll's error handling for bound-column data is SQLFetch's (see
+below); it does not return `01S01`.
+
+### SQLSetStmtAttr reference digest (verbatim)
+
+Returns:
+
+> SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, or
+> SQL\_INVALID\_HANDLE.
+
+Diagnostics SQLSTATE table (verbatim):
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 01S02 | Option value changed | The driver did not support the value specified in *ValuePtr*, or the value specified in *ValuePtr* was invalid because of implementation working conditions, so the driver substituted a similar value. (**SQLGetStmtAttr** can be called to determine the temporarily substituted value.) The substitute value is valid for the *StatementHandle* until the cursor is closed, at which point the statement attribute reverts to its previous value. The statement attributes that can be changed are: SQL\_ATTR\_CONCURRENCY SQL\_ATTR\_CURSOR\_TYPE SQL\_ATTR\_KEYSET\_SIZE SQL\_ATTR\_MAX\_LENGTH SQL\_ATTR\_MAX\_ROWS SQL\_ATTR\_QUERY\_TIMEOUT SQL\_ATTR\_ROW\_ARRAY\_SIZE SQL\_ATTR\_SIMULATE\_CURSOR (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| 24000 | Invalid cursor state | The *Attribute* was SQL\_ATTR\_CONCURRENCY, SQL\_ATTR\_CURSOR\_TYPE, SQL\_ATTR\_SIMULATE\_CURSOR, or SQL\_ATTR\_USE\_BOOKMARKS, and the cursor was open. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY009 | Invalid use of null pointer | The *Attribute* argument identified a statement attribute that required a string attribute, and the *ValuePtr* argument was a null pointer. |
+| HY010 | Function sequence error | (DM) ... |
+| HY011 | Attribute cannot be set now | The *Attribute* was SQL\_ATTR\_CONCURRENCY, SQL\_ ATTR\_CURSOR\_TYPE, SQL\_ ATTR\_SIMULATE\_CURSOR, or SQL\_ ATTR\_USE\_BOOKMARKS, and the statement was prepared. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY017 | Invalid use of an automatically allocated descriptor handle | (DM) ... |
+| HY024 | Invalid attribute value | Given the specified *Attribute* value, an invalid value was specified in *ValuePtr*. ... |
+| HY090 | Invalid string or buffer length | (DM) *\*ValuePtr* is a character string, and the *StringLength* argument was less than 0 but was not SQL\_NTS. |
+| HY092 | Invalid attribute/option identifier | (DM) The value specified for the argument *Attribute* was not valid for the version of ODBC supported by the driver. (DM) The value specified for the argument *Attribute* was a read-only attribute. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) ... |
+| HYC00 | Optional feature not implemented | The value specified for the argument *Attribute* was a valid ODBC statement attribute for the version of ODBC supported by the driver but was not supported by the driver. ... |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+| S1118 | Driver does not support asynchronous notification | If calling **SQLSetStmtAttr** to set SQL\_ATTR\_ASYNC\_STMT\_EVENT; asynchronous notification is not supported by the driver. |
+
+Attribute rules (verbatim, the attributes this spec sets):
+
+> **SQL\_ATTR\_CONCURRENCY** (ODBC 2.0) An SQLULEN value that specifies the
+> cursor concurrency: SQL\_CONCUR\_READ\_ONLY = Cursor is read-only. No updates
+> are allowed. SQL\_CONCUR\_LOCK = Cursor uses the lowest level of locking
+> sufficient to ensure that the row can be updated. SQL\_CONCUR\_ROWVER =
+> Cursor uses optimistic concurrency control, comparing row versions ...
+> SQL\_CONCUR\_VALUES = Cursor uses optimistic concurrency control, comparing
+> values. The default value for SQL\_ATTR\_CONCURRENCY is
+> SQL\_CONCUR\_READ\_ONLY. This attribute cannot be specified for an open
+> cursor. ... If the specified concurrency is not supported by the data
+> source, the driver substitutes a different concurrency and returns SQLSTATE
+> 01S02 (Option value changed).
+
+> **SQL\_ATTR\_CURSOR\_SCROLLABLE** (ODBC 3.0) An SQLULEN value that specifies
+> the level of support that the application requires. Setting this attribute
+> affects subsequent calls to **SQLExecDirect** and **SQLExecute**.
+> SQL\_NONSCROLLABLE = Scrollable cursors are not required on the statement
+> handle. If the application calls **SQLFetchScroll** on this handle, the only
+> valid value of *FetchOrientation* is SQL\_FETCH\_NEXT. This is the default.
+> SQL\_SCROLLABLE = Scrollable cursors are required on the statement handle.
+> When calling **SQLFetchScroll**, the application may specify any valid value
+> of *FetchOrientation*, achieving cursor positioning in modes other than the
+> sequential mode.
+
+> **SQL\_ATTR\_CURSOR\_SENSITIVITY** (ODBC 3.0) An SQLULEN value that
+> specifies whether cursors on the statement handle make visible the changes
+> made to a result set by another cursor. ... SQL\_UNSPECIFIED = It is
+> unspecified what the cursor type is and whether cursors on the statement
+> handle make visible the changes ... This is the default. SQL\_INSENSITIVE =
+> All cursors on the statement handle show the result set without reflecting
+> any changes made to it by any other cursor. Insensitive cursors are
+> read-only. This corresponds to a static cursor, which has a concurrency that
+> is read-only. SQL\_SENSITIVE = All cursors on the statement handle make
+> visible all changes made to a result set by another cursor.
+
+> **SQL\_ATTR\_CURSOR\_TYPE** (ODBC 2.0) An SQLULEN value that specifies the
+> cursor type: SQL\_CURSOR\_FORWARD\_ONLY = The cursor only scrolls forward.
+> SQL\_CURSOR\_STATIC = The data in the result set is static.
+> SQL\_CURSOR\_KEYSET\_DRIVEN = The driver saves and uses the keys for the
+> number of rows specified in the SQL\_ATTR\_KEYSET\_SIZE statement attribute.
+> SQL\_CURSOR\_DYNAMIC = The driver saves and uses only the keys for the rows
+> in the rowset. The default value is SQL\_CURSOR\_FORWARD\_ONLY. This
+> attribute cannot be specified after the SQL statement has been prepared. If
+> the specified cursor type is not supported by the data source, the driver
+> substitutes a different cursor type and returns SQLSTATE 01S02 (Option value
+> changed). For a mixed or dynamic cursor, the driver substitutes, in order, a
+> keyset-driven or static cursor. For a keyset-driven cursor, the driver
+> substitutes a static cursor.
+
+> **SQL\_ATTR\_KEYSET\_SIZE** (ODBC 2.0) An SQLULEN that specifies the number
+> of rows in the keyset for a keyset-driven cursor. If the keyset size is 0
+> (the default), the cursor is fully keyset-driven. If the keyset size is
+> greater than 0, the cursor is mixed ... If the specified size exceeds the
+> maximum keyset size, the driver substitutes that size and returns SQLSTATE
+> 01S02 (Option value changed).
+
+> **SQL\_ATTR\_ROW\_ARRAY\_SIZE** (ODBC 3.0) An SQLULEN value that specifies
+> the number of rows returned by each call to **SQLFetch** or
+> **SQLFetchScroll**. ... The default value is 1. If the specified rowset size
+> exceeds the maximum rowset size supported by the data source, the driver
+> substitutes that value and returns SQLSTATE 01S02 (Option value changed).
+
+> **SQL\_ATTR\_ROW\_BIND\_OFFSET\_PTR** (ODBC 3.0) An SQLULEN \* value that
+> points to an offset added to pointers to change binding of column data. If
+> this field is non-null, the driver dereferences the pointer, adds the
+> dereferenced value to each of the deferred fields in the descriptor record
+> (SQL\_DESC\_DATA\_PTR, SQL\_DESC\_INDICATOR\_PTR, and
+> SQL\_DESC\_OCTET\_LENGTH\_PTR), and uses the new pointer values when binding.
+> It is set to null by default. Setting this statement attribute sets the
+> SQL\_DESC\_BIND\_OFFSET\_PTR field in the ARD header.
+
+> **SQL\_ATTR\_ROW\_BIND\_TYPE** (ODBC 1.0) An SQLULEN value that sets the
+> binding orientation to be used when **SQLFetch** or **SQLFetchScroll** is
+> called on the associated statement. Column-wise binding is selected by
+> setting the value to SQL\_BIND\_BY\_COLUMN. Row-wise binding is selected by
+> setting the value to the length of a structure or an instance of a buffer
+> into which result columns will be bound. ... Column-wise binding is the
+> default binding orientation for **SQLFetch** and **SQLFetchScroll**.
+
+> **SQL\_ATTR\_ROW\_STATUS\_PTR** (ODBC 3.0) An SQLUSMALLINT \* value that
+> points to an array of SQLUSMALLINT values containing row status values after
+> a call to **SQLFetch** or **SQLFetchScroll**. The array has as many elements
+> as there are rows in the rowset. This statement attribute can be set to a
+> null pointer, in which case the driver does not return row status values.
+> ... This attribute is mapped by an ODBC *2.x* driver to the *rgbRowStatus*
+> array in a call to **SQLExtendedFetch**.
+
+> **SQL\_ATTR\_ROWS\_FETCHED\_PTR** (ODBC 3.0) An SQLULEN \* value that points
+> to a buffer in which to return the number of rows fetched after a call to
+> **SQLFetch** or **SQLFetchScroll** ... This number includes error rows. ...
+> If the call to **SQLFetch** or **SQLFetchScroll** that fills in the buffer
+> pointed to by this attribute does not return SQL\_SUCCESS or
+> SQL\_SUCCESS\_WITH\_INFO, the contents of the buffer are undefined.
+
+> **SQL\_ATTR\_USE\_BOOKMARKS** (ODBC 2.0) An SQLULEN value that specifies
+> whether an application will use bookmarks with a cursor: SQL\_UB\_OFF = Off
+> (the default) SQL\_UB\_VARIABLE = An application will use bookmarks with a
+> cursor, and the driver will provide variable-length bookmarks if they are
+> supported. SQL\_UB\_FIXED is deprecated in ODBC *3.x*. ... To use bookmarks
+> with a cursor, the application must specify this attribute with the
+> SQL\_UB\_VARIABLE value before opening the cursor.
+
+### SQLGetStmtAttr reference digest (verbatim)
+
+Returns:
+
+> SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, or
+> SQL\_INVALID\_HANDLE.
+
+Diagnostics SQLSTATE table (verbatim):
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 01004 | String data, right truncated | The data returned in *\*ValuePtr* was truncated to be *BufferLength* minus the length of a null-termination character. The length of the untruncated string value is returned in \**StringLengthPtr*. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 24000 | Invalid cursor state | The argument *Attribute* was SQL\_ATTR\_ROW\_NUMBER and the cursor was not open, or the cursor was positioned before the start of the result set or after the end of the result set. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY010 | Function sequence error | (DM) ... |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY090 | Invalid string or buffer length | *(DM) \*ValuePtr* is a character string, and BufferLength was less than zero, but not equal to SQL\_NTS. |
+| HY092 | Invalid attribute/option identifier | The value specified for the argument *Attribute* was not valid for the version of ODBC supported by the driver. |
+| HY109 | Invalid cursor position | The *Attribute* argument was SQL\_ATTR\_ROW\_NUMBER and the row had been deleted or could not be fetched. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) ... |
+| HYC00 | Optional feature not implemented | The value specified for the argument *Attribute* was a valid ODBC statement attribute for the version of ODBC supported by the driver, but was not supported by the driver. |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. |
+| IM001 | Driver does not support this function | (DM) The driver corresponding to the *StatementHandle* does not support the function. |
+
+Argument and read-only rules (verbatim):
+
+> *ValuePtr* [Output] Pointer to a buffer in which to return the value of the
+> attribute specified in *Attribute*.
+>
+> If *ValuePtr* is NULL, *StringLengthPtr* will still return the total number
+> of bytes (excluding the null-termination character for character data)
+> available to return in the buffer pointed to by *ValuePtr*.
+>
+> ... If the value is a SQLULEN value, some drivers may only write the lower
+> 32-bit or 16-bit of a buffer and leave the higher-order bit unchanged.
+> Therefore, applications should use a buffer of SQLULEN and initialize the
+> value to 0 before calling this function.
+
+> The following statement attributes are read-only, so can be retrieved by
+> **SQLGetStmtAttr**, but not set by **SQLSetStmtAttr**:
+> SQL\_ATTR\_IMP\_PARAM\_DESC, SQL\_ATTR\_IMP\_ROW\_DESC,
+> SQL\_ATTR\_ROW\_NUMBER.
+
+Attribute semantics used here are the SQLSetStmtAttr descriptions above:
+`SQL_ATTR_CURSOR_TYPE` defaults to `SQL_CURSOR_FORWARD_ONLY`,
+`SQL_ATTR_CURSOR_SCROLLABLE` defaults to `SQL_NONSCROLLABLE`,
+`SQL_ATTR_CURSOR_SENSITIVITY` defaults to `SQL_UNSPECIFIED`,
+`SQL_ATTR_CONCURRENCY` defaults to `SQL_CONCUR_READ_ONLY`,
+`SQL_ATTR_ROW_ARRAY_SIZE` defaults to 1, `SQL_ATTR_ROW_BIND_TYPE` defaults to
+`SQL_BIND_BY_COLUMN`, `SQL_ATTR_MAX_ROWS` defaults to 0,
+`SQL_ATTR_USE_BOOKMARKS` defaults to `SQL_UB_OFF`, and `SQL_ATTR_KEYSET_SIZE`
+defaults to 0. `SQL_ATTR_ROW_NUMBER` is the current row (0 before the start or
+after the end).
+
+`SQL_ROWSET_SIZE` (ODBC 2.x) is accepted by both functions as the same ARD
+header as `SQL_ATTR_ROW_ARRAY_SIZE` (ADR 0010 decision 7).
+
+### SQLGetInfo reference digest (verbatim)
+
+Returns:
+
+> SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, or
+> SQL\_INVALID\_HANDLE.
+
+Diagnostics SQLSTATE table (verbatim):
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 01004 | String data, right truncated | The buffer \**InfoValuePtr* was not large enough to return all the requested information. Therefore, the information was truncated. The length of the requested information in its untruncated form is returned in \**StringLengthPtr*. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 08003 | Connection not open | (DM) The type of information requested in *InfoType* requires an open connection. Of the information types reserved by ODBC, only SQL\_ODBC\_VER can be returned without an open connection. |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory that is required to support execution or completion of the function. |
+| HY010 | Function sequence error | (DM) ... |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY024 | Invalid attribute value | (DM) The *InfoType* argument was SQL\_DRIVER\_HSTMT, and the value pointed to by *InfoValuePtr* was not a valid statement handle. (DM) The *InfoType* argument was SQL\_DRIVER\_HDESC, and the value pointed to by *InfoValuePtr* was not a valid descriptor handle. |
+| HY090 | Invalid string or buffer length | (DM) The value specified for argument *BufferLength* was less than 0. (DM) The value specified for *BufferLength* was an odd number, and *\*InfoValuePtr* was of a Unicode data type. |
+| HY096 | Information type out of range | The value specified for the argument *InfoType* was not valid for the version of ODBC supported by the driver. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) ... |
+| HYC00 | Optional field not implemented | The value specified for the argument *InfoType* was a driver-specific value that is not supported by the driver. |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. |
+| IM001 | Driver does not support this function | (DM) The driver that corresponds to the *ConnectionHandle* does not support the function. |
+
+Argument rules (verbatim):
+
+> *InfoType* [Input] Type of information.
+>
+> *InfoValuePtr* [Output] Pointer to a buffer in which to return the
+> information. Depending on the *InfoType* requested, the information returned
+> will be one of the following: a null-terminated character string, an
+> SQLUSMALLINT value, an SQLUINTEGER bitmask, an SQLUINTEGER flag, a
+> SQLUINTEGER binary value, or a SQLULEN value.
+>
+> If *InfoValuePtr* is NULL, *StringLengthPtr* will still return the total
+> number of bytes (excluding the null-termination character for character
+> data) available to return in the buffer pointed to by *InfoValuePtr*.
+>
+> *BufferLength* [Input] Length of the \**InfoValuePtr* buffer. If the value in
+> \*InfoValuePtr* is not a character string or if *InfoValuePtr* is a null
+> pointer, the *BufferLength* argument is ignored. The driver assumes that the
+> size of \*InfoValuePtr is SQLUSMALLINT or SQLUINTEGER, based on the
+> *InfoType*. ...
+>
+> For all other types of data, the value of *BufferLength* is ignored and the
+> driver assumes the size of \**InfoValuePtr* is SQLUSMALLINT or SQLUINTEGER,
+> depending on the *InfoType*.
+
+Retrieved cursor-related InfoType entries (verbatim):
+
+> **SQL\_ROW\_UPDATES** (1.0) A character string: "Y" if a keyset-driven or
+> mixed cursor maintains row versions or values for all fetched rows and
+> therefore can detect any updates that were made to a row by any user since
+> the row was last fetched. (This applies only to updates, not to deletions or
+> insertions.) The driver can return the SQL\_ROW\_UPDATED flag to the row
+> status array when **SQLFetchScroll** is called. Otherwise, "N".
+
+> **SQL\_CURSOR\_COMMIT\_BEHAVIOR** (1.0) An SQLUSMALLINT value that indicates
+> how a **COMMIT** operation affects cursors and prepared statements in the
+> data source ... SQL\_CB\_DELETE = Close cursors and delete prepared
+> statements. ... SQL\_CB\_CLOSE = Close cursors. ... SQL\_CB\_PRESERVE =
+> Preserve cursors in the same position as before the **COMMIT** operation.
+
+> **SQL\_CURSOR\_ROLLBACK\_BEHAVIOR** (1.0) An SQLUSMALLINT value that
+> indicates how a **ROLLBACK** operation affects cursors and prepared
+> statements in the data source: SQL\_CB\_DELETE = ... SQL\_CB\_CLOSE = ...
+> SQL\_CB\_PRESERVE = Preserve cursors in the same position as before the
+> **ROLLBACK** operation.
+
+> **SQL\_FORWARD\_ONLY\_CURSOR\_ATTRIBUTES1** (3.0) An SQLUINTEGER bitmask
+> that describes the attributes of a forward-only cursor that are supported by
+> the driver. ... SQL\_CA1\_NEXT SQL\_CA1\_LOCK\_EXCLUSIVE ...
+
+> **SQL\_FORWARD\_ONLY\_CURSOR\_ATTRIBUTES2** (3.0) An SQLUINTEGER bitmask ...
+> SQL\_CA2\_READ\_ONLY\_CONCURRENCY SQL\_CA2\_LOCK\_CONCURRENCY ...
+
+> **SQL\_KEYSET\_CURSOR\_ATTRIBUTES1** / **SQL\_KEYSET\_CURSOR\_ATTRIBUTES2**
+> / **SQL\_DYNAMIC\_CURSOR\_ATTRIBUTES1** / **SQL\_DYNAMIC\_CURSOR\_ATTRIBUTES2**
+> (3.0) SQLUINTEGER bitmasks describing the attributes of a keyset-driven or
+> dynamic cursor that are supported by the driver.
+
+The retrieved page text was truncated inside the alphabetical table before the
+descriptions of `SQL_SCROLL_OPTIONS`, `SQL_SCROLL_CONCURRENCY`,
+`SQL_FETCH_DIRECTION`, `SQL_STATIC_SENSITIVITY`, and
+`SQL_STATIC_CURSOR_ATTRIBUTES1/2`; those names appear only in the page's
+information-type lists. Their expected values below come from ADR 0010
+section 8, which is the driver's normative choice for a capability-gated
+environment.
+
+### SQLFetch reference digest (verbatim)
+
+Returns:
+
+> SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_NO\_DATA,
+> SQL\_STILL\_EXECUTING, SQL\_ERROR, or SQL\_INVALID\_HANDLE.
+
+Comments (verbatim):
+
+> Calls to **SQLFetch** can be mixed with calls to **SQLFetchScroll** but
+> cannot be mixed with calls to **SQLExtendedFetch**.
+
+> When the result set is created, the cursor is positioned before the start of
+> the result set. **SQLFetch** fetches the next rowset. It is equivalent to
+> calling **SQLFetchScroll** with *FetchOrientation* set to SQL\_FETCH\_NEXT.
+
+> If no columns are bound, **SQLFetch** returns no data but does move the block
+> cursor forward. The data can still be retrieved by using **SQLGetData**. If
+> the cursor is a multirow cursor (that is, the SQL\_ATTR\_ROW\_ARRAY\_SIZE is
+> greater than 1), **SQLGetData** can be called only if SQL\_GD\_BLOCK is
+> returned when **SQLGetInfo** is called with an *InfoType* of
+> SQL\_GETDATA\_EXTENSIONS.
+
+Rows-fetched rule (verbatim):
+
+> The contents of the rows fetched buffer are undefined if **SQLFetch** or
+> **SQLFetchScroll** does not return SQL\_SUCCESS or SQL\_SUCCESS\_WITH\_INFO,
+> except when SQL\_NO\_DATA is returned, in which case the value in the rows
+> fetched buffer is set to 0.
+
+`SQLFetch`'s SQLSTATE table matches `SQLFetchScroll`'s for the states this
+spec exercises (`01004`, `01S01`, `24000`, `HY010`, `HY106`); its `HY010`
+description includes the mixing rule with `SQLExtendedFetch`.
+
+## Expected outcomes
+
+The flex column is the host expectation from the reference plus ADR 0010. The
+capture column records what SQLSRV32 returned, for the documented deviations.
+All scenarios are `flex` / `portable`. `SelectCustomerIds` is
+`select customer_id from customers order by customer_id` and returns six rows
+(1-6); `ROW_NUMBER` values in the assertions follow the reference's
+"current row is the first row of the rowset" rule.
+
+### SQLFetchScroll entrypoint (26)
+
+| Scenario | Expected outcome (flex) | Capture (SQLSRV32) |
+| --- | --- | --- |
+| `fetch_scroll_next_forward_only` | `SQL_SUCCESS`; first row (id 1) | same |
+| `fetch_scroll_prior_forward_only` | `SQL_ERROR`/`HY106` (forward-only, non-NEXT) | same |
+| `fetch_scroll_static_next` | `SQL_SUCCESS`; rowset 1 | same |
+| `fetch_scroll_static_prior` | `SQL_NO_DATA`; at rowset start 1, PRIOR is before start (no `01S06`) | same |
+| `fetch_scroll_static_absolute_zero` | `SQL_NO_DATA` (`ABSOLUTE 0` is before start) | same |
+| `fetch_scroll_static_absolute` | `ABSOLUTE 3` -> `SQL_SUCCESS` row 3; `ABSOLUTE 99` -> `SQL_NO_DATA` | same |
+| `fetch_scroll_static_absolute_negative` | `ABSOLUTE -2` -> `SQL_SUCCESS` row 5 | same |
+| `fetch_scroll_static_relative` | `NEXT` -> 1; `RELATIVE 2` -> 3; `RELATIVE -2` -> 1 | same |
+| `fetch_scroll_static_relative_overlap` | rowset 2, start 2, `RELATIVE -2` -> rows from 1 with `SQL_SUCCESS_WITH_INFO`/`01S06` | same |
+| `fetch_scroll_static_prior_overlap` | rowset 2, start 2, `PRIOR` -> rows from 1 with `01S06` | same |
+| `fetch_scroll_static_first` | `ABSOLUTE 4` then `FIRST` -> `SQL_SUCCESS` rowset from 1 | same |
+| `fetch_scroll_static_last` | rowset 2 over six: `LAST` -> start 5, rows 5-6, rows fetched 2, statuses [SUCCESS, SUCCESS] | same |
+| `fetch_scroll_static_bookmark_off` | `SQL_ERROR`/`HY106` (BOOKMARK with bookmarks off) | same |
+| `fetch_scroll_static_resume` | `SQL_ERROR`/`HY106` (RESUME is not a 3.x orientation) | same |
+| `fetch_scroll_static_unknown_orientation` | orientation 99 -> `SQL_ERROR`/`HY106` | same |
+| `fetch_scroll_before_execute` | `SQL_ERROR`/`HY010` (statement never executed) | same |
+| `fetch_scroll_executed_no_result` | `SQL_ERROR`/`24000` (executed, no result set) | same |
+| `fetch_scroll_absolute_non_scrollable` | `SQL_ERROR`/`HY106` (non-scrollable cursor, non-NEXT) | same |
+| `fetch_scroll_mix_fetch_and_scroll` | `SQLFetch`, `SQLFetchScroll(NEXT)`, `SQLFetch` all `SQL_SUCCESS` (rows 1, 2, 3) | same |
+| `fetch_scroll_row_number` | rowset 2: after `NEXT` `SQL_ATTR_ROW_NUMBER` = 1; after `RELATIVE 2` it is 3 | same |
+| `fetch_scroll_get_data_forward_only_rowset_two` | `SQLGetData` on a block rowset of a forward-only cursor -> `SQL_ERROR`/`HY109` (`SQL_GD_BLOCK` unadvertised) | same |
+| `fetch_scroll_get_data_scrollable_rowset_two` | `SQLGetData` on a scrollable block rowset -> `SQL_ERROR`/`HYC00` (ADR decision 5) | `SQL_SUCCESS` |
+| `fetch_scroll_row_array_partial` | rowset 4 over six: first call 4 rows/statuses [S,S,S,S]/fetched 4; second call rows 5-6/statuses [S,S,NOROW,NOROW]/fetched 2 | same |
+| `fetch_scroll_rows_fetched_zero_no_data` | rowset 2 over six: three rowsets, then `SQL_NO_DATA` with rows fetched 0 | rows fetched stays 2 on `SQL_NO_DATA` |
+| `fetch_scroll_row_bind_type` | `ROW_BIND_TYPE` get 0, set 0, get 0, set 64, get 64 | same |
+| `fetch_scroll_row_bind_offset` | row-wise stride 32, bind offset 4: `customer_id` 1 is written at bound pointer + 4 | same |
+
+### Cursor and rowset attributes (16)
+
+| Scenario | Expected outcome (flex) | Capture (SQLSRV32) |
+| --- | --- | --- |
+| `set_cursor_type_static` | `SQL_SUCCESS`; reads back `SQL_CURSOR_STATIC` (capability present) | same |
+| `set_cursor_type_keyset` | `SQL_SUCCESS_WITH_INFO`/`01S02`; substituted static | `SQL_SUCCESS` (native keyset) |
+| `set_cursor_type_dynamic` | `SQL_SUCCESS_WITH_INFO`/`01S02`; substituted static | `SQL_SUCCESS` (native dynamic) |
+| `set_cursor_type_invalid` | `SQL_ERROR`/`HY024` | same |
+| `set_cursor_scrollable_consistency` | `SCROLLABLE` -> `SQL_SUCCESS` (implies static); `NONSCROLLABLE` -> `SQL_SUCCESS` (implies forward-only); the read-back values are driver-defined and only the returns are asserted | `SQL_SUCCESS`; SQLSRV32 leaves `SQL_ATTR_CURSOR_TYPE` at 0 |
+| `set_cursor_sensitivity_insensitive` | `SQL_SUCCESS`; `CURSOR_TYPE` = static, `CONCURRENCY` = read-only | `SQL_SUCCESS`; reads back type 3/key value per SQLSRV32 |
+| `set_cursor_sensitivity_sensitive` | `SQL_ERROR`/`HYC00` (sensitive unsupported) | `SQL_SUCCESS` (SQLSRV32 accepts it) |
+| `set_concurrency_read_only` | `SQL_SUCCESS`; `CURSOR_SENSITIVITY` reads back `SQL_INSENSITIVE` (ADR consistency table) | `SQL_SUCCESS`; sensitivity 1 |
+| `set_concurrency_values` | `SQL_SUCCESS_WITH_INFO`/`01S02` (substituted read-only) | `SQL_SUCCESS` (native values) |
+| `set_concurrency_lock` | `SQL_SUCCESS_WITH_INFO`/`01S02` (substituted read-only) | `SQL_SUCCESS` (native lock) |
+| `set_keyset_size_positive` | `SQL_SUCCESS_WITH_INFO`/`01S02` (substituted 0) | `SQL_SUCCESS_WITH_INFO`/`01S02` |
+| `set_keyset_size_zero` | `SQL_SUCCESS` | same |
+| `set_use_bookmarks_on` | `SQL_ERROR`/`HYC00` (`SQL_UB_VARIABLE` out of scope) | `SQL_SUCCESS` |
+| `set_use_bookmarks_invalid` | `SQL_ERROR`/`HY024` | same |
+| `set_cursor_attr_state_gates` | open cursor: `CURSOR_TYPE`, `CONCURRENCY`, `USE_BOOKMARKS` each `SQL_ERROR`/`24000` | same |
+| `set_cursor_type_prepared` | prepared statement: `CURSOR_TYPE` -> `SQL_ERROR`/`HY011` | same |
+
+### Attribute reads and SQLGetInfo (6)
+
+| Scenario | Expected outcome (flex) | Capture (SQLSRV32) |
+| --- | --- | --- |
+| `get_cursor_attrs_defaults` | type 0, scrollable 0, sensitivity 0, concurrency 1, array size 1, bind type 0, max rows 0, bookmarks 0, keyset size 0 | sensitivity 1; other values match |
+| `rows_size_alias` | `SQL_ROWSET_SIZE` and `SQL_ATTR_ROW_ARRAY_SIZE` share one ARD header: 2 then 3 read back through either name; only the call returns are asserted | SQLSRV32 keeps the two separate (array size 1 after rowset 2; rowset size 2 after array size 3) |
+| `get_info_scroll_options_and_limits` | `SCROLL_OPTIONS` = 0x11 (forward-only + static); `SCROLL_CONCURRENCY` = 1 (read-only); `FETCH_DIRECTION` = 0x3F (NEXT/FIRST/LAST/PRIOR/ABSOLUTE/RELATIVE, never BOOKMARK/RESUME); `STATIC_SENSITIVITY` = 0; `ROW_UPDATES` = "N" | 23; 15; 191; 10517887; three 0xFF bytes |
+| `get_info_cursor_attributes_forward_static` | forward A1 = 1, A2 = 0x881; static A1 = 7, A2 = 0x881 | 57345; 3983; 3; 7585780 |
+| `get_info_cursor_attributes_keyset_dynamic` | all four masks 0 | keyset 1048143 / 73695; dynamic 3 / 1 |
+| `get_info_cursor_behavior` | commit 2 (`SQL_CB_PRESERVE`), rollback 2 | 1 (`SQL_CB_CLOSE`) |
+
+## Replay plan
+
+Policy: every scenario is `flex` / `portable`, so the runner either executes it
+against the DLL or records it pending.
+
+### Auto-pending on the entrypoint mapping
+
+`SQLFetchScroll` is in `KNOWN_CALLS` but not in `SUPPORTED_CALLS`, so the
+runner reports these 24 scenarios pending with the standard reason ("call
+'SQLFetchScroll' has no replay mapping yet") without executing them:
+
+- `fetch_scroll_next_forward_only`, `fetch_scroll_prior_forward_only`,
+  `fetch_scroll_static_next`, `fetch_scroll_static_prior`,
+  `fetch_scroll_static_absolute_zero`, `fetch_scroll_static_absolute`,
+  `fetch_scroll_static_absolute_negative`, `fetch_scroll_static_relative`,
+  `fetch_scroll_static_relative_overlap`, `fetch_scroll_static_prior_overlap`,
+  `fetch_scroll_static_first`, `fetch_scroll_static_last`,
+  `fetch_scroll_static_bookmark_off`, `fetch_scroll_static_resume`,
+  `fetch_scroll_static_unknown_orientation`, `fetch_scroll_before_execute`,
+  `fetch_scroll_executed_no_result`, `fetch_scroll_absolute_non_scrollable`,
+  `fetch_scroll_mix_fetch_and_scroll`, `fetch_scroll_row_number`,
+  `fetch_scroll_get_data_scrollable_rowset_two`,
+  `fetch_scroll_row_array_partial`, `fetch_scroll_rows_fetched_zero_no_data`,
+  `fetch_scroll_row_bind_offset`.
+
+### PENDING_REPLAY (executed but red today, with the reason)
+
+Every entry below uses only calls the runner supports, but the host behavior
+is not yet the Phase 9 behavior:
+
+- `set_cursor_type_static`, `set_cursor_type_keyset`,
+  `set_cursor_type_dynamic` — the host substitutes every scrollable type with
+  forward-only and returns `01S02`; the capture accepts static/keyset/dynamic
+  with `SQL_SUCCESS`.
+- `set_cursor_scrollable_consistency`, `set_cursor_sensitivity_insensitive`,
+  `set_cursor_sensitivity_sensitive` — the host returns `HYC00` for the
+  scrollable/sensitive attributes; the capture accepts the defined values.
+- `set_concurrency_read_only` — the host does not yet read back the implied
+  `SQL_INSENSITIVE` sensitivity.
+- `set_concurrency_values`, `set_concurrency_lock` — the host substitutes
+  read-only with `01S02`; the capture accepts the native concurrency.
+- `set_keyset_size_positive`, `set_keyset_size_zero` — `SQL_ATTR_KEYSET_SIZE`
+  is not implemented in the host yet (`HYC00`/`HY092`); the capture accepts 0
+  and substitutes a positive size with `01S02`.
+- `set_use_bookmarks_on` — the host rejects `SQL_UB_VARIABLE` with `HY024`
+  until the phase maps the defined on values to `HYC00`; the capture accepts
+  the value.
+- `get_cursor_attrs_defaults` — the capture's default
+  `SQL_ATTR_CURSOR_SENSITIVITY` is 1 (`SQL_INSENSITIVE`); the reference's
+  default is 0 (`SQL_UNSPECIFIED`). Documented capture deviation; the host
+  follows the reference.
+- `rows_size_alias` — the host does not alias `SQL_ROWSET_SIZE` with
+  `SQL_ATTR_ROW_ARRAY_SIZE` yet; SQLSRV32 keeps them separate. Documented
+  capture deviation; the host follows ADR 0010 decision 7.
+- `get_info_scroll_options_and_limits`,
+  `get_info_cursor_attributes_forward_static`,
+  `get_info_cursor_attributes_keyset_dynamic`, `get_info_cursor_behavior` —
+  the host answers `HYC00` for these InfoTypes today; ADR 0010 section 8
+  defines the capability-gated values. SQLSRV32's values are its own
+  capabilities, documented above.
+
+### Replayed green today (golden set)
+
+- `fetch_scroll_row_bind_type` — `SQL_ATTR_ROW_BIND_TYPE` already accepts a
+  positive row stride; the capture and the host both round-trip 0 and 64.
+- `fetch_scroll_get_data_forward_only_rowset_two` — the capture and the host
+  both return `SQL_ERROR`/`HY109` for block `SQLGetData` on a forward-only
+  rowset (`SQL_GD_BLOCK` unadvertised).
+- `set_cursor_type_invalid` — `HY024` on both.
+- `set_use_bookmarks_invalid` — `HY024` on both.
+- `set_cursor_attr_state_gates` — `24000` for all three open-cursor sets.
+- `set_cursor_type_prepared` — `HY011` on the prepared statement.
+
+Their names are added to the expected replayable set in
+`test-harness/src/function_baseline_replay.rs`.
+
+## Deviations to record in `docs/deferred.md`
+
+1. `get_cursor_attrs_defaults`: SQLSRV32's default
+   `SQL_ATTR_CURSOR_SENSITIVITY` is 1; the reference says
+   `SQL_UNSPECIFIED` (0). Host follows the reference.
+2. `fetch_scroll_rows_fetched_zero_no_data`: SQLSRV32 leaves the rows-fetched
+   buffer at 2 on `SQL_NO_DATA`; the reference says it is set to 0.
+3. `fetch_scroll_get_data_scrollable_rowset_two`: SQLSRV32 supports block
+   `SQLGetData` on a scrollable cursor and returns `SQL_SUCCESS`; flex does not
+   advertise `SQL_GD_BLOCK`, so it returns `HYC00` (ADR decision 5). The
+   forward-only case is `HY109` on both.
+4. `set_cursor_type_keyset` / `set_cursor_type_dynamic`,
+   `set_concurrency_values` / `set_concurrency_lock`, `set_use_bookmarks_on`,
+   `set_cursor_scrollable_consistency`, `set_cursor_sensitivity_insensitive`,
+   `set_cursor_sensitivity_sensitive`: SQLSRV32 natively supports keyset and
+   dynamic cursors, updatable concurrency, bookmarks, and both sensitivity
+   values; flex is capability-limited to an insensitive static cursor and
+   returns `01S02`/`HYC00` as ADR 0010 requires.
+5. `rows_size_alias`: SQLSRV32 keeps `SQL_ROWSET_SIZE` and
+   `SQL_ATTR_ROW_ARRAY_SIZE` separate; ADR 0010 decision 7 aliases them.
+6. `get_info_*`: the SQL Server values are that driver's capabilities
+   (scroll options 23, concurrency 15, fetch direction 191, static sensitivity
+   10517887, keyset/dynamic masks nonzero, commit/rollback 1); flex reports
+   the capability-gated values in ADR 0010 section 8.

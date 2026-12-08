@@ -243,5 +243,650 @@ internal static partial class Scenarios
             context.GetData(stmt, 1, Odbc.SQL_C_SLONG, 0, ["return", "result"]);
             context.GetData(stmt, 1, Odbc.SQL_C_SLONG, 0, ["return"]);
         }),
+        // Phase 9: scrollable cursors (ADR 0010). SQLFetchScroll and
+        // SQLExtendedFetch are not exported yet, so these scenarios are
+        // captured against SQL Server and replayed once the entrypoints land.
+        // The static-cursor scenarios set SQL_ATTR_CURSOR_TYPE before execute;
+        // SQL Server advertises a static server cursor, and the ADR's static
+        // cursor is the only scrollable type flex supports.
+        new("fetch_scroll_next_forward_only", 9, "flex", "portable", context =>
+        {
+            // A forward-only cursor accepts SQL_FETCH_NEXT, equivalent to
+            // SQLFetch (reference "Positioning the Cursor").
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0);
+        }),
+        new("fetch_scroll_prior_forward_only", 9, "flex", "portable", context =>
+        {
+            // Every non-NEXT orientation on a forward-only cursor is HY106.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(
+                stmt,
+                Odbc.SQL_FETCH_PRIOR,
+                0,
+                match: ["return", "sql_state"]);
+        }),
+        new("fetch_scroll_static_next", 9, "flex", "portable", context =>
+        {
+            // A static cursor scrolls; NEXT returns the first rowset.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0);
+        }),
+        new("fetch_scroll_static_prior", 9, "flex", "portable", context =>
+        {
+            // After the first rowset, PRIOR moves before the start (NO_DATA).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_PRIOR, 0);
+        }),
+        new("fetch_scroll_static_absolute_zero", 9, "flex", "portable", context =>
+        {
+            // SQL_FETCH_ABSOLUTE 0 positions before the start: NO_DATA.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_ABSOLUTE, 0);
+        }),
+        new("fetch_scroll_static_absolute", 9, "flex", "portable", context =>
+        {
+            // ABSOLUTE 3 positions at row 3; ABSOLUTE past the last row is
+            // after end (NO_DATA).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_ABSOLUTE, 3);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_ABSOLUTE, 99);
+        }),
+        new("fetch_scroll_static_absolute_negative", 9, "flex", "portable", context =>
+        {
+            // ABSOLUTE -2 is the second row from the end: row 5 of six.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_ABSOLUTE, -2);
+        }),
+        new("fetch_scroll_static_relative", 9, "flex", "portable", context =>
+        {
+            // RELATIVE is from the current rowset start: NEXT (row 1),
+            // RELATIVE 2 (row 3), RELATIVE -2 (row 1).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_RELATIVE, 2);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_RELATIVE, -2);
+        }),
+        new("fetch_scroll_static_relative_overlap", 9, "flex", "portable", context =>
+        {
+            // Rowset size 2, current start 2, RELATIVE -2 underflows the start
+            // by the rowset size, so the rowset overlaps row 1: 01S06.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_ARRAY_SIZE, 2);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_ABSOLUTE, 2);
+            context.FetchScroll(
+                stmt,
+                Odbc.SQL_FETCH_RELATIVE,
+                -2,
+                match: ["return", "sql_state"]);
+        }),
+        new("fetch_scroll_static_prior_overlap", 9, "flex", "portable", context =>
+        {
+            // Rowset size 2, current start 2: PRIOR overlaps the start and
+            // returns row 1 with 01S06.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_ARRAY_SIZE, 2);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_ABSOLUTE, 2);
+            context.FetchScroll(
+                stmt,
+                Odbc.SQL_FETCH_PRIOR,
+                0,
+                match: ["return", "sql_state"]);
+        }),
+        new("fetch_scroll_static_first", 9, "flex", "portable", context =>
+        {
+            // FIRST always positions at row 1, whatever the current position.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_ABSOLUTE, 4);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_FIRST, 0);
+        }),
+        new("fetch_scroll_static_last", 9, "flex", "portable", context =>
+        {
+            // LAST returns the last complete rowset: rowset 2 of six rows
+            // starts at row 5.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_ARRAY_SIZE, 2);
+            context.SetStmtAttrRowStatusPtr(stmt);
+            context.SetStmtAttrRowsFetchedPtr(stmt);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(
+                stmt,
+                Odbc.SQL_FETCH_LAST,
+                0,
+                match: ["return", "result"]);
+        }),
+        new("fetch_scroll_static_bookmark_off", 9, "flex", "portable", context =>
+        {
+            // SQL_FETCH_BOOKMARK with SQL_ATTR_USE_BOOKMARKS = SQL_UB_OFF is
+            // HY106; bookmarks are out of scope.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(
+                stmt,
+                Odbc.SQL_FETCH_BOOKMARK,
+                0,
+                match: ["return", "sql_state"]);
+        }),
+        new("fetch_scroll_static_resume", 9, "flex", "portable", context =>
+        {
+            // SQL_FETCH_RESUME is an ODBC 2.x orientation this driver does not
+            // implement: HY106.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(
+                stmt,
+                Odbc.SQL_FETCH_RESUME,
+                0,
+                match: ["return", "sql_state"]);
+        }),
+        new("fetch_scroll_static_unknown_orientation", 9, "flex", "portable", context =>
+        {
+            // Any orientation outside the defined set is HY106.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(stmt, 99, 0, match: ["return", "sql_state"]);
+        }),
+        new("fetch_scroll_before_execute", 9, "flex", "portable", context =>
+        {
+            // No cursor: a statement that was never executed is HY010.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "sql_state"]);
+        }),
+        new("fetch_scroll_executed_no_result", 9, "flex", "portable", context =>
+        {
+            // An executed statement with no result set is 24000.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, "set nocount on");
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "sql_state"]);
+        }),
+        new("fetch_scroll_absolute_non_scrollable", 9, "flex", "portable", context =>
+        {
+            // A non-scrollable cursor rejects every non-NEXT orientation.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(
+                stmt,
+                Odbc.SQL_ATTR_CURSOR_SCROLLABLE,
+                Odbc.SQL_NONSCROLLABLE);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(
+                stmt,
+                Odbc.SQL_FETCH_ABSOLUTE,
+                1,
+                match: ["return", "sql_state"]);
+        }),
+        new("fetch_scroll_mix_fetch_and_scroll", 9, "flex", "portable", context =>
+        {
+            // SQLFetch and SQLFetchScroll may be mixed on one cursor: SQLFetch
+            // is SQL_FETCH_NEXT for a rowset of 1.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0);
+            context.Fetch(stmt);
+        }),
+        new("fetch_scroll_row_number", 9, "flex", "portable", context =>
+        {
+            // After a fetch, SQL_ATTR_ROW_NUMBER is the first row of the new
+            // rowset: 1 for the first rowset, 3 after RELATIVE 2.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_ARRAY_SIZE, 2);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_NUMBER);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_RELATIVE, 2);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_NUMBER);
+        }),
+        new("fetch_scroll_get_data_forward_only_rowset_two", 9, "flex", "portable", context =>
+        {
+            // SQLGetData on a block rowset of a forward-only cursor is HY109
+            // (SQL_GD_BLOCK is not advertised).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_ARRAY_SIZE, 2);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_SLONG, 0, ["return", "sql_state"]);
+        }),
+        new("fetch_scroll_get_data_scrollable_rowset_two", 9, "flex", "portable", context =>
+        {
+            // SQLGetData on a scrollable block rowset is HYC00 (SQL_GD_BLOCK
+            // stays unadvertised).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_ARRAY_SIZE, 2);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0);
+            context.GetData(stmt, 1, Odbc.SQL_C_SLONG, 0, ["return", "sql_state"]);
+        }),
+        new("fetch_scroll_row_array_partial", 9, "flex", "portable", context =>
+        {
+            // Six rows with a rowset size of four: the second fetch is a
+            // partial rowset of two rows and two SQL_ROW_NOROW entries.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_ARRAY_SIZE, 4);
+            context.SetStmtAttrRowStatusPtr(stmt);
+            context.SetStmtAttrRowsFetchedPtr(stmt);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
+        }),
+        new("fetch_scroll_rows_fetched_zero_no_data", 9, "flex", "portable", context =>
+        {
+            // Rowset 2 over six rows: three full rowsets, then NO_DATA with
+            // zero rows fetched.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_ARRAY_SIZE, 2);
+            context.SetStmtAttrRowsFetchedPtr(stmt);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
+        }),
+        new("fetch_scroll_row_bind_type", 9, "flex", "portable", context =>
+        {
+            // Column-wise is SQL_BIND_BY_COLUMN (0); a row-wise stride is a
+            // positive structure length. Both round-trip.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_BIND_TYPE);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_BIND_TYPE, Odbc.SQL_BIND_BY_COLUMN);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_BIND_TYPE);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_BIND_TYPE, 64);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_BIND_TYPE);
+        }),
+        new("fetch_scroll_row_bind_offset", 9, "flex", "portable", context =>
+        {
+            // In row-wise mode a non-null bind offset is added to the bound
+            // data pointer: the driver writes customer_id 1 at buffer + 4.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_BIND_TYPE, 32);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
+            context.SetStmtAttrBindOffsetPtr(stmt, 4);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
+        }),
+        new("set_cursor_type_static", 9, "flex", "portable", context =>
+        {
+            // A static cursor is the only scrollable type this driver supports.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE);
+        }),
+        new("set_cursor_type_keyset", 9, "flex", "portable", context =>
+        {
+            // Keyset-driven is not implemented; the driver substitutes static
+            // with 01S02 when the sidecar supports it.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(
+                stmt,
+                Odbc.SQL_ATTR_CURSOR_TYPE,
+                Odbc.SQL_CURSOR_KEYSET_DRIVEN,
+                ["return", "sql_state"]);
+        }),
+        new("set_cursor_type_dynamic", 9, "flex", "portable", context =>
+        {
+            // Dynamic is not implemented; the driver substitutes static with
+            // 01S02 when the sidecar supports it.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(
+                stmt,
+                Odbc.SQL_ATTR_CURSOR_TYPE,
+                Odbc.SQL_CURSOR_DYNAMIC,
+                ["return", "sql_state"]);
+        }),
+        new("set_cursor_type_invalid", 9, "flex", "portable", context =>
+        {
+            // A value outside the defined cursor types is HY024.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, 99, ["return", "sql_state"]);
+        }),
+        new("set_cursor_scrollable_consistency", 9, "flex", "portable", context =>
+        {
+            // SCROLLABLE implies a scrollable cursor type; NONSCROLLABLE
+            // implies forward-only (reference "Cursor Characteristics and
+            // Cursor Type"). Which scrollable type the driver picks is its own
+            // choice, so only the read succeeds here; the value is in the spec.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_SCROLLABLE, Odbc.SQL_SCROLLABLE);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, ["return"]);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_SCROLLABLE, Odbc.SQL_NONSCROLLABLE);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, ["return"]);
+        }),
+        new("set_cursor_sensitivity_insensitive", 9, "flex", "portable", context =>
+        {
+            // INSENSITIVE implies the static type and read-only concurrency.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(
+                stmt,
+                Odbc.SQL_ATTR_CURSOR_SENSITIVITY,
+                Odbc.SQL_SENSITIVITY_INSENSITIVE_VALUE);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_CONCURRENCY);
+        }),
+        new("set_cursor_sensitivity_sensitive", 9, "flex", "portable", context =>
+        {
+            // Sensitive cursors are not implemented: HYC00.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(
+                stmt,
+                Odbc.SQL_ATTR_CURSOR_SENSITIVITY,
+                Odbc.SQL_SENSITIVITY_SENSITIVE_VALUE,
+                ["return", "sql_state"]);
+        }),
+        new("set_concurrency_read_only", 9, "flex", "portable", context =>
+        {
+            // Read-only concurrency implies the insensitive (static) cursor.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CONCURRENCY, Odbc.SQL_CONCUR_READ_ONLY);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_SENSITIVITY);
+        }),
+        new("set_concurrency_values", 9, "flex", "portable", context =>
+        {
+            // Updatable concurrency is substituted with read-only: 01S02.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(
+                stmt,
+                Odbc.SQL_ATTR_CONCURRENCY,
+                Odbc.SQL_CONCUR_VALUES,
+                ["return", "sql_state"]);
+        }),
+        new("set_concurrency_lock", 9, "flex", "portable", context =>
+        {
+            // Locking concurrency is substituted with read-only: 01S02.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(
+                stmt,
+                Odbc.SQL_ATTR_CONCURRENCY,
+                Odbc.SQL_CONCUR_LOCK,
+                ["return", "sql_state"]);
+        }),
+        new("set_keyset_size_positive", 9, "flex", "portable", context =>
+        {
+            // No keyset exists, so a positive size is substituted with 0 and
+            // 01S02.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(
+                stmt,
+                Odbc.SQL_ATTR_KEYSET_SIZE,
+                5,
+                ["return", "sql_state"]);
+        }),
+        new("set_keyset_size_zero", 9, "flex", "portable", context =>
+        {
+            // Keyset size 0 is the only accepted value.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_KEYSET_SIZE, 0);
+        }),
+        new("set_use_bookmarks_on", 9, "flex", "portable", context =>
+        {
+            // Bookmarks are out of scope: a defined on value is HYC00.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(
+                stmt,
+                Odbc.SQL_ATTR_USE_BOOKMARKS,
+                Odbc.SQL_UB_VARIABLE,
+                ["return", "sql_state"]);
+        }),
+        new("set_use_bookmarks_invalid", 9, "flex", "portable", context =>
+        {
+            // An undefined bookmark value is HY024.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(
+                stmt,
+                Odbc.SQL_ATTR_USE_BOOKMARKS,
+                99,
+                ["return", "sql_state"]);
+        }),
+        new("set_cursor_attr_state_gates", 9, "flex", "portable", context =>
+        {
+            // On an open cursor, cursor type, concurrency, and bookmarks are
+            // 24000 (reference SQLSetStmtAttr diagnostics).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.SetStmtAttrValue(
+                stmt,
+                Odbc.SQL_ATTR_CURSOR_TYPE,
+                Odbc.SQL_CURSOR_STATIC,
+                ["return", "sql_state"]);
+            context.SetStmtAttrValue(
+                stmt,
+                Odbc.SQL_ATTR_CONCURRENCY,
+                Odbc.SQL_CONCUR_READ_ONLY,
+                ["return", "sql_state"]);
+            context.SetStmtAttrValue(
+                stmt,
+                Odbc.SQL_ATTR_USE_BOOKMARKS,
+                Odbc.SQL_UB_OFF,
+                ["return", "sql_state"]);
+        }),
+        new("set_cursor_type_prepared", 9, "flex", "portable", context =>
+        {
+            // On a prepared statement, the cursor-shaping attributes are
+            // HY011 (checked before the value).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, SelectCustomerIds);
+            context.SetStmtAttrValue(
+                stmt,
+                Odbc.SQL_ATTR_CURSOR_TYPE,
+                Odbc.SQL_CURSOR_STATIC,
+                ["return", "sql_state"]);
+        }),
+        new("get_cursor_attrs_defaults", 9, "flex", "portable", context =>
+        {
+            // The cursor and rowset attribute defaults: forward-only,
+            // non-scrollable, unspecified sensitivity, read-only, rowset 1,
+            // column-wise, unlimited rows, bookmarks off, keyset size 0.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_SCROLLABLE);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_SENSITIVITY);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_CONCURRENCY);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_ARRAY_SIZE);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_BIND_TYPE);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_MAX_ROWS);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_USE_BOOKMARKS);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_KEYSET_SIZE);
+        }),
+        new("rows_size_alias", 9, "flex", "portable", context =>
+        {
+            // SQL_ROWSET_SIZE and SQL_ATTR_ROW_ARRAY_SIZE address the same ARD
+            // header (ADR 0010 decision 7). The read-back value is driver-
+            // defined (SQLSRV32 keeps the two separate), so only the calls'
+            // success is asserted; the alias values are in the spec.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ROWSET_SIZE, 2);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_ARRAY_SIZE, ["return"]);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_ARRAY_SIZE, 3);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ROWSET_SIZE, ["return"]);
+        }),
+        new("get_info_scroll_options_and_limits", 9, "flex", "portable", context =>
+        {
+            // SQL_SCROLL_OPTIONS, SQL_SCROLL_CONCURRENCY, SQL_FETCH_DIRECTION,
+            // SQL_STATIC_SENSITIVITY, and SQL_ROW_UPDATES (ADR 0010 section 8).
+            (_, IntPtr dbc) = Setup(context);
+            context.GetInfo(dbc, Odbc.SQL_SCROLL_OPTIONS, sizeof(uint));
+            context.GetInfo(dbc, Odbc.SQL_SCROLL_CONCURRENCY, sizeof(uint));
+            context.GetInfo(dbc, Odbc.SQL_FETCH_DIRECTION, sizeof(uint));
+            context.GetInfo(dbc, Odbc.SQL_STATIC_SENSITIVITY, sizeof(uint));
+            context.GetInfo(dbc, Odbc.SQL_ROW_UPDATES, 256);
+        }),
+        new("get_info_cursor_attributes_forward_static", 9, "flex", "portable", context =>
+        {
+            // The forward-only and static cursor attribute bitmasks.
+            (_, IntPtr dbc) = Setup(context);
+            context.GetInfo(dbc, Odbc.SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1, sizeof(uint));
+            context.GetInfo(dbc, Odbc.SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2, sizeof(uint));
+            context.GetInfo(dbc, Odbc.SQL_STATIC_CURSOR_ATTRIBUTES1, sizeof(uint));
+            context.GetInfo(dbc, Odbc.SQL_STATIC_CURSOR_ATTRIBUTES2, sizeof(uint));
+        }),
+        new("get_info_cursor_attributes_keyset_dynamic", 9, "flex", "portable", context =>
+        {
+            // Unsupported cursor types report 0L, not HYC00 (reference's
+            // inapplicable-information fallback).
+            (_, IntPtr dbc) = Setup(context);
+            context.GetInfo(dbc, Odbc.SQL_KEYSET_CURSOR_ATTRIBUTES1, sizeof(uint));
+            context.GetInfo(dbc, Odbc.SQL_KEYSET_CURSOR_ATTRIBUTES2, sizeof(uint));
+            context.GetInfo(dbc, Odbc.SQL_DYNAMIC_CURSOR_ATTRIBUTES1, sizeof(uint));
+            context.GetInfo(dbc, Odbc.SQL_DYNAMIC_CURSOR_ATTRIBUTES2, sizeof(uint));
+        }),
+        new("get_info_cursor_behavior", 9, "flex", "portable", context =>
+        {
+            // Commit and rollback preserve cursors: SQL_CB_PRESERVE.
+            (_, IntPtr dbc) = Setup(context);
+            context.GetInfo(dbc, Odbc.SQL_CURSOR_COMMIT_BEHAVIOR, sizeof(ushort));
+            context.GetInfo(dbc, Odbc.SQL_CURSOR_ROLLBACK_BEHAVIOR, sizeof(ushort));
+        }),
+        new("extended_fetch_next", 9, "flex", "portable", context =>
+        {
+            // SQLExtendedFetch reads the ODBC 2.x SQL_ROWSET_SIZE and writes
+            // the call's own row count and status array.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ROWSET_SIZE, 2);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.ExtendedFetch(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
+        }),
+        new("extended_fetch_ard_array_size", 9, "flex", "portable", context =>
+        {
+            // The 3.x SQL_ATTR_ROW_ARRAY_SIZE also sizes the SQLExtendedFetch
+            // rowset (same ARD header).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_ARRAY_SIZE, 2);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.ExtendedFetch(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
+        }),
+        new("extended_fetch_partial_rowset", 9, "flex", "portable", context =>
+        {
+            // Rowset 4 over six rows: the second call returns two rows and two
+            // SQL_ROW_NOROW statuses.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ROWSET_SIZE, 4);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.ExtendedFetch(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
+            context.ExtendedFetch(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
+        }),
+        new("extended_fetch_stmt_buffers_not_written", 9, "flex", "portable", context =>
+        {
+            // SQLExtendedFetch writes only its own RowCountPtr/RowStatusArray;
+            // the statement's SQL_ATTR_ROWS_FETCHED_PTR and
+            // SQL_ATTR_ROW_STATUS_PTR stay untouched (zeroed here).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ROWSET_SIZE, 2);
+            context.SetStmtAttrRowsFetchedPtr(stmt);
+            context.SetStmtAttrRowStatusPtr(stmt);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.ExtendedFetch(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
+        }),
+        new("extended_fetch_bind_offset_ignored", 9, "flex", "portable", context =>
+        {
+            // SQLExtendedFetch ignores SQL_ATTR_ROW_BIND_OFFSET_PTR even in
+            // row-wise mode: with an offset of 4, customer_id 1 still lands at
+            // the bound pointer, not at the pointer plus 4.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ROWSET_SIZE, 1);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_BIND_TYPE, 32);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
+            context.SetStmtAttrBindOffsetPtr(stmt, 4);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.ExtendedFetch(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
+        }),
+        new("extended_fetch_orientation_errors", 9, "flex", "portable", context =>
+        {
+            // BOOKMARK with bookmarks off, RESUME, and an undefined
+            // orientation are all HY106 for SQLExtendedFetch.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.ExtendedFetch(
+                stmt,
+                Odbc.SQL_FETCH_BOOKMARK,
+                0,
+                match: ["return", "sql_state"]);
+            context.ExtendedFetch(
+                stmt,
+                Odbc.SQL_FETCH_RESUME,
+                0,
+                match: ["return", "sql_state"]);
+            context.ExtendedFetch(stmt, 99, 0, match: ["return", "sql_state"]);
+        }),
+        new("extended_fetch_row_warning_status_success", 9, "flex", "portable", context =>
+        {
+            // A per-row truncation warning sets the 2.x status to
+            // SQL_ROW_SUCCESS (not SUCCESS_WITH_INFO); the first diagnostic
+            // record for each row group is 01S01.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ROWSET_SIZE, 2);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 4);
+            context.ExecDirect(stmt, SelectNames);
+            context.ExtendedFetch(
+                stmt,
+                Odbc.SQL_FETCH_NEXT,
+                0,
+                recordBindings: false,
+                match: ["return", "sql_state"]);
+        }),
+        new("extended_fetch_all_rows_error", 9, "flex", "portable", context =>
+        {
+            // A NULL fetched into a column with no indicator errors every row:
+            // 2.x returns SQL_SUCCESS_WITH_INFO, not SQL_ERROR, with 01S01.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ROWSET_SIZE, 2);
+            context.BindCol(
+                stmt,
+                1,
+                Odbc.SQL_C_SLONG,
+                0,
+                nullIndicator: true);
+            context.ExecDirect(stmt, SelectNullValues);
+            context.ExtendedFetch(
+                stmt,
+                Odbc.SQL_FETCH_NEXT,
+                0,
+                recordBindings: false,
+                match: ["return", "sql_state", "result"]);
+        }),
+        new("extended_fetch_mixing", 9, "flex", "portable", context =>
+        {
+            // SQLExtendedFetch cannot be mixed with SQLFetch/SQLFetchScroll;
+            // the mismatch is HY010 until the cursor is closed.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.ExtendedFetch(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "sql_state"]);
+            context.CloseCursor(stmt);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.ExtendedFetch(stmt, Odbc.SQL_FETCH_NEXT, 0);
+            context.Fetch(stmt, "fetch_after_extended", ["return", "sql_state"]);
+            context.CloseCursor(stmt);
+        }),
     ];
 }

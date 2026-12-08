@@ -2935,6 +2935,73 @@ driver behavior to resolve an item silently.
   per-row detail; the `01S01` first record and the status array are the v1
   contract.
 
+### 2026-12-08 — SQLSRV32's default cursor sensitivity is 1, the reference says 0 — open
+- Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
+- Observed: `SQLGetStmtAttr(SQL_ATTR_CURSOR_SENSITIVITY)` on a fresh statement
+  returns 1 (`SQL_INSENSITIVE`) from SQLSRV32. The reference's default is
+  `SQL_UNSPECIFIED` (0). The host follows the reference; the capture is the
+  documented deviation (`get_cursor_attrs_defaults`).
+- Expected: [SQL_ATTR_CURSOR_SENSITIVITY](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17).
+- Needed: nothing; the host behavior is correct and the scenario stays in
+  `PENDING_REPLAY`.
+
+### 2026-12-08 — SQLSRV32 leaves the rows-fetched count at its last value on `SQL_NO_DATA` — open
+- Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
+- Observed: after a successful two-row fetch, a following `SQLFetchScroll`
+  that reaches the end returns `SQL_NO_DATA` but SQLSRV32 leaves
+  `SQL_ATTR_ROWS_FETCHED_PTR` at 2. The reference says it receives 0. The host
+  follows the reference (`fetch_scroll_rows_fetched_zero_no_data`).
+- Expected: [SQLFetchScroll](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetchscroll-function?view=sql-server-ver17)
+  (`SQL_NO_DATA` sets the rows-fetched count to 0).
+- Needed: nothing; the capture is the documented deviation.
+
+### 2026-12-08 — Block `SQLGetData` on a scrollable rowset is `HYC00` — open
+- Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
+- Observed: SQLSRV32 supports block `SQLGetData` (`SQL_GD_BLOCK`) and returns
+  `SQL_SUCCESS` for a scrollable cursor with a rowset size above 1. Flex keeps
+  `SQL_GETDATA_EXTENSIONS` at `SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER`, so the
+  same call is `SQL_ERROR`/`HYC00` (ADR 0010 decision 5). The forward-only
+  case is `HY109` in both.
+- Expected: [SQLGetData](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17)
+  and ADR 0010 decision 5.
+- Needed: advertise `SQL_GD_BLOCK` and implement block-position reads before
+  this can succeed; the scenario stays in `PENDING_REPLAY`
+  (`fetch_scroll_get_data_scrollable_rowset_two`).
+
+### 2026-12-08 — SQLSRV32 accepts native keyset/dynamic cursors, concurrency, bookmarks, and sensitivity — open
+- Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
+- Observed: SQLSRV32 accepts `SQL_CURSOR_KEYSET_DRIVEN`/`SQL_CURSOR_DYNAMIC`,
+  `SQL_CONCUR_VALUES`/`SQL_CONCUR_LOCK`, `SQL_UB_VARIABLE`, and both
+  sensitivity values natively. Flex supports only the read-only insensitive
+  static cursor, so it substitutes with `01S02` or returns `HYC00` as ADR 0010
+  requires (see the earlier keyset/dynamic, bookmark, and sensitive/updatable
+  entries). The affected scenarios are in `PENDING_REPLAY`.
+- Expected: [SQL_ATTR_CURSOR_TYPE](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17).
+- Needed: the keyset/dynamic and updatable-cursor designs recorded above.
+
+### 2026-12-08 — SQLSRV32 keeps `SQL_ROWSET_SIZE` separate from `SQL_ATTR_ROW_ARRAY_SIZE` — open
+- Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
+- Observed: setting the ODBC 2.x `SQL_ROWSET_SIZE` does not change
+  `SQL_ATTR_ROW_ARRAY_SIZE` in SQLSRV32. ADR 0010 decision 7 aliases the two
+  onto the same ARD header, so a direct-FFI 2.x caller sees the alias
+  (`rows_size_alias` is in `PENDING_REPLAY`).
+- Expected: [SQLSetStmtAttr](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17)
+  and [SQLExtendedFetch](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlextendedfetch-function?view=sql-server-ver17).
+- Needed: nothing for the ADR model; the capture is the documented deviation.
+
+### 2026-12-08 — `SQLGetInfo` cursor values are SQL Server's capabilities, not the ADR's — open
+- Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
+- Observed: SQLSRV32 reports its own `SQL_SCROLL_OPTIONS` (23),
+  `SQL_SCROLL_CONCURRENCY` (15), `SQL_FETCH_DIRECTION` (191),
+  `SQL_STATIC_SENSITIVITY` (10517887), nonzero keyset/dynamic attribute
+  masks, and `SQL_CB_PRESERVE` for commit/rollback. ADR 0010 section 8 makes
+  flex report the connected sidecar's capability-gated values, so the
+  `get_info_*` scenarios are in `PENDING_REPLAY` until Phase 9 implements them.
+- Expected: [SQLGetInfo](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
+  and ADR 0010 section 8.
+- Needed: the Phase 9 `SQLGetInfo` implementation; the capture stays the
+  documented deviation.
+
 ## SQLGetEnvAttr (Phase 5)
 
 ### 2026-12-08 — `SQLSetEnvAttr` rejects `SQL_ATTR_OUTPUT_NTS = SQL_TRUE` — open

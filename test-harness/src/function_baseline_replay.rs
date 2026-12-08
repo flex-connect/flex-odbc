@@ -28,21 +28,24 @@ use crate::functions::{
 };
 use crate::{
     BoundValue, DriverApi, FilterArg, SQL_ATTR_APP_PARAM_DESC, SQL_ATTR_APP_ROW_DESC,
-    SQL_ATTR_IMP_PARAM_DESC, SQL_ATTR_IMP_ROW_DESC, SQL_CLOSE, SQL_COLUMN_LENGTH,
-    SQL_COLUMN_PRECISION, SQL_COLUMN_SCALE, SQL_DESC_ALLOC_TYPE, SQL_DESC_ARRAY_SIZE,
-    SQL_DESC_ARRAY_STATUS_PTR, SQL_DESC_AUTO_UNIQUE_VALUE, SQL_DESC_BASE_COLUMN_NAME,
-    SQL_DESC_BASE_TABLE_NAME, SQL_DESC_BIND_OFFSET_PTR, SQL_DESC_BIND_TYPE,
-    SQL_DESC_CASE_SENSITIVE, SQL_DESC_CATALOG_NAME, SQL_DESC_CONCISE_TYPE, SQL_DESC_COUNT,
-    SQL_DESC_DATA_PTR, SQL_DESC_DISPLAY_SIZE, SQL_DESC_FIXED_PREC_SCALE, SQL_DESC_INDICATOR_PTR,
-    SQL_DESC_LABEL, SQL_DESC_LENGTH, SQL_DESC_LITERAL_PREFIX, SQL_DESC_LITERAL_SUFFIX,
-    SQL_DESC_LOCAL_TYPE_NAME, SQL_DESC_NAME, SQL_DESC_NULLABLE, SQL_DESC_NUM_PREC_RADIX,
-    SQL_DESC_OCTET_LENGTH, SQL_DESC_OCTET_LENGTH_PTR, SQL_DESC_PARAMETER_TYPE, SQL_DESC_PRECISION,
-    SQL_DESC_ROWS_PROCESSED_PTR, SQL_DESC_SCALE, SQL_DESC_SCHEMA_NAME, SQL_DESC_SEARCHABLE,
-    SQL_DESC_TABLE_NAME, SQL_DESC_TYPE, SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED, SQL_DESC_UNSIGNED,
-    SQL_DESC_UPDATABLE, SQL_DROP, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
-    SQL_NULL_DATA, SQL_PARAM_INPUT, SQL_RESET_PARAMS, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO,
-    SQL_UNBIND, SQLHANDLE, SQLHDBC, SQLHDESC, SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLPOINTER,
-    SQLRETURN, SQLSMALLINT, SQLULEN, SQLUSMALLINT,
+    SQL_ATTR_CONCURRENCY, SQL_ATTR_CURSOR_SCROLLABLE, SQL_ATTR_CURSOR_SENSITIVITY,
+    SQL_ATTR_CURSOR_TYPE, SQL_ATTR_IMP_PARAM_DESC, SQL_ATTR_IMP_ROW_DESC, SQL_ATTR_MAX_ROWS,
+    SQL_ATTR_ROW_ARRAY_SIZE, SQL_ATTR_ROW_BIND_TYPE, SQL_ATTR_ROW_NUMBER, SQL_ATTR_USE_BOOKMARKS,
+    SQL_CLOSE, SQL_COLUMN_LENGTH, SQL_COLUMN_PRECISION, SQL_COLUMN_SCALE, SQL_DESC_ALLOC_TYPE,
+    SQL_DESC_ARRAY_SIZE, SQL_DESC_ARRAY_STATUS_PTR, SQL_DESC_AUTO_UNIQUE_VALUE,
+    SQL_DESC_BASE_COLUMN_NAME, SQL_DESC_BASE_TABLE_NAME, SQL_DESC_BIND_OFFSET_PTR,
+    SQL_DESC_BIND_TYPE, SQL_DESC_CASE_SENSITIVE, SQL_DESC_CATALOG_NAME, SQL_DESC_CONCISE_TYPE,
+    SQL_DESC_COUNT, SQL_DESC_DATA_PTR, SQL_DESC_DISPLAY_SIZE, SQL_DESC_FIXED_PREC_SCALE,
+    SQL_DESC_INDICATOR_PTR, SQL_DESC_LABEL, SQL_DESC_LENGTH, SQL_DESC_LITERAL_PREFIX,
+    SQL_DESC_LITERAL_SUFFIX, SQL_DESC_LOCAL_TYPE_NAME, SQL_DESC_NAME, SQL_DESC_NULLABLE,
+    SQL_DESC_NUM_PREC_RADIX, SQL_DESC_OCTET_LENGTH, SQL_DESC_OCTET_LENGTH_PTR,
+    SQL_DESC_PARAMETER_TYPE, SQL_DESC_PRECISION, SQL_DESC_ROWS_PROCESSED_PTR, SQL_DESC_SCALE,
+    SQL_DESC_SCHEMA_NAME, SQL_DESC_SEARCHABLE, SQL_DESC_TABLE_NAME, SQL_DESC_TYPE,
+    SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED, SQL_DESC_UNSIGNED, SQL_DESC_UPDATABLE, SQL_DROP,
+    SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NULL_DATA,
+    SQL_PARAM_INPUT, SQL_RESET_PARAMS, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_UNBIND, SQLHANDLE,
+    SQLHDBC, SQLHDESC, SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLPOINTER, SQLRETURN, SQLSMALLINT,
+    SQLULEN, SQLUSMALLINT,
 };
 
 /// The connection string the replay uses for "default"/"given" connect steps.
@@ -185,6 +188,8 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLExecute",
     "SQLFreeStmt",
     "SQLFetch",
+    "SQLFetchScroll",
+    "SQLExtendedFetch",
     "SQLBindCol",
     "SQLGetData",
     "SQLCloseCursor",
@@ -369,6 +374,78 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     (
         "set_desc_rec_implicit_apd_rec_zero",
         "known capture/host deviation: SQLSRV32 returns 07006 for record 0 on an implicitly allocated APD; the host follows the ODBC 3.5 reference and returns 07009 (docs/deferred.md)",
+    ),
+    (
+        "set_cursor_type_static",
+        "the host substitutes every scrollable cursor type with forward-only and returns 01S02; the capture accepts SQL_CURSOR_STATIC until Phase 9 implements the static cursor (ADR 0010)",
+    ),
+    (
+        "set_cursor_type_keyset",
+        "the host substitutes every scrollable cursor type with forward-only and returns 01S02; the capture accepts SQL_CURSOR_KEYSET_DRIVEN until Phase 9 (ADR 0010)",
+    ),
+    (
+        "set_cursor_type_dynamic",
+        "the host substitutes every scrollable cursor type with forward-only and returns 01S02; the capture accepts SQL_CURSOR_DYNAMIC until Phase 9 (ADR 0010)",
+    ),
+    (
+        "set_cursor_scrollable_consistency",
+        "the host returns HYC00 for SQL_SCROLLABLE; the capture accepts the defined scrollable attribute until Phase 9 (ADR 0010)",
+    ),
+    (
+        "set_cursor_sensitivity_insensitive",
+        "the host returns HYC00 for SQL_SENSITIVITY_INSENSITIVE; the capture accepts the value until Phase 9 (ADR 0010)",
+    ),
+    (
+        "set_cursor_sensitivity_sensitive",
+        "the host returns HYC00 for SQL_SENSITIVITY_SENSITIVE; the capture accepts the value, and Phase 9 keeps HYC00 because sensitive cursors are out of scope (ADR 0010)",
+    ),
+    (
+        "set_concurrency_read_only",
+        "the host reads SQL_ATTR_CURSOR_SENSITIVITY back as SQL_UNSPECIFIED; the capture reads SQL_INSENSITIVE, which ADR 0010's consistency table requires",
+    ),
+    (
+        "set_concurrency_values",
+        "the host substitutes read-only concurrency and returns 01S02; the capture accepts SQL_CONCUR_VALUES until Phase 9 (ADR 0010)",
+    ),
+    (
+        "set_concurrency_lock",
+        "the host substitutes read-only concurrency and returns 01S02; the capture accepts SQL_CONCUR_LOCK until Phase 9 (ADR 0010)",
+    ),
+    (
+        "set_keyset_size_positive",
+        "SQL_ATTR_KEYSET_SIZE is not implemented in the host (HY092); the capture returns 01S02 and substitutes 0 until Phase 9 (ADR 0010)",
+    ),
+    (
+        "set_keyset_size_zero",
+        "SQL_ATTR_KEYSET_SIZE is not implemented in the host (HY092); the capture accepts 0 until Phase 9 (ADR 0010)",
+    ),
+    (
+        "set_use_bookmarks_on",
+        "the host rejects SQL_UB_VARIABLE with HY024; the capture accepts it, and Phase 9 maps the defined on values to HYC00 (ADR 0010)",
+    ),
+    (
+        "get_cursor_attrs_defaults",
+        "known capture/host deviation: the default SQL_ATTR_CURSOR_SENSITIVITY is 1 in SQLSRV32 and 0 (SQL_UNSPECIFIED) in the reference; the host follows the reference (docs/deferred.md)",
+    ),
+    (
+        "rows_size_alias",
+        "the host does not yet alias SQL_ROWSET_SIZE with SQL_ATTR_ROW_ARRAY_SIZE (HY092); SQLSRV32 keeps them separate, and the host follows ADR 0010 decision 7",
+    ),
+    (
+        "get_info_scroll_options_and_limits",
+        "the host answers HYC00 for the cursor InfoTypes; ADR 0010 section 8 defines the capability-gated values (Phase 9)",
+    ),
+    (
+        "get_info_cursor_attributes_forward_static",
+        "the host answers HYC00 for the cursor InfoTypes; ADR 0010 section 8 defines the capability-gated values (Phase 9)",
+    ),
+    (
+        "get_info_cursor_attributes_keyset_dynamic",
+        "the host answers HYC00 for the cursor InfoTypes; ADR 0010 section 8 defines the capability-gated values (Phase 9)",
+    ),
+    (
+        "get_info_cursor_behavior",
+        "the host answers HYC00 for the cursor InfoTypes; ADR 0010 section 8 defines the capability-gated values (Phase 9)",
     ),
 ];
 
@@ -1109,10 +1186,20 @@ fn execute_step(
                     state.remember_descriptor(output, descriptor)?;
                 }
             }
+            // Descriptor attributes report a handle; integer attributes write
+            // their value into the same pointer-sized output buffer.
+            let expects_value = step
+                .result
+                .as_ref()
+                .is_some_and(|result| result.get("value").is_some());
             let result = success.then(|| {
-                serde_json::json!({
-                    "handle": if descriptor.is_null() { "null" } else { "non-null" }
-                })
+                if expects_value {
+                    serde_json::json!({ "value": descriptor as usize as i64 })
+                } else {
+                    serde_json::json!({
+                        "handle": if descriptor.is_null() { "null" } else { "non-null" }
+                    })
+                }
             });
             let sql_state = if return_code != SQL_SUCCESS {
                 resolve_sql_state(driver, SQL_HANDLE_STMT, handle, pick)
@@ -1130,14 +1217,31 @@ fn execute_step(
         "SQLSetStmtAttr" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
             let attribute = statement_attribute_code(arg_str(step, "attribute")?)?;
-            let value = match arg_str(step, "value")? {
-                "null" => None,
-                "desc" => Some(state.desc),
-                other => {
+            let value = match step.args.get("value") {
+                Some(serde_json::Value::String(text)) => match text.as_str() {
+                    "null" => None,
+                    "desc" => Some(state.desc),
+                    other => {
+                        return Err(format!(
+                            "step '{}': unknown SQLSetStmtAttr value '{other}'",
+                            step.id
+                        ));
+                    }
+                },
+                Some(serde_json::Value::Number(number)) => {
+                    let number = number.as_i64().ok_or_else(|| {
+                        format!("step '{}': SQLSetStmtAttr value is not an integer", step.id)
+                    })?;
+                    Some(number as usize as SQLHDESC)
+                }
+                Some(other) => {
                     return Err(format!(
-                        "step '{}': unknown SQLSetStmtAttr value '{other}'",
+                        "step '{}': unexpected SQLSetStmtAttr value {other}",
                         step.id
                     ));
+                }
+                None => {
+                    return Err(format!("step '{}': SQLSetStmtAttr has no value", step.id));
                 }
             };
             let return_code = driver.set_stmt_attr_handle(handle, attribute, value);
@@ -2283,14 +2387,30 @@ fn bind_target_type_code(name: &str) -> Result<SQLSMALLINT, String> {
     Ok(target_type)
 }
 
-/// Map a captured statement-attribute symbol onto its identifier. The captures
-/// only use the four implicit-descriptor attributes.
+/// `SQL_ATTR_KEYSET_SIZE` and the ODBC 2.x alias `SQL_ROWSET_SIZE`. The host
+/// treats both as unknown attributes, but a capture that names them still has
+/// to replay so its red outcome can be asserted.
+const SQL_ATTR_KEYSET_SIZE: SQLINTEGER = 8;
+const SQL_ROWSET_SIZE: SQLINTEGER = 9;
+
+/// Map a captured statement-attribute symbol onto its identifier.
 fn statement_attribute_code(name: &str) -> Result<SQLINTEGER, String> {
     match name {
         "SQL_ATTR_APP_ROW_DESC" => Ok(SQL_ATTR_APP_ROW_DESC),
         "SQL_ATTR_APP_PARAM_DESC" => Ok(SQL_ATTR_APP_PARAM_DESC),
         "SQL_ATTR_IMP_ROW_DESC" => Ok(SQL_ATTR_IMP_ROW_DESC),
         "SQL_ATTR_IMP_PARAM_DESC" => Ok(SQL_ATTR_IMP_PARAM_DESC),
+        "SQL_ATTR_CURSOR_TYPE" => Ok(SQL_ATTR_CURSOR_TYPE),
+        "SQL_ATTR_CONCURRENCY" => Ok(SQL_ATTR_CONCURRENCY),
+        "SQL_ATTR_USE_BOOKMARKS" => Ok(SQL_ATTR_USE_BOOKMARKS),
+        "SQL_ATTR_ROW_BIND_TYPE" => Ok(SQL_ATTR_ROW_BIND_TYPE),
+        "SQL_ATTR_ROW_ARRAY_SIZE" => Ok(SQL_ATTR_ROW_ARRAY_SIZE),
+        "SQL_ATTR_MAX_ROWS" => Ok(SQL_ATTR_MAX_ROWS),
+        "SQL_ATTR_ROW_NUMBER" => Ok(SQL_ATTR_ROW_NUMBER),
+        "SQL_ATTR_CURSOR_SCROLLABLE" => Ok(SQL_ATTR_CURSOR_SCROLLABLE),
+        "SQL_ATTR_CURSOR_SENSITIVITY" => Ok(SQL_ATTR_CURSOR_SENSITIVITY),
+        "SQL_ATTR_KEYSET_SIZE" => Ok(SQL_ATTR_KEYSET_SIZE),
+        "SQL_ROWSET_SIZE" => Ok(SQL_ROWSET_SIZE),
         other => Err(format!("unknown statement attribute '{other}'")),
     }
 }
@@ -3134,6 +3254,8 @@ mod tests {
                 "fetch_before_exec_direct",
                 "fetch_before_execute",
                 "fetch_empty_result_set",
+                "fetch_scroll_get_data_forward_only_rowset_two",
+                "fetch_scroll_row_bind_type",
                 "fetch_until_end",
                 "free_dbc_with_live_desc",
                 "free_dbc_with_live_stmt",
@@ -3347,6 +3469,7 @@ mod tests {
                 "row_count_before_execute",
                 "row_count_empty_result_set",
                 "row_count_for_select",
+                "set_cursor_attr_state_gates",
                 "set_cursor_name_after_close_cursor",
                 "set_cursor_name_after_free_stmt_close",
                 "set_cursor_name_allocated_statement",
@@ -3383,6 +3506,8 @@ mod tests {
                 "set_cursor_name_w_prepared_statement",
                 "set_cursor_name_w_sql_cur_prefix",
                 "set_cursor_name_w_sqlcur_prefix",
+                "set_cursor_type_invalid",
+                "set_cursor_type_prepared",
                 "set_desc_field_apd_octet_length_after_bind_param",
                 "set_desc_field_ard_pointers_after_bind_col",
                 "set_desc_field_array_status_ptr_implicit",
@@ -3418,6 +3543,7 @@ mod tests {
                 "set_env_attr_invalid_value",
                 "set_env_attr_valid_odbc3",
                 "set_stmt_attr_implicit_descriptors_read_only",
+                "set_use_bookmarks_invalid",
                 "sql_column_privileges_after_disconnect",
                 "sql_column_privileges_after_prepare",
                 "sql_column_privileges_all",
