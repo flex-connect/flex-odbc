@@ -2917,6 +2917,10 @@ pub unsafe extern "system" fn SQLStatisticsW(
 
 /// Return the special columns of one table.
 ///
+/// Shared by `SQLSpecialColumns` (ANSI) and `SQLSpecialColumnsW`: `wide`
+/// selects the `SQLWCHAR`-unit reader, while the rest of the behavior is
+/// identical.
+///
 /// This is sidecar-backed: the host forwards `IdentifierType`, the three
 /// literal name filters, `Scope`, and `Nullable` in a `get_special_columns`
 /// request and installs the returned `Result`/first `Page` like a query
@@ -2944,6 +2948,7 @@ unsafe fn special_columns(
     filters: [(*const std::ffi::c_void, SQLSMALLINT); 3],
     scope: SQLSMALLINT,
     nullable: SQLSMALLINT,
+    wide: bool,
 ) -> SQLRETURN {
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
@@ -2994,7 +2999,11 @@ unsafe fn special_columns(
     // SAFETY: the caller guarantees each non-null buffer is readable for
     // its length, or NUL-terminated for SQL_NTS.
     let read = |pointer: *const std::ffi::c_void, length: SQLSMALLINT| unsafe {
-        read_filter(pointer.cast::<SQLCHAR>(), length)
+        if wide {
+            read_wide_filter(pointer.cast::<SQLWCHAR>(), length)
+        } else {
+            read_filter(pointer.cast::<SQLCHAR>(), length)
+        }
     };
     let catalog = match read(catalog_name, name_length1) {
         Ok(catalog) => catalog,
@@ -3119,6 +3128,46 @@ pub unsafe extern "system" fn SQLSpecialColumns(
                 ],
                 scope,
                 nullable,
+                false,
+            )
+        }
+    })
+}
+
+/// Return the special columns of one wide table.
+///
+/// The three name pointers are `SQLWCHAR *` (UTF-16LE) and `NameLength1..3`
+/// count `SQLWCHAR` units, not bytes. `IdentifierType` is `SQL_BEST_ROWID` or
+/// `SQL_ROWVER`, and `Scope`/`Nullable` carry their reference values. All three
+/// names are literal value arguments, not search patterns; `TableName` is
+/// required. See [`special_columns`] for the shared behavior.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLSpecialColumnsW(
+    statement_handle: SQLHSTMT,
+    identifier_type: SQLSMALLINT,
+    catalog_name: *mut SQLWCHAR,
+    name_length1: SQLSMALLINT,
+    schema_name: *mut SQLWCHAR,
+    name_length2: SQLSMALLINT,
+    table_name: *mut SQLWCHAR,
+    name_length3: SQLSMALLINT,
+    scope: SQLSMALLINT,
+    nullable: SQLSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe {
+            special_columns(
+                statement_handle,
+                identifier_type,
+                [
+                    (catalog_name.cast(), name_length1),
+                    (schema_name.cast(), name_length2),
+                    (table_name.cast(), name_length3),
+                ],
+                scope,
+                nullable,
+                true,
             )
         }
     })

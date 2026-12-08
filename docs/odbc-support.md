@@ -1,7 +1,7 @@
 # ODBC support matrix
 
 flex-odbc targets **ODBC 3.5** conformance (the Microsoft ODBC 3.5
-Programmer's Reference). The host DLL exports 84 entrypoints; a sidecar
+Programmer's Reference). The host DLL exports 86 entrypoints; a sidecar
 supplies the database-specific work over the configured transport. This page
 groups the entrypoints by use case and records what is supported, partial, or
 not supported. The per-function SQLSTATE rules and test of record are in
@@ -84,7 +84,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 | `SQLPrimaryKeys`, `SQLPrimaryKeysW` | Supported | Sidecar-backed; literal names; `TableName` required; six reference columns. |
 | `SQLForeignKeys`, `SQLForeignKeysW` | Supported | Sidecar-backed; literal names; at least one table name required; fourteen reference columns. |
 | `SQLStatistics`, `SQLStatisticsW` | Supported | Sidecar-backed; `TableName` required; `Unique`/`Reserved` forwarded; thirteen reference columns. |
-| `SQLSpecialColumns` | Supported | Sidecar-backed; literal names and required `TableName`; `IdentifierType` validated; `Scope`/`Nullable` forwarded; eight reference columns. |
+| `SQLSpecialColumns`, `SQLSpecialColumnsW` | Supported | Sidecar-backed; literal names and required `TableName`; `IdentifierType` validated; `Scope`/`Nullable` forwarded; eight reference columns. The wide form takes UTF-16LE filters with `SQLWCHAR`-counted lengths. |
 | `SQLProcedures`, `SQLProceduresW` | Supported | Sidecar-backed; literal catalog and pattern schema/procedure; eight reference columns. |
 | `SQLProcedureColumns`, `SQLProcedureColumnsW` | Supported | Sidecar-backed; literal catalog and pattern schema/procedure/column; nineteen reference columns. |
 | `SQLTablePrivileges`, `SQLTablePrivilegesW` | Supported | Sidecar-backed; literal catalog and pattern schema/table; seven reference columns. |
@@ -130,7 +130,7 @@ forms because no accepted statement attribute is character-valued.
 
 ## Wide (`SQL...W`) entrypoints
 
-All 29 wide entrypoints are exported. The character-bearing wide forms count
+All 30 wide entrypoints are exported. The character-bearing wide forms count
 `SQLWCHAR` (16-bit) units except where the reference counts bytes:
 `SQLColAttributeW`, `SQLGetInfoW`, `SQLGetDiagFieldW`,
 `SQLGetConnectAttrW`, `SQLGetDescFieldW`, `SQLSetDescFieldW`, and
