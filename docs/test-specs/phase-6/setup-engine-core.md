@@ -43,7 +43,7 @@ Verbatim from ADR 0005 §5. Do not paraphrase.
 >
 > | Mode | Name field | Prefill | Terminal action |
 > |---|---|---|---|
-> | DSN add | editable, validated | schema defaults | Save writes the DSN |
+> | DSN add | editable, validated when no DSN is supplied; read-only when the request supplies one | schema defaults | Save writes the DSN |
 > | DSN configure | read-only | registry values | Save writes changes |
 > | DSN remove | read-only | registry values | Confirm, then delete |
 > | Connect prompt | absent | connection string + resolved DSN + defaults | Connect; never persists |
@@ -51,6 +51,12 @@ Verbatim from ADR 0005 §5. Do not paraphrase.
 >
 > Cancel in any mode writes nothing. In a connect prompt, cancel returns
 > `SQL_NO_DATA`.
+>
+> The Add rule follows the `ConfigDSN` reference: if a DSN is passed in
+> `lpszAttributes`, the dialog displays it but does not let the user change it.
+> An add that starts without a DSN (only the generic-dialog path) collects the
+> name in the dialog. The host pins the final name to a supplied DSN, so neither
+> the dialog nor an out-of-process provider can rename it.
 
 Verbatim from ADR 0005 §8. Do not paraphrase.
 

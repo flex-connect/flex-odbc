@@ -466,6 +466,20 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   cannot rename it. ADR 0005 §5, the phase-2b spec, and the dialog model are
   changed together.
 
+### 2026-12-08 — ConfigDSN name-field rules beyond the Add-name task — open
+- Found by: reviewer, while reviewing `6-setup-configdsn-add-readonly`
+- Observed: (1) Configure keeps the name read-only and ignores a submitted
+  name (ADR 0005 §5), while the ConfigDSN reference's "Modifying a Data Source"
+  section describes changing the name (remove the old DSN, then add the new
+  one). (2) An Add with a non-null `HWND` and a blank-only `DSN=` is normalized
+  to "no name" and opens the editable dialog, while the reference says a passed
+  DSN must pass `SQLValidDSN` (blank-only is invalid).
+- Expected: each rule resolved against the ConfigDSN reference in its own
+  slice; no capture exercises either.
+- Needed: Configure-name editability and the blank-DSN normalization are
+  separate contract changes. This task only aligned the Add-name rule, so both
+  remain unverified and unchanged.
+
 ### 2026-12-06 — DSN names accept characters `SQLValidDSN` rejects — resolved
 - Found by: reviewer, while reviewing `6-setup-odbcini-config`
 - Observed: `setup::dsn::validate_dsn_name` rejects empty, blank-only,
