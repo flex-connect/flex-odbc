@@ -1867,6 +1867,16 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   the two (DM) captures stay reference-only. See
   `docs/test-specs/phase-2/sql-get-data.md`.
 
+### 2026-12-08 — `.claude/rules/odbc-behavior.md` SQLGetData bullet omits 22002 — open
+- Found by: reviewer, while reviewing the SQLGetData argument-validation slice
+- Observed: the `SQLGetData` bullet says "A NULL cell sets `SQL_NULL_DATA` and
+  returns `SQL_SUCCESS`" and does not mention the null-indicator exception.
+- Expected: append that a null `StrLen_or_IndPtr` on NULL data is
+  `SQL_ERROR`/`22002` before the column is consumed, matching the reference and
+  the host behavior.
+- Needed: the task harness guards `.claude/`; update the rules bullet in a
+  change permitted to write there.
+
 ### 2026-12-02 — Malformed typed cells have no transport-level test — resolved
 - Found by: reviewer, while reviewing the typed result-value wire foundation
 - Observed: `value_from_cell` maps a type-mismatched or malformed `Value` to

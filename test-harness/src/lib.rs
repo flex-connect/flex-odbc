@@ -1212,9 +1212,11 @@ pub trait DriverApi {
 
     /// `SQLGetData` returning the raw target bytes.
     ///
-    /// Character targets (`SQL_C_CHAR`/`SQL_C_WCHAR`) allocate `buffer_length`
-    /// bytes; fixed targets allocate the C type's size and pass the recorded
-    /// `buffer_length` through (the driver ignores it). `null_indicator` passes
+    /// Character targets (`SQL_C_CHAR`/`SQL_C_WCHAR`) allocate at least
+    /// `buffer_length` bytes (one byte when it is 0, so the target stays
+    /// non-null); fixed targets allocate the C type's size and pass the
+    /// recorded `buffer_length` through (the driver ignores it).
+    /// `null_indicator` passes
     /// a null `StrLen_or_IndPtr`, matching a capture that records
     /// `nullIndicator: true`.
     fn get_data_bytes(
