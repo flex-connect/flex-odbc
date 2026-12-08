@@ -472,6 +472,8 @@ impl SessionHandler for StubSession {
                 implementation: "stub".to_owned(),
                 // The server SDK advertises cancel on the hello reply.
                 supports_cancel: true,
+                supports_auth_material: false,
+                supports_auth_config: false,
             }),
             Some(StubCall::AllocConnect) => response::Body::Operation(OperationResponse {
                 success: true,
@@ -507,6 +509,8 @@ impl SessionHandler for StubSession {
                     version: PROTOCOL_VERSION,
                     implementation: "stub".to_owned(),
                     supports_cancel: true,
+                    supports_auth_material: false,
+                    supports_auth_config: false,
                 });
             }
             Some(StubAction::Oversize { .. }) => {
