@@ -122,12 +122,15 @@ impl RequestRouter {
                 &exec.query,
                 &exec.parameters,
                 exec.max_rows,
+                exec.static_cursor,
+                exec.row_limit,
             ),
             request::Body::Fetch(fetch) => StatementHandler::fetch(
                 backend,
                 fetch.connection_id,
                 fetch.statement_id,
                 fetch.max_rows,
+                fetch.start_row,
             ),
             request::Body::Prepare(prepare) => StatementHandler::prepare(
                 backend,
@@ -141,6 +144,8 @@ impl RequestRouter {
                 execute.statement_id,
                 &execute.parameters,
                 execute.max_rows,
+                execute.static_cursor,
+                execute.row_limit,
             ),
             request::Body::GetTables(tables) => StatementHandler::get_tables(
                 backend,

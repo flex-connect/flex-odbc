@@ -6,6 +6,12 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
     /// <summary>The implementer surface for the versioned sidecar protocol.</summary>
     public interface ISidecarBackend
     {
+        /// <summary>
+        /// Whether this backend can retain a bounded static snapshot and answer
+        /// position-addressed pages. Advertised on the hello reply.
+        /// </summary>
+        bool SupportsStaticCursor { get; }
+
         OperationResponse AllocEnv();
         OperationResponse FreeEnv();
         OperationResponse SetEnvAttr(int attribute, long value);
@@ -27,13 +33,21 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             ulong statementId,
             string query,
             uint maxRows,
-            IReadOnlyList<Parameter>? parameters = null);
+            IReadOnlyList<Parameter>? parameters = null,
+            bool staticCursor = false,
+            ulong rowLimit = 0);
         OperationResponse Execute(
             ulong connectionId,
             ulong statementId,
             uint maxRows,
-            IReadOnlyList<Parameter>? parameters = null);
-        OperationResponse Fetch(ulong connectionId, ulong statementId, uint maxRows);
+            IReadOnlyList<Parameter>? parameters = null,
+            bool staticCursor = false,
+            ulong rowLimit = 0);
+        OperationResponse Fetch(
+            ulong connectionId,
+            ulong statementId,
+            uint maxRows,
+            ulong startRow = 0);
         OperationResponse GetTables(
             ulong connectionId,
             ulong statementId,

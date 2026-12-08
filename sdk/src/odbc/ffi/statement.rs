@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{
     Column, DescribeParamRequest, ExecDirectRequest, ExecuteRequest, FetchRequest, FreeStmtRequest,
-    PrepareRequest, Row, request, response,
+    Page, PrepareRequest, Row, request, response,
 };
 
 use crate::odbc::attributes::{self, AttributeSet, AttributeValue};
@@ -18,7 +18,7 @@ use crate::odbc::descriptor::{
 use crate::odbc::handles;
 use crate::odbc::parameters;
 use crate::odbc::result_set::{
-    self, BoundRow, CursorStep, ResultSet, rowset_return_code, rowset_statuses,
+    self, BoundRow, CursorStep, CursorType, ResultSet, rowset_return_code, rowset_statuses,
 };
 use crate::odbc::*;
 use crate::platform::encode_ansi;
@@ -69,6 +69,41 @@ pub(super) fn notify_free_stmt(statement_id: usize) {
     }));
 }
 
+/// Whether the statement's effective cursor type is static and the connected
+/// sidecar advertised static-cursor support (ADR 0010 decision 3).
+///
+/// A sidecar that did not advertise support never receives `static_cursor =
+/// true` or a position-addressed fetch.
+fn static_cursor_requested(env: &handles::Environment, stmt: &handles::Statement) -> bool {
+    stmt.attributes.cursor_type() == CursorType::Static && env.supports_static_cursor()
+}
+
+/// Install the execute reply's result set, recording the cursor type that was
+/// snapshotted for this cursor. A malformed static page is `HY000`.
+fn install_result(
+    stmt: &handles::Statement,
+    result: flex_odbc_proto::Result,
+    page: Page,
+    row_limit: usize,
+    cursor_type: CursorType,
+) -> SQLRETURN {
+    stmt.ird.materialize(&result.columns);
+    match ResultSet::with_cursor(result, page, row_limit, cursor_type) {
+        Ok(result_set) => {
+            *handles::lock(&stmt.result) = Some(result_set);
+            SQL_SUCCESS
+        }
+        Err(error) => {
+            stmt.diags.set(
+                "HY000",
+                0,
+                format!("Malformed static cursor page: {}", error.message),
+            );
+            SQL_ERROR
+        }
+    }
+}
+
 /// Shared execution path behind `SQLExecDirect` and `SQLExecDirectW`.
 ///
 /// The caller has already validated the handle, the connection state, the text
@@ -107,6 +142,8 @@ fn exec_direct(
     *handles::lock(&stmt.result) = None;
     stmt.ird.clear_records();
 
+    let static_cursor = static_cursor_requested(&env, stmt);
+    let row_limit = stmt.attributes.max_rows();
     let request = request::Body::ExecDirect(ExecDirectRequest {
         connection_id: dbc.connection_id,
         statement_id: statement_id as u64,
@@ -114,6 +151,8 @@ fn exec_direct(
         // The host drives bulk reads with a bounded page size.
         max_rows: PAGE_SIZE,
         parameters,
+        static_cursor,
+        row_limit: row_limit as u64,
     });
     match env.request(request) {
         Ok(response::Body::Operation(operation)) if operation.success => {
@@ -130,12 +169,15 @@ fn exec_direct(
                 Some(page) => {
                     // The IRD is the host's column-metadata source and is
                     // materialized from the result the sidecar returned.
-                    stmt.ird.materialize(&result.columns);
-                    *handles::lock(&stmt.result) = Some(ResultSet::with_limit(
-                        result,
-                        page,
-                        stmt.attributes.max_rows(),
-                    ));
+                    let cursor_type = if static_cursor {
+                        CursorType::Static
+                    } else {
+                        CursorType::ForwardOnly
+                    };
+                    let installed = install_result(stmt, result, page, row_limit, cursor_type);
+                    if installed != SQL_SUCCESS {
+                        return installed;
+                    }
                 }
                 // A successful statement without a page has no result set.
                 None => *handles::lock(&stmt.result) = None,
@@ -595,12 +637,16 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
         stmt.reset_execution();
         *handles::lock(&stmt.result) = None;
 
+        let static_cursor = static_cursor_requested(&env, &stmt);
+        let row_limit = stmt.attributes.max_rows();
         let request = request::Body::Execute(ExecuteRequest {
             connection_id: dbc.connection_id,
             statement_id: stmt_id as u64,
             // The host drives bulk reads with a bounded page size.
             max_rows: PAGE_SIZE,
             parameters,
+            static_cursor,
+            row_limit: row_limit as u64,
         });
         match env.request(request) {
             Ok(response::Body::Operation(operation)) if operation.success => {
@@ -617,12 +663,15 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                 };
                 match operation.page {
                     Some(page) => {
-                        stmt.ird.materialize(&result.columns);
-                        *handles::lock(&stmt.result) = Some(ResultSet::with_limit(
-                            result,
-                            page,
-                            stmt.attributes.max_rows(),
-                        ));
+                        let cursor_type = if static_cursor {
+                            CursorType::Static
+                        } else {
+                            CursorType::ForwardOnly
+                        };
+                        let installed = install_result(&stmt, result, page, row_limit, cursor_type);
+                        if installed != SQL_SUCCESS {
+                            return installed;
+                        }
                     }
                     // A successful statement without a page has no result set.
                     None => *handles::lock(&stmt.result) = None,
@@ -1143,6 +1192,10 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
         // one call reserve an arbitrary amount of memory.
         let mut rows: Vec<Row> = Vec::with_capacity(rowset_size.min(64));
         let mut first_number = 0usize;
+        // A static cursor requests the page that starts at its next absolute
+        // row; a forward-only cursor keeps the next-page request (`start_row`
+        // 0). The value is read under the result lock and carried out of it.
+        let mut next_start_row = 0u64;
         loop {
             let mut need_page = false;
             {
@@ -1169,6 +1222,11 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
                         // rows, so ask the sidecar for the next page.
                         CursorStep::More => {
                             need_page = true;
+                            next_start_row = if result_set.cursor_type == CursorType::Static {
+                                result_set.cursor.next_start_row() as u64
+                            } else {
+                                0
+                            };
                             break;
                         }
                         CursorStep::NoData => break,
@@ -1191,6 +1249,7 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
                 statement_id: stmt_id as u64,
                 // The host drives bulk reads with a bounded page size.
                 max_rows: PAGE_SIZE,
+                start_row: next_start_row,
             });
             let page = match env.request(request) {
                 Ok(response::Body::Operation(operation)) if operation.success => {
@@ -1237,7 +1296,23 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
             // otherwise the next advance would report `More` again and the
             // page loop would never terminate. The rows collected so far (or
             // none) are handled below.
-            if !result_set.cursor.load_page(page) {
+            if result_set.cursor_type == CursorType::Static {
+                match result_set
+                    .cursor
+                    .load_page_at(page, next_start_row as usize)
+                {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(error) => {
+                        stmt.diags.set(
+                            "HY000",
+                            0,
+                            format!("Malformed static cursor page: {}", error.message),
+                        );
+                        return SQL_ERROR;
+                    }
+                }
+            } else if !result_set.cursor.load_page(page) {
                 break;
             }
         }
@@ -1966,7 +2041,6 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
     // functions read them like any other result.
     stmt.reset_execution();
     stmt.clear_prepared();
-    stmt.ird.materialize(&catalog.result.columns);
     // The row count is fixed when the result is installed: an empty initial
     // page is a zero-row result set, and a non-empty one reports "not
     // available".
@@ -1975,13 +2049,39 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
     } else {
         handles::UNKNOWN_ROW_COUNT
     };
-    *handles::lock(&stmt.result) = Some(ResultSet::with_limit(
+    let Some(env) = handles::get_env(dbc.env) else {
+        stmt.diags
+            .set("08001", 0, "The environment is not available");
+        return SQL_ERROR;
+    };
+    let cursor_type =
+        if env.supports_static_cursor() && stmt.attributes.cursor_type() == CursorType::Static {
+            CursorType::Static
+        } else {
+            CursorType::ForwardOnly
+        };
+    let columns = catalog.result.columns.clone();
+    match ResultSet::with_cursor(
         catalog.result,
         catalog.page,
         stmt.attributes.max_rows(),
-    ));
-    stmt.mark_executed(row_count);
-    SQL_SUCCESS
+        cursor_type,
+    ) {
+        Ok(result_set) => {
+            stmt.ird.materialize(&columns);
+            *handles::lock(&stmt.result) = Some(result_set);
+            stmt.mark_executed(row_count);
+            SQL_SUCCESS
+        }
+        Err(error) => {
+            stmt.diags.set(
+                "HY000",
+                0,
+                format!("Malformed static cursor page: {}", error.message),
+            );
+            SQL_ERROR
+        }
+    }
 }
 
 /// Return information about the SQL data types the driver supports.
@@ -2171,8 +2271,7 @@ unsafe fn tables(
             // A successful catalog reply always opens a cursor, even when
             // the filtered table list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page);
-            SQL_SUCCESS
+            stmt.install_catalog_result(result, page, env.supports_static_cursor())
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -2374,8 +2473,7 @@ unsafe fn columns(
             // A successful catalog reply always opens a cursor, even when
             // the filtered column list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page);
-            SQL_SUCCESS
+            stmt.install_catalog_result(result, page, env.supports_static_cursor())
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -2613,8 +2711,7 @@ unsafe fn primary_keys(
             // A successful catalog reply always opens a cursor, even when
             // the filtered key list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page);
-            SQL_SUCCESS
+            stmt.install_catalog_result(result, page, env.supports_static_cursor())
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -2837,8 +2934,7 @@ unsafe fn statistics(
             // A successful catalog reply always opens a cursor, even when
             // the filtered statistics list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page);
-            SQL_SUCCESS
+            stmt.install_catalog_result(result, page, env.supports_static_cursor())
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -3091,8 +3187,7 @@ unsafe fn special_columns(
             // A successful catalog reply always opens a cursor, even when
             // the filtered column list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page);
-            SQL_SUCCESS
+            stmt.install_catalog_result(result, page, env.supports_static_cursor())
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -3328,8 +3423,7 @@ unsafe fn foreign_keys(
             // A successful catalog reply always opens a cursor, even when
             // the filtered key list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page);
-            SQL_SUCCESS
+            stmt.install_catalog_result(result, page, env.supports_static_cursor())
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -3548,8 +3642,7 @@ unsafe fn procedures(
             // A successful catalog reply always opens a cursor, even when
             // the filtered procedure list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page);
-            SQL_SUCCESS
+            stmt.install_catalog_result(result, page, env.supports_static_cursor())
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -3757,8 +3850,7 @@ unsafe fn table_privileges(
             // A successful catalog reply always opens a cursor, even when
             // the filtered privilege list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page);
-            SQL_SUCCESS
+            stmt.install_catalog_result(result, page, env.supports_static_cursor())
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -3994,8 +4086,7 @@ unsafe fn column_privileges(
             // A successful catalog reply always opens a cursor, even when
             // the filtered privilege list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page);
-            SQL_SUCCESS
+            stmt.install_catalog_result(result, page, env.supports_static_cursor())
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -4215,8 +4306,7 @@ unsafe fn procedure_columns(
             // A successful catalog reply always opens a cursor, even when
             // the filtered column list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page);
-            SQL_SUCCESS
+            stmt.install_catalog_result(result, page, env.supports_static_cursor())
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -4831,8 +4921,9 @@ unsafe fn set_stmt_attr(
 
     // The reference forbids changing these cursor-shaping attributes while
     // a cursor is open (`24000`) or a statement is prepared (`HY011`). The
-    // host only accepts their default values, but the sequencing rule holds
-    // for a set to the current value too.
+    // host accepts only the values it supports (the defaults, plus static
+    // when the sidecar advertises it), but the sequencing rule holds for a
+    // set to the current value too.
     if matches!(
         attribute,
         SQL_ATTR_CONCURRENCY
@@ -4895,9 +4986,15 @@ unsafe fn set_stmt_attr(
     }
 
     // Every statement attribute this host accepts is an integer (or a
-    // pointer) passed by value in ValuePtr.
+    // pointer) passed by value in ValuePtr. A static cursor type is accepted
+    // only when the connected sidecar advertised it (ADR 0010 decision 2).
     let cursor_open = attribute == SQL_ATTR_MAX_ROWS && handles::lock(&stmt.result).is_some();
-    match stmt.attributes.set(attribute, value_pointer as isize) {
+    let static_supported =
+        handles::get_env(dbc.env).is_some_and(|env| env.supports_static_cursor());
+    match stmt
+        .attributes
+        .set_with_capability(attribute, value_pointer as isize, static_supported)
+    {
         Ok(AttributeSet::Applied) if cursor_open => {
             // The open cursor keeps the limit it was installed with; the
             // new value applies to later result sets.

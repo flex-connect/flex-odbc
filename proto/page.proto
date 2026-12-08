@@ -12,7 +12,15 @@ option csharp_namespace = "FlexConnect.Odbc.Proto";
 
 // One bounded batch of result rows. `has_more` tells the host whether another
 // `FetchRequest` is needed; the column metadata is carried once by `Result`.
+// `first_row` and `row_count` describe a static snapshot. A forward-only
+// cursor ignores them; catalog replies always report them because catalog
+// requests carry no cursor-type flag.
 message Page {
     repeated Row rows = 1;
     bool has_more = 2;
+    // 1-based row number of rows[0]; for an empty page the row where it would
+    // start; 0 = not reported.
+    uint64 first_row = 3;
+    // Total snapshot rows; 0 = unknown/forward-only.
+    uint64 row_count = 4;
 }

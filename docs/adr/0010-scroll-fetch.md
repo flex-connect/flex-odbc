@@ -585,15 +585,18 @@ Recorded in `docs/deferred.md`; none is required for the queued Phase 9 slices:
 
 ## Implementation status
 
-- **Design accepted (this ADR).** No code, proto, mock, sample, or export
-  change has landed.
-- **Queued, in order:**
-  - `9-scroll-fetch-spec` freezes `docs/test-specs/phase-9/sql-fetch-scroll.md`
+- **Design accepted (this ADR).**
+- **Landed:**
+  - `9-scroll-fetch-spec` froze `docs/test-specs/phase-9/sql-fetch-scroll.md`
     and `docs/test-specs/phase-9/sql-extended-fetch.md` with verbatim Reference
     digests, the orientation matrix, rowset/status semantics, and SQLSTATEs.
-  - `9-scroll-cursor-wire` adds the proto fields, the Rust codec, the host
+  - `9-scroll-cursor-wire` added the proto fields, the Rust codec, the host
     cursor state, the mock, and all three samples, including capability
-    negotiation and conformance coverage for `start_row`/`row_count`.
+    negotiation and conformance coverage for `start_row`/`row_count`. The
+    static snapshot applies to query and catalog result sets; forward-only
+    results keep the sequential page model. `SQLFetch` on a static cursor
+    requests the next absolute page.
+- **Queued, in order:**
   - `9-sql-fetch-scroll` exports `SQLFetchScroll`, wires the cursor
     attributes and `SQLGetInfo` values, updates the export table and
     `docs/odbc-support.md`, and adds ABI/conformance tests.

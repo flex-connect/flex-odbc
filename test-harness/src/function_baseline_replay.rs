@@ -378,16 +378,12 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "known capture/host deviation: SQLSRV32 returns 07006 for record 0 on an implicitly allocated APD; the host follows the ODBC 3.5 reference and returns 07009 (docs/deferred.md)",
     ),
     (
-        "set_cursor_type_static",
-        "the host substitutes every scrollable cursor type with forward-only and returns 01S02; the capture accepts SQL_CURSOR_STATIC until Phase 9 implements the static cursor (ADR 0010)",
-    ),
-    (
         "set_cursor_type_keyset",
-        "permanent capture deviation: SQLSRV32 supports keyset-driven cursors natively; flex per ADR 0010 substitutes static with 01S02 (docs/deferred.md)",
+        "permanent capture deviation: SQLSRV32 supports keyset-driven cursors natively; flex substitutes the requested keyset-driven type with forward-only today and returns 01S02, with static the ADR 0010 target when the sidecar supports it (docs/deferred.md)",
     ),
     (
         "set_cursor_type_dynamic",
-        "permanent capture deviation: SQLSRV32 supports dynamic cursors natively; flex per ADR 0010 substitutes static with 01S02 (docs/deferred.md)",
+        "permanent capture deviation: SQLSRV32 supports dynamic cursors natively; flex substitutes the requested dynamic type with forward-only today and returns 01S02, with static the ADR 0010 target when the sidecar supports it (docs/deferred.md)",
     ),
     (
         "set_cursor_scrollable_consistency",
@@ -3607,6 +3603,7 @@ mod tests {
                 "set_cursor_name_w_sqlcur_prefix",
                 "set_cursor_type_invalid",
                 "set_cursor_type_prepared",
+                "set_cursor_type_static",
                 "set_desc_field_apd_octet_length_after_bind_param",
                 "set_desc_field_ard_pointers_after_bind_col",
                 "set_desc_field_array_status_ptr_implicit",

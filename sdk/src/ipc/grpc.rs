@@ -973,6 +973,7 @@ mod tests {
             supports_cancel: true,
             supports_auth_material: true,
             supports_auth_config: true,
+            supports_static_cursor: true,
         })
     }
 
@@ -994,6 +995,7 @@ mod tests {
                 supports_cancel: true,
                 supports_auth_material: false,
                 supports_auth_config: false,
+                supports_static_cursor: false,
             })),
         })
     }

@@ -32,6 +32,9 @@ pub struct Sidecar {
     /// Auth capability bits from the handshake (ADR 0009 decision 4).
     supports_auth_material: AtomicBool,
     supports_auth_config: AtomicBool,
+    /// Whether the sidecar advertised a static-snapshot cursor (ADR 0010
+    /// decision 3).
+    supports_static_cursor: AtomicBool,
 }
 
 impl Sidecar {
@@ -71,6 +74,7 @@ impl Sidecar {
             transport,
             supports_auth_material: AtomicBool::new(false),
             supports_auth_config: AtomicBool::new(false),
+            supports_static_cursor: AtomicBool::new(false),
         }
     }
 
@@ -83,6 +87,17 @@ impl Sidecar {
     /// Record the capability the handshake reply advertised.
     pub fn set_supports_cancel(&self, supported: bool) {
         self.session.set_supports_cancel(supported);
+    }
+
+    /// Record whether the handshake reply advertised a static cursor.
+    pub fn set_supports_static_cursor(&self, supported: bool) {
+        self.supports_static_cursor
+            .store(supported, Ordering::Release);
+    }
+
+    /// Whether the handshake reply advertised a static cursor.
+    pub fn supports_static_cursor(&self) -> bool {
+        self.supports_static_cursor.load(Ordering::Acquire)
     }
 
     /// Record the auth capability bits the handshake reply advertised.
@@ -299,6 +314,7 @@ mod tests {
             transport: SessionSupervisor::from_parts(Box::new(RecordingAbort(aborts)), writer),
             supports_auth_material: AtomicBool::new(false),
             supports_auth_config: AtomicBool::new(false),
+            supports_static_cursor: AtomicBool::new(false),
         };
         (sidecar, requests)
     }

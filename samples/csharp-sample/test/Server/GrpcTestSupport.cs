@@ -249,7 +249,7 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             if (request.BodyCase == Request.BodyOneofCase.Hello)
             {
                 return new SessionReply(
-                    ResponseFactory.Hello(request.RequestId, $"test-session-{id}"),
+                    ResponseFactory.Hello(request.RequestId, $"test-session-{id}", false),
                     false);
             }
             if (request.BodyCase == Request.BodyOneofCase.FreeEnv

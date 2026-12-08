@@ -24,6 +24,26 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
             Assert.Equal(Response.BodyOneofCase.Hello, result.Response.BodyCase);
             Assert.Equal(1u, result.Response.Hello.Version);
             Assert.Equal(5ul, result.Response.RequestId);
+            // The ODBC backend cannot retain a bounded snapshot.
+            Assert.False(result.Response.Hello.SupportsStaticCursor);
+        }
+
+        [Fact]
+        public void CsvBackendHelloAdvertisesStaticCursor()
+        {
+            CsvBackend backend = FixtureData.Backend();
+            var request = new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = 16,
+                Hello = new HelloRequest(),
+            };
+
+            RoutingResult result = RequestRouter.Route(request, backend);
+
+            Assert.False(result.Close);
+            Assert.Equal(Response.BodyOneofCase.Hello, result.Response.BodyCase);
+            Assert.True(result.Response.Hello.SupportsStaticCursor);
         }
 
         [Fact]

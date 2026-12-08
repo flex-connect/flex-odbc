@@ -82,7 +82,12 @@ namespace FlexOdbc.Sidecar.CSharp.View
 
         public static Page ToPage(DataPage page)
         {
-            var projected = new Page { HasMore = page.HasMore };
+            var projected = new Page
+            {
+                HasMore = page.HasMore,
+                FirstRow = page.FirstRow,
+                RowCount = page.RowCount,
+            };
             foreach (DataRow row in page.Rows)
             {
                 projected.Rows.Add(ToRow(row));

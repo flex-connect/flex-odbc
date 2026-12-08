@@ -28,6 +28,29 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-08 — `wire-protocol.md` rule omits the scroll fields — open
+- Found by: architect, while landing `9-scroll-cursor-wire` (Phase 9)
+- Observed: `.claude/rules/wire-protocol.md` lists the version-1 envelope and
+  request fields but not the additive `static_cursor`/`row_limit`,
+  `FetchRequest.start_row`, `Page.first_row`/`row_count`, or the hello
+  `supports_static_cursor` bit.
+- Expected: ADR 0010 decision 3 and the current `proto/*.proto` schema.
+- Needed: update the path-scoped rule; the queue process is not permitted to
+  write under `.claude/`, so a harness-permitted session must do it.
+
+### 2026-12-08 — CLAUDE.md replay `--sidecar` path is relative — open
+- Found by: reviewer, while running the D3 gate for `9-scroll-cursor-wire`
+  (Phase 9)
+- Observed: the replay command in `CLAUDE.md` passes
+  `--sidecar "target\debug\flex-odbc-mock-sidecar.exe"`. The harness resolves a
+  relative sidecar program against the DLL directory (`target\debug`), so the
+  path becomes `target\debug\target\debug\flex-odbc-mock-sidecar.exe` and the
+  replay cannot spawn the mock. An absolute path works.
+- Expected: the documented command should use an absolute path (or the harness
+  should resolve relative to the process CWD).
+- Needed: fix the command in a separate documentation change; it predates this
+  slice and is unrelated to the wire behavior.
+
 ### 2026-12-08 — Stale `dm-tier` references after the DM tier moved into `build-test` — open
 - Found by: reviewer, while reviewing `5-ci-optimize-workflow` (Phase 5)
 - Observed: `build-test` now runs the Driver Manager steps and `dm-tier` is a

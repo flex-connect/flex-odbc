@@ -14,7 +14,7 @@ use super::connection::Connection;
 use super::lock;
 use crate::odbc::descriptor::{Descriptor, DescriptorKind};
 use crate::odbc::diag::DiagSink;
-use crate::odbc::result_set::ResultSet;
+use crate::odbc::result_set::{CursorType, ResultSet};
 use crate::odbc::{
     SQL_ATTR_APP_PARAM_DESC, SQL_ATTR_APP_ROW_DESC, SQL_ATTR_IMP_PARAM_DESC, SQL_ATTR_IMP_ROW_DESC,
     SQL_ERROR, SQL_SUCCESS, SQLINTEGER, SQLLEN, SQLRETURN, SQLSMALLINT,
@@ -553,26 +553,51 @@ impl Statement {
         self.ird.clear_records();
     }
 
-    /// Install a successful catalog reply, returning the row count to cache.
+    /// Install a successful catalog reply.
     ///
     /// The IRD is materialized from the reply's columns so the metadata
     /// functions read the catalog result like any other result set. The count
     /// follows the execute install rule: `0` for an empty initial page and
     /// "not available" otherwise.
-    pub fn install_catalog_result(&self, result: ResultMeta, page: Page) -> SQLLEN {
+    ///
+    /// The cursor type is snapshotted from the statement's effective
+    /// `SQL_ATTR_CURSOR_TYPE`. A static catalog cursor validates the reply's
+    /// `row_count`/`first_row` like an execute page; a forward-only catalog
+    /// result keeps the sequential model and ignores those fields.
+    pub fn install_catalog_result(
+        &self,
+        result: ResultMeta,
+        page: Page,
+        static_supported: bool,
+    ) -> SQLRETURN {
         let row_count = if page.rows.is_empty() && !page.has_more {
             0
         } else {
             UNKNOWN_ROW_COUNT
         };
-        self.ird.materialize(&result.columns);
-        *lock(&self.result) = Some(ResultSet::with_limit(
-            result,
-            page,
-            self.attributes.max_rows(),
-        ));
-        self.mark_executed(row_count);
-        row_count
+        let cursor_type = if static_supported && self.attributes.cursor_type() == CursorType::Static
+        {
+            CursorType::Static
+        } else {
+            CursorType::ForwardOnly
+        };
+        let columns = result.columns.clone();
+        match ResultSet::with_cursor(result, page, self.attributes.max_rows(), cursor_type) {
+            Ok(result_set) => {
+                self.ird.materialize(&columns);
+                *lock(&self.result) = Some(result_set);
+                self.mark_executed(row_count);
+                SQL_SUCCESS
+            }
+            Err(error) => {
+                self.diags.set(
+                    "HY000",
+                    0,
+                    format!("Malformed static cursor page: {}", error.message),
+                );
+                SQL_ERROR
+            }
+        }
     }
 
     /// Whether a successful prepare installed a query that has not been

@@ -33,8 +33,11 @@ public final class StatementHandler {
             long statementId,
             String query,
             List<Parameter> parameters,
-            int maxRows) {
-        return backend.execDirect(connectionId, statementId, query, parameters, maxRows);
+            int maxRows,
+            boolean staticCursor,
+            long rowLimit) {
+        return backend.execDirect(
+            connectionId, statementId, query, parameters, maxRows, staticCursor, rowLimit);
     }
 
     public static OperationResponse execute(
@@ -42,13 +45,20 @@ public final class StatementHandler {
             long connectionId,
             long statementId,
             List<Parameter> parameters,
-            int maxRows) {
-        return backend.execute(connectionId, statementId, parameters, maxRows);
+            int maxRows,
+            boolean staticCursor,
+            long rowLimit) {
+        return backend.execute(
+            connectionId, statementId, parameters, maxRows, staticCursor, rowLimit);
     }
 
     public static OperationResponse fetch(
-            SidecarBackend backend, long connectionId, long statementId, int maxRows) {
-        return backend.fetch(connectionId, statementId, maxRows);
+            SidecarBackend backend,
+            long connectionId,
+            long statementId,
+            int maxRows,
+            long startRow) {
+        return backend.fetch(connectionId, statementId, maxRows, startRow);
     }
 
     public static OperationResponse getTables(

@@ -330,11 +330,21 @@ fn statement_attributes() {
         );
     }
 
+    // The mock advertises a static cursor, so the request is accepted and
+    // reads back. A keyset-driven request is still substituted.
     assert_eq!(
         set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_CURSOR_TYPE),
+        (SQL_SUCCESS, SQL_CURSOR_STATIC as SQLUINTEGER)
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_KEYSET_DRIVEN),
         SQL_SUCCESS_WITH_INFO
     );
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S02", "static cursor");
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S02", "keyset cursor");
     assert_eq!(
         get_uinteger(stmt, SQL_ATTR_CURSOR_TYPE),
         (SQL_SUCCESS, SQL_CURSOR_FORWARD_ONLY as SQLUINTEGER)

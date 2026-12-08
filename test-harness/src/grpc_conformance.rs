@@ -463,6 +463,7 @@ impl SessionHandler for StubSession {
                 supports_cancel: true,
                 supports_auth_material: false,
                 supports_auth_config: false,
+                supports_static_cursor: false,
             }),
             Some(StubCall::AllocConnect) => response::Body::Operation(OperationResponse {
                 success: true,
@@ -500,6 +501,7 @@ impl SessionHandler for StubSession {
                     supports_cancel: true,
                     supports_auth_material: false,
                     supports_auth_config: false,
+                    supports_static_cursor: false,
                 });
             }
             Some(StubAction::Oversize { .. }) => {

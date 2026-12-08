@@ -33,6 +33,32 @@ pub struct ReadState {
     pub consumed: bool,
 }
 
+/// The cursor type snapshotted when the cursor opens (ADR 0010 decision 2).
+///
+/// A static cursor's sidecar snapshot reports `row_count`/`first_row`, so the
+/// host tracks the snapshot's last row and requests position-addressed pages.
+/// A forward-only cursor keeps the sequential page model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorType {
+    ForwardOnly,
+    Static,
+}
+
+/// A malformed static-snapshot page: the sidecar's `row_count`, `first_row`,
+/// or `has_more` contradict the rows it returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageError {
+    pub message: String,
+}
+
+impl PageError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
 /// The position of the cursor within the current page.
 pub struct Cursor {
     /// The page the cursor is positioned in.
@@ -48,6 +74,12 @@ pub struct Cursor {
     pub delivered: usize,
     /// The partial `SQLGetData` read for the current row, if any.
     pub read_state: Option<ReadState>,
+    /// The 1-based absolute row number of the current page's first row; 0 when
+    /// the sidecar did not report it (forward-only).
+    pub first_row: usize,
+    /// The static snapshot's total row count, clamped to the row limit; 0 when
+    /// unknown (forward-only).
+    pub last_result_row: usize,
     /// The current row's data. After a block fetch this is the first row of the
     /// new rowset, which may have come from an earlier page than `page`.
     current: Option<Row>,
@@ -77,6 +109,8 @@ impl Cursor {
             limit: None,
             delivered: 0,
             read_state: None,
+            first_row: 0,
+            last_result_row: 0,
             current: None,
             current_number: 0,
         }
@@ -147,7 +181,23 @@ impl Cursor {
     /// Replace the buffered page with one returned by the sidecar without
     /// consuming a row; a block fetch consumes rows itself. Returns whether the
     /// new page has a row.
-    pub fn load_page(&mut self, mut page: Page) -> bool {
+    pub fn load_page(&mut self, page: Page) -> bool {
+        self.install_page(page, 0, 0)
+    }
+
+    /// Replace the buffered page with one a static cursor requested at
+    /// `requested_start` (1-based). The reply is validated against the ADR's
+    /// snapshot rules; a malformed page is [`PageError`] and leaves the cursor
+    /// unchanged.
+    pub fn load_page_at(&mut self, page: Page, requested_start: usize) -> Result<bool, PageError> {
+        validate_static_page(&page, Some(requested_start))?;
+        let first_row = usize::try_from(page.first_row).unwrap_or(usize::MAX);
+        let last_result_row = static_row_count(&page, self.limit.unwrap_or(0));
+        Ok(self.install_page(page, first_row, last_result_row))
+    }
+
+    /// Install a page and reset the per-page cursor state.
+    fn install_page(&mut self, mut page: Page, first_row: usize, last_result_row: usize) -> bool {
         if let Some(limit) = self.limit {
             let remaining = limit.saturating_sub(self.delivered);
             if page.rows.len() > remaining {
@@ -158,6 +208,8 @@ impl Cursor {
         self.page = page;
         self.next_row = 0;
         self.exhausted = false;
+        self.first_row = first_row;
+        self.last_result_row = last_result_row;
         self.reset_read_position();
         let has_rows = !self.page.rows.is_empty();
         if !has_rows {
@@ -168,6 +220,11 @@ impl Cursor {
             self.current = None;
         }
         has_rows
+    }
+
+    /// The 1-based absolute row a static cursor's next page starts at.
+    pub fn next_start_row(&self) -> usize {
+        self.delivered.saturating_add(1)
     }
 
     /// Replace the buffered page with one returned by the sidecar and consume
@@ -181,6 +238,60 @@ impl Cursor {
     }
 }
 
+/// The snapshot row count a page reports, clamped to the row limit.
+fn static_row_count(page: &Page, limit: usize) -> usize {
+    let count = usize::try_from(page.row_count).unwrap_or(usize::MAX);
+    if limit > 0 { count.min(limit) } else { count }
+}
+
+/// Validate a static-snapshot page against the ADR 0010 decision 3 rules.
+///
+/// A non-empty page starts at the requested row (or row 1 for an execute
+/// reply), cannot extend past `row_count`, and sets `has_more` only when the
+/// snapshot has rows after it. An empty page reports `has_more = false` and
+/// echoes the requested start; an empty execute page reports `first_row = 0`.
+///
+/// Consistency is checked against the page's raw `row_count`, not the
+/// `SQL_ATTR_MAX_ROWS`-clamped value: a sidecar that ignores `row_limit` and
+/// returns more rows is trimmed by the cursor instead of rejected.
+fn validate_static_page(page: &Page, requested_start: Option<usize>) -> Result<(), PageError> {
+    let row_count = usize::try_from(page.row_count).unwrap_or(usize::MAX);
+    let first_row = usize::try_from(page.first_row).unwrap_or(usize::MAX);
+    if page.rows.is_empty() {
+        if page.has_more {
+            return Err(PageError::new(
+                "a static cursor returned an empty page with has_more set",
+            ));
+        }
+        let expected = requested_start.unwrap_or(0);
+        if first_row != expected {
+            return Err(PageError::new(format!(
+                "a static cursor returned an empty page starting at row {first_row}, expected {expected}"
+            )));
+        }
+        return Ok(());
+    }
+
+    let expected_start = requested_start.unwrap_or(1);
+    if first_row != expected_start {
+        return Err(PageError::new(format!(
+            "a static cursor returned rows starting at {first_row}, expected {expected_start}"
+        )));
+    }
+    let last_row = first_row.saturating_add(page.rows.len()).saturating_sub(1);
+    if page.row_count != 0 && last_row > row_count {
+        return Err(PageError::new(format!(
+            "a static cursor returned row {last_row} past its reported row count {row_count}"
+        )));
+    }
+    if page.has_more && (page.row_count == 0 || last_row >= row_count) {
+        return Err(PageError::new(
+            "a static cursor reported has_more with no rows left in its snapshot",
+        ));
+    }
+    Ok(())
+}
+
 /// A result set: the column metadata from the most recent successful execute
 /// plus the cursor over its buffered page.
 pub struct ResultSet {
@@ -190,6 +301,8 @@ pub struct ResultSet {
     pub result: ResultMeta,
     /// The cursor over the current page.
     pub cursor: Cursor,
+    /// The cursor type snapshotted when this result set opened.
+    pub cursor_type: CursorType,
 }
 
 impl ResultSet {
@@ -197,6 +310,7 @@ impl ResultSet {
         Self {
             result,
             cursor: Cursor::new(page),
+            cursor_type: CursorType::ForwardOnly,
         }
     }
 
@@ -204,7 +318,44 @@ impl ResultSet {
     pub fn with_limit(result: ResultMeta, page: Page, limit: usize) -> Self {
         let mut cursor = Cursor::new(page);
         cursor.set_limit(limit);
-        Self { result, cursor }
+        Self {
+            result,
+            cursor,
+            cursor_type: CursorType::ForwardOnly,
+        }
+    }
+
+    /// Open a result set with the cursor type snapshotted from the statement's
+    /// effective `SQL_ATTR_CURSOR_TYPE`. A static result set validates the
+    /// execute reply's snapshot fields and records its row count.
+    pub fn with_cursor(
+        result: ResultMeta,
+        page: Page,
+        limit: usize,
+        cursor_type: CursorType,
+    ) -> Result<Self, PageError> {
+        if cursor_type == CursorType::Static {
+            validate_static_page(&page, None)?;
+        }
+        let first_row = if cursor_type == CursorType::Static {
+            usize::try_from(page.first_row).unwrap_or(usize::MAX)
+        } else {
+            0
+        };
+        let last_result_row = if cursor_type == CursorType::Static {
+            static_row_count(&page, limit)
+        } else {
+            0
+        };
+        let mut cursor = Cursor::new(page);
+        cursor.set_limit(limit);
+        cursor.first_row = first_row;
+        cursor.last_result_row = last_result_row;
+        Ok(Self {
+            result,
+            cursor,
+            cursor_type,
+        })
     }
 
     /// Read one unbound column of the current row. The caller has validated the
@@ -849,8 +1000,8 @@ mod tests {
     use flex_odbc_proto::{Cell, Column, Page, Result as ResultMeta, Row, Value, value};
 
     use super::{
-        BoundRow, CursorStep, ReadState, ResultSet, RowOutcome, bind_offset, binding_element_size,
-        bound_address, rowset_return_code, rowset_statuses,
+        BoundRow, CursorStep, CursorType, ReadState, ResultSet, RowOutcome, bind_offset,
+        binding_element_size, bound_address, rowset_return_code, rowset_statuses,
     };
     use crate::odbc::convert::types::{
         SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
@@ -875,6 +1026,7 @@ mod tests {
         Page {
             rows: (0..rows).map(|_| Row::default()).collect(),
             has_more,
+            ..Default::default()
         }
     }
 
@@ -1041,6 +1193,7 @@ mod tests {
                 }],
             }],
             has_more: false,
+            ..Default::default()
         }
     }
 
@@ -1171,6 +1324,7 @@ mod tests {
                     }],
                 }],
                 has_more: false,
+                ..Default::default()
             },
         );
 
@@ -1429,6 +1583,7 @@ mod tests {
                     }],
                 }],
                 has_more: false,
+                ..Default::default()
             },
         );
         let mut data = [0xAAu8; 128];
@@ -1486,6 +1641,7 @@ mod tests {
                     }],
                 }],
                 has_more: false,
+                ..Default::default()
             },
         );
         let mut data = [0xAAu8; 4];
@@ -1645,5 +1801,133 @@ mod tests {
         assert_eq!(return_code, SQL_SUCCESS);
         assert_eq!(indicator, 4);
         assert_eq!(&data, &[0x3d, 0xd8, 0x00, 0xde, 0x00, 0x00]);
+    }
+
+    fn static_page(rows: usize, first_row: u64, row_count: u64, has_more: bool) -> Page {
+        Page {
+            rows: (0..rows).map(|_| Row::default()).collect(),
+            has_more,
+            first_row,
+            row_count,
+        }
+    }
+
+    #[test]
+    fn a_static_cursor_records_the_snapshot_and_pages_by_absolute_row() {
+        let mut result_set =
+            ResultSet::with_cursor(result(), static_page(2, 1, 4, true), 0, CursorType::Static)
+                .expect("a valid initial page");
+        assert_eq!(result_set.cursor_type, CursorType::Static);
+        assert_eq!(result_set.cursor.first_row, 1);
+        assert_eq!(result_set.cursor.last_result_row, 4);
+        assert_eq!(result_set.cursor.next_start_row(), 1);
+
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::More);
+        assert_eq!(result_set.cursor.next_start_row(), 3);
+
+        assert!(
+            result_set
+                .cursor
+                .load_page_at(static_page(2, 3, 4, false), 3)
+                .expect("a valid addressed page")
+        );
+        assert_eq!(result_set.cursor.first_row, 3);
+        assert_eq!(result_set.cursor.last_result_row, 4);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+    }
+
+    #[test]
+    fn a_static_cursor_clamps_its_row_count_to_the_limit() {
+        let result_set =
+            ResultSet::with_cursor(result(), static_page(2, 1, 10, true), 4, CursorType::Static)
+                .expect("a valid initial page");
+        assert_eq!(result_set.cursor.last_result_row, 4);
+    }
+
+    #[test]
+    fn a_sidecar_that_ignores_row_limit_is_trimmed_not_rejected() {
+        // Ten rows with a reported row count of ten under a limit of four is
+        // consistent; the host trims delivery and records the clamped count.
+        let mut result_set = ResultSet::with_cursor(
+            result(),
+            static_page(10, 1, 10, false),
+            4,
+            CursorType::Static,
+        )
+        .expect("a sidecar that ignores the limit is still a valid page");
+        assert_eq!(result_set.cursor.last_result_row, 4);
+
+        for row in 1..=4 {
+            assert_eq!(result_set.cursor.advance(), CursorStep::Row, "row {row}");
+        }
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+        assert_eq!(result_set.cursor.row_number(), 4);
+    }
+
+    #[test]
+    fn an_empty_static_fetch_page_echoes_the_requested_start() {
+        let mut result_set =
+            ResultSet::with_cursor(result(), static_page(2, 1, 2, false), 0, CursorType::Static)
+                .expect("a valid initial page");
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(result_set.cursor.advance(), CursorStep::NoData);
+        assert_eq!(result_set.cursor.next_start_row(), 3);
+
+        assert!(
+            !result_set
+                .cursor
+                .load_page_at(static_page(0, 3, 2, false), 3)
+                .expect("an empty page past the end is valid")
+        );
+        assert!(result_set.cursor.exhausted);
+        assert_eq!(result_set.cursor.first_row, 3);
+    }
+
+    #[test]
+    fn malformed_static_pages_are_rejected() {
+        // A non-empty execute page must start at row 1.
+        assert!(
+            ResultSet::with_cursor(result(), static_page(2, 0, 2, false), 0, CursorType::Static)
+                .is_err()
+        );
+        // has_more cannot claim rows the snapshot does not have.
+        assert!(
+            ResultSet::with_cursor(result(), static_page(2, 1, 2, true), 0, CursorType::Static)
+                .is_err()
+        );
+        // A non-empty page cannot extend past the reported row count.
+        assert!(
+            ResultSet::with_cursor(result(), static_page(3, 1, 2, false), 0, CursorType::Static)
+                .is_err()
+        );
+        // An empty page must report has_more = false.
+        assert!(
+            ResultSet::with_cursor(result(), static_page(0, 0, 0, true), 0, CursorType::Static)
+                .is_err()
+        );
+
+        // An addressed page must echo the requested start.
+        let mut result_set =
+            ResultSet::with_cursor(result(), static_page(1, 1, 3, true), 0, CursorType::Static)
+                .expect("a valid initial page");
+        assert!(
+            result_set
+                .cursor
+                .load_page_at(static_page(1, 2, 3, false), 3)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_forward_only_cursor_ignores_the_snapshot_fields() {
+        let result_set = ResultSet::with_limit(result(), static_page(1, 1, 9, false), 0);
+        assert_eq!(result_set.cursor_type, CursorType::ForwardOnly);
+        assert_eq!(result_set.cursor.first_row, 0);
+        assert_eq!(result_set.cursor.last_result_row, 0);
     }
 }

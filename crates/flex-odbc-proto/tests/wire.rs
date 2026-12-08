@@ -98,6 +98,7 @@ fn exec_direct_request_bytes_are_pinned() {
             query: "select 1".to_owned(),
             max_rows: 0,
             parameters: Vec::new(),
+            ..Default::default()
         })),
     };
     assert_eq!(
@@ -152,6 +153,7 @@ fn execute_request_parameters_round_trip() {
         statement_id: 7,
         max_rows: 100,
         parameters: parameters.clone(),
+        ..Default::default()
     };
     let encoded = request.encode_to_vec();
     let decoded = ExecuteRequest::decode(encoded.as_slice()).expect("decode");
@@ -181,6 +183,7 @@ fn page_round_trips() {
             cells: vec![integer_cell(1), null_cell()],
         }],
         has_more: true,
+        ..Default::default()
     };
     let encoded = page.encode_to_vec();
     assert_eq!(Page::decode(encoded.as_slice()).expect("decode"), page);
@@ -361,6 +364,7 @@ fn pinned_page() -> Page {
             cells: vec![integer_cell(1)],
         }],
         has_more: true,
+        ..Default::default()
     }
 }
 
@@ -396,6 +400,7 @@ fn operation_response_carries_result_and_page() {
             cells: vec![integer_cell(1)],
         }],
         has_more: false,
+        ..Default::default()
     };
     let operation = OperationResponse {
         success: true,

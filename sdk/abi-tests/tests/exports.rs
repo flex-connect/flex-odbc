@@ -23704,9 +23704,14 @@ fn get_diag_field_w_through_the_dll() {
         assert_eq!(length, -7);
 
         // Step 3b: a warning-only success records SQL_SUCCESS_WITH_INFO, not
-        // SQL_ERROR. A substituted cursor type warns 01S02.
+        // SQL_ERROR. A substituted cursor type (keyset-driven) warns 01S02.
         assert_eq!(
-            set_stmt_attr(stmt, SQL_ATTR_CURSOR_TYPE, 3usize as *mut c_void, 0),
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_CURSOR_TYPE,
+                std::ptr::dangling_mut::<c_void>(),
+                0
+            ),
             SQL_SUCCESS_WITH_INFO
         );
         let mut return_code: i16 = -1;

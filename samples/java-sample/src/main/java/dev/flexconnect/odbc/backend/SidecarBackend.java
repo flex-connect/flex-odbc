@@ -44,21 +44,46 @@ public interface SidecarBackend {
         return execDirect(connectionId, statementId, query, List.of(), maxRows);
     }
 
+    default OperationResponse execDirect(
+            long connectionId,
+            long statementId,
+            String query,
+            List<Parameter> parameters,
+            int maxRows) {
+        return execDirect(connectionId, statementId, query, parameters, maxRows, false, 0);
+    }
+
     OperationResponse execDirect(
             long connectionId,
             long statementId,
             String query,
             List<Parameter> parameters,
-            int maxRows);
+            int maxRows,
+            boolean staticCursor,
+            long rowLimit);
 
     default OperationResponse execute(long connectionId, long statementId, int maxRows) {
         return execute(connectionId, statementId, List.of(), maxRows);
     }
 
-    OperationResponse execute(
-            long connectionId, long statementId, List<Parameter> parameters, int maxRows);
+    default OperationResponse execute(
+            long connectionId, long statementId, List<Parameter> parameters, int maxRows) {
+        return execute(connectionId, statementId, parameters, maxRows, false, 0);
+    }
 
-    OperationResponse fetch(long connectionId, long statementId, int maxRows);
+    OperationResponse execute(
+            long connectionId,
+            long statementId,
+            List<Parameter> parameters,
+            int maxRows,
+            boolean staticCursor,
+            long rowLimit);
+
+    default OperationResponse fetch(long connectionId, long statementId, int maxRows) {
+        return fetch(connectionId, statementId, maxRows, 0);
+    }
+
+    OperationResponse fetch(long connectionId, long statementId, int maxRows, long startRow);
 
     OperationResponse getTables(
             long connectionId,

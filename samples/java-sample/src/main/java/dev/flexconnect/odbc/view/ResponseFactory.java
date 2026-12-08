@@ -76,7 +76,8 @@ public final class ResponseFactory {
                 .setImplementation(implementation)
                 .setSupportsCancel(false)
                 .setSupportsAuthMaterial(true)
-                .setSupportsAuthConfig(true))
+                .setSupportsAuthConfig(true)
+                .setSupportsStaticCursor(true))
             .build();
     }
 

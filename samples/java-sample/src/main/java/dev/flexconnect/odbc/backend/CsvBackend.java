@@ -253,7 +253,9 @@ public final class CsvBackend implements SidecarBackend {
             long statementId,
             String query,
             List<Parameter> parameters,
-            int maxRows) {
+            int maxRows,
+            boolean staticCursor,
+            long rowLimit) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
@@ -283,7 +285,12 @@ public final class CsvBackend implements SidecarBackend {
         activate(connectionId, statementId);
         QuerySelection selection = evaluator.evaluate(selected);
         RowCursor cursor = new RowCursor(selection.rows());
-        DataPage page = cursor.takePage(maxRows);
+        if (staticCursor) {
+            cursor.truncate(rowLimit);
+        }
+        DataPage page = staticCursor
+            ? cursor.takeStaticPage(maxRows, 0, cursor.rowCount())
+            : cursor.takePage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -293,7 +300,12 @@ public final class CsvBackend implements SidecarBackend {
 
     @Override
     public OperationResponse execute(
-            long connectionId, long statementId, List<Parameter> parameters, int maxRows) {
+            long connectionId,
+            long statementId,
+            List<Parameter> parameters,
+            int maxRows,
+            boolean staticCursor,
+            long rowLimit) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
@@ -330,7 +342,12 @@ public final class CsvBackend implements SidecarBackend {
         activate(connectionId, statementId);
         QuerySelection selection = evaluator.evaluate(selected);
         RowCursor cursor = new RowCursor(selection.rows());
-        DataPage page = cursor.takePage(maxRows);
+        if (staticCursor) {
+            cursor.truncate(rowLimit);
+        }
+        DataPage page = staticCursor
+            ? cursor.takeStaticPage(maxRows, 0, cursor.rowCount())
+            : cursor.takePage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -339,12 +356,20 @@ public final class CsvBackend implements SidecarBackend {
     }
 
     @Override
-    public OperationResponse fetch(long connectionId, long statementId, int maxRows) {
+    public OperationResponse fetch(
+            long connectionId, long statementId, int maxRows, long startRow) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
         RowCursor cursor = cursors.get(new Key(connectionId, statementId));
-        DataPage page = cursor == null ? DataPage.EMPTY : cursor.takePage(maxRows);
+        DataPage page;
+        if (cursor == null) {
+            page = DataPage.EMPTY;
+        } else if (startRow > 0) {
+            page = cursor.takeStaticPage(maxRows, startRow, cursor.rowCount());
+        } else {
+            page = cursor.takePage(maxRows);
+        }
         return ResponseFactory.successWithPage(connectionId, ResultProjection.toPage(page));
     }
 
@@ -368,7 +393,7 @@ public final class CsvBackend implements SidecarBackend {
         prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor = new RowCursor(
             TableCatalog.rows(new TableFilters(catalog, schema, table, tableType)));
-        DataPage page = cursor.takePage(maxRows);
+        DataPage page = cursor.takeCatalogPage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -396,7 +421,7 @@ public final class CsvBackend implements SidecarBackend {
         prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor = new RowCursor(
             ColumnCatalog.rows(new ColumnFilters(catalog, schema, table, column)));
-        DataPage page = cursor.takePage(maxRows);
+        DataPage page = cursor.takeCatalogPage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -423,7 +448,7 @@ public final class CsvBackend implements SidecarBackend {
         prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor = new RowCursor(
             PrimaryKeyCatalog.rows(new PrimaryKeyFilters(catalog, schema, table)));
-        DataPage page = cursor.takePage(maxRows);
+        DataPage page = cursor.takeCatalogPage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -452,7 +477,7 @@ public final class CsvBackend implements SidecarBackend {
         prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor = new RowCursor(
             StatisticsCatalog.rows(new StatisticsFilters(catalog, schema, table, unique, reserved)));
-        DataPage page = cursor.takePage(maxRows);
+        DataPage page = cursor.takeCatalogPage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -483,7 +508,7 @@ public final class CsvBackend implements SidecarBackend {
         RowCursor cursor = new RowCursor(
             SpecialColumnsCatalog.rows(new SpecialColumnFilters(
                 catalog, schema, table, identifierType, scope, nullable)));
-        DataPage page = cursor.takePage(maxRows);
+        DataPage page = cursor.takeCatalogPage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -510,7 +535,7 @@ public final class CsvBackend implements SidecarBackend {
         prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor =
             new RowCursor(ProceduresCatalog.rows(new ProceduresFilters(catalog, schema, proc)));
-        DataPage page = cursor.takePage(maxRows);
+        DataPage page = cursor.takeCatalogPage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -537,7 +562,7 @@ public final class CsvBackend implements SidecarBackend {
         prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor = new RowCursor(
             TablePrivilegesCatalog.rows(new TablePrivilegeFilters(catalog, schema, table)));
-        DataPage page = cursor.takePage(maxRows);
+        DataPage page = cursor.takeCatalogPage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -566,7 +591,7 @@ public final class CsvBackend implements SidecarBackend {
         RowCursor cursor = new RowCursor(
             ColumnPrivilegesCatalog.rows(
                 new ColumnPrivilegeFilters(catalog, schema, table, column)));
-        DataPage page = cursor.takePage(maxRows);
+        DataPage page = cursor.takeCatalogPage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -595,7 +620,7 @@ public final class CsvBackend implements SidecarBackend {
         RowCursor cursor = new RowCursor(
             ProcedureColumnsCatalog.rows(
                 new ProcedureColumnsFilters(catalog, schema, proc, column)));
-        DataPage page = cursor.takePage(maxRows);
+        DataPage page = cursor.takeCatalogPage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -625,7 +650,7 @@ public final class CsvBackend implements SidecarBackend {
         prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor = new RowCursor(ForeignKeyCatalog.rows(
             new ForeignKeyFilters(pkCatalog, pkSchema, pkTable, fkCatalog, fkSchema, fkTable)));
-        DataPage page = cursor.takePage(maxRows);
+        DataPage page = cursor.takeCatalogPage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,

@@ -99,6 +99,56 @@ class CsvBackendTest {
         assertEquals(2L, response.getPage().getRows(1).getCells(0).getValue().getInteger());
     }
 
+    @Test
+    void staticExecuteRetainsABoundedSnapshotAndPagesByStartRow() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select customer_id from customers order by customer_id",
+            List.of(),
+            0,
+            true,
+            3);
+
+        assertTrue(response.getSuccess());
+        assertEquals(2, response.getPage().getRowsCount());
+        assertEquals(1L, response.getPage().getFirstRow());
+        assertEquals(3L, response.getPage().getRowCount());
+        assertTrue(response.getPage().getHasMore());
+
+        OperationResponse second = fixture.backend().fetch(fixture.connectionId(), 1, 0, 3);
+        assertEquals(1, second.getPage().getRowsCount());
+        assertEquals(3L, second.getPage().getFirstRow());
+        assertEquals(3L, second.getPage().getRowCount());
+        assertFalse(second.getPage().getHasMore());
+
+        // A request past the end echoes the requested start.
+        OperationResponse past = fixture.backend().fetch(fixture.connectionId(), 1, 0, 4);
+        assertEquals(0, past.getPage().getRowsCount());
+        assertEquals(4L, past.getPage().getFirstRow());
+        assertEquals(3L, past.getPage().getRowCount());
+    }
+
+    @Test
+    void catalogPagesReportTheSnapshotAndSliceByStartRow() {
+        Connected fixture = connected();
+
+        OperationResponse first = fixture.backend().getTables(
+            fixture.connectionId(), 1, null, null, null, null, 1);
+        assertEquals(1, first.getPage().getRowsCount());
+        assertEquals(1L, first.getPage().getFirstRow());
+        assertEquals(2L, first.getPage().getRowCount());
+        assertTrue(first.getPage().getHasMore());
+
+        OperationResponse second = fixture.backend().fetch(fixture.connectionId(), 1, 1, 2);
+        assertEquals(1, second.getPage().getRowsCount());
+        assertEquals(2L, second.getPage().getFirstRow());
+        assertEquals(2L, second.getPage().getRowCount());
+        assertFalse(second.getPage().getHasMore());
+    }
+
     private static Parameter integerParameter(long integer) {
         return Parameter.newBuilder()
             .setNumber(1)

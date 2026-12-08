@@ -96,6 +96,14 @@ impl Environment {
             .unwrap_or_default()
     }
 
+    /// Whether the connected sidecar advertised a static cursor. A host-only
+    /// environment has no sidecar and reports false.
+    pub fn supports_static_cursor(&self) -> bool {
+        lock(&self.sidecar)
+            .as_ref()
+            .is_some_and(|sidecar| sidecar.supports_static_cursor())
+    }
+
     /// Continue request numbering after the handshake used ids 0 and 1.
     pub fn set_next_request_id(&self, value: u64) {
         self.next_request_id.store(value, Ordering::Relaxed);

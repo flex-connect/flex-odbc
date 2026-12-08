@@ -132,6 +132,9 @@ impl ResponseFactory {
             // The sample validates received material and answers auth_config.
             supports_auth_material: true,
             supports_auth_config: true,
+            // The CSV sample retains rows per statement and can serve a static
+            // snapshot.
+            supports_static_cursor: true,
         }
     }
 

@@ -75,6 +75,7 @@ message HelloRequest {
     bool supports_cancel = 3; // the host can send CancelRequest
     bool supports_auth_material = 4; // the host can send ConnectRequest.auth
     bool supports_auth_config = 5;   // the host can send auth_config
+    bool supports_static_cursor = 6; // the host can ask for a static snapshot
 }
 
 message HelloResponse {
@@ -83,6 +84,7 @@ message HelloResponse {
     bool supports_cancel = 3; // the sidecar can process CancelRequest
     bool supports_auth_material = 4; // the sidecar understands ConnectRequest.auth
     bool supports_auth_config = 5;   // the sidecar understands auth_config
+    bool supports_static_cursor = 6; // the sidecar can serve a static snapshot
 }
 
 // Out-of-band cancellation of one in-flight data request (ADR 0002).

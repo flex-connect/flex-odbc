@@ -70,6 +70,8 @@ impl ResultProjection {
         Page {
             rows: page.rows.iter().map(Self::row).collect(),
             has_more: page.has_more,
+            first_row: page.first_row,
+            row_count: page.row_count,
         }
     }
 }

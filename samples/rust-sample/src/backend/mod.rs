@@ -69,6 +69,30 @@ pub trait Backend {
         query: &str,
         parameters: &[Parameter],
         max_rows: u32,
+    ) -> OperationResponse {
+        self.exec_direct_with(
+            connection_id,
+            statement_id,
+            query,
+            parameters,
+            max_rows,
+            false,
+            0,
+        )
+    }
+
+    /// Execute SQL text with the static-cursor request. `row_limit` bounds the
+    /// retained snapshot when it is nonzero.
+    #[allow(clippy::too_many_arguments)]
+    fn exec_direct_with(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        query: &str,
+        parameters: &[Parameter],
+        max_rows: u32,
+        static_cursor: bool,
+        row_limit: u64,
     ) -> OperationResponse;
 
     /// Execute the query a successful prepare stored on the statement, with the
@@ -79,10 +103,34 @@ pub trait Backend {
         statement_id: u64,
         parameters: &[Parameter],
         max_rows: u32,
+    ) -> OperationResponse {
+        self.execute_with(connection_id, statement_id, parameters, max_rows, false, 0)
+    }
+
+    /// Execute the prepared query with the static-cursor request.
+    fn execute_with(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        parameters: &[Parameter],
+        max_rows: u32,
+        static_cursor: bool,
+        row_limit: u64,
     ) -> OperationResponse;
 
     /// Return the next page of rows for a statement's open cursor.
-    fn fetch(&mut self, connection_id: u64, statement_id: u64, max_rows: u32) -> OperationResponse;
+    fn fetch(&mut self, connection_id: u64, statement_id: u64, max_rows: u32) -> OperationResponse {
+        self.fetch_at(connection_id, statement_id, max_rows, 0)
+    }
+
+    /// Return the page starting at a 1-based absolute row; 0 is the next page.
+    fn fetch_at(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+        start_row: u64,
+    ) -> OperationResponse;
 
     /// Return the tables matching the four catalog filters, replacing the
     /// statement's query state with the catalog cursor.
