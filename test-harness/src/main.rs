@@ -26,6 +26,7 @@ fn run() -> Result<bool, String> {
     let mut explicit_sidecar = false;
     let mut dsn: Option<String> = None;
     let mut do_dm = false;
+    let mut dm_config_failure: Option<dm::ConfigFailureShape> = None;
     let mut do_grpc = false;
     let mut do_replay = false;
     let mut do_queries = false;
@@ -44,6 +45,18 @@ fn run() -> Result<bool, String> {
                 explicit_sidecar = true;
             }
             "--dm" => do_dm = true,
+            "--dm-config-failure" => {
+                let value = args
+                    .next()
+                    .ok_or("--dm-config-failure needs missing|unusable")?;
+                dm_config_failure =
+                    Some(dm::ConfigFailureShape::parse(&value).ok_or_else(|| {
+                        format!(
+                            "--dm-config-failure needs missing|unusable, not '{value}'\n\n{}",
+                            usage()
+                        )
+                    })?);
+            }
             "--grpc" => do_grpc = true,
             "--dsn" => dsn = Some(args.next().ok_or("--dsn needs a name")?),
             "--replay" => do_replay = true,
@@ -54,6 +67,10 @@ fn run() -> Result<bool, String> {
             }
             other => return Err(format!("unknown argument '{other}'\n\n{}", usage())),
         }
+    }
+
+    if dm_config_failure.is_some() && !do_dm {
+        return Err(format!("--dm-config-failure requires --dm\n\n{}", usage()));
     }
 
     if do_grpc {
@@ -123,7 +140,10 @@ fn run() -> Result<bool, String> {
         let Some(dsn) = dsn else {
             return Err(format!("--dm needs --dsn <name>\n\n{}", usage()));
         };
-        return Ok(dm::run(&dsn).succeeded());
+        return Ok(match dm_config_failure {
+            Some(shape) => dm::run_config_failure(shape, &dsn).succeeded(),
+            None => dm::run(&dsn).succeeded(),
+        });
     }
 
     if dsn.is_some() {
@@ -277,7 +297,7 @@ fn newest_driver_dll() -> Option<PathBuf> {
 fn usage() -> &'static str {
     "Usage: flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries] [--sidecar <command>]...
        flex-odbc-test-harness [--library | --dll <path>] --grpc [--replay] [--queries]
-       flex-odbc-test-harness --dm --dsn <name>
+       flex-odbc-test-harness --dm --dsn <name> [--dm-config-failure <missing|unusable>]
 
 Runs the SDK conformance lifecycle (connect, reconnect, disconnect, SQLConnect,
 non-ASCII, free) against each sidecar implementation. With --replay, runs the
@@ -318,6 +338,16 @@ transport instead of spawning sidecars.
                        unavailable, and FAIL otherwise. Cannot be combined
                        with --library, --dll, --replay, --queries, or
                        --sidecar.
+  --dm-config-failure <missing|unusable>
+                       With --dm and --dsn, observe the config-failure
+                       diagnostic through the Driver Manager for one shape.
+                       FLEX_ODBC_ODBCINST_ROOT must name the scratch tree the
+                       script provisioned: 'missing' has no flex-odbc driver
+                       subkey (host IM002) and 'unusable' has one with an
+                       unsupported protocol.type (host IM001). Runs SQLConnectW
+                       and SQLDriverConnectW, prints every DBC diagnostic
+                       record and a SUMMARY line per case, and classifies the
+                       chain pass-through or dm-substituted.
   --dsn <name>         Registered data source name for --dm; required with it.
 
 Example:

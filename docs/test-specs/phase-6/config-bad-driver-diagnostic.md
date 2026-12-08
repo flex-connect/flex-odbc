@@ -354,3 +354,340 @@ This is a coverage gap, not a reference/capture conflict.
   reference-defined config-specific state. The config error message on the
   record carries the cause.
 - No capture exists to conflict with, so there is nothing to escalate.
+
+## DM observation (task 6-dm-config-failure-diagnostic)
+
+Task: `6-dm-config-failure-diagnostic`. This section is additive. It supersedes
+only the "Driver Manager observation" deferral in "Out of scope / deferred"
+above; the frozen direct-FFI contract, its `IM002`/`IM001` states, mapping
+table, precedence, and every expectation table above are unchanged. No
+`ScenarioDefinition`, `test-data` baseline, `REQUIRED_SCENARIOS`, or
+`PENDING_REPLAY` entry is added. There is no SQL Server capture for this
+behavior; the oracle is a live Windows `odbc32.dll` observation.
+
+### Reference (fetched once for this section)
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlconnect-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldriverconnect-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/appendix-a-odbc-error-codes?view=sql-server-ver17
+
+### Reference digest (DM observation)
+
+Verbatim from the pages above. The Returns, argument, and SQLSTATE material in
+the frozen section above still applies; this digest adds the DM-side rules and
+the states the observation may see.
+
+#### Appendix A: SQLSTATE class rule
+
+> The character string value returned for an SQLSTATE consists of a two-character class value followed by a three-character subclass value. A class value of "01" indicates a warning and is accompanied by a return code of SQL\_SUCCESS\_WITH\_INFO. Class values other than "01," except for the class "IM," indicate an error and are accompanied by a return value of SQL\_ERROR. The class "IM" is specific to warnings and errors that derive from the implementation of ODBC itself. The subclass value "000" in any class indicates that there is no subclass for that SQLSTATE. The assignment of class and subclass values is defined by SQL-92.
+
+#### Appendix A: driver-connect and DM error codes
+
+| SQLSTATE | Error | Can be returned from |
+| --- | --- | --- |
+| IM001 | Driver does not support this function | All ODBC functions except:**SQLAllocHandle** **SQLDataSources** **SQLDrivers** **SQLFreeHandle** **SQLGetFunctions** |
+| IM002 | Data source name not found and no default driver specified | **SQLBrowseConnect** **SQLConnect** **SQLDriverConnect** |
+| IM003 | Specified driver could not be loaded | **SQLBrowseConnect** **SQLConnect** **SQLDriverConnect** |
+| IM004 | Driver's **SQLAllocHandle** on SQL\_HANDLE\_ENV failed | **SQLBrowseConnect** **SQLConnect** **SQLDriverConnect** |
+| IM005 | Driver's **SQLAllocHandle** on SQL\_HANDLE\_DBC failed | **SQLBrowseConnect** **SQLConnect** **SQLDriverConnect** |
+| IM006 | Driver's **SQLSetConnectAttr** failed | **SQLBrowseConnect** **SQLConnect** **SQLDriverConnect** |
+
+#### SQLConnect
+
+##### Returns
+
+SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, SQL\_INVALID\_HANDLE, or SQL\_STILL\_EXECUTING.
+
+##### Diagnostics
+
+> When **SQLConnect** returns SQL\_ERROR or SQL\_SUCCESS\_WITH\_INFO, an associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a *HandleType* of SQL\_HANDLE\_DBC and a *Handle* of *ConnectionHandle*. The following table lists the SQLSTATE values typically returned by **SQLConnect** and explains each one in the context of this function; the notation "(DM)" precedes the descriptions of SQLSTATEs returned by the Driver Manager. The return code associated with each SQLSTATE value is SQL\_ERROR, unless noted otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| IM001 | Driver does not support this function | (DM) The driver specified by the data source name does not support the function. |
+| IM002 | Data source not found and no default driver specified | (DM) The data source name specified in the argument *ServerName* was not found in the system information, nor was there a default driver specification. |
+| IM003 | Specified driver could not be connected to | (DM) The driver listed in the data source specification in system information was not found or could not be connected to for some other reason. |
+| IM004 | Driver's SQLAllocHandle on SQL\_HANDLE\_ENV failed | (DM) During **SQLConnect**, the Driver Manager called the driver's **SQLAllocHandle** function with a *HandleType* of SQL\_HANDLE\_ENV and the driver returned an error. |
+| IM005 | Driver's SQLAllocHandle on SQL\_HANDLE\_DBC failed | (DM) During **SQLConnect**, the Driver Manager called the driver's **SQLAllocHandle** function with a *HandleType* of SQL\_HANDLE\_DBC and the driver returned an error. |
+| IM006 | Driver's SQLSetConnectAttr failed | During **SQLConnect**, the Driver Manager called the driver's **SQLSetConnectAttr** function and the driver returned an error. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+
+##### Arguments
+
+*ConnectionHandle* [Input] Connection handle.
+
+*ServerName* [Input] Data source name. The data might be located on the same computer as the program, or on another computer somewhere on a network. For information about how an application chooses a data source, see [Choosing a Data Source or Driver](../develop-app/choosing-a-data-source-or-driver).
+
+*NameLength1* [Input] Length of \**ServerName* in characters.
+
+*UserName* [Input] User identifier.
+
+*NameLength2* [Input] Length of \**UserName* in characters.
+
+*Authentication* [Input] Authentication string (typically the password).
+
+*NameLength3* [Input] Length of \**Authentication* in characters.
+
+##### Comments (Driver Manager driver-load sequence)
+
+> The Driver Manager does not connect to a driver until the application calls a function (**SQLConnect**, **SQLDriverConnect**, or **SQLBrowseConnect**) to connect to the driver. Until that point, the Driver Manager works with its own handles and manages connection information. When the application calls a connection function, the Driver Manager checks whether a driver is currently connected to for the specified *ConnectionHandle*:
+>
+> - If a driver is not connected to, the Driver Manager connects to the driver and calls **SQLAllocHandle** with a *HandleType* of SQL\_HANDLE\_ENV, **SQLAllocHandle** with a *HandleType* of SQL\_HANDLE\_DBC, **SQLSetConnectAttr** (if the application specified any connection attributes), and the connection function in the driver. The Driver Manager returns SQLSTATE IM006 (Driver's **SQLSetConnectOption** failed) and SQL\_SUCCESS\_WITH\_INFO for the connection function if the driver returned an error for **SQLSetConnectAttr**. For more information, see [Connecting to a Data Source or Driver](../develop-app/connecting-to-a-data-source-or-driver).
+
+##### Driver Manager Guidelines (data source not found)
+
+> If the data source name cannot be found or *ServerName* is a null pointer, and the default data source specification does not exist, the Driver Manager returns SQL\_ERROR with SQLSTATE IM002 (Data source name not found and no default driver specified).
+
+#### SQLDriverConnect
+
+##### Returns
+
+SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_NO\_DATA, SQL\_ERROR, SQL\_INVALID\_HANDLE, or SQL\_STILL\_EXECUTING.
+
+##### Diagnostics
+
+> When **SQLDriverConnect** returns either SQL\_ERROR or SQL\_SUCCESS\_WITH\_INFO, an associated SQLSTATE value may be obtained by calling **SQLGetDiagRec** with an *fHandleType* of SQL\_HANDLE\_DBC and an *hHandle* of *ConnectionHandle*. The following table lists the SQLSTATE values commonly returned by **SQLDriverConnect** and explains each one in the context of this function; the notation "(DM)" precedes the descriptions of SQLSTATEs returned by the Driver Manager. The return code associated with each SQLSTATE value is SQL\_ERROR, unless noted otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| IM001 | Driver does not support this function | (DM) The driver corresponding to the specified data source name does not support the function. |
+| IM002 | Data source not found and no default driver specified | (DM) The data source name specified in the connection string (*InConnectionString*) was not found in the system information, and there was no default driver specification. (DM) ODBC data source and default driver information could not be found in the system information. |
+| IM003 | Specified driver could not be loaded | (DM) The driver listed in the data source specification in the system information or specified by the **DRIVER** keyword was not found or could not be loaded for some other reason. |
+| IM004 | Driver's **SQLAllocHandle** on SQL\_HANDLE\_ENV failed | (DM) During **SQLDriverConnect**, the Driver Manager called the driver's **SQLAllocHandle** function with an *fHandleType* of SQL\_HANDLE\_ENV and the driver returned an error. |
+| IM005 | Driver's **SQLAllocHandle** on SQL\_HANDLE\_DBC failed. | (DM) During **SQLDriverConnect**, the Driver Manager called the driver's **SQLAllocHandle** function with an *fHandleType* of SQL\_HANDLE\_DBC and the driver returned an error. |
+| IM006 | Driver's **SQLSetConnectAttr** failed | (DM) During **SQLDriverConnect**, the Driver Manager called the driver's **SQLSetConnectAttr** function and the driver returned an error. |
+| IM007 | No data source or driver specified; dialog prohibited | No data source name or driver was specified in the connection string, and *DriverCompletion* was SQL\_DRIVER\_NOPROMPT. |
+
+##### Arguments
+
+*InConnectionString* [Input] A full connection string (see the syntax in "Comments"), a partial connection string, or an empty string.
+
+*StringLength1* [Input] Length of \**InConnectionString*, in characters if the string is Unicode, or bytes if string is ANSI or DBCS.
+
+*OutConnectionString* [Output] Pointer to a buffer for the completed connection string. Upon successful connection to the target data source, this buffer contains the completed connection string. Applications should allocate at least 1,024 characters for this buffer.
+
+If *OutConnectionString* is NULL, *StringLength2Ptr* will still return the total number of characters (excluding the null-termination character for character data) available to return in the buffer pointed to by *OutConnectionString*.
+
+*BufferLength* [Input] Length of the \**OutConnectionString* buffer, in characters.
+
+*StringLength2Ptr* [Output] Pointer to a buffer in which to return the total number of characters (excluding the null-termination character) available to return in \**OutConnectionString*. If the number of characters available to return is greater than or equal to *BufferLength*, the completed connection string in \**OutConnectionString* is truncated to *BufferLength* minus the length of a null-termination character.
+
+*DriverCompletion* [Input] Flag that indicates whether the Driver Manager or driver must prompt for more connection information:
+
+SQL\_DRIVER\_PROMPT, SQL\_DRIVER\_COMPLETE, SQL\_DRIVER\_COMPLETE\_REQUIRED, or SQL\_DRIVER\_NOPROMPT.
+
+##### Driver Manager Guidelines (driver selection and IM002)
+
+> Using the connection string it has constructed, the Driver Manager determines which driver to use, connects to that driver, and passes the connection string it has constructed to the driver; for more information about the interaction of the Driver Manager and the driver, see the "Comments" section in [SQLConnect Function](sqlconnect-function). If the connection string does not contain the **DRIVER** keyword, the Driver Manager determines which driver to use as follows:
+>
+> 4. If the data source is not found and the Default data source is not found, the Driver Manager returns SQL\_ERROR with SQLSTATE IM002 (Data source not found and no default driver specified).
+
+### What is observed, and what is not frozen
+
+The DM resolves the driver from its own registered driver key and the
+registered DSN, loads `flex_odbc.dll`, and calls the driver's environment,
+connection, and connect entrypoints. The host's `DriverConfig::load()` runs
+during the driver's environment allocation and reads the default `flex-odbc`
+key before any DSN or `DRIVER=` identity is visible. The test seam
+`FLEX_ODBC_ODBCINST_ROOT` (a registry path relative to `HKCU`) redirects only
+that host-side lookup; the DM still resolves the real HKLM driver and HKCU DSN.
+A set base with no driver subkey is `NotFound`, not a fallback to HKLM.
+
+The frozen host contract is the oracle for everything the host does: the
+driver returns `SQL_SUCCESS` with a non-null handle for
+`SQLAllocHandle(SQL_HANDLE_ENV)` and `SQLAllocHandle(SQL_HANDLE_DBC)`, and the
+four connect entrypoints return `SQL_ERROR` with `IM002` (configuration
+absent) or `IM001` (configuration present but unusable). What the DM does with
+that driver record is the deliverable of this task and is not known in
+advance.
+
+The DM may:
+
+- pass the driver's record through, in which case the DBC chain contains
+  `IM002` or `IM001` and the host message; or
+- substitute a DM state such as `IM003`, `IM004`, `IM005`, `IM006`, or another
+  state.
+
+Both are legitimate observations. The observation therefore does not freeze a
+DM SQLSTATE. It records the full chain and classifies it:
+
+- **pass-through**: at least one observed record has the expected host state
+  (`IM002` for `missing`, `IM001` for `unusable`);
+- **dm-substituted**: records were observed and none has the expected host
+  state;
+- **unobserved**: neither the DBC chain nor the ENV fallback returned a record.
+
+The observation reads the DBC chain first and, when it is empty, reads the ENV
+chain, where the DM may hold a driver-init failure; each printed record carries
+its handle (`DBC` or `ENV`). The classification is state-based and does not
+claim provenance. The record number, state, native error, and message are
+printed verbatim so the deferred entry can distinguish a DM `IM002` from the
+host's `IM002` by its message. An `unobserved` chain is recorded and does not
+fail the run.
+
+### Setup and shapes
+
+The healthy DM provisioning is a precondition and is never modified or
+removed: HKLM `ODBCINST.INI\flex-odbc` with `Driver`/`Setup` pointing at the
+staged release DLLs, `SidecarCommand` at the staged debug sidecar, and
+`ProtocolType=protobuf`; HKCU `ODBC.INI\<dsn>` with `DSN` and
+`Driver=flex-odbc`. The existing healthy lifecycle and query coverage run
+first, in a separate harness process, with `FLEX_ODBC_ODBCINST_ROOT`
+explicitly cleared so an inherited value cannot redirect that run.
+
+Two shapes are observed, each in its own harness process:
+
+1. **missing**: `FLEX_ODBC_ODBCINST_ROOT` names an HKCU-relative path with no
+   `flex-odbc` subkey (the path may not exist). The host's
+   `DriverConfig::load()` yields `NotFound`, so the stored host state is
+   `IM002`.
+2. **unusable**: `FLEX_ODBC_ODBCINST_ROOT` names an HKCU-relative path whose
+   `flex-odbc` subkey exists with a `SidecarCommand` value and
+   `ProtocolType=carrier-pigeon`. The host loads the configuration and the
+   environment-allocation validation records the unsupported `protocol.type`
+   row of the frozen mapping table, `IM001`, without spawning a sidecar.
+
+The script creates only missing scratch keys under a unique run-id root (for
+example `HKCU:\SOFTWARE\FlexOdbcTests\DmConfigFailure\<run-id>\...`) and
+removes exactly what it created. For `missing`, no `flex-odbc` subkey is
+created. For `unusable`, only the scratch `flex-odbc` subkey and its two
+values are created. The pre-existing HKLM driver key, `ODBC Drivers` value,
+and HKCU test DSN are untouched.
+
+### Observation cases (one line each)
+
+- `dm_config_missing_connect_w` - missing shape; `SQLConnectW` returns
+  `SQL_ERROR`; the diagnostic chain (DBC, else ENV) is recorded and classified,
+  possibly empty; teardown succeeds.
+- `dm_config_missing_driver_connect_w` - missing shape;
+  `SQLDriverConnectW` with `DSN=<dsn>;` and `SQL_DRIVER_NOPROMPT` returns
+  `SQL_ERROR`; the diagnostic chain (DBC, else ENV) is recorded and classified,
+  possibly empty; teardown succeeds.
+- `dm_config_unusable_connect_w` - unusable shape; the same `SQLConnectW`
+  assertions with expected host state `IM001`.
+- `dm_config_unusable_driver_connect_w` - unusable shape; the same
+  `SQLDriverConnectW` assertions with expected host state `IM001`.
+
+Each case uses a fresh ENV/DBC pair so one failed connect does not perturb the
+next. ANSI `SQLConnect`/`SQLDriverConnect` are not observed here; the existing
+DM tier's Unicode-first path is the observation surface.
+
+### Expected outcomes
+
+| Call | Condition | Return | Diagnostic | Asserted |
+| --- | --- | --- | --- | --- |
+| `SQLAllocHandle(ENV)` | both shapes | `SQL_SUCCESS`, non-null handle | none | precondition |
+| `SQLSetEnvAttr(ODBC_VERSION, SQL_OV_ODBC3)` | both shapes | `SQL_SUCCESS` | none | precondition |
+| `SQLAllocHandle(DBC)` | both shapes | `SQL_SUCCESS`, non-null handle | none | precondition |
+| `SQLConnectW` | missing | `SQL_ERROR` | chain recorded from DBC, else ENV; may be empty; first state not pinned | yes |
+| `SQLDriverConnectW` | missing, `SQL_DRIVER_NOPROMPT` | `SQL_ERROR` | chain recorded from DBC, else ENV; may be empty; first state not pinned | yes |
+| `SQLConnectW` | unusable | `SQL_ERROR` | chain recorded from DBC, else ENV; may be empty; first state not pinned | yes |
+| `SQLDriverConnectW` | unusable, `SQL_DRIVER_NOPROMPT` | `SQL_ERROR` | chain recorded from DBC, else ENV; may be empty; first state not pinned | yes |
+| `SQLGetDiagRecW(DBC, 1..n)`; if empty, `(ENV, 1..n)` | after a failed connect | `SQL_SUCCESS` per record, `SQL_NO_DATA` at the end | records printed and classified; zero records is `unobserved` | yes |
+| `SQLFreeHandle(DBC)` | after the failed connect | `SQL_SUCCESS` | none | teardown |
+| `SQLFreeHandle(ENV)` | after the DBC free | `SQL_SUCCESS` | none | teardown |
+| `SQLDisconnect` | never connected | not called | none | no |
+
+The expected host state (`IM002` or `IM001`) is the classification baseline,
+not a required DM record. A `dm-substituted` chain is a valid observation and
+a passing run, and an empty chain on both handles is recorded as `unobserved`
+rather than failing. The run fails on: connect success (or
+`SQL_SUCCESS_WITH_INFO`/`SQL_NO_DATA`), a diagnostics read error, a failed
+alloc/set-attr/free, or an unset `FLEX_ODBC_ODBCINST_ROOT`
+(the harness must not silently observe the healthy HKLM key).
+
+### Harness acceptance and printed record
+
+For each case the harness must:
+
+1. Read `FLEX_ODBC_ODBCINST_ROOT`; if it is unset or empty in this mode, print
+   `FAIL` with a clear message and exit nonzero before allocating.
+2. Allocate ENV, set `SQL_ATTR_ODBC_VERSION` to `SQL_OV_ODBC3`, and allocate
+   DBC; each must succeed.
+3. Call the connect entrypoint; it must return `SQL_ERROR`.
+4. Read `SQLGetDiagRecW` records 1, 2, ... until `SQL_NO_DATA` on the DBC;
+   when that chain is empty, read the ENV chain the same way. Print each
+   record's handle, number, `SQLSTATE`, native error, and message; zero
+   records on both handles is allowed.
+5. Print one machine-readable summary line with the shape, entrypoint,
+   expected host state, record count, and classification
+   (`pass-through`/`dm-substituted`/`unobserved`), then a `PASS` line for the
+   case.
+6. Free the DBC and the ENV; both must succeed. Do not call `SQLDisconnect`
+   because the connection was never opened.
+
+The exact wording of the summary and `PASS` lines is the coder's; the fields
+above are required so `scripts/test-dm.ps1` can apply its `-RequireRun`
+`PASS`/`SKIP` policy and the observation can be copied to `docs/deferred.md`.
+
+### Surfaces the coder changes
+
+- `test-harness/src/main.rs`: add an opt-in
+  `--dm-config-failure <missing|unusable>` modifier. It requires `--dm` and
+  `--dsn`; an unknown shape is a usage error listing `missing|unusable`; the
+  existing `--dm` conflicts with `--library`, `--dll`, `--sidecar`,
+  `--replay`, and `--queries` still apply. The no-modifier `--dm` lifecycle
+  and query path stays byte-identical. Update `usage()`.
+- `test-harness/src/dm.rs` (or a `dm/` submodule): add the observation run.
+  Reuse the existing `DriverManager`, `DiagnosticRecord`, `Cleanup`, `skip`,
+  and `report_*` helpers. Do not create or delete registry keys in Rust; the
+  script provisions them. Do not run query coverage or a sidecar.
+- `test-harness/tests/dm_cli.rs`: hermetic argument-validation tests, with no
+  `odbc32.dll` load and no registry access: the modifier requires `--dm`,
+  requires `--dsn`, rejects an unknown shape, conflicts with the driver modes,
+  `--sidecar`, `--replay`, and `--queries`, and leaves plain `--dm` unchanged.
+- `scripts/test-dm.ps1`: after the healthy lifecycle/query invocation in
+  `Invoke-Lifecycle`, provision the two scratch shapes under a unique HKCU
+  run-id root, set `FLEX_ODBC_ODBCINST_ROOT` for each harness invocation and
+  clear it afterward, apply the existing skip/`PASS`/exit-code policy, and
+  remove exactly what it created in the existing `finally` (including
+  `-VerifyCleanup`). The healthy invocation keeps the override unset.
+  `scripts/test.ps1` stays hermetic and
+  DM-free. Running the observations by default keeps the required
+  `dm-tier` CI job green without a workflow edit.
+- `docs/deferred.md`: update the existing 2026-12-06 "The DM path for a
+  config-failure diagnostic is untested" entry (do not add a duplicate) with
+  the observed chains: date, command, shape, entrypoint, each record's
+  state/native/message, classification, and teardown result. State that the
+  record order/state is recorded output, not a frozen host expectation, and
+  that the direct-FFI `IM002`/`IM001` contract is unchanged. If the provisioned
+  run is unavailable locally, record the exact command and leave the entry
+  open for the `dm-tier` confirmation.
+- No changes to `sdk/`, `proto/`, `samples/`, `tools/sqlserver-baseline/`,
+  `test-data/expected/`, `REQUIRED_SCENARIOS`, `PENDING_REPLAY`, or any
+  direct-FFI expectation.
+
+### Replay plan
+
+- `DriverApi` methods needed: none.
+- Replay test location and scenario filter: unchanged.
+- `PENDING_REPLAY` entries this spec adds or removes: none.
+- Scenario outcomes: none. The scenario set is untouched, so
+  `every_flex_portable_scenario_is_replayed_or_pending`,
+  `pending_entries_name_real_flex_portable_scenarios`, and
+  `replayable_scenarios_are_the_expected_set` stay green.
+- Assertions: none (no captured steps). The oracle is the live DM observation
+  above; the harness acceptance is assert-only-on-certain-facts.
+
+### Conflicts / pending
+
+- No capture exists, so there is no reference/capture conflict to escalate.
+- The reference does not say whether `odbc32.dll` passes a driver's connect
+  `IM002`/`IM001` through or substitutes a DM state. It lists both the
+  pass-through states and the DM states (`IM003`-`IM006`) as legal from these
+  entrypoints, so the observation accepts either and records it.
+- If the observed DM chain contradicts the frozen direct-FFI contract (for
+  example the DM never surfaces the host record, or connect unexpectedly
+  succeeds), record the deviation in `docs/deferred.md`; do not change the
+  direct-FFI `IM002`/`IM001` states to match an unverified substitution. The
+  architect decides any follow-up.
+
+### Observation status (2026-12-08)
+
+The harness mode and the script provisioning landed in `2606dca`. The local
+session that added them could not execute `scripts/test-dm.ps1` (script and
+registry execution require approval), so no chain is recorded here yet. The
+required CI `dm-tier` job runs
+`.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on every PR and
+prints the four chains; copy them into the 2026-12-06 `docs/deferred.md` entry
+when the job log is available. The chain and its pass-through vs
+dm-substituted classification are recorded output, not a frozen expectation.
