@@ -75,8 +75,9 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 /// A bidirectional, message-level session over one sidecar connection.
 ///
-/// The pipe implementation frames each message with `ipc::frame`; that codec
-/// is private to the pipe. A future transport may encode differently.
+/// The pipe frames each message with the private `ipc::frame` codec; the gRPC
+/// transport carries the same `Request`/`Response` envelope over unary
+/// `Sidecar.Call` without the frame prefix (ADR 0007).
 pub trait SessionTransport: Send + 'static {
     /// Split into independently owned send and receive halves plus the abort
     /// action, so the sidecar's writer and reader threads never share a lock.

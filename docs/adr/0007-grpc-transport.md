@@ -3,9 +3,10 @@
 - **Status:** Accepted (design). The design prerequisites, the config/frame
   follow-ups, the unary service definition, the blocking transport client, the
   session composition, TLS/token client authentication, and the Rust, C#, and
-  Java server SDKs are landed; deployment is queued and not implemented.
-  ADR 0008 fixes the authentication material and its configuration shape
-  (decision 4 below).
+  Java server SDKs are landed; deployment automation is queued and not
+  implemented. The deployment and operator guide is
+  [docs/grpc-deployment.md](../grpc-deployment.md). ADR 0008 fixes the
+  authentication material and its configuration shape (decision 4 below).
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `7-grpc-adr`)
@@ -388,8 +389,15 @@ For gRPC:
   `RequestRouter`/backend and expose the same `--grpc` flag surface as the Rust
   sample. A minimal handshake/`alloc_env`/`free_env` conformance run per
   language is in each sample's test suite.
-- **Not implemented:** deployment. There is no remote endpoint provisioning,
-  certificate rotation, or server-side idle session policy beyond the bounded
-  close, and no full cross-language conformance matrix beyond the minimal
-  handshake path. This ADR records the decisions they must follow; it does not
-  implement them. The authentication-material contract is recorded in ADR 0008.
+- **Deployment guide, documented (`7-grpc-deployment-docs`):**
+  [docs/grpc-deployment.md](../grpc-deployment.md) is the operator reference:
+  the feature build, property keys, loopback mTLS/token and remote mTLS
+  examples, endpoint and trust-root rules, authentication-material
+  provisioning, the `IM001`/`08001`/`08S01` mapping, timeouts and session
+  fate, the server idle policy, and verification.
+- **Not implemented:** deployment automation. There is no remote endpoint
+  provisioning, certificate rotation, or token-provisioning automation, and no
+  full cross-language conformance matrix beyond the minimal handshake path.
+  The server SDKs' bounded idle close is the server-side session policy. This
+  ADR records the decisions they must follow; it does not implement them. The
+  authentication-material contract is recorded in ADR 0008.

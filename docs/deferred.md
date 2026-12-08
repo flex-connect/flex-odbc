@@ -28,6 +28,29 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-07 — `.claude/rules/wire-protocol.md` still describes the pipe-only wire — open
+- Found by: architect, while writing `7-grpc-deployment-docs`
+- Observed: the path-scoped rule covers the 4-byte frame, one process per
+  environment, and the pipe deadline/cancel path. It does not mention the gRPC
+  unary `Sidecar.Call`, the unchanged envelope over HTTP/2, or the
+  `authorization: Bearer` metadata. The queue brief forbids writes under
+  `.claude/` (the harness guards it).
+- Expected: a short gRPC subsection — same `PROTOCOL_VERSION` and envelope, no
+  frame prefix, TLS-only endpoint, auth metadata on every call including
+  cancel, the 64 MiB bound, and the per-request cancel/keep-session fate.
+- Needed: an interactive session outside the queue.
+
+### 2026-12-07 — Generated architecture snapshots predate the gRPC deployment guide — open
+- Found by: architect, while writing `7-grpc-deployment-docs`
+- Observed: `docs/architecture/code-map.md` and
+  `docs/architecture/design-review.md` are git-ignored generated snapshots and
+  were not refreshed by this docs task. The tracked layout in `DEVELOPMENT.md`
+  now names `src/transport.rs`, `src/secret.rs`, and `src/ipc/grpc.rs`.
+- Expected: refresh both snapshots with the `code-cartographer` and
+  `architecture-evaluator` agents after the gRPC transport, authentication, and
+  deployment work.
+- Needed: an interactive session or a dedicated audit task; no code change.
+
 ### 2026-12-07 — `.claude/rules/odbc-behavior.md` lacks the `SQLEndTran` bullet — open
 - Found by: reviewer, while reviewing `5-sql-end-tran` (Phase 5)
 - Observed: the spec's export/surface expectations ask for an `SQLEndTran`
@@ -2448,9 +2471,12 @@ driver behavior to resolve an item silently.
   `scripts/test.ps1` remain feature-free. The host's mid-operation error arms
   now skip `env.shutdown()` for `IpcError::Timeout`/`IpcError::Aborted`, because
   the transport has already applied its fate (pipe: killed and reaped, session
-  dead; gRPC: RPC cancelled, session alive). Remaining work: deployment
-  (remote endpoint provisioning, certificate and token distribution,
-  rotation), a server-side idle-session policy beyond the bounded close, and a
+  dead; gRPC: RPC cancelled, session alive). The operator surface is
+  documented in `docs/grpc-deployment.md` (`7-grpc-deployment-docs`): the
+  feature build, property keys, loopback/remote examples, provisioning, the
+  `IM001`/`08001`/`08S01` mapping, and the client timeout and server
+  bounded idle-close policy. Remaining work: deployment automation (remote
+  endpoint provisioning, certificate and token distribution, rotation) and a
   full cross-language conformance matrix — the C# and Java SDKs prove the
   minimal handshake/`alloc_env`/`free_env` path and the shared token auth,
   cancel, cleanup, and bounds behavior, not every host scenario. Mutual TLS is
