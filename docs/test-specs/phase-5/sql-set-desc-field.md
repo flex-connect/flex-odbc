@@ -311,8 +311,9 @@ the shared character-field path in a way that changes `SQLSetDescFieldW`.
 Scope: this slice implements only the check triggered by a
 `SQL_DESC_DATA_PTR` write, and only its type and octet-length parts. The
 SQLSetDescRec list's datetime/interval-code, precision, and scale bullets are
-out of scope because the host record model does not carry those fields; they
-remain recorded in `docs/deferred.md`. The check belongs to the descriptor's
+out of scope for this slice even though the host record carries precision and
+scale; they remain recorded in `docs/deferred.md`. The check belongs to the
+descriptor's
 set path, not to one export: `SQLSetDescField` and `SQLSetDescFieldW` pointer
 writes share it, and the later `SQLSetDescRec` and `SQLCopyDesc` tasks reuse
 the same helper.
@@ -339,13 +340,19 @@ Shared-helper contract (`Descriptor` method, e.g. `check_data_ptr_record`):
   `HY021`. The recognized set is the driver's `SQL_C_*`/`SQL_*` tables,
   including known-but-deferred C targets; the check tests type validity, not
   conversion support.
-- **Length.** When the record carries a declared `SQL_DESC_OCTET_LENGTH`, the
-  value must be non-negative and, for a type with a fixed byte size (the
+- **Length.** The reference's consistency list has no separate length bullet;
+  it requires "the values applicable to that `SQL_DESC_TYPE` field" to be
+  "valid and consistent". The host reads that as a declared
+  `SQL_DESC_OCTET_LENGTH` (from an explicit write or the binding-derived
+  value) that must be non-negative and, for a type with a fixed byte size (the
   integer family, FLOAT, DOUBLE, BIT, the date/time/timestamp C structs, and
   fixed-size SQL types such as SQL_INTEGER), must equal that size.
   `SQL_C_CHAR`, `SQL_C_WCHAR`, `SQL_C_BINARY`, and variable-length SQL types
-  accept any non-negative length. When `OCTET_LENGTH` is unset, no length
-  comparison is made.
+  accept any non-negative length, and a fixed-size ARD/APD binding derives the
+  length from the C type because its `BufferLength` is ignored. When
+  `OCTET_LENGTH` is unset, no length comparison is made. SQLSRV32 accepts the
+  mismatch, so this part is a host interpretation pinned by the host-only
+  oracle (conflict 9).
 - **Null pointer.** A null `DATA_PTR` is still a write and runs the check
   ("whenever an application passes in a value"); a fresh record
   (`SQL_C_DEFAULT`, no declared length) passes. The ARD unbind and the

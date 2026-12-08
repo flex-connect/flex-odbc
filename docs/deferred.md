@@ -2393,13 +2393,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: add capture scenarios and extend the descriptor field model. The
   host follows the captured contract for now.
 
-### 2026-12-08 — SQLSetDescField does not run the DATA_PTR consistency check (`HY021`) — open (captured; implementation queued)
+### 2026-12-08 — SQLSetDescField DATA_PTR consistency check (`HY021`) — resolved for SQLSetDescField; SQLCopyDesc/SQLSetDescRec reuse open
 - Found by: odbc-coder, while implementing `SQLSetDescField` (Phase 5)
 - Observed: the reference runs a descriptor consistency check when
-  `SQL_DESC_DATA_PTR` is set on an APD, ARD, or IPD and returns `HY021` on a
-  type/length mismatch; an IPD `DATA_PTR` only forces the check and is not
-  stored, and an IRD never runs it. The host stores the pointer without a
-  check.
+  `SQL_DESC_DATA_PTR` is set on an APD, ARD, or IPD and returns `HY021` on an
+  invalid type or inconsistent length; an IPD `DATA_PTR` only forces the check
+  and is not stored, and an IRD never runs it. The host stored the pointer
+  without a check.
 - Captured (2026-12-08): SQLSRV32 accepts the mismatched writes with
   `SQL_SUCCESS` (`set_desc_field_data_ptr_inconsistent_length` on an explicit
   descriptor and `set_desc_field_ipd_data_ptr_inconsistent` on the IPD); an
@@ -2411,12 +2411,22 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   mismatch, accepts an IPD `DATA_PTR` without storing it, and returns `HY016`
   for an IRD write. The two captured mismatch scenarios are explicit
   `PENDING_REPLAY` entries (the capture is the documented deviation); the IPD
-  not-stored scenario is pending until the check lands. The type and
-  negative-length rules are pinned by the host-only ABI test
+  not-stored scenario is now golden. The type and negative-length rules are
+  pinned by the host-only ABI test
   `set_desc_field_data_ptr_check_through_the_dll` and a shared-helper unit
   test. Spec: `docs/test-specs/phase-5/sql-set-desc-field.md`.
-- Needed: implement the shared check in the descriptor set path; the later
-  `SQLCopyDesc` and `SQLSetDescRec` tasks reuse it.
+- Resolved (2026-12-08): `Descriptor::check_data_ptr_record` runs from the
+  shared descriptor set path for `SQLSetDescField` and `SQLSetDescFieldW`
+  pointer writes; the explicit mismatch capture moved to `PENDING_REPLAY`, the
+  IPD not-stored capture is golden, and an ARD fixed-size binding derives its
+  declared length from the C type size rather than the ignored
+  `BufferLength`.
+- Remaining: `SQLCopyDesc` and `SQLSetDescRec` still set or copy
+  `SQL_DESC_DATA_PTR` without calling the helper; both are separate queued
+  tasks (D18). The SQLSetDescRec consistency list's datetime/interval-code,
+  precision, and scale bullets are also deferred: the host record carries
+  precision and scale, but this slice implements only the type and
+  octet-length parts.
 
 ## SQLSetDescFieldW (Phase 5)
 
