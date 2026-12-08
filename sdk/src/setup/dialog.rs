@@ -2614,6 +2614,12 @@ mod tests {
                 .all(|property| !property.key.eq_ignore_ascii_case("Description")),
             "the shipped schema declares no Description property"
         );
+        assert!(
+            properties
+                .iter()
+                .any(|property| property.key == "UID" && property.label == "User"),
+            "the shipped schema keys the basic credential as UID"
+        );
 
         let mut shipped_plan = plan(Mode::Add, Some("Sales"));
         shipped_plan.schema = shipped;

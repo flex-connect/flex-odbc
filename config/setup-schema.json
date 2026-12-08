@@ -26,7 +26,7 @@
           "default": false
         },
         {
-          "key": "User",
+          "key": "UID",
           "label": "User",
           "type": "string"
         },

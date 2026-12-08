@@ -125,7 +125,7 @@ Verbatim current content of the shipped `config/setup-schema.json`:
 >         { "key": "Server", "label": "Server", "type": "string", "default": "localhost", "help": "Host name or address of the server." },
 >         { "key": "Port", "label": "Port", "type": "int", "default": 1433, "min": 1, "max": 65535 },
 >         { "key": "Encrypt", "label": "Encrypt", "type": "bool", "default": false },
->         { "key": "User", "label": "User", "type": "string" },
+>         { "key": "UID", "label": "User", "type": "string" },
 >         { "key": "PWD", "label": "Password", "type": "password", "help": "Never persisted." }
 >       ]
 >     }
