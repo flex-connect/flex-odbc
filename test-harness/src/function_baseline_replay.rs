@@ -136,6 +136,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLGetCursorNameW",
     "SQLFetch",
     "SQLFetchScroll",
+    "SQLExtendedFetch",
     "SQLBindCol",
     "SQLGetData",
     "SQLNumResultCols",
@@ -1009,6 +1010,73 @@ fn execute_step(
                         "rowStatus".to_owned(),
                         serde_json::json!(
                             statuses
+                                .iter()
+                                .map(|status| row_status_symbol(*status))
+                                .collect::<Vec<_>>()
+                        ),
+                    );
+                }
+                serde_json::Value::Object(object)
+            });
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_STMT, state.stmt, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
+        }
+        "SQLExtendedFetch" => {
+            expect_arg(step, "handle", "stmt")?;
+            let orientation = fetch_orientation_code(arg_str(step, "orientation")?)?;
+            let offset = arg_i64(step, "offset")?;
+            let offset = SQLLEN::try_from(offset)
+                .map_err(|_| format!("step '{}': offset {offset} is outside SQLLEN", step.id))?;
+            let outcome = driver.extended_fetch(state.stmt, orientation as SQLUSMALLINT, offset);
+            let return_code = outcome.return_code;
+            let success = return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO;
+            let wants = |field: &str| {
+                step.result
+                    .as_ref()
+                    .is_some_and(|result| result.get(field).is_some())
+            };
+            let result = success.then(|| {
+                let mut object = serde_json::Map::new();
+                if wants("rowCount") {
+                    object.insert("rowCount".to_owned(), serde_json::json!(outcome.row_count));
+                }
+                if wants("rowStatus") {
+                    object.insert(
+                        "rowStatus".to_owned(),
+                        serde_json::json!(
+                            outcome
+                                .row_status
+                                .iter()
+                                .map(|status| row_status_symbol(*status))
+                                .collect::<Vec<_>>()
+                        ),
+                    );
+                }
+                if wants("bindings") {
+                    object.insert("bindings".to_owned(), bound_result(&outcome.bindings));
+                }
+                if wants("stmtRowsFetched") {
+                    object.insert(
+                        "stmtRowsFetched".to_owned(),
+                        serde_json::json!(outcome.stmt_rows_fetched.unwrap_or(0)),
+                    );
+                }
+                if wants("stmtRowStatus") {
+                    object.insert(
+                        "stmtRowStatus".to_owned(),
+                        serde_json::json!(
+                            outcome
+                                .stmt_row_status
                                 .iter()
                                 .map(|status| row_status_symbol(*status))
                                 .collect::<Vec<_>>()
@@ -3448,6 +3516,13 @@ mod tests {
                 "execute_before_prepare",
                 "execute_empty_string_prepared",
                 "execute_non_query_twice",
+                "extended_fetch_all_rows_error",
+                "extended_fetch_mixing",
+                "extended_fetch_next",
+                "extended_fetch_orientation_errors",
+                "extended_fetch_partial_rowset",
+                "extended_fetch_row_warning_status_success",
+                "extended_fetch_stmt_buffers_not_written",
                 "fetch_after_execute_prepared",
                 "fetch_before_exec_direct",
                 "fetch_before_execute",

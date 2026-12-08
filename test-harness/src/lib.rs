@@ -643,6 +643,21 @@ fn current_rowset_size(stmt: SQLHSTMT) -> usize {
     }
 }
 
+/// The outputs of one `SQLExtendedFetch` call.
+///
+/// The statement-level fields report what the driver wrote to
+/// `SQL_ATTR_ROWS_FETCHED_PTR`/`SQL_ATTR_ROW_STATUS_PTR`, which the 2.x
+/// entrypoint must leave untouched while it fills the call's own buffers.
+#[derive(Debug, Default)]
+pub struct ExtendedFetchOutcome {
+    pub return_code: SQLRETURN,
+    pub bindings: Vec<BoundValue>,
+    pub row_count: SQLULEN,
+    pub row_status: Vec<SQLUSMALLINT>,
+    pub stmt_rows_fetched: Option<SQLULEN>,
+    pub stmt_row_status: Vec<SQLUSMALLINT>,
+}
+
 ///
 /// Method names follow the ODBC entrypoint minus the `SQL` prefix. Helpers that
 /// are not entrypoints are named for what they do.
@@ -747,6 +762,16 @@ pub trait DriverApi {
         Option<SQLULEN>,
         Vec<SQLUSMALLINT>,
     );
+
+    /// `SQLExtendedFetch` followed by its own row-count and row-status buffers
+    /// plus the statement-level rowset buffers, which the 2.x entrypoint does
+    /// not write.
+    fn extended_fetch(
+        &self,
+        stmt: SQLHSTMT,
+        fetch_orientation: SQLUSMALLINT,
+        fetch_offset: SQLLEN,
+    ) -> ExtendedFetchOutcome;
 
     /// `SQLSetStmtAttr(SQL_ATTR_ROW_STATUS_PTR)` with a retained status array.
     fn set_stmt_attr_row_status_ptr(&self, stmt: SQLHSTMT) -> SQLRETURN;
@@ -1428,6 +1453,30 @@ impl DriverApi for LibraryDriver {
         )
     }
 
+    fn extended_fetch(
+        &self,
+        stmt: SQLHSTMT,
+        fetch_orientation: SQLUSMALLINT,
+        fetch_offset: SQLLEN,
+    ) -> ExtendedFetchOutcome {
+        // Read the rowset size before the fetch: SQLGetStmtAttr clears the
+        // statement's diagnostics, and a failing fetch's SQLSTATE must survive.
+        let rowset_size = current_rowset_size(stmt);
+        extended_fetch_outcome(
+            stmt,
+            rowset_size,
+            fetch_orientation,
+            fetch_offset,
+            |orientation, offset, row_count, row_status| {
+                // SAFETY: the statement is live and both output buffers are
+                // sized for the current rowset.
+                unsafe { SQLExtendedFetch(stmt, orientation, offset, row_count, row_status) }
+            },
+            &self.bound,
+            &self.rowset,
+        )
+    }
+
     fn set_stmt_attr_row_status_ptr(&self, stmt: SQLHSTMT) -> SQLRETURN {
         let pointer = self.rowset.set_row_status(stmt).cast();
         set_stmt_attr_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, pointer)
@@ -2057,6 +2106,13 @@ type ExecDirectWFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLWCHAR, SQLINTEG
 type ExecuteFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
 type FetchFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
 type FetchScrollFn = unsafe extern "system" fn(SQLHSTMT, SQLSMALLINT, SQLLEN) -> SQLRETURN;
+type ExtendedFetchFn = unsafe extern "system" fn(
+    SQLHSTMT,
+    SQLUSMALLINT,
+    SQLLEN,
+    *mut SQLULEN,
+    *mut SQLUSMALLINT,
+) -> SQLRETURN;
 type BindColFn = unsafe extern "system" fn(
     SQLHSTMT,
     SQLUSMALLINT,
@@ -2372,6 +2428,7 @@ pub struct DllDriver {
     execute: ExecuteFn,
     fetch: FetchFn,
     fetch_scroll: FetchScrollFn,
+    extended_fetch: ExtendedFetchFn,
     bind_col: BindColFn,
     bind_parameter: BindParameterFn,
     bound: BoundBuffers,
@@ -2452,6 +2509,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLFetch: {error}"))?;
         let fetch_scroll = *unsafe { library.get::<FetchScrollFn>(b"SQLFetchScroll\0") }
             .map_err(|error| format!("missing SQLFetchScroll: {error}"))?;
+        let extended_fetch = *unsafe { library.get::<ExtendedFetchFn>(b"SQLExtendedFetch\0") }
+            .map_err(|error| format!("missing SQLExtendedFetch: {error}"))?;
         let bind_col = *unsafe { library.get::<BindColFn>(b"SQLBindCol\0") }
             .map_err(|error| format!("missing SQLBindCol: {error}"))?;
         let bind_parameter = *unsafe { library.get::<BindParameterFn>(b"SQLBindParameter\0") }
@@ -2552,6 +2611,7 @@ impl DllDriver {
             execute,
             fetch,
             fetch_scroll,
+            extended_fetch,
             bind_col,
             bind_parameter,
             bound: BoundBuffers::default(),
@@ -2596,6 +2656,26 @@ impl DllDriver {
             get_diag_rec,
             get_diag_field,
         })
+    }
+
+    /// The ARD row array size read through the loaded DLL.
+    fn rowset_size(&self, stmt: SQLHSTMT) -> usize {
+        let mut rowset_size: SQLULEN = 0;
+        // SAFETY: the statement handle is live and the output buffer is valid.
+        let attr_return = unsafe {
+            (self.get_stmt_attr)(
+                stmt,
+                SQL_ATTR_ROW_ARRAY_SIZE,
+                (&mut rowset_size as *mut SQLULEN).cast(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if success(attr_return) && rowset_size as usize > 0 {
+            rowset_size as usize
+        } else {
+            1
+        }
     }
 }
 
@@ -2778,22 +2858,7 @@ impl DriverApi for DllDriver {
     ) {
         // Read the rowset size before the fetch: SQLGetStmtAttr clears the
         // statement's diagnostics, and a failing fetch's SQLSTATE must survive.
-        let mut rowset_size: SQLULEN = 0;
-        // SAFETY: the statement handle is live and the output buffer is valid.
-        let attr_return = unsafe {
-            (self.get_stmt_attr)(
-                stmt,
-                SQL_ATTR_ROW_ARRAY_SIZE,
-                (&mut rowset_size as *mut SQLULEN).cast(),
-                0,
-                std::ptr::null_mut(),
-            )
-        };
-        let rowset_size = if success(attr_return) && rowset_size as usize > 0 {
-            rowset_size as usize
-        } else {
-            1
-        };
+        let rowset_size = self.rowset_size(stmt);
         // SAFETY: the statement handle is live.
         let return_code = unsafe { (self.fetch_scroll)(stmt, fetch_orientation, fetch_offset) };
         let bindings = if success(return_code) {
@@ -2806,6 +2871,31 @@ impl DriverApi for DllDriver {
             bindings,
             self.rowset.fetched(stmt),
             self.rowset.statuses(stmt, rowset_size),
+        )
+    }
+
+    fn extended_fetch(
+        &self,
+        stmt: SQLHSTMT,
+        fetch_orientation: SQLUSMALLINT,
+        fetch_offset: SQLLEN,
+    ) -> ExtendedFetchOutcome {
+        // Read the rowset size before the fetch: SQLGetStmtAttr clears the
+        // statement's diagnostics, and a failing fetch's SQLSTATE must survive.
+        let rowset_size = self.rowset_size(stmt);
+        let extended_fetch = self.extended_fetch;
+        extended_fetch_outcome(
+            stmt,
+            rowset_size,
+            fetch_orientation,
+            fetch_offset,
+            |orientation, offset, row_count, row_status| {
+                // SAFETY: the statement is live and both output buffers are
+                // sized for the current rowset.
+                unsafe { extended_fetch(stmt, orientation, offset, row_count, row_status) }
+            },
+            &self.bound,
+            &self.rowset,
         )
     }
 
@@ -4791,6 +4881,62 @@ pub fn fetch_scroll(
 ) -> SQLRETURN {
     // SAFETY: the statement handle is live.
     unsafe { SQLFetchScroll(stmt, fetch_orientation, fetch_offset) }
+}
+
+/// `SQLExtendedFetch`.
+pub fn extended_fetch(
+    stmt: SQLHSTMT,
+    fetch_orientation: SQLUSMALLINT,
+    fetch_offset: SQLLEN,
+) -> SQLRETURN {
+    let mut row_count: SQLULEN = 0;
+    let mut statuses = vec![0u16; current_rowset_size(stmt)];
+    // SAFETY: the statement handle is live and both output buffers are sized
+    // for the current rowset.
+    unsafe {
+        SQLExtendedFetch(
+            stmt,
+            fetch_orientation,
+            fetch_offset,
+            &mut row_count,
+            statuses.as_mut_ptr(),
+        )
+    }
+}
+
+/// Run one `SQLExtendedFetch` and collect its outputs. The caller supplies the
+/// rowset size read through its own driver, because a DLL-backed call cannot use
+/// the linked library's registry.
+fn extended_fetch_outcome(
+    stmt: SQLHSTMT,
+    rowset_size: usize,
+    fetch_orientation: SQLUSMALLINT,
+    fetch_offset: SQLLEN,
+    call: impl FnOnce(SQLUSMALLINT, SQLLEN, *mut SQLULEN, *mut SQLUSMALLINT) -> SQLRETURN,
+    bound: &BoundBuffers,
+    rowset: &RowsetBuffers,
+) -> ExtendedFetchOutcome {
+    let mut row_count: SQLULEN = 0;
+    let mut row_status = vec![0u16; rowset_size];
+    let return_code = call(
+        fetch_orientation,
+        fetch_offset,
+        &mut row_count,
+        row_status.as_mut_ptr(),
+    );
+    let bindings = if success(return_code) {
+        bound.snapshot(stmt)
+    } else {
+        Vec::new()
+    };
+    ExtendedFetchOutcome {
+        return_code,
+        bindings,
+        row_count,
+        row_status,
+        stmt_rows_fetched: rowset.fetched(stmt),
+        stmt_row_status: rowset.statuses(stmt, rowset_size),
+    }
 }
 
 /// `SQLSetStmtAttr` with a pointer `ValuePtr`.

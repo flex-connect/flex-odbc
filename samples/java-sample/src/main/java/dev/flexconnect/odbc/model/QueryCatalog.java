@@ -13,6 +13,7 @@ public final class QueryCatalog {
         CUSTOMER_NAME_BY_ID,
         CUSTOMER_ID_AND_NAME,
         NULLABLE_VALUE,
+        NULLABLE_VALUES,
         NO_ROWS,
         CUSTOMER_TYPES,
         ORDER_TYPES,
@@ -75,6 +76,8 @@ public final class QueryCatalog {
                 return new Spec(Kind.CUSTOMER_ID_AND_NAME, customerIdNameResult());
             case "select cast(null as int) as nullable_value":
                 return new Spec(Kind.NULLABLE_VALUE, nullableResult());
+            case "select cast(null as int) as nullable_value from customers order by customer_id":
+                return new Spec(Kind.NULLABLE_VALUES, nullableResult());
             case "select customer_id from customers where 1 = 0":
                 return new Spec(Kind.NO_ROWS, customerIdResult());
             // The descriptor-field probes read record 1 only; the empty

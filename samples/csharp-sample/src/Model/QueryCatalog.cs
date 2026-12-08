@@ -10,6 +10,7 @@ namespace FlexOdbc.Sidecar.CSharp.Model
         CustomerNameById,
         CustomerIdAndName,
         NullableValue,
+        NullableValues,
         NoRows,
         CustomerTypes,
         OrderTypes,
@@ -62,6 +63,8 @@ namespace FlexOdbc.Sidecar.CSharp.Model
                     return new QuerySpec(QueryKind.CustomerIdAndName, CustomerIdNameResult());
                 case "select cast(null as int) as nullable_value":
                     return new QuerySpec(QueryKind.NullableValue, NullableResult());
+                case "select cast(null as int) as nullable_value from customers order by customer_id":
+                    return new QuerySpec(QueryKind.NullableValues, NullableResult());
                 case "select customer_id from customers where 1 = 0":
                     return new QuerySpec(QueryKind.NoRows, CustomerIdResult());
                 // The descriptor-field probes read record 1 only; the empty

@@ -23,6 +23,10 @@ namespace FlexOdbc.Sidecar.CSharp.Model
                 QueryKind.CustomerNameById => CustomerNameByIdRows(spec.CustomerId),
                 QueryKind.CustomerIdAndName => CustomerIdNameRows(),
                 QueryKind.NullableValue => new List<DataRow> { DataRow.Of(DataCell.Null) },
+                QueryKind.NullableValues => data.Customers
+                    .OrderBy(customer => customer.CustomerId)
+                    .Select(_ => DataRow.Of(DataCell.Null))
+                    .ToList(),
                 QueryKind.CustomerTypes => CustomerTypeRows(),
                 QueryKind.OrderTypes => OrderTypeRows(),
                 QueryKind.OrderRevenues => OrderRevenueRows(),

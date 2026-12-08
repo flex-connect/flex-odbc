@@ -3173,7 +3173,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   Comments](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlextendedfetch-function?view=sql-server-ver17).
 - Needed: nothing; flex follows the reference.
 
-### 2026-12-08 — `SQLExtendedFetch` per-row warning status is host-only coverage — open
+### 2026-12-08 — `SQLExtendedFetch` per-row warning status is host-only coverage — resolved
 - Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
 - Observed: SQLSRV32's row statuses for a per-row truncation warning are
   `[SQL_ROW_ERROR, SQL_ROW_SUCCESS]`, which is driver-defined. The reference
@@ -3183,9 +3183,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   SQLSTATE because no SQL Server capture can assert the reference rule.
 - Expected: [SQLFetchScroll Error
   Handling](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetchscroll-function?view=sql-server-ver17).
-- Needed: host-only conformance coverage for the `SQL_ROW_SUCCESS` rule and the
-  `01S01` record ordering when `SQLExtendedFetch` lands; do not fabricate a
-  baseline.
+- Needed: none. Host-only conformance coverage landed with `SQLExtendedFetch`
+  in `test-harness/tests/statement_extended_fetch.rs`: a per-row truncation
+  warning is `SQL_ROW_SUCCESS` with the `01S01`/`01004` group, and an all-error
+  rowset is `SQL_SUCCESS_WITH_INFO` with `SQL_ROW_ERROR` statuses and one
+  `01S01`/`22002` group per row. No capture was invented.
 
 ### 2026-12-08 — `supports_static_cursor = false` has no capture — resolved
 - Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
@@ -3201,6 +3203,17 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `01S02`/`HYC00` gating, the capability-gated `SQLGetInfo` values, and the
   effective forward-only `HY106` on a non-NEXT orientation. No capture was
   invented.
+
+### 2026-12-08 — `.claude/rules/odbc-behavior.md` stays stale after `SQLExtendedFetch` — open
+- Found by: coder, while implementing `9-sql-extended-fetch` (Phase 9)
+- Observed: the rules file still reports 39 supported ids / 55 exported symbols.
+  After this change `SQLExtendedFetch` is exported, `SQL_API_SQLEXTENDEDFETCH`
+  (59) is supported (41 ids, 57 supported exported symbols, 88 exports), and
+  the 2.x entrypoint alias/rowset rules are in `docs/odbc-support.md`.
+- Expected: the `.claude/rules/odbc-behavior.md` `SQLGetFunctions` bullet and a
+  `SQLExtendedFetch` bullet.
+- Needed: a rules-file update. `.claude/` is guarded from agent writes
+  (`CLAUDE.md`), so this is recorded here for a human edit.
 
 ### 2026-12-08 — `.claude/rules/odbc-behavior.md` is stale after `SQLFetchScroll` — open
 - Found by: reviewer, while reviewing `9-sql-fetch-scroll` (Phase 9)

@@ -67,6 +67,7 @@ fn connection_get_functions() {
         SQL_API_SQLEXECUTE,
         SQL_API_SQLFETCH,
         SQL_API_SQLFETCHSCROLL,
+        SQL_API_SQLEXTENDEDFETCH,
         SQL_API_SQLFREECONNECT,
         SQL_API_SQLFREEENV,
         SQL_API_SQLFREESTMT,
@@ -127,6 +128,7 @@ fn connection_get_functions() {
     for supported in [
         SQL_API_SQLFETCH,
         SQL_API_SQLFETCHSCROLL,
+        SQL_API_SQLEXTENDEDFETCH,
         SQL_API_SQLGETFUNCTIONS,
         SQL_API_SQLDATASOURCES,
         SQL_API_SQLDRIVERS,
@@ -156,13 +158,11 @@ fn connection_get_functions() {
         !sql_func_exists(&bitmap, SQL_API_SQLMORERESULTS),
         "SQL_FUNC_EXISTS unexpectedly set for SQL_API_SQLMORERESULTS"
     );
-    // The whole bitmap pins the host surface: 87 exported symbols over 57
-    // supported ids (the thirty W symbols share ids 6, 7, 8, 11, 17, 19, 21,
-    // 40, 41, 45, 47, 52, 53, 54, 56, 60, 62, 65, 66, 67, 70, 1007, 1008, 1009,
-    // 1010, 1011, 1014, 1016, 1017, and 1020), plus the two Driver Manager
-    // functions SQLDataSources and SQLDrivers.
+    // The whole bitmap pins the host surface: the supported ids of the 88
+    // exported symbols (the wide symbols share their ANSI ids), plus the two
+    // Driver Manager functions SQLDataSources and SQLDrivers.
     let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
-    assert_eq!(set_bits, 59, "the supported-function surface drifted");
+    assert_eq!(set_bits, 60, "the supported-function surface drifted");
     // SQL_API_SQLCANCELHANDLE (1550) is word 96, bit 14, which must be set.
     assert_eq!(bitmap[96] & (1 << 14), 1 << 14);
 
@@ -199,7 +199,7 @@ fn connection_get_functions() {
     }
     // Only the supported ids below 100 are representable in this array.
     let represented = array.iter().filter(|value| **value == SQL_TRUE).count();
-    assert_eq!(represented, 40, "the ODBC2 array surface drifted");
+    assert_eq!(represented, 41, "the ODBC2 array surface drifted");
 
     // --- A null output pointer writes nothing and succeeds ---
     // SAFETY: the connection handle is live and the null output pointer is the

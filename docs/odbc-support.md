@@ -49,6 +49,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 | `SQLExecute` | Supported | Re-runs a successful prepare with the current APD bindings; the statement stays re-executable after its cursor closes. |
 | `SQLFetch` | Supported | `SQLFetchScroll(SQL_FETCH_NEXT)` for an open cursor; forward-only paging over the buffered `Page`, and absolute-position paging over a static snapshot. Writes column-wise, row-wise, and array bindings. Forward-only is the default cursor type; a static/insensitive cursor is available when the sidecar advertises `supports_static_cursor`. `SQL_GD_BLOCK` is not advertised. |
 | `SQLFetchScroll` | Supported | Positions and fetches a rowset with `NEXT`, `PRIOR`, `FIRST`, `LAST`, `ABSOLUTE`, and `RELATIVE`; forward-only and non-scrollable cursors reject every non-NEXT orientation with `HY106`. Resolves the reference's positioning rules in the host and requests an absolute page from the sidecar's static snapshot, writes the row status and rows-fetched arrays, and reports `01S06` when a rowset overlaps the start. `SQL_FETCH_BOOKMARK` (bookmarks off), `SQL_FETCH_RESUME`, and an undefined orientation are `HY106`; an executed statement with no result set is `24000`. |
+| `SQLExtendedFetch` | Supported | The ODBC 2.x rowset entrypoint shares the `SQLFetchScroll` positioning engine. `SQL_ROWSET_SIZE` and `SQL_ATTR_ROW_ARRAY_SIZE` both set the rowset size; the call's `RowCountPtr` and `RowStatusArray` replace the 3.x statement attributes, which are left untouched. A per-row warning is `SQL_ROW_SUCCESS` and an all-error rowset is `SQL_SUCCESS_WITH_INFO`; each warning or failed row opens its diagnostic group with `01S01`. `SQL_ATTR_ROW_BIND_OFFSET_PTR` is ignored. Mixing with `SQLFetch`/`SQLFetchScroll` on one cursor is `HY010`. |
 | `SQLBindCol` | Supported | Host-local ARD binding written by `SQLFetch`; a null target unbinds. Known-but-deferred C targets bind but convert with `HYC00`. |
 | `SQLGetData` | Supported | `SQL_C_CHAR`/`SQL_C_WCHAR`, the integer family, float/double, bit, and date/time/timestamp targets; character part reads continue, fixed targets are consumed after one read. |
 | `SQLRowCount` | Partial | `-1` for a non-empty SELECT and a direct non-query, `0` for an empty initial page and a prepared non-query. Searched-DML counts are pending. |
@@ -174,7 +175,6 @@ driver.
 | Function | Note |
 |---|---|
 | `SQLBulkOperations`, `SQLSetPos` | No positioned update/delete or bulk operations. Scrollable static cursors are implemented; positioned updates remain out of scope. |
-| `SQLExtendedFetch` | The ODBC 2.x entrypoint is queued; `SQLFetchScroll` is the supported 3.x form. |
 | `SQLMoreResults` | One result set per execute. |
 | `SQLParamData`, `SQLPutData` | No data-at-execution; binding an output or streamed parameter is `HYC00`. |
 | `SQLBrowseConnect` | Not implemented; use `SQLDriverConnect`. |

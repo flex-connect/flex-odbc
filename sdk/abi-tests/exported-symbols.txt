@@ -39,6 +39,7 @@ SQLCancel
 SQLCancelHandle
 SQLFetch direct
 SQLFetchScroll
+SQLExtendedFetch
 SQLBindCol
 SQLBindParameter
 SQLGetData direct

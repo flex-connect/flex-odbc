@@ -23,6 +23,11 @@ impl QueryEvaluator {
             QueryKind::CustomerNameById(id) => self.customer_name_by_id(id),
             QueryKind::CustomerIdAndName => self.customer_id_name_rows(),
             QueryKind::NullableValue => vec![DataRow::new(vec![DataCell::Null])],
+            QueryKind::NullableValues => self
+                .sorted_customers()
+                .into_iter()
+                .map(|_| DataRow::new(vec![DataCell::Null]))
+                .collect(),
             QueryKind::CustomerTypes => self.customer_type_rows(),
             QueryKind::OrderTypes => self.order_type_rows(),
             QueryKind::OrderRevenues => self.order_revenue_rows(),

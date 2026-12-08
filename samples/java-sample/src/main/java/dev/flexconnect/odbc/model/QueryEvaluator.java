@@ -37,6 +37,9 @@ public final class QueryEvaluator {
             case NULLABLE_VALUE:
                 rows = List.of(DataRow.of(DataCell.NULL));
                 break;
+            case NULLABLE_VALUES:
+                rows = nullableValueRows();
+                break;
             case CUSTOMER_TYPES:
                 rows = customerTypeRows();
                 break;
@@ -85,6 +88,14 @@ public final class QueryEvaluator {
         List<DataRow> rows = new ArrayList<>();
         for (Customer customer : sortedCustomers()) {
             rows.add(DataRow.of(cell.apply(customer)));
+        }
+        return rows;
+    }
+
+    private List<DataRow> nullableValueRows() {
+        List<DataRow> rows = new ArrayList<>();
+        for (Customer customer : sortedCustomers()) {
+            rows.add(DataRow.of(DataCell.NULL));
         }
         return rows;
     }
