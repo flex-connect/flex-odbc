@@ -60,14 +60,20 @@ pub(super) struct CleanupExpectation {
     pub direct_abi: Option<&'static str>,
 }
 
-/// The new checks in the frozen cleanup order. The first disconnect, the DBC
-/// free, and the ENV free stay in the lifecycle run.
-pub(super) const CLEANUP_EXPECTATIONS: [CleanupExpectation; 3] = [
+/// The checks in the frozen cleanup order. The first disconnect and the
+/// closing DBC and ENV frees stay in the lifecycle run.
+pub(super) const CLEANUP_EXPECTATIONS: [CleanupExpectation; 4] = [
     CleanupExpectation {
         step: "SQLFreeHandle(ENV) with a live DBC",
         return_code: SQL_ERROR,
         sql_state: Some("HY010"),
         direct_abi: None,
+    },
+    CleanupExpectation {
+        step: "SQLFreeHandle(DBC) while connected with no statements",
+        return_code: SQL_ERROR,
+        sql_state: Some("HY010"),
+        direct_abi: Some("the direct-ABI host frees a connected DBC that has no live children"),
     },
     CleanupExpectation {
         step: "SQLFreeHandle(DBC) while connected",
@@ -124,7 +130,7 @@ pub fn run_diagnostics(
     Ok(())
 }
 
-/// Run the two cleanup checks that need the DBC still connected, in order.
+/// Run the three cleanup checks that need the DBC still connected, in order.
 ///
 /// `cleanup` is the lifecycle teardown: when the DM unexpectedly frees a
 /// handle, clear it there so the later `Drop` does not touch a freed handle.
@@ -145,8 +151,24 @@ pub fn run_cleanup(
     check_env_header(manager, env)?;
     println!("PASS  cleanup ({})", expectation.step);
 
-    // 2. Free the DBC while connected: HY010 and the DBC stays valid.
+    // 2. Free the DBC while connected with no statement: HY010 and the DBC
+    // stays valid.
     let expectation = &CLEANUP_EXPECTATIONS[1];
+    let return_code = manager.free_handle(SQL_HANDLE_DBC, dbc);
+    if return_code != SQL_ERROR {
+        // The DBC may be gone; do not touch it again.
+        cleanup.dbc = SQL_NULL_HANDLE;
+        cleanup.connected = false;
+        return Err(cleanup_failure(
+            expectation,
+            format!("expected SQL_ERROR, got {return_code} (the DM must not free a connected DBC)"),
+        ));
+    }
+    check_cleanup(manager, expectation, SQL_HANDLE_DBC, dbc, return_code)?;
+    println!("PASS  cleanup ({})", expectation.step);
+
+    // 3. Free the DBC while a statement is live: HY010 and the DBC stays valid.
+    let expectation = &CLEANUP_EXPECTATIONS[2];
     let stmt = Statement::allocate(manager, dbc)?;
     let return_code = manager.free_handle(SQL_HANDLE_DBC, dbc);
     if return_code != SQL_ERROR {
@@ -169,7 +191,7 @@ pub fn run_cleanup(
 
 /// Run the second `SQLDisconnect` check after the lifecycle's first one.
 pub fn run_second_disconnect(manager: &DriverManager, dbc: SQLHANDLE) -> Result<(), Failure> {
-    let expectation = &CLEANUP_EXPECTATIONS[2];
+    let expectation = &CLEANUP_EXPECTATIONS[3];
     let return_code = manager.disconnect(dbc);
     check_cleanup(manager, expectation, SQL_HANDLE_DBC, dbc, return_code)?;
     println!("PASS  cleanup ({})", expectation.step);
@@ -921,7 +943,7 @@ mod tests {
 
     #[test]
     fn cleanup_table_pins_the_frozen_order_and_expectations() {
-        assert_eq!(CLEANUP_EXPECTATIONS.len(), 3);
+        assert_eq!(CLEANUP_EXPECTATIONS.len(), 4);
         assert_eq!(
             CLEANUP_EXPECTATIONS[0].step,
             "SQLFreeHandle(ENV) with a live DBC"
@@ -929,12 +951,18 @@ mod tests {
         assert_eq!(CLEANUP_EXPECTATIONS[0].sql_state, Some("HY010"));
         assert_eq!(
             CLEANUP_EXPECTATIONS[1].step,
-            "SQLFreeHandle(DBC) while connected"
+            "SQLFreeHandle(DBC) while connected with no statements"
         );
         assert_eq!(CLEANUP_EXPECTATIONS[1].sql_state, Some("HY010"));
         assert!(CLEANUP_EXPECTATIONS[1].direct_abi.is_some());
-        assert_eq!(CLEANUP_EXPECTATIONS[2].step, "second SQLDisconnect");
-        assert_eq!(CLEANUP_EXPECTATIONS[2].sql_state, Some("08003"));
+        assert_eq!(
+            CLEANUP_EXPECTATIONS[2].step,
+            "SQLFreeHandle(DBC) while connected"
+        );
+        assert_eq!(CLEANUP_EXPECTATIONS[2].sql_state, Some("HY010"));
+        assert!(CLEANUP_EXPECTATIONS[2].direct_abi.is_some());
+        assert_eq!(CLEANUP_EXPECTATIONS[3].step, "second SQLDisconnect");
+        assert_eq!(CLEANUP_EXPECTATIONS[3].sql_state, Some("08003"));
 
         for expectation in &CLEANUP_EXPECTATIONS {
             let state = expectation.sql_state;
@@ -942,5 +970,6 @@ mod tests {
         }
         assert!(cleanup_problem(&CLEANUP_EXPECTATIONS[0], SQL_SUCCESS, None).is_some());
         assert!(cleanup_problem(&CLEANUP_EXPECTATIONS[1], SQL_ERROR, Some("08003")).is_some());
+        assert!(cleanup_problem(&CLEANUP_EXPECTATIONS[2], SQL_ERROR, Some("08003")).is_some());
     }
 }
