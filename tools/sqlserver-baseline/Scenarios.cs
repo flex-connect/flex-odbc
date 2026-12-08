@@ -51,6 +51,10 @@ internal static partial class Scenarios
         "select revenue from orders order by order_id";
     private const string SelectNullableValue =
         "select cast(null as int) as nullable_value";
+    // One NULL cell per customer, so a bound rowset of size > 1 has an error
+    // in every row (the SQLExtendedFetch all-rows-error rule).
+    private const string SelectNullValues =
+        "select cast(null as int) as nullable_value from customers order by customer_id";
     private const string SelectCountry =
         "select country from customers order by customer_id";
     private const string SelectCountryRevenue =

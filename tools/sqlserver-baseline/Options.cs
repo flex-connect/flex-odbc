@@ -23,6 +23,9 @@ internal sealed class Options
     public string? Scenario { get; private set; }
     public string? Case { get; private set; }
     public bool NoLoad { get; private set; }
+    public List<string> IsolatedScenarios { get; } = new();
+    public List<string> CapturedScenarios { get; } = new();
+    public List<int> CapturedPhases { get; } = new();
     public bool Help { get; private set; }
 
     internal static Options Parse(string[] args)
@@ -89,6 +92,15 @@ internal sealed class Options
                 case "--no-load":
                     options.NoLoad = true;
                     break;
+                case "--isolate":
+                    options.IsolatedScenarios.Add(Next(args, ref index, argument));
+                    break;
+                case "--capture":
+                    options.CapturedScenarios.Add(Next(args, ref index, argument));
+                    break;
+                case "--capture-phase":
+                    options.CapturedPhases.Add(int.Parse(Next(args, ref index, argument)));
+                    break;
                 case "-h":
                 case "--help":
                     options.Help = true;
@@ -126,6 +138,16 @@ internal sealed class Options
                                    and writes its CSV view beside that JSON.
               --start-container    Create or start the container if needed.
               --no-load            Skip the database load for queries/functions.
+              --isolate <name>     Capture this function scenario in its own process.
+                                   Repeatable. Needed only for a scenario that
+                                   crashes the legacy driver in a long-lived
+                                   process (copy_desc_stale_source,
+                                   copy_desc_stale_target).
+              --capture <name>     Capture only this scenario and merge it into the
+                                   baseline at --out (default the checked-in
+                                   path), keeping every other record. Repeatable.
+              --capture-phase <n>  Like --capture, for every scenario in phase n.
+                                   Repeatable.
               -h, --help           Show this help.
 
             The SA password is read from MSSQL_SA_PASSWORD, FLEX_ODBC_BASELINE_PASSWORD,

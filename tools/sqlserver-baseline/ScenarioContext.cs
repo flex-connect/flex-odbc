@@ -19,6 +19,10 @@ internal sealed class ScenarioContext
     // Application buffers bound with SQLBindCol. They outlive the bind call
     // (the driver writes them during SQLFetch), so they are freed by Cleanup.
     private readonly Dictionary<ushort, ColumnBinding> bindings = new();
+    // Rowset and scroll state per statement. The row status, rows-fetched, and
+    // bind-offset pointers are driver inputs, so the scenario keeps the buffers
+    // alive and reads them back after SQLFetchScroll/SQLExtendedFetch.
+    private readonly Dictionary<IntPtr, ScrollState> scrollStates = new();
     private readonly List<IntPtr> allocations = new();
     // Additional statements on the same connection (for example a duplicate
     // cursor name on a second statement). They are not the primary tracked
@@ -1429,10 +1433,24 @@ internal sealed class ScenarioContext
     {
         InfoShape shape = infoType switch
         {
-            Odbc.SQL_GETDATA_EXTENSIONS => InfoShape.UInteger,
+            Odbc.SQL_GETDATA_EXTENSIONS
+                or Odbc.SQL_SCROLL_OPTIONS
+                or Odbc.SQL_SCROLL_CONCURRENCY
+                or Odbc.SQL_FETCH_DIRECTION
+                or Odbc.SQL_STATIC_SENSITIVITY
+                or Odbc.SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1
+                or Odbc.SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2
+                or Odbc.SQL_STATIC_CURSOR_ATTRIBUTES1
+                or Odbc.SQL_STATIC_CURSOR_ATTRIBUTES2
+                or Odbc.SQL_KEYSET_CURSOR_ATTRIBUTES1
+                or Odbc.SQL_KEYSET_CURSOR_ATTRIBUTES2
+                or Odbc.SQL_DYNAMIC_CURSOR_ATTRIBUTES1
+                or Odbc.SQL_DYNAMIC_CURSOR_ATTRIBUTES2 => InfoShape.UInteger,
             // SQL_ACTIVE_STATEMENTS and SQL_MAX_CONCURRENT_ACTIVITIES are the
             // same ODBC value (1), so one arm covers both.
-            Odbc.SQL_MAX_CONCURRENT_ACTIVITIES => InfoShape.UShort,
+            Odbc.SQL_MAX_CONCURRENT_ACTIVITIES
+                or Odbc.SQL_CURSOR_COMMIT_BEHAVIOR
+                or Odbc.SQL_CURSOR_ROLLBACK_BEHAVIOR => InfoShape.UShort,
             _ => InfoShape.Character,
         };
         int allocation = nullInfoValue
@@ -3575,13 +3593,16 @@ internal sealed class ScenarioContext
         IntPtr data = IntPtr.Zero;
         if (!nullTarget)
         {
-            data = AllocateZeroed(allocation);
+            // A bind offset can move the driver's write into the buffer, and
+            // SQLSRV32 also applies it to the indicator pointer. Pad both
+            // allocations so the capture never writes past the heap block.
+            data = AllocateZeroed(allocation + BindingGuardBytes);
             allocations.Add(data);
         }
         IntPtr indicator = IntPtr.Zero;
         if (!nullIndicator)
         {
-            indicator = AllocateZeroed(IntPtr.Size);
+            indicator = AllocateZeroed(IntPtr.Size + BindingGuardBytes);
             allocations.Add(indicator);
         }
         short rc = Run(
@@ -4786,6 +4807,365 @@ internal sealed class ScenarioContext
             statement);
     }
 
+    private ScrollState ScrollStateFor(IntPtr statement)
+    {
+        if (!scrollStates.TryGetValue(statement, out ScrollState? state))
+        {
+            state = new ScrollState();
+            scrollStates[statement] = state;
+        }
+        return state;
+    }
+
+    /// <summary>
+    /// Set an integer statement attribute. SQLSetStmtAttr passes an integer
+    /// attribute by value: <c>ValuePtr</c> is the value itself cast to a
+    /// pointer, not a pointer to a buffer. The rowset size is tracked so a
+    /// later fetch can size the row status array.
+    /// </summary>
+    internal short SetStmtAttrValue(
+        IntPtr statement,
+        int attribute,
+        long value,
+        string[]? match = null)
+    {
+        short rc = Run(
+            "set_stmt_attr",
+            "SQLSetStmtAttr",
+            Args(
+                ("handle", NameOf(statement)),
+                ("attribute", StmtAttrName(attribute)),
+                ("value", value)),
+            "assert",
+            match ?? ["return", "sql_state"],
+            () => Odbc.SQLSetStmtAttr(statement, attribute, (IntPtr)value, 0),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+        if (Succeeded(rc))
+        {
+            ScrollState state = ScrollStateFor(statement);
+            if (attribute is Odbc.SQL_ATTR_ROW_ARRAY_SIZE or Odbc.SQL_ROWSET_SIZE)
+            {
+                state.RowArraySize = (int)Math.Clamp(value, 0, ScrollState.StatusCapacity);
+            }
+        }
+        return rc;
+    }
+
+    /// <summary>
+    /// Set the row status pointer. The array has room for
+    /// <see cref="ScrollState.StatusCapacity"/> SQLUSMALLINT entries and is
+    /// zeroed before the call.
+    /// </summary>
+    internal short SetStmtAttrRowStatusPtr(IntPtr statement, string[]? match = null)
+    {
+        IntPtr buffer = AllocateZeroed(ScrollState.StatusCapacity * sizeof(ushort));
+        allocations.Add(buffer);
+        short rc = Run(
+            "set_stmt_attr",
+            "SQLSetStmtAttr",
+            Args(
+                ("handle", NameOf(statement)),
+                ("attribute", StmtAttrName(Odbc.SQL_ATTR_ROW_STATUS_PTR)),
+                ("value", "rowStatus")),
+            "assert",
+            match ?? ["return", "sql_state"],
+            () => Odbc.SQLSetStmtAttr(statement, Odbc.SQL_ATTR_ROW_STATUS_PTR, buffer, 0),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+        if (Succeeded(rc))
+        {
+            ScrollStateFor(statement).RowStatusPtr = buffer;
+        }
+        return rc;
+    }
+
+    /// <summary>Set the rows-fetched pointer to a zeroed SQLULEN buffer.</summary>
+    internal short SetStmtAttrRowsFetchedPtr(IntPtr statement, string[]? match = null)
+    {
+        IntPtr buffer = AllocateZeroed(IntPtr.Size);
+        allocations.Add(buffer);
+        short rc = Run(
+            "set_stmt_attr",
+            "SQLSetStmtAttr",
+            Args(
+                ("handle", NameOf(statement)),
+                ("attribute", StmtAttrName(Odbc.SQL_ATTR_ROWS_FETCHED_PTR)),
+                ("value", "rowsFetched")),
+            "assert",
+            match ?? ["return", "sql_state"],
+            () => Odbc.SQLSetStmtAttr(statement, Odbc.SQL_ATTR_ROWS_FETCHED_PTR, buffer, 0),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+        if (Succeeded(rc))
+        {
+            ScrollStateFor(statement).RowsFetchedPtr = buffer;
+        }
+        return rc;
+    }
+
+    /// <summary>
+    /// Set the row bind-offset pointer to a SQLULEN holding
+    /// <paramref name="offset"/>. SQLFetch and SQLFetchScroll add it to every
+    /// bound data pointer; SQLExtendedFetch ignores it.
+    /// </summary>
+    internal short SetStmtAttrBindOffsetPtr(
+        IntPtr statement,
+        long offset,
+        string[]? match = null)
+    {
+        IntPtr buffer = AllocateZeroed(IntPtr.Size);
+        allocations.Add(buffer);
+        Marshal.WriteIntPtr(buffer, (IntPtr)offset);
+        short rc = Run(
+            "set_stmt_attr",
+            "SQLSetStmtAttr",
+            Args(
+                ("handle", NameOf(statement)),
+                ("attribute", StmtAttrName(Odbc.SQL_ATTR_ROW_BIND_OFFSET_PTR)),
+                ("value", "bindOffset"),
+                ("offset", offset)),
+            "assert",
+            match ?? ["return", "sql_state"],
+            () => Odbc.SQLSetStmtAttr(statement, Odbc.SQL_ATTR_ROW_BIND_OFFSET_PTR, buffer, 0),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+        if (Succeeded(rc))
+        {
+            ScrollState state = ScrollStateFor(statement);
+            state.BindOffsetPtr = buffer;
+            state.BindOffset = (int)offset;
+        }
+        return rc;
+    }
+
+    /// <summary>
+    /// Read an integer statement attribute into a zeroed SQLULEN buffer and
+    /// record the value. BufferLength and StringLengthPtr are ignored for an
+    /// integer attribute.
+    /// </summary>
+    internal short GetStmtAttrValue(
+        IntPtr statement,
+        int attribute,
+        string[]? match = null)
+    {
+        long value = 0;
+        bool succeeded = false;
+        short rc = Run(
+            "get_stmt_attr",
+            "SQLGetStmtAttr",
+            Args(
+                ("handle", NameOf(statement)),
+                ("attribute", StmtAttrName(attribute))),
+            "assert",
+            match ?? ["return", "result"],
+            () =>
+            {
+                IntPtr buffer = AllocateZeroed(IntPtr.Size);
+                try
+                {
+                    short code = Odbc.SQLGetStmtAttr(statement, attribute, buffer, 0, out _);
+                    value = Marshal.ReadIntPtr(buffer).ToInt64();
+                    succeeded = Succeeded(code);
+                    return code;
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+            },
+            Odbc.SQL_HANDLE_STMT,
+            statement,
+            step =>
+            {
+                if (succeeded)
+                {
+                    step.Result = new Dictionary<string, object?>
+                    {
+                        ["value"] = value,
+                    };
+                }
+            });
+        return rc;
+    }
+
+    /// <summary>
+    /// Fetch a rowset with SQLFetchScroll. The step records the rows-fetched
+    /// value and the row status array when the scenario set those attributes,
+    /// plus the bound column data with the bind offset applied.
+    /// </summary>
+    internal short FetchScroll(
+        IntPtr statement,
+        short orientation,
+        nint offset,
+        string? id = null,
+        string[]? match = null)
+    {
+        ScrollState state = ScrollStateFor(statement);
+        short returnCode = Odbc.SQL_SUCCESS;
+        return Run(
+            id ?? "fetch_scroll",
+            "SQLFetchScroll",
+            Args(
+                ("handle", NameOf(statement)),
+                ("orientation", FetchOrientationName(orientation)),
+                ("offset", (long)offset)),
+            "assert",
+            match ?? ["return"],
+            () => returnCode = Odbc.SQLFetchScroll(statement, orientation, offset),
+            Odbc.SQL_HANDLE_STMT,
+            statement,
+            step => RecordFetchOutputs(step, state, returnCode, applyBindOffset: true));
+    }
+
+    /// <summary>
+    /// Fetch a rowset with the ODBC 2.x SQLExtendedFetch. The row count and
+    /// row statuses come from the call's own output buffers; the statement
+    /// attributes SQL_ATTR_ROWS_FETCHED_PTR and SQL_ATTR_ROW_STATUS_PTR are
+    /// recorded only to prove this entrypoint does not write them. The bind
+    /// offset is ignored, so bound data is read at the binding pointer.
+    /// </summary>
+    internal short ExtendedFetch(
+        IntPtr statement,
+        short orientation,
+        nint offset,
+        bool recordBindings = true,
+        string? id = null,
+        string[]? match = null)
+    {
+        ScrollState state = ScrollStateFor(statement);
+        IntPtr rowCount = AllocateZeroed(IntPtr.Size);
+        IntPtr rowStatus = AllocateZeroed(ScrollState.StatusCapacity * sizeof(ushort));
+        allocations.Add(rowCount);
+        allocations.Add(rowStatus);
+        nuint count = 0;
+        short returnCode = Odbc.SQL_SUCCESS;
+        Dictionary<string, object?> args = Args(
+            ("handle", NameOf(statement)),
+            ("orientation", FetchOrientationName(orientation)),
+            ("offset", (long)offset),
+            ("rowCount", "buffer"),
+            ("rowStatusArray", "buffer"));
+        return Run(
+            id ?? "extended_fetch",
+            "SQLExtendedFetch",
+            args,
+            "assert",
+            match ?? ["return"],
+            () => returnCode = Odbc.SQLExtendedFetch(
+                statement,
+                (ushort)orientation,
+                offset,
+                out count,
+                rowStatus),
+            Odbc.SQL_HANDLE_STMT,
+            statement,
+            step =>
+            {
+                bool wroteOutputs = Succeeded(returnCode) || returnCode == Odbc.SQL_NO_DATA;
+                Dictionary<string, object?> result = new();
+                if (wroteOutputs)
+                {
+                    result["rowCount"] = (long)count;
+                }
+                if (Succeeded(returnCode))
+                {
+                    result["rowStatus"] = ReadRowStatus(rowStatus, state.RowArraySize);
+                }
+                // The 3.x attributes are not written by SQLExtendedFetch.
+                if (state.RowsFetchedPtr != IntPtr.Zero)
+                {
+                    result["stmtRowsFetched"] =
+                        Marshal.ReadIntPtr(state.RowsFetchedPtr).ToInt64();
+                }
+                if (state.RowStatusPtr != IntPtr.Zero)
+                {
+                    result["stmtRowStatus"] =
+                        ReadRowStatus(state.RowStatusPtr, state.RowArraySize);
+                }
+                if (recordBindings && bindings.Count > 0 && Succeeded(returnCode))
+                {
+                    result["bindings"] = BindingResult(0);
+                }
+                if (result.Count > 0)
+                {
+                    step.Result = result;
+                }
+            });
+    }
+
+    private void RecordFetchOutputs(
+        StepRecord step,
+        ScrollState state,
+        short returnCode,
+        bool applyBindOffset)
+    {
+        bool wroteOutputs = Succeeded(returnCode) || returnCode == Odbc.SQL_NO_DATA;
+        if (!wroteOutputs)
+        {
+            return;
+        }
+        Dictionary<string, object?> result = new();
+        if (state.RowsFetchedPtr != IntPtr.Zero)
+        {
+            result["rowsFetched"] = Marshal.ReadIntPtr(state.RowsFetchedPtr).ToInt64();
+        }
+        if (Succeeded(returnCode) && state.RowStatusPtr != IntPtr.Zero)
+        {
+            result["rowStatus"] = ReadRowStatus(state.RowStatusPtr, state.RowArraySize);
+        }
+        if (Succeeded(returnCode) && bindings.Count > 0)
+        {
+            result["bindings"] = BindingResult(applyBindOffset ? state.BindOffset : 0);
+        }
+        if (result.Count > 0)
+        {
+            step.Result = result;
+        }
+    }
+
+    private static List<string> ReadRowStatus(IntPtr buffer, int count)
+    {
+        List<string> statuses = new();
+        for (int index = 0; index < count; index++)
+        {
+            ushort status = (ushort)Marshal.ReadInt16(buffer, index * sizeof(ushort));
+            statuses.Add(RowStatusName(status));
+        }
+        return statuses;
+    }
+
+    private static string RowStatusName(ushort status)
+    {
+        return status switch
+        {
+            Odbc.SQL_ROW_SUCCESS => "SQL_ROW_SUCCESS",
+            Odbc.SQL_ROW_DELETED => "SQL_ROW_DELETED",
+            Odbc.SQL_ROW_UPDATED => "SQL_ROW_UPDATED",
+            Odbc.SQL_ROW_NOROW => "SQL_ROW_NOROW",
+            Odbc.SQL_ROW_ADDED => "SQL_ROW_ADDED",
+            Odbc.SQL_ROW_ERROR => "SQL_ROW_ERROR",
+            Odbc.SQL_ROW_SUCCESS_WITH_INFO => "SQL_ROW_SUCCESS_WITH_INFO",
+            _ => $"SQL_ROW({status})",
+        };
+    }
+
+    private static string FetchOrientationName(int orientation)
+    {
+        return orientation switch
+        {
+            Odbc.SQL_FETCH_NEXT => "SQL_FETCH_NEXT",
+            Odbc.SQL_FETCH_FIRST => "SQL_FETCH_FIRST",
+            Odbc.SQL_FETCH_LAST => "SQL_FETCH_LAST",
+            Odbc.SQL_FETCH_PRIOR => "SQL_FETCH_PRIOR",
+            Odbc.SQL_FETCH_ABSOLUTE => "SQL_FETCH_ABSOLUTE",
+            Odbc.SQL_FETCH_RELATIVE => "SQL_FETCH_RELATIVE",
+            Odbc.SQL_FETCH_RESUME => "SQL_FETCH_RESUME",
+            Odbc.SQL_FETCH_BOOKMARK => "SQL_FETCH_BOOKMARK",
+            _ => $"FetchOrientation({orientation})",
+        };
+    }
+
     /// <summary>
     /// Bind one input parameter. The value and indicator buffers are zeroed and
     /// kept alive for the scenario so a later SQLGetDescField can read the APD
@@ -4857,7 +5237,7 @@ internal sealed class ScenarioContext
             {
                 if (bindings.Count > 0 && Succeeded(returnCode))
                 {
-                    step.Result = BindingResult();
+                    step.Result = BindingResult(0);
                 }
             });
     }
@@ -4936,7 +5316,7 @@ internal sealed class ScenarioContext
     /// raw C bytes in lowercase hex. A NULL cell records only the indicator
     /// (and <c>text: null</c> for character targets).
     /// </summary>
-    private Dictionary<string, object?> BindingResult()
+    private Dictionary<string, object?> BindingResult(int bindOffset)
     {
         List<Dictionary<string, object?>> values = new();
         foreach (ColumnBinding binding in bindings.Values.OrderBy(binding => binding.Column))
@@ -4945,8 +5325,10 @@ internal sealed class ScenarioContext
             {
                 ["column"] = (int)binding.Column,
             };
+            IntPtr data = binding.Data + bindOffset;
+            int allocation = Math.Max(binding.Allocation - bindOffset, 0);
             long? indicator = binding.HasIndicator
-                ? Marshal.ReadIntPtr(binding.Indicator).ToInt64()
+                ? Marshal.ReadIntPtr(binding.Indicator + bindOffset).ToInt64()
                 : null;
             entry["indicator"] = indicator;
             if (indicator == Odbc.SQL_NULL_DATA)
@@ -4958,11 +5340,11 @@ internal sealed class ScenarioContext
             }
             else if (binding.TargetType == Odbc.SQL_C_CHAR)
             {
-                entry["text"] = ReadNullTerminatedAnsi(binding.Data, binding.Allocation);
+                entry["text"] = ReadNullTerminatedAnsi(data, allocation);
             }
             else if (binding.TargetType == Odbc.SQL_C_WCHAR)
             {
-                entry["text"] = ReadWideText(binding.Data, binding.Allocation);
+                entry["text"] = ReadWideText(data, allocation);
             }
             else
             {
@@ -4970,7 +5352,7 @@ internal sealed class ScenarioContext
                 if (size > 0)
                 {
                     byte[] bytes = new byte[size];
-                    Marshal.Copy(binding.Data, bytes, 0, size);
+                    Marshal.Copy(data, bytes, 0, size);
                     entry["hex"] = Convert.ToHexString(bytes).ToLowerInvariant();
                 }
             }
@@ -4989,6 +5371,11 @@ internal sealed class ScenarioContext
     /// Types the conversion layer defers get a small placeholder buffer: the
     /// capture never reads it because those binds are not followed by a fetch.
     /// </summary>
+    // Slack behind a binding allocation. A driver that applies a non-null bind
+    // offset in a mode where the reference says it should not (SQLSRV32 on
+    // SQLExtendedFetch) can still write inside the block instead of past it.
+    private const int BindingGuardBytes = 16;
+
     private static int BindingAllocation(short targetType, int bufferLength)
     {
         if (IsVariableLengthTarget(targetType))
@@ -5703,6 +6090,20 @@ internal sealed class ScenarioContext
             Odbc.SQL_ATTR_APP_PARAM_DESC => "SQL_ATTR_APP_PARAM_DESC",
             Odbc.SQL_ATTR_IMP_ROW_DESC => "SQL_ATTR_IMP_ROW_DESC",
             Odbc.SQL_ATTR_IMP_PARAM_DESC => "SQL_ATTR_IMP_PARAM_DESC",
+            Odbc.SQL_ATTR_MAX_ROWS => "SQL_ATTR_MAX_ROWS",
+            Odbc.SQL_ATTR_ROW_BIND_TYPE => "SQL_ATTR_ROW_BIND_TYPE",
+            Odbc.SQL_ATTR_CURSOR_TYPE => "SQL_ATTR_CURSOR_TYPE",
+            Odbc.SQL_ATTR_CONCURRENCY => "SQL_ATTR_CONCURRENCY",
+            Odbc.SQL_ATTR_KEYSET_SIZE => "SQL_ATTR_KEYSET_SIZE",
+            Odbc.SQL_ROWSET_SIZE => "SQL_ROWSET_SIZE",
+            Odbc.SQL_ATTR_USE_BOOKMARKS => "SQL_ATTR_USE_BOOKMARKS",
+            Odbc.SQL_ATTR_ROW_NUMBER => "SQL_ATTR_ROW_NUMBER",
+            Odbc.SQL_ATTR_ROW_BIND_OFFSET_PTR => "SQL_ATTR_ROW_BIND_OFFSET_PTR",
+            Odbc.SQL_ATTR_ROW_STATUS_PTR => "SQL_ATTR_ROW_STATUS_PTR",
+            Odbc.SQL_ATTR_ROWS_FETCHED_PTR => "SQL_ATTR_ROWS_FETCHED_PTR",
+            Odbc.SQL_ATTR_ROW_ARRAY_SIZE => "SQL_ATTR_ROW_ARRAY_SIZE",
+            Odbc.SQL_ATTR_CURSOR_SCROLLABLE => "SQL_ATTR_CURSOR_SCROLLABLE",
+            Odbc.SQL_ATTR_CURSOR_SENSITIVITY => "SQL_ATTR_CURSOR_SENSITIVITY",
             _ => $"Attribute({attribute})",
         };
     }
@@ -5752,6 +6153,21 @@ internal sealed class ScenarioContext
             Odbc.SQL_DBMS_VER => "SQL_DBMS_VER",
             Odbc.SQL_DRIVER_ODBC_VER => "SQL_DRIVER_ODBC_VER",
             Odbc.SQL_GETDATA_EXTENSIONS => "SQL_GETDATA_EXTENSIONS",
+            Odbc.SQL_FETCH_DIRECTION => "SQL_FETCH_DIRECTION",
+            Odbc.SQL_CURSOR_COMMIT_BEHAVIOR => "SQL_CURSOR_COMMIT_BEHAVIOR",
+            Odbc.SQL_CURSOR_ROLLBACK_BEHAVIOR => "SQL_CURSOR_ROLLBACK_BEHAVIOR",
+            Odbc.SQL_SCROLL_CONCURRENCY => "SQL_SCROLL_CONCURRENCY",
+            Odbc.SQL_SCROLL_OPTIONS => "SQL_SCROLL_OPTIONS",
+            Odbc.SQL_ROW_UPDATES => "SQL_ROW_UPDATES",
+            Odbc.SQL_STATIC_SENSITIVITY => "SQL_STATIC_SENSITIVITY",
+            Odbc.SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1 => "SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1",
+            Odbc.SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2 => "SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2",
+            Odbc.SQL_STATIC_CURSOR_ATTRIBUTES1 => "SQL_STATIC_CURSOR_ATTRIBUTES1",
+            Odbc.SQL_STATIC_CURSOR_ATTRIBUTES2 => "SQL_STATIC_CURSOR_ATTRIBUTES2",
+            Odbc.SQL_KEYSET_CURSOR_ATTRIBUTES1 => "SQL_KEYSET_CURSOR_ATTRIBUTES1",
+            Odbc.SQL_KEYSET_CURSOR_ATTRIBUTES2 => "SQL_KEYSET_CURSOR_ATTRIBUTES2",
+            Odbc.SQL_DYNAMIC_CURSOR_ATTRIBUTES1 => "SQL_DYNAMIC_CURSOR_ATTRIBUTES1",
+            Odbc.SQL_DYNAMIC_CURSOR_ATTRIBUTES2 => "SQL_DYNAMIC_CURSOR_ATTRIBUTES2",
             _ => $"InfoType({infoType})",
         };
     }
@@ -5972,6 +6388,24 @@ internal sealed record ColumnBinding(
     IntPtr Data,
     IntPtr Indicator,
     bool HasIndicator);
+
+/// <summary>
+/// Per-statement rowset state the capture has to keep: the application's row
+/// status, rows-fetched, and bind-offset buffers, plus the effective rowset
+/// size and bind offset read back after a fetch. The buffers are allocated for
+/// the life of the scenario because the driver dereferences them on every
+/// fetch.
+/// </summary>
+internal sealed class ScrollState
+{
+    internal const int StatusCapacity = 64;
+
+    internal IntPtr RowStatusPtr { get; set; }
+    internal IntPtr RowsFetchedPtr { get; set; }
+    internal IntPtr BindOffsetPtr { get; set; }
+    internal int RowArraySize { get; set; } = 1;
+    internal int BindOffset { get; set; }
+}
 
 /// <summary>Which diagnostic record carries the state a step asserts.</summary>
 internal enum DiagnosticSelection
