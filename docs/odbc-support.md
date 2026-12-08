@@ -7,6 +7,9 @@ groups the entrypoints by use case and records what is supported, partial, or
 not supported. The per-function SQLSTATE rules and test of record are in
 [`conformance-matrix.md`](./conformance-matrix.md); the export list itself is
 [`sdk/abi-tests/exported-symbols.txt`](../sdk/abi-tests/exported-symbols.txt).
+The wire contract behind these calls — `Result`/`Column` metadata and
+`Page`/`Row`/`Cell` batches — is defined in `proto/*.proto` and described in
+[`DEVELOPMENT.md`](../DEVELOPMENT.md).
 
 ## Legend
 
@@ -31,7 +34,7 @@ not supported. The per-function SQLSTATE rules and test of record are in
 | Entrypoint | Status | Notes |
 |---|---|---|
 | `SQLConnect`, `SQLConnectW` | Supported | Empty DSN is `IM002`; a registered `DSN` is resolved from HKCU then HKLM ODBC.INI and explicit `UID`/`PWD` values win. |
-| `SQLDriverConnect`, `SQLDriverConnectW` | Supported | Full connection string, DSN merge, `OutConnectionString` echo, and prompting. The opt-in Driver Manager smoke tier is pending. |
+| `SQLDriverConnect`, `SQLDriverConnectW` | Supported | Full connection string, DSN merge, `OutConnectionString` echo, and prompting. The Driver Manager tier is opt-in (`scripts/test-dm.ps1`) and runs in the required CI `dm-tier` job. |
 | `SQLDisconnect` | Supported | Closes the connection and invalidates its statements and explicit descriptors; the sidecar process stays up. |
 | `SQLEndTran` | Partial | Autocommit-only no-op. `SQL_COMMIT`/`SQL_ROLLBACK` succeed but there is no transaction support; no wire message. |
 | `SQLGetDiagRec`, `SQLGetDiagRecW` | Supported | Per-handle records starting at 1; `SQL_NO_DATA` past the end; truncation is `SQL_SUCCESS_WITH_INFO`. |
@@ -138,7 +141,8 @@ character argument.
 | Execute and prepare | `SQLExecDirectW`, `SQLPrepareW` | Supported |
 | Diagnostics | `SQLGetDiagRecW`, `SQLGetDiagFieldW` | Supported |
 | Cursor names and native SQL | `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW` | Supported |
-| Metadata | `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetInfoW`, `SQLGetTypeInfoW` | Supported |
+| Metadata | `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetTypeInfoW` | Supported |
+| Metadata (InfoTypes) | `SQLGetInfoW` | Partial (same InfoType subset as the ANSI form) |
 | Catalog | `SQLTablesW`, `SQLColumnsW`, `SQLColumnPrivilegesW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLStatisticsW`, `SQLProceduresW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW` | Supported |
 | Descriptors | `SQLGetDescFieldW`, `SQLGetDescRecW`, `SQLSetDescFieldW` | Supported |
 | Attributes | `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW` | Partial (same subset as the ANSI forms) |
@@ -150,7 +154,7 @@ character argument.
 | `pipe` | Supported | Default. One sidecar per environment; length-prefixed protobuf on stdin/stdout. |
 | `grpc` client | Supported | Behind the `grpc` cargo feature; TLS-only remote sidecar with mTLS or bearer-token authentication (ADR 0007, ADR 0008); selected with `transport.type=grpc`. |
 | gRPC server SDK, Rust | Supported | The reference server SDK and end-to-end conformance. |
-| gRPC server SDK, C# and Java | Not supported | Queued. |
+| gRPC server SDK, C# and Java | Supported | Minimal handshake/`alloc_env`/`free_env` path with the shared token auth, cancel, cleanup, and bounds behavior; a full cross-language conformance matrix is pending. |
 
 ## Cancellation
 
@@ -168,10 +172,11 @@ driver.
 |---|---|
 | `SQLBulkOperations`, `SQLSetPos` | No positioned update/delete or bulk operations; the cursor is forward-only. |
 | `SQLMoreResults` | One result set per execute. |
+| `SQLSpecialColumns` | No unique-row-identifier or row-version query; not exported. |
 | `SQLParamData`, `SQLPutData` | No data-at-execution; binding an output or streamed parameter is `HYC00`. |
 | `SQLBrowseConnect` | Not implemented; use `SQLDriverConnect`. |
 | `SQLGetEnvAttr` | Not exported. |
-| `SQLColAttributes`, `SQLGetStmtOption`, `SQLSetStmtOption`, `SQLGetConnectOption`, `SQLSetConnectOption`, `SQLTransact`, `SQLSetParam` | ODBC 2.x forms; not exported (the Driver Manager maps several to the 3.x entrypoints). |
+| `SQLColAttributes`, `SQLAllocStmt`, `SQLGetStmtOption`, `SQLSetStmtOption`, `SQLGetConnectOption`, `SQLSetConnectOption`, `SQLTransact`, `SQLSetParam` | ODBC 2.x forms; not exported (the Driver Manager maps several to the 3.x entrypoints). |
 
 Also out of scope: asynchronous execution (`SQL_ATTR_ASYNC_ENABLE` accepts only
 the off value), `SQL_ATTR_METADATA_ID`, and the ODBC 3.8 streamed parameter
