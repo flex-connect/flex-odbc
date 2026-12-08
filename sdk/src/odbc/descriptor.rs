@@ -379,7 +379,11 @@ impl DescriptorRecord {
                         SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE => {
                             return Some(SQLLEN::from(binding.target_type));
                         }
-                        SQL_DESC_OCTET_LENGTH => return Some(binding.buffer_length),
+                        SQL_DESC_OCTET_LENGTH => {
+                            let size = c_type_size(binding.target_type)
+                                .map_or(binding.buffer_length, |size| size as SQLLEN);
+                            return Some(size);
+                        }
                         _ => {}
                     }
                 }
@@ -2667,6 +2671,32 @@ mod tests {
     }
 
     #[test]
+    fn copying_an_ard_fixed_binding_with_zero_buffer_length_succeeds() {
+        // `SQLBindCol(SQL_C_SLONG, ..., 0)` is a legal binding: the effective
+        // `SQL_DESC_OCTET_LENGTH` is the C type's fixed size, not the ignored
+        // `BufferLength`, so copying it into an APD passes the target check.
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 7);
+        ard.bind_column(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_SLONG,
+                target_value: 0x1000,
+                buffer_length: 0,
+                indicator: 0,
+            },
+        );
+        let apd = Descriptor::implicit(DescriptorKind::Apd, 8);
+
+        apd.copy_from(&ard).expect("copy");
+
+        let record = apd.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Apd), SQL_DESC_OCTET_LENGTH),
+            Some(4)
+        );
+    }
+
+    #[test]
     fn copying_an_apd_data_ptr_record_into_an_ipd_is_inconsistent() {
         // `SQL_C_SLONG` (-16) is a valid C type but not an SQL type, so the
         // copy into an IPD fails the target consistency check.
@@ -2742,21 +2772,27 @@ mod tests {
 
     #[test]
     fn copying_a_data_ptr_record_with_a_mismatched_length_is_inconsistent() {
-        // A fixed-size C target ignores `BufferLength` at bind time; the copied
-        // `SQL_DESC_OCTET_LENGTH` still disagrees with the target's fixed size.
-        let ard = Descriptor::implicit(DescriptorKind::Ard, 3);
-        ard.bind_column(
-            1,
-            ColumnBinding {
-                target_type: SQL_C_SLONG,
-                target_value: 0x1000,
-                buffer_length: 8,
-                indicator: 0,
-            },
-        );
+        // An implicit ARD binding cannot present a mismatched length because
+        // `BufferLength` is ignored for a fixed-size target. An explicit record
+        // can: the data-pointer check runs only on the DATA_PTR write, so a
+        // later type/length write leaves the record inconsistent.
+        let source = Descriptor::explicit(3);
+        source
+            .set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
+            .expect("data pointer");
+        source
+            .set_field(
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_SLONG)),
+            )
+            .expect("type");
+        source
+            .set_field(1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(8))
+            .expect("length");
         let target = Descriptor::explicit(4);
         assert_eq!(
-            target.copy_from(&ard),
+            target.copy_from(&source),
             Err(DescriptorSetError::InconsistentData)
         );
     }
