@@ -427,10 +427,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "get_info_reserved_undefined_info_type",
         "known capture/host deviation: SQLSRV32 returns HYC00 for InfoType 999; the reference requires HY096 because 999 is in the ODBC-reserved low block 0-999 and ODBC 3.5 defines no InfoType 999 (docs/deferred.md)",
     ),
-    (
-        "get_data_null_indicator",
-        "the replay mapping's SQLGetData always supplies an indicator and the host returns SQL_SUCCESS/SQL_NULL_DATA for a NULL cell with a null indicator; the coder extends the mapping with the captured nullIndicator argument and implements 22002 (docs/test-specs/phase-2/sql-get-data.md, docs/deferred.md)",
-    ),
 ];
 
 /// Whether the replay policy admits a scenario.
@@ -1148,8 +1144,18 @@ fn execute_step(
                     step.id
                 )
             })?;
-            let (return_code, indicator, bytes) =
-                driver.get_data_bytes(state.stmt, column, target_type, buffer_length);
+            let null_indicator = step
+                .args
+                .get("nullIndicator")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let (return_code, indicator, bytes) = driver.get_data_bytes(
+                state.stmt,
+                column,
+                target_type,
+                buffer_length,
+                null_indicator,
+            );
             let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
                 .then(|| get_data_result(target_type, indicator, &bytes));
             let sql_state = if return_code != SQL_SUCCESS {
@@ -3616,6 +3622,7 @@ mod tests {
                 "get_data_integer_targets",
                 "get_data_invalid_column",
                 "get_data_no_data_after_read",
+                "get_data_null_indicator",
                 "get_data_null_repeated",
                 "get_data_null_targets",
                 "get_data_null_value",

@@ -306,6 +306,40 @@ fn statement_get_data() {
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY009", "null target with length");
 
+    // Zero is a legal BufferLength only for a real buffer: a null character
+    // target is HY009 at length 0 too.
+    // SAFETY: the statement is live; the target pointer is intentionally null,
+    // which the driver rejects before writing.
+    assert_eq!(
+        unsafe { SQLGetData(stmt, 1, SQL_C_CHAR, std::ptr::null_mut(), 0, &mut indicator,) },
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY009", "null target at zero length");
+
+    // A NULL cell with no indicator pointer is 22002, not
+    // SQL_SUCCESS/SQL_NULL_DATA.
+    positioned(stmt, NULL_QUERY);
+    let mut target = [0u8; 64];
+    // SAFETY: the statement is live, the target buffer is writable for 64
+    // bytes, and the indicator is intentionally null.
+    assert_eq!(
+        unsafe {
+            SQLGetData(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                target.as_mut_ptr().cast(),
+                64,
+                std::ptr::null_mut(),
+            )
+        },
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "22002", "null indicator");
+    // The failed read did not consume the NULL cell.
+    let (return_code, indicator, _) = get_data_bytes(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, SQL_NULL_DATA));
+
     // SQLDisconnect invalidates the live statement handle.
     expect_success(disconnect(dbc), "SQLDisconnect");
     assert_eq!(get_data(stmt, 1, SQL_C_CHAR, 64).0, SQL_INVALID_HANDLE);

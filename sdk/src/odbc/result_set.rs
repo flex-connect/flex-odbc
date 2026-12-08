@@ -720,7 +720,9 @@ impl ResultSet {
                 diags.set("HY009", 0, "Invalid use of null pointer");
                 return SQL_ERROR;
             }
-        } else if target_value.is_null() && buffer_length > 0 {
+        } else if target_value.is_null() {
+            // A character target cannot be null at any BufferLength: zero is a
+            // legal length only for a real buffer.
             diags.set("HY009", 0, "Invalid use of null pointer");
             return SQL_ERROR;
         }
@@ -754,11 +756,16 @@ impl ResultSet {
             !same_column || !read_state.is_some_and(|state| state.target_type == target_type);
 
         if value == SqlValue::Null {
-            if !length_or_indicator.is_null() {
-                // SAFETY: the caller supplies a writable SQLLEN when the pointer
-                // is non-null.
-                unsafe { *length_or_indicator = SQL_NULL_DATA };
+            if length_or_indicator.is_null() {
+                // The reference's step 2: NULL data requires an indicator, and
+                // the driver returns 22002 rather than success. The column is
+                // not consumed by the failed call.
+                diags.set("22002", 0, "Indicator variable required but not supplied");
+                return SQL_ERROR;
             }
+            // SAFETY: the caller supplies a writable SQLLEN when the pointer
+            // is non-null.
+            unsafe { *length_or_indicator = SQL_NULL_DATA };
             self.cursor.read_state = Some(ReadState {
                 column: column - 1,
                 target_type,
@@ -2018,6 +2025,117 @@ mod tests {
         };
         assert_eq!(return_code, SQL_NO_DATA);
         assert_eq!(text, [0xFF; 8], "a consumed column writes nothing");
+    }
+
+    fn null_cell_page() -> Page {
+        Page {
+            rows: vec![Row {
+                cells: vec![Cell {
+                    null: true,
+                    ..Default::default()
+                }],
+            }],
+            has_more: false,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_null_cell_without_an_indicator_is_22002() {
+        let diags = DiagSink::new();
+        let mut result_set = positioned(text_result(4), null_cell_page());
+        let mut data = [0xAAu8; 8];
+
+        // SAFETY: the character target holds 8 bytes; the indicator pointer is
+        // intentionally null, which the reference rejects for NULL data.
+        let return_code = unsafe {
+            result_set.get_data(
+                &diags,
+                1,
+                SQL_C_CHAR,
+                data.as_mut_ptr() as SQLPOINTER,
+                8,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(return_code, SQL_ERROR);
+        assert_eq!(diags.records()[0].state_str(), "22002");
+        assert_eq!(data, [0xAA; 8], "the failed read writes nothing");
+
+        // The failed call does not consume the column: a retry with an
+        // indicator still reports SQL_NULL_DATA.
+        let mut indicator: SQLLEN = 0;
+        // SAFETY: the character target and indicator are live.
+        let return_code = unsafe {
+            result_set.get_data(
+                &diags,
+                1,
+                SQL_C_CHAR,
+                data.as_mut_ptr() as SQLPOINTER,
+                8,
+                &mut indicator,
+            )
+        };
+        assert_eq!((return_code, indicator), (SQL_SUCCESS, SQL_NULL_DATA));
+    }
+
+    #[test]
+    fn a_consumed_null_cell_answers_no_data_before_the_indicator_check() {
+        let diags = DiagSink::new();
+        let mut result_set = positioned(text_result(4), null_cell_page());
+        let mut data = [0xAAu8; 8];
+        let mut indicator: SQLLEN = 0;
+
+        // SAFETY: the character target and indicator are live.
+        let return_code = unsafe {
+            result_set.get_data(
+                &diags,
+                1,
+                SQL_C_CHAR,
+                data.as_mut_ptr() as SQLPOINTER,
+                8,
+                &mut indicator,
+            )
+        };
+        assert_eq!((return_code, indicator), (SQL_SUCCESS, SQL_NULL_DATA));
+
+        // The consumed-column check runs first, so a second call with no
+        // indicator is SQL_NO_DATA rather than 22002.
+        // SAFETY: the target is writable; the indicator is intentionally null.
+        let return_code = unsafe {
+            result_set.get_data(
+                &diags,
+                1,
+                SQL_C_CHAR,
+                data.as_mut_ptr() as SQLPOINTER,
+                8,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(return_code, SQL_NO_DATA);
+    }
+
+    #[test]
+    fn a_null_character_target_is_hy009_at_any_buffer_length() {
+        for buffer_length in [64, 0] {
+            let diags = DiagSink::new();
+            let mut result_set = positioned(text_result(4), one_cell(value::Kind::Integer(1)));
+
+            // SAFETY: the target pointer is intentionally null; the driver
+            // rejects it before writing.
+            let return_code = unsafe {
+                result_set.get_data(
+                    &diags,
+                    1,
+                    SQL_C_CHAR,
+                    std::ptr::null_mut(),
+                    buffer_length,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert_eq!(return_code, SQL_ERROR, "buffer length {buffer_length}");
+            assert_eq!(diags.records()[0].state_str(), "HY009");
+        }
     }
 
     #[test]

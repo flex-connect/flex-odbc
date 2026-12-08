@@ -1214,13 +1214,16 @@ pub trait DriverApi {
     ///
     /// Character targets (`SQL_C_CHAR`/`SQL_C_WCHAR`) allocate `buffer_length`
     /// bytes; fixed targets allocate the C type's size and pass the recorded
-    /// `buffer_length` through (the driver ignores it).
+    /// `buffer_length` through (the driver ignores it). `null_indicator` passes
+    /// a null `StrLen_or_IndPtr`, matching a capture that records
+    /// `nullIndicator: true`.
     fn get_data_bytes(
         &self,
         stmt: SQLHSTMT,
         column: SQLUSMALLINT,
         target_type: SQLSMALLINT,
         buffer_length: SQLLEN,
+        null_indicator: bool,
     ) -> (SQLRETURN, SQLLEN, Vec<u8>);
 
     /// `SQLFreeStmt`.
@@ -1970,8 +1973,33 @@ impl DriverApi for LibraryDriver {
         column: SQLUSMALLINT,
         target_type: SQLSMALLINT,
         buffer_length: SQLLEN,
+        null_indicator: bool,
     ) -> (SQLRETURN, SQLLEN, Vec<u8>) {
-        get_data_bytes(stmt, column, target_type, buffer_length)
+        let mut buffer = target_buffer(target_type, buffer_length);
+        let pointer = if buffer.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            buffer.as_mut_ptr().cast()
+        };
+        let mut indicator: SQLLEN = 0;
+        let indicator_ptr: *mut SQLLEN = if null_indicator {
+            std::ptr::null_mut()
+        } else {
+            &mut indicator
+        };
+        // SAFETY: the statement handle is live, the target buffer is writable
+        // for the C target's size, and a non-null indicator pointer is valid.
+        let return_code = unsafe {
+            SQLGetData(
+                stmt,
+                column,
+                target_type,
+                pointer,
+                buffer_length,
+                indicator_ptr,
+            )
+        };
+        (return_code, indicator, buffer)
     }
 
     fn free_stmt(&self, stmt: SQLHSTMT, option: SQLUSMALLINT) -> SQLRETURN {
@@ -3867,15 +3895,12 @@ impl DriverApi for DllDriver {
         buffer_length: SQLLEN,
     ) -> (SQLRETURN, Option<String>, Option<SQLLEN>) {
         let length = usize::try_from(buffer_length).unwrap_or(0);
-        let mut buffer = vec![0u8; length];
-        let pointer = if buffer.is_empty() {
-            std::ptr::null_mut()
-        } else {
-            buffer.as_mut_ptr().cast()
-        };
+        let mut buffer = vec![0u8; length.max(1)];
+        let pointer = buffer.as_mut_ptr().cast();
         let mut indicator: SQLLEN = 0;
         // SAFETY: the statement handle is live, the target buffer is writable
-        // for `buffer_length`, and the indicator pointer is valid.
+        // for `buffer_length` (or one byte at length 0), and the indicator
+        // pointer is valid.
         let return_code = unsafe {
             (self.get_data)(
                 stmt,
@@ -3895,6 +3920,7 @@ impl DriverApi for DllDriver {
         column: SQLUSMALLINT,
         target_type: SQLSMALLINT,
         buffer_length: SQLLEN,
+        null_indicator: bool,
     ) -> (SQLRETURN, SQLLEN, Vec<u8>) {
         let mut buffer = target_buffer(target_type, buffer_length);
         let pointer = if buffer.is_empty() {
@@ -3903,8 +3929,13 @@ impl DriverApi for DllDriver {
             buffer.as_mut_ptr().cast()
         };
         let mut indicator: SQLLEN = 0;
+        let indicator_ptr: *mut SQLLEN = if null_indicator {
+            std::ptr::null_mut()
+        } else {
+            &mut indicator
+        };
         // SAFETY: the statement handle is live, the target buffer is writable
-        // for the C target's size, and the indicator pointer is valid.
+        // for the C target's size, and a non-null indicator pointer is valid.
         let return_code = unsafe {
             (self.get_data)(
                 stmt,
@@ -3912,7 +3943,7 @@ impl DriverApi for DllDriver {
                 target_type,
                 pointer,
                 buffer_length,
-                &mut indicator,
+                indicator_ptr,
             )
         };
         (return_code, indicator, buffer)
@@ -5481,9 +5512,9 @@ fn attribute_text(return_code: SQLRETURN, null_buffer: bool, buffer: &[u8]) -> O
 
 /// `SQLGetData` for ANSI character data.
 ///
-/// Allocates a `buffer_length` byte buffer (a null pointer when zero), calls
-/// the entrypoint, and returns the decoded text and indicator. `SQL_NULL_DATA`
-/// yields `None` for the text.
+/// Allocates a `buffer_length` byte buffer (at least one byte, so the target
+/// pointer stays non-null at length 0), calls the entrypoint, and returns the
+/// decoded text and indicator. `SQL_NULL_DATA` yields `None` for the text.
 pub fn get_data(
     stmt: SQLHSTMT,
     column: SQLUSMALLINT,
@@ -5491,12 +5522,8 @@ pub fn get_data(
     buffer_length: SQLLEN,
 ) -> (SQLRETURN, Option<String>, Option<SQLLEN>) {
     let length = usize::try_from(buffer_length).unwrap_or(0);
-    let mut buffer = vec![0u8; length];
-    let pointer = if buffer.is_empty() {
-        std::ptr::null_mut()
-    } else {
-        buffer.as_mut_ptr().cast()
-    };
+    let mut buffer = vec![0u8; length.max(1)];
+    let pointer = buffer.as_mut_ptr().cast();
     let mut indicator: SQLLEN = 0;
     // SAFETY: the statement handle is live, the target buffer is writable for
     // `buffer_length`, and the indicator pointer is valid.
@@ -5514,11 +5541,12 @@ pub fn get_data(
 }
 
 /// The buffer size for a C target: the C type's size for fixed targets, and
-/// `buffer_length` bytes for character targets.
+/// `buffer_length` bytes for character targets. At least one byte is allocated
+/// so a zero-length character target still passes a non-null pointer.
 fn target_buffer(target_type: SQLSMALLINT, buffer_length: SQLLEN) -> Vec<u8> {
     let size =
         c_type_size(target_type).unwrap_or_else(|| usize::try_from(buffer_length).unwrap_or(0));
-    vec![0u8; size]
+    vec![0u8; size.max(1)]
 }
 
 /// `SQLGetData` returning the raw target bytes (library-level).
