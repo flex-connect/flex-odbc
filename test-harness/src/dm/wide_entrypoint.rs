@@ -411,13 +411,13 @@ fn scenario_negative_buffer_length(
             probe.free(step)
         }
         None => {
-            // The driver connected before validating its output buffer, so the
-            // probe is live and must disconnect before the DBC free.
+            // The driver connected before validating its output buffer, but the
+            // Driver Manager saw SQL_ERROR and keeps the DBC closed, so a
+            // SQLDisconnect is 08003; the DBC free tears the driver connection
+            // down.
             println!(
-                "NOTE {step}: the Driver Manager did not screen the negative BufferLength; the driver connected and then rejected the output buffer (ANSI parity)"
+                "NOTE {step}: the Driver Manager did not screen the negative BufferLength; the driver connected and then rejected the output buffer (ANSI parity), and the DM keeps the DBC closed"
             );
-            probe.connected = true;
-            probe.disconnect(step)?;
             probe.free(step)
         }
         Some(other) => Err(mismatch(

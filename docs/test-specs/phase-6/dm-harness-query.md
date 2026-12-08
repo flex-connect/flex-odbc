@@ -382,7 +382,7 @@ its NUL. The table values above are for the default `flex-odbc Test` DSN's
 | 3 | Null output, `BufferLength` 0 | `SQL_SUCCESS` | none | no text buffer; `StringLength2Ptr` = completed unit count (36) | established; disconnect and free succeed |
 | 4 | Null input | `SQL_ERROR` | `08001` (driver) or `HY009`/`IM002` (DM-screened) | none | not established; free DBC |
 | 5 | Negative input length | `SQL_ERROR` | `HY090` | none | not established; free DBC |
-| 6 | Negative buffer length | `SQL_ERROR` | `HY090` (DM) or no diagnostic (driver) | nothing written | DM-screened: not established; driver-side: the connect already succeeded, so disconnect before free |
+| 6 | Negative buffer length | `SQL_ERROR` | `HY090` (DM) or no diagnostic (driver) | nothing written | DM-screened: not established; driver-side: the driver connected but the DM keeps the DBC closed, so free the DBC (never `SQLDisconnect`) |
 | 7 | Zero buffer length | `SQL_SUCCESS` | none | no text; `StringLength2Ptr` = completed unit count (36) | established; disconnect and free succeed |
 | 8 | `SQL_DESC_NAME`, `BufferLength` 6 | `SQL_SUCCESS_WITH_INFO` | `01004` | `na` + NUL (4 bytes); `StringLengthPtr` 8 | lifecycle connection, statement freed |
 | 9 | `SQL_DESC_NAME`, `BufferLength` 7 | `SQL_ERROR` | `HY090` | sentinel buffer unchanged | lifecycle connection, statement freed |
@@ -409,8 +409,10 @@ Notes on the table:
   text (driver-side ANSI parity). Print a `NOTE` when the driver-side path is
   observed and record it in `docs/deferred.md`; do not relax the expectation to
   success. The driver validates the output buffer only after the connect
-  succeeds, so on the driver-side path the probe is connected: disconnect it
-  before freeing the DBC rather than treating it as a never-connected handle.
+  succeeds, so on the driver-side path the driver's connection exists beneath
+  the DM; the DM itself reports `SQL_ERROR` and keeps the app-level DBC closed,
+  so `SQLDisconnect` returns `08003` — free the DBC instead, which tears the
+  driver connection down.
 - Scenario 7 (zero `BufferLength`): the reference's truncation formula
   degenerates at zero; the host returns `SQL_SUCCESS`, writes no text, and
   reports the full count. Treat this as reference-silent, not a deviation; a

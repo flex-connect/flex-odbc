@@ -983,6 +983,18 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: none for the host. The DM tier accepts `01004` or no record and
   prints a `NOTE`; revisit only if a future DM build starts posting the record.
 
+### 2026-12-08 — A driver-side SQLDriverConnectW error leaves the DM DBC closed — open
+- Found by: architect, fixing `6-dm-wide-entrypoint-case` scenario 6.
+- Observed: with a negative `BufferLength` the Driver Manager passes the call
+  to the driver; the driver connects and then rejects the output buffer with
+  `SQL_ERROR` and no diagnostic. The Driver Manager then reports `SQL_ERROR`
+  and keeps the application's DBC in the not-connected state, so
+  `SQLDisconnect` returns `SQL_ERROR`/`08003`, while
+  `SQLFreeHandle(SQL_HANDLE_DBC)` tears the driver connection down.
+- Expected: the DM's connection state is its own; the DM tier frees the DBC
+  instead of disconnecting on this path.
+- Needed: none for the host; the tier's teardown follows the DM's state.
+
 ### 2026-12-07 — No CI job runs the DM lifecycle on a provisioned runner — resolved
 - Found by: coder, while implementing `6-dm-harness-mode`
 - Observed: `flex-odbc-test-harness --dm --dsn <name>` and
