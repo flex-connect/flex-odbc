@@ -18,6 +18,25 @@ when planning:
 whose dependency is an unfinished lane-1 task stays unrunnable until that task
 is `done`.
 
+## Rebalancing
+
+When a lane runner finds no runnable task of its own, it may move one runnable
+pending task from the other lane and claim it, so an idle lane picks up work
+instead of exiting. A task is eligible only when:
+
+- it carries a non-empty `touches` array of repo-relative files or directory
+  prefixes;
+- every other unfinished task in the source lane carries `touches` disjoint
+  from the candidate's (a directory prefix covers its subtree; separators and
+  case are normalized);
+- every unfinished task in the target lane is likewise disjoint.
+
+A move records a `rebalanced` progress event, sets the task's `queue` to the
+target lane, and claims it in the same locked write. Tasks without `touches`,
+or whose siblings do not declare them, are never moved: the runner cannot prove
+they are conflict-free. The planner emits `touches` for every task, and `-Plan`
+warns when one is missing.
+
 ### Phase 8 auth policy
 
 The Phase 8 data-source authentication chain mixes documentation and code, so
@@ -163,9 +182,11 @@ freshly fetched `origin/main`.
 
 The planner assigns `queue: 1` to implementation work (Phases 5, 7, and 8
 code) and `queue: 2` to Phase 6 setup or Driver Manager work and Phase 8
-documentation/test-spec tasks. The run-mode architect brief carries the
-task's lane, the branch-from-`origin/main` rule, and the `-Checkpoint`
-command against the absolute queue path.
+documentation/test-spec tasks. It also emits `touches` for every task: the
+repo-relative files or directory prefixes the slice will change. A task without
+`touches`, or with a sibling that lacks them, is never rebalanced. The run-mode
+architect brief carries the task's lane, the branch-from-`origin/main` rule,
+and the `-Checkpoint` command against the absolute queue path.
 
 `.claude/agents/queue-planner.md` and `.claude/agents/task-architect.md` are
 harness-guarded, so their planned lane edits are recorded in
