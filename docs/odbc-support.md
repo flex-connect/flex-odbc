@@ -1,0 +1,178 @@
+# ODBC support matrix
+
+flex-odbc targets **ODBC 3.5** conformance (the Microsoft ODBC 3.5
+Programmer's Reference). The host DLL exports 83 entrypoints; a sidecar
+supplies the database-specific work over the configured transport. This page
+groups the entrypoints by use case and records what is supported, partial, or
+not supported. The per-function SQLSTATE rules and test of record are in
+[`conformance-matrix.md`](./conformance-matrix.md); the export list itself is
+[`sdk/abi-tests/exported-symbols.txt`](../sdk/abi-tests/exported-symbols.txt).
+
+## Legend
+
+- **Supported** — implemented and covered by ABI, SDK conformance, replay, or
+  sample tests.
+- **Partial** — implemented with a documented limit: a subset of arguments or
+  types, advisory semantics, or a state that is deferred to a later phase.
+- **Not supported** — not exported, or rejected with `HYC00`/`IM001`.
+
+## Environment and connection lifecycle
+
+| Entrypoint | Status | Notes |
+|---|---|---|
+| `SQLAllocHandle` | Supported | `SQL_HANDLE_ENV` spawns the sidecar; DBC, STMT, and DESC are children. A configuration failure returns a host-only ENV whose stored failure surfaces at connect. |
+| `SQLFreeHandle` | Supported | ENV sends `free_env` and reaps the child; freeing a parent with live children is `HY010`; a stale token is `SQL_INVALID_HANDLE`. |
+| `SQLAllocEnv`, `SQLAllocConnect` | Supported | ODBC 2.x wrappers mapped to `SQLAllocHandle`. |
+| `SQLFreeEnv`, `SQLFreeConnect` | Supported | ODBC 2.x wrappers mapped to `SQLFreeHandle`. |
+| `SQLSetEnvAttr` | Supported | Only `SQL_ATTR_ODBC_VERSION` (`SQL_OV_ODBC2`/`SQL_OV_ODBC3`), set before connections are allocated. |
+
+## Connect and diagnostics
+
+| Entrypoint | Status | Notes |
+|---|---|---|
+| `SQLConnect`, `SQLConnectW` | Supported | Empty DSN is `IM002`; a registered `DSN` is resolved from HKCU then HKLM ODBC.INI and explicit `UID`/`PWD` values win. |
+| `SQLDriverConnect`, `SQLDriverConnectW` | Supported | Full connection string, DSN merge, `OutConnectionString` echo, and prompting. The opt-in Driver Manager smoke tier is pending. |
+| `SQLDisconnect` | Supported | Closes the connection and invalidates its statements and explicit descriptors; the sidecar process stays up. |
+| `SQLEndTran` | Partial | Autocommit-only no-op. `SQL_COMMIT`/`SQL_ROLLBACK` succeed but there is no transaction support; no wire message. |
+| `SQLGetDiagRec`, `SQLGetDiagRecW` | Supported | Per-handle records starting at 1; `SQL_NO_DATA` past the end; truncation is `SQL_SUCCESS_WITH_INFO`. |
+| `SQLGetDiagField`, `SQLGetDiagFieldW` | Supported | `NUMBER`, `RETURNCODE`, `SQLSTATE`, `NATIVE`, and `MESSAGE_TEXT`. The wide form's `BufferLength`/`StringLengthPtr` count bytes. |
+
+## Execute, fetch, and data retrieval
+
+| Entrypoint | Status | Notes |
+|---|---|---|
+| `SQLExecDirect`, `SQLExecDirectW` | Supported | Validates the text, snapshots the APD bindings, and installs the `Result` and first `Page`. |
+| `SQLExecute` | Supported | Re-runs a successful prepare with the current APD bindings; the statement stays re-executable after its cursor closes. |
+| `SQLFetch` | Supported | Forward-only paging over the buffered `Page`; writes column-wise, row-wise, and array bindings. `SQL_GD_BLOCK` is not advertised. |
+| `SQLBindCol` | Supported | Host-local ARD binding written by `SQLFetch`; a null target unbinds. Known-but-deferred C targets bind but convert with `HYC00`. |
+| `SQLGetData` | Supported | `SQL_C_CHAR`/`SQL_C_WCHAR`, the integer family, float/double, bit, and date/time/timestamp targets; character part reads continue, fixed targets are consumed after one read. |
+| `SQLRowCount` | Partial | `-1` for a non-empty SELECT and a direct non-query, `0` for an empty initial page and a prepared non-query. Searched-DML counts are pending. |
+| `SQLFreeStmt` | Supported | `SQL_CLOSE`, `SQL_UNBIND`, `SQL_RESET_PARAMS`, and `SQL_DROP`; `SQL_DROP` frees the handle. |
+| `SQLCloseCursor` | Supported | Host-local; no open cursor is `24000`; closing an executed prepared statement restores its prepared IRD. |
+
+## Prepared statements and parameters
+
+| Entrypoint | Status | Notes |
+|---|---|---|
+| `SQLPrepare`, `SQLPrepareW` | Supported | Installs the IRD and keeps the ARD; an open cursor is `24000`; server-side validation is deferred to `SQLExecute`. |
+| `SQLBindParameter` | Partial | Input parameters only. Output, input/output, and streamed kinds are `HYC00`; the conversion matrix is a subset of the reference. |
+| `SQLNumParams` | Supported | Counts `?` markers in the prepared text, skipping literals, delimited identifiers, and comments. |
+| `SQLDescribeParam` | Supported | Sidecar-backed; `HY010` before a successful prepare; describing after `SQLExecDirect` is `HY010` (deferred). |
+
+## Column metadata
+
+| Entrypoint | Status | Notes |
+|---|---|---|
+| `SQLNumResultCols` | Supported | Host-local IRD count; `HY010` when neither prepared nor executed; the prepared IRD is restored when an executed cursor closes. |
+| `SQLDescribeCol`, `SQLDescribeColW` | Supported | Name, concise type, size, decimal digits, and nullability from the IRD; `07005` for a non-query and `07009` for a bad column. |
+| `SQLColAttribute`, `SQLColAttributeW` | Supported | Numeric and character descriptor fields, including the `SQL_COLUMN_*` aliases and derived `TYPE_NAME`/`DISPLAY_SIZE`/`OCTET_LENGTH`. |
+
+## Catalog functions and driver information
+
+| Entrypoint | Status | Notes |
+|---|---|---|
+| `SQLGetInfo`, `SQLGetInfoW` | Partial | Driver identity, concurrency limit, and `SQL_GETDATA_EXTENSIONS` are host values; `SQL_DBMS_NAME`/`SQL_DBMS_VER` come from the sidecar. Other InfoTypes are `HYC00`. |
+| `SQLGetFunctions` | Supported | Reports the DLL's supported surface, including the Driver Manager's `SQLDataSources`/`SQLDrivers`; individual, ODBC 3.x bitmap, and ODBC 2.x array forms. |
+| `SQLGetTypeInfo`, `SQLGetTypeInfoW` | Supported | The 19 reference columns and seven basic types (`SQL_WVARCHAR`, `SQL_BIT`, `SQL_DECIMAL`, `SQL_INTEGER`, `SQL_DOUBLE`, `SQL_VARCHAR`, `SQL_TYPE_TIMESTAMP`). `SQLGetTypeInfoW` has no character argument; read text through `SQL_C_WCHAR`. |
+| `SQLTables`, `SQLTablesW` | Supported | Sidecar-backed; four filters forwarded verbatim; five reference columns. |
+| `SQLColumns`, `SQLColumnsW` | Supported | Sidecar-backed; literal catalog plus pattern schema/table/column; eighteen reference columns. |
+| `SQLColumnPrivileges`, `SQLColumnPrivilegesW` | Supported | Sidecar-backed; `TableName` required; eight reference columns in reference order. |
+| `SQLPrimaryKeys`, `SQLPrimaryKeysW` | Supported | Sidecar-backed; literal names; `TableName` required; six reference columns. |
+| `SQLForeignKeys`, `SQLForeignKeysW` | Supported | Sidecar-backed; literal names; at least one table name required; fourteen reference columns. |
+| `SQLStatistics`, `SQLStatisticsW` | Supported | Sidecar-backed; `TableName` required; `Unique`/`Reserved` forwarded; thirteen reference columns. |
+| `SQLProcedures`, `SQLProceduresW` | Supported | Sidecar-backed; literal catalog and pattern schema/procedure; eight reference columns. |
+| `SQLProcedureColumns`, `SQLProcedureColumnsW` | Supported | Sidecar-backed; literal catalog and pattern schema/procedure/column; nineteen reference columns. |
+| `SQLTablePrivileges`, `SQLTablePrivilegesW` | Supported | Sidecar-backed; literal catalog and pattern schema/table; seven reference columns. |
+
+## Cursor names and native SQL
+
+| Entrypoint | Status | Notes |
+|---|---|---|
+| `SQLSetCursorName`, `SQLSetCursorNameW` | Supported | Host-local; 128-unit maximum, reserved `SQLCUR`/`SQL_CUR` prefixes, and connection-wide duplicate detection (`3C000`). |
+| `SQLGetCursorName`, `SQLGetCursorNameW` | Supported | Reports the set name or the generated `SQL_CUR`-prefixed default; truncation is `01004`. |
+| `SQLNativeSql`, `SQLNativeSqlW` | Supported | Host-local passthrough: returns the input text unchanged (the driver has no parser or dialect contract). |
+
+## Descriptors
+
+| Entrypoint | Status | Notes |
+|---|---|---|
+| `SQLAllocHandle(SQL_HANDLE_DESC)`, `SQLFreeHandle(SQL_HANDLE_DESC)` | Supported | Explicit connection-scoped descriptors; host-local; freeing the DBC with live descriptors is `HY010`. |
+| `SQLGetDescField`, `SQLGetDescFieldW` | Supported | Header, IRD metadata, ARD/APD binding, and IPD parameter fields over explicit and implicit descriptors. A few captured deviation scenarios remain `PENDING_REPLAY`. |
+| `SQLGetDescRec`, `SQLGetDescRecW` | Supported | Record reads over explicit and implicit descriptors; the captured IRD deviations remain `PENDING_REPLAY`. |
+| `SQLSetDescField`, `SQLSetDescFieldW` | Supported | Header and record writes; the IPD `SQL_DESC_NAME` is read/write per the reference. |
+| `SQLSetDescRec` | Partial | ANSI only (the reference defines no wide form). `SubType` is not stored; an IRD target is `HY016`. |
+| `SQLCopyDesc` | Partial | Copies every field except `SQL_DESC_ALLOC_TYPE`; the `SQL_DESC_DATA_PTR` consistency check (`HY021`) is deferred. |
+
+## Statement and connection attributes
+
+| Entrypoint | Status | Notes |
+|---|---|---|
+| `SQLSetStmtAttr`, `SQLSetStmtAttrW` | Partial | Host-local subset: `SQL_ATTR_MAX_ROWS`, row-wise/array binding headers, `SQL_ATTR_NOSCAN`, `SQL_ATTR_RETRIEVE_DATA`, and fixed-value attributes. Unimplemented values are `HYC00` or substituted with `01S02`. |
+| `SQLGetStmtAttr`, `SQLGetStmtAttrW` | Partial | Reads the stored or substituted value; implicit descriptor tokens at `SQLULEN` width; `SQL_ATTR_ROW_NUMBER` is live. |
+| `SQLSetConnectAttr`, `SQLSetConnectAttrW` | Partial | Host-local subset: access mode, timeouts, quiet mode, packet size (before connect), catalog, and fixed values. Driver Manager attributes and `SQL_ATTR_METADATA_ID` are `HYC00`. |
+| `SQLGetConnectAttr`, `SQLGetConnectAttrW` | Partial | Reads the stored values; unset catalog is `SQL_NO_DATA`; connection-dead reflects open/closed; auto IPD reports 0. |
+
+The two statement attribute wide forms are behaviorally identical to their ANSI
+forms because no accepted statement attribute is character-valued.
+
+## Row-wise and array binding
+
+| Surface | Status | Notes |
+|---|---|---|
+| `SQL_ATTR_ROW_BIND_TYPE`, `SQL_ATTR_ROW_BIND_OFFSET_PTR` | Supported | Store the ARD bind type and offset; `SQLFetch` applies the row-wise stride and offset. |
+| `SQL_ATTR_ROW_ARRAY_SIZE`, `SQL_ATTR_ROW_STATUS_PTR`, `SQL_ATTR_ROWS_FETCHED_PTR` | Supported | Store the ARD array size and IRD output pointers; `SQLFetch` writes a block rowset with per-row statuses and returns `SQL_NO_DATA` only when the next rowset starts past the end. |
+| `SQLGetData` while a block rowset is positioned | Partial | `HY109`, because `SQL_GD_BLOCK` is not advertised. |
+
+## Wide (`SQL...W`) entrypoints
+
+All 29 wide entrypoints are exported. The character-bearing wide forms count
+`SQLWCHAR` (16-bit) units except where the reference counts bytes:
+`SQLColAttributeW`, `SQLGetInfoW`, `SQLGetDiagFieldW`,
+`SQLGetConnectAttrW`, `SQLGetDescFieldW`, `SQLSetDescFieldW`, and
+`SQLSetConnectAttrW.StringLength` use byte counts. `SQLGetTypeInfoW` has no
+character argument.
+
+| Family | Entrypoints | Status |
+|---|---|---|
+| Connect | `SQLConnectW`, `SQLDriverConnectW` | Supported |
+| Execute and prepare | `SQLExecDirectW`, `SQLPrepareW` | Supported |
+| Diagnostics | `SQLGetDiagRecW`, `SQLGetDiagFieldW` | Supported |
+| Cursor names and native SQL | `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW` | Supported |
+| Metadata | `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetInfoW`, `SQLGetTypeInfoW` | Supported |
+| Catalog | `SQLTablesW`, `SQLColumnsW`, `SQLColumnPrivilegesW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLStatisticsW`, `SQLProceduresW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW` | Supported |
+| Descriptors | `SQLGetDescFieldW`, `SQLGetDescRecW`, `SQLSetDescFieldW` | Supported |
+| Attributes | `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW` | Partial (same subset as the ANSI forms) |
+
+## Transport
+
+| Transport | Status | Notes |
+|---|---|---|
+| `pipe` | Supported | Default. One sidecar per environment; length-prefixed protobuf on stdin/stdout. |
+| `grpc` client | Supported | Behind the `grpc` cargo feature; TLS-only remote sidecar with mTLS or bearer-token authentication (ADR 0007, ADR 0008); selected with `transport.type=grpc`. |
+| gRPC server SDK, Rust | Supported | The reference server SDK and end-to-end conformance. |
+| gRPC server SDK, C# and Java | Not supported | Queued. |
+
+## Cancellation
+
+| Entrypoint | Status | Notes |
+|---|---|---|
+| `SQLCancel`, `SQLCancelHandle` | Partial | Out-of-band cancellation with capability negotiation. A connection cancel sends `CancelRequest` and waits for the acknowledgement; a statement cancel is an advisory no-op until sidecar workers can interrupt. No matching operation is `SQL_SUCCESS` with no frame; an unadvertised in-flight operation is `HYC00`. |
+
+## Not supported
+
+These functions are not exported by `flex_odbc.dll`. The Windows Driver Manager
+maps several ODBC 2.x forms to their 3.x equivalents before reaching the
+driver.
+
+| Function | Note |
+|---|---|
+| `SQLBulkOperations`, `SQLSetPos` | No positioned update/delete or bulk operations; the cursor is forward-only. |
+| `SQLMoreResults` | One result set per execute. |
+| `SQLParamData`, `SQLPutData` | No data-at-execution; binding an output or streamed parameter is `HYC00`. |
+| `SQLBrowseConnect` | Not implemented; use `SQLDriverConnect`. |
+| `SQLGetEnvAttr` | Not exported. |
+| `SQLColAttributes`, `SQLGetStmtOption`, `SQLSetStmtOption`, `SQLGetConnectOption`, `SQLSetConnectOption`, `SQLTransact`, `SQLSetParam` | ODBC 2.x forms; not exported (the Driver Manager maps several to the 3.x entrypoints). |
+
+Also out of scope: asynchronous execution (`SQL_ATTR_ASYNC_ENABLE` accepts only
+the off value), `SQL_ATTR_METADATA_ID`, and the ODBC 3.8 streamed parameter
+kinds.
