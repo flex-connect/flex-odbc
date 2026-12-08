@@ -7,7 +7,8 @@
 //! [`compare_rows`](crate::query_baselines::compare_rows).
 
 use flex_odbc::odbc::convert::types::{
-    SQL_C_BIT, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_WCHAR, c_type_size,
+    SQL_C_BIT, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
+    c_type_size,
 };
 use flex_odbc::odbc::{
     SQL_DESC_COUNT, SQL_DESC_DISPLAY_SIZE, SQL_DESC_NAME, SQL_ERROR, SQL_HANDLE_DBC,
@@ -96,7 +97,23 @@ pub fn run_coverage(
     check_mixed_binding(manager, dbc, customer_types)?;
     println!("PASS  query (mixed binding)");
 
+    check_timestamp_binding(manager, dbc, customer_types)?;
+    println!("PASS  query (timestamp binding)");
+
     Ok(())
+}
+
+/// The `SQL_TIMESTAMP_STRUCT` layout `SQLBindCol(SQL_C_TYPE_TIMESTAMP)` fills.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct TimestampStruct {
+    year: i16,
+    month: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    fraction: u32,
 }
 
 /// A statement handle freed when the scenario ends, including on failure.
@@ -673,6 +690,74 @@ fn check_mixed_binding(
 
     compare_rows(&rows, &case.expected, case.ordered)
         .map_err(|error| Failure::mismatch("SQLFetch(customer_types, mixed)", error))
+}
+
+/// `SQLBindCol(SQL_C_TYPE_TIMESTAMP)` reaches the driver unchanged on a 3.x DM.
+fn check_timestamp_binding(
+    manager: &DriverManager,
+    dbc: SQLHANDLE,
+    case: &QueryCase,
+) -> Result<(), Failure> {
+    let stmt = Statement::allocate(manager, dbc)?;
+    let handle = stmt.handle;
+
+    let step = "SQLExecDirect(customer_types, timestamp binding)";
+    expect_pass(
+        manager,
+        step,
+        handle,
+        manager.exec_direct(handle, case.sql.as_bytes()),
+    )?;
+
+    let mut timestamp = TimestampStruct::default();
+    let mut indicator: SQLLEN = 0;
+    // SAFETY: the binding writes exactly the struct's 16 bytes, and the struct
+    // is `repr(C)`. The struct outlives the binding and the fetch.
+    let buffer = unsafe {
+        std::slice::from_raw_parts_mut(
+            (&mut timestamp as *mut TimestampStruct).cast::<u8>(),
+            std::mem::size_of::<TimestampStruct>(),
+        )
+    };
+
+    let step = "SQLBindCol(customer_types, created_at, SQL_C_TYPE_TIMESTAMP)";
+    let return_code = manager.bind_col(handle, 4, SQL_C_TYPE_TIMESTAMP, buffer, 16, &mut indicator);
+    expect_pass(manager, step, handle, return_code)?;
+
+    let step = "SQLFetch(customer_types, timestamp binding)";
+    let return_code = manager.fetch(handle);
+    if return_code == SQL_NO_DATA {
+        return Err(Failure::mismatch(
+            step,
+            "the first SQLFetch returned SQL_NO_DATA",
+        ));
+    }
+    expect_pass(manager, step, handle, return_code)?;
+
+    if indicator != 16 {
+        return Err(Failure::mismatch(
+            step,
+            format!("expected an indicator of 16, got {indicator}"),
+        ));
+    }
+
+    let expected = TimestampStruct {
+        year: 2023,
+        month: 1,
+        day: 15,
+        hour: 10,
+        minute: 30,
+        second: 0,
+        fraction: 0,
+    };
+    if timestamp != expected {
+        return Err(Failure::mismatch(
+            step,
+            format!("expected {expected:?}, got {timestamp:?}"),
+        ));
+    }
+
+    Ok(())
 }
 
 /// Every text row, reading each column with the part-read loop.
