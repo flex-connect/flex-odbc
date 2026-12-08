@@ -111,6 +111,7 @@ runner or a pre-provisioned DSN. Record this choice in the task notes.
 - Self-hosted runner images, branch-protection settings, and GitHub
   organization configuration beyond naming the check.
 - unixODBC (issue #4).
-- The DM 3.x classification path, the config-failure diagnostic path, and any
-  driver or host behavior change.
+- The config-failure diagnostic path and any driver or host behavior change.
+  The DM 3.x classification path is covered separately by
+  `docs/test-specs/phase-6/dm-3x-classification.md`.
 - `-SetupSmoke`; it stays interactive and out of CI.
