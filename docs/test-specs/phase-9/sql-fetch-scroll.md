@@ -460,8 +460,9 @@ Rows-fetched rule (verbatim):
 > fetched buffer is set to 0.
 
 `SQLFetch`'s SQLSTATE table matches `SQLFetchScroll`'s for the states this
-spec exercises (`01004`, `01S01`, `24000`, `HY010`, `HY106`); its `HY010`
-description includes the mixing rule with `SQLExtendedFetch`.
+spec exercises (`01004`, `01S01`, `24000`, `HY010`); `HY106` is
+`SQLFetchScroll`-only. Its `HY010` description includes the mixing rule with
+`SQLExtendedFetch`.
 
 ## Expected outcomes
 

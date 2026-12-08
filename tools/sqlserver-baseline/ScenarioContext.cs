@@ -5178,7 +5178,7 @@ internal sealed class ScenarioContext
             IntPtr data = binding.Data + bindOffset;
             int allocation = Math.Max(binding.Allocation - bindOffset, 0);
             long? indicator = binding.HasIndicator
-                ? Marshal.ReadIntPtr(binding.Indicator).ToInt64()
+                ? Marshal.ReadIntPtr(binding.Indicator + bindOffset).ToInt64()
                 : null;
             entry["indicator"] = indicator;
             if (indicator == Odbc.SQL_NULL_DATA)

@@ -2965,15 +2965,17 @@ driver behavior to resolve an item silently.
   case is `HY109` in both.
 - Expected: [SQLGetData](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17)
   and ADR 0010 decision 5.
-- Needed: advertise `SQL_GD_BLOCK` and implement block-position reads before
-  this can succeed; the scenario stays in `PENDING_REPLAY` as a permanent
-  capture deviation (`fetch_scroll_get_data_scrollable_rowset_two`).
+- Needed: nothing; flex follows ADR 0010 decision 5, and the scenario stays in
+  `PENDING_REPLAY` as a permanent capture deviation
+  (`fetch_scroll_get_data_scrollable_rowset_two`).
 
 ### 2026-12-08 — SQLSRV32 accepts native keyset/dynamic cursors, concurrency, bookmarks, and sensitivity — open
 - Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
 - Observed: SQLSRV32 accepts `SQL_CURSOR_KEYSET_DRIVEN`/`SQL_CURSOR_DYNAMIC`,
   `SQL_CONCUR_VALUES`/`SQL_CONCUR_LOCK`, `SQL_UB_VARIABLE`, and both
-  sensitivity values natively. Flex supports only the read-only insensitive
+  sensitivity values natively, and reads `SQL_ATTR_CURSOR_TYPE` back as 1
+  (keyset-driven) after `SQL_SCROLLABLE` and 0 (forward-only) after
+  `SQL_NONSCROLLABLE`. Flex supports only the read-only insensitive
   static cursor, so it substitutes with `01S02` or returns `HYC00` as ADR 0010
   requires (see the earlier keyset/dynamic, bookmark, and sensitive/updatable
   entries). The affected scenarios are in `PENDING_REPLAY`.
@@ -2995,7 +2997,7 @@ driver behavior to resolve an item silently.
 - Observed: SQLSRV32 reports its own `SQL_SCROLL_OPTIONS` (23),
   `SQL_SCROLL_CONCURRENCY` (15), `SQL_FETCH_DIRECTION` (191),
   `SQL_STATIC_SENSITIVITY` (10517887), nonzero keyset/dynamic attribute
-  masks, and `SQL_CB_PRESERVE` for commit/rollback. ADR 0010 section 8 makes
+  masks, and `SQL_CB_CLOSE` (1) for commit/rollback. ADR 0010 section 8 makes
   flex report the connected sidecar's capability-gated values, so the
   `get_info_*` scenarios are permanent `PENDING_REPLAY` capture deviations.
 - Expected: [SQLGetInfo](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
