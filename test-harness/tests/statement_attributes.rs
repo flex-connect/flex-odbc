@@ -347,7 +347,7 @@ fn statement_attributes() {
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S02", "keyset cursor");
     assert_eq!(
         get_uinteger(stmt, SQL_ATTR_CURSOR_TYPE),
-        (SQL_SUCCESS, SQL_CURSOR_FORWARD_ONLY as SQLUINTEGER)
+        (SQL_SUCCESS, SQL_CURSOR_STATIC as SQLUINTEGER)
     );
 
     assert_eq!(

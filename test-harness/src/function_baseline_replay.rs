@@ -135,6 +135,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLGetCursorName",
     "SQLGetCursorNameW",
     "SQLFetch",
+    "SQLFetchScroll",
     "SQLBindCol",
     "SQLGetData",
     "SQLNumResultCols",
@@ -379,27 +380,15 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     ),
     (
         "set_cursor_type_keyset",
-        "permanent capture deviation: SQLSRV32 supports keyset-driven cursors natively; flex substitutes the requested keyset-driven type with forward-only today and returns 01S02, with static the ADR 0010 target when the sidecar supports it (docs/deferred.md)",
+        "permanent capture deviation: SQLSRV32 supports keyset-driven cursors natively; flex per ADR 0010 substitutes the requested keyset-driven type with static when the sidecar supports it and returns 01S02 (docs/deferred.md)",
     ),
     (
         "set_cursor_type_dynamic",
-        "permanent capture deviation: SQLSRV32 supports dynamic cursors natively; flex substitutes the requested dynamic type with forward-only today and returns 01S02, with static the ADR 0010 target when the sidecar supports it (docs/deferred.md)",
-    ),
-    (
-        "set_cursor_scrollable_consistency",
-        "permanent capture deviation: SQLSRV32 reads SQL_ATTR_CURSOR_TYPE back as keyset-driven after SQL_SCROLLABLE and forward-only after SQL_NONSCROLLABLE; flex per ADR 0010 implies static and forward-only, and the capture cannot assert those values (docs/deferred.md)",
-    ),
-    (
-        "set_cursor_sensitivity_insensitive",
-        "the host returns HYC00 for SQL_SENSITIVITY_INSENSITIVE; the capture accepts the value until Phase 9 (ADR 0010)",
+        "permanent capture deviation: SQLSRV32 supports dynamic cursors natively; flex per ADR 0010 substitutes the requested dynamic type with static when the sidecar supports it and returns 01S02 (docs/deferred.md)",
     ),
     (
         "set_cursor_sensitivity_sensitive",
         "permanent capture deviation: SQLSRV32 accepts SQL_SENSITIVITY_SENSITIVE; flex per ADR 0010 returns HYC00 (docs/deferred.md)",
-    ),
-    (
-        "set_concurrency_read_only",
-        "the host reads SQL_ATTR_CURSOR_SENSITIVITY back as SQL_UNSPECIFIED; the capture reads SQL_INSENSITIVE, which ADR 0010's consistency table requires",
     ),
     (
         "set_concurrency_values",
@@ -410,40 +399,12 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "permanent capture deviation: SQLSRV32 supports SQL_CONCUR_LOCK natively; flex per ADR 0010 substitutes read-only with 01S02 (docs/deferred.md)",
     ),
     (
-        "set_keyset_size_positive",
-        "SQL_ATTR_KEYSET_SIZE is not implemented in the host (HY092); the capture returns 01S02, substitutes 0, and reads back 0 until Phase 9 (ADR 0010)",
-    ),
-    (
-        "set_keyset_size_zero",
-        "SQL_ATTR_KEYSET_SIZE is not implemented in the host (HY092); the capture accepts 0 and reads it back until Phase 9 (ADR 0010)",
-    ),
-    (
         "set_use_bookmarks_on",
         "permanent capture deviation: SQLSRV32 accepts SQL_UB_VARIABLE; flex per ADR 0010 returns HYC00 (docs/deferred.md)",
     ),
     (
         "get_cursor_attrs_defaults",
         "known capture/host deviation: the default SQL_ATTR_CURSOR_SENSITIVITY is 1 in SQLSRV32 and 0 (SQL_UNSPECIFIED) in the reference; the host follows the reference (docs/deferred.md)",
-    ),
-    (
-        "rows_size_alias",
-        "permanent capture deviation: SQLSRV32 keeps SQL_ROWSET_SIZE separate from SQL_ATTR_ROW_ARRAY_SIZE; flex per ADR 0010 decision 7 aliases them, and the capture cannot assert the alias values (docs/deferred.md)",
-    ),
-    (
-        "get_info_scroll_options_and_limits",
-        "permanent capture deviation: SQLSRV32 reports its own cursor capabilities; flex per ADR 0010 section 8 reports the connected sidecar's capability-gated values (docs/deferred.md)",
-    ),
-    (
-        "get_info_cursor_attributes_forward_static",
-        "permanent capture deviation: SQLSRV32 reports its own cursor capabilities; flex per ADR 0010 section 8 reports the connected sidecar's capability-gated values (docs/deferred.md)",
-    ),
-    (
-        "get_info_cursor_attributes_keyset_dynamic",
-        "permanent capture deviation: SQLSRV32 reports its own cursor capabilities; flex per ADR 0010 section 8 reports the connected sidecar's capability-gated values (docs/deferred.md)",
-    ),
-    (
-        "get_info_cursor_behavior",
-        "permanent capture deviation: SQLSRV32 reports its own cursor capabilities; flex per ADR 0010 section 8 reports the connected sidecar's capability-gated values (docs/deferred.md)",
     ),
     (
         "fetch_scroll_rows_fetched_zero_no_data",
@@ -1018,6 +979,57 @@ fn execute_step(
                 result,
             })
         }
+        "SQLFetchScroll" => {
+            expect_arg(step, "handle", "stmt")?;
+            let orientation = fetch_orientation_code(arg_str(step, "orientation")?)?;
+            let offset = arg_i64(step, "offset")?;
+            let offset = SQLLEN::try_from(offset)
+                .map_err(|_| format!("step '{}': offset {offset} is outside SQLLEN", step.id))?;
+            let (return_code, bindings, rows_fetched, statuses) =
+                driver.fetch_scroll(state.stmt, orientation, offset);
+            let success = return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO;
+            let wants = |field: &str| {
+                step.result
+                    .as_ref()
+                    .is_some_and(|result| result.get(field).is_some())
+            };
+            let result = success.then(|| {
+                let mut object = serde_json::Map::new();
+                if wants("bindings") {
+                    object.insert("bindings".to_owned(), bound_result(&bindings));
+                }
+                if wants("rowsFetched") {
+                    object.insert(
+                        "rowsFetched".to_owned(),
+                        serde_json::json!(rows_fetched.unwrap_or(0)),
+                    );
+                }
+                if wants("rowStatus") {
+                    object.insert(
+                        "rowStatus".to_owned(),
+                        serde_json::json!(
+                            statuses
+                                .iter()
+                                .map(|status| row_status_symbol(*status))
+                                .collect::<Vec<_>>()
+                        ),
+                    );
+                }
+                serde_json::Value::Object(object)
+            });
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_STMT, state.stmt, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
+        }
         "SQLBindCol" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
             let column = arg_i64(step, "column")?;
@@ -1235,17 +1247,39 @@ fn execute_step(
         "SQLSetStmtAttr" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
             let attribute = statement_attribute_code(arg_str(step, "attribute")?)?;
-            let value = match step.args.get("value") {
-                Some(serde_json::Value::String(text)) => match text.as_str() {
-                    "null" => None,
-                    "desc" => Some(state.desc),
-                    other => {
-                        return Err(format!(
-                            "step '{}': unknown SQLSetStmtAttr value '{other}'",
-                            step.id
-                        ));
+            // The rowset output pointers and the row-wise bind offset hold
+            // host-owned cells the runner must retain and inspect.
+            if let Some(serde_json::Value::String(kind)) = step.args.get("value") {
+                let return_code = match kind.as_str() {
+                    "rowStatus" => driver.set_stmt_attr_row_status_ptr(handle),
+                    "rowsFetched" => driver.set_stmt_attr_rows_fetched_ptr(handle),
+                    "bindOffset" => {
+                        let offset = step
+                            .args
+                            .get("offset")
+                            .and_then(serde_json::Value::as_i64)
+                            .unwrap_or(0);
+                        let offset = isize::try_from(offset)
+                            .map_err(|_| format!("step '{}': offset is outside isize", step.id))?;
+                        driver.set_stmt_attr_row_bind_offset_ptr(handle, offset)
                     }
-                },
+                    _ => {
+                        let value = match kind.as_str() {
+                            "null" => None,
+                            "desc" => Some(state.desc),
+                            other => {
+                                return Err(format!(
+                                    "step '{}': unknown SQLSetStmtAttr value '{other}'",
+                                    step.id
+                                ));
+                            }
+                        };
+                        driver.set_stmt_attr_handle(handle, attribute, value)
+                    }
+                };
+                return Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick));
+            }
+            let value = match step.args.get("value") {
                 Some(serde_json::Value::Number(number)) => {
                     let number = number.as_i64().ok_or_else(|| {
                         format!("step '{}': SQLSetStmtAttr value is not an integer", step.id)
@@ -2472,7 +2506,10 @@ fn statement_attribute_code(name: &str) -> Result<SQLINTEGER, String> {
         "SQL_ATTR_CONCURRENCY" => Ok(SQL_ATTR_CONCURRENCY),
         "SQL_ATTR_USE_BOOKMARKS" => Ok(SQL_ATTR_USE_BOOKMARKS),
         "SQL_ATTR_ROW_BIND_TYPE" => Ok(SQL_ATTR_ROW_BIND_TYPE),
+        "SQL_ATTR_ROW_BIND_OFFSET_PTR" => Ok(crate::SQL_ATTR_ROW_BIND_OFFSET_PTR),
         "SQL_ATTR_ROW_ARRAY_SIZE" => Ok(SQL_ATTR_ROW_ARRAY_SIZE),
+        "SQL_ATTR_ROW_STATUS_PTR" => Ok(crate::SQL_ATTR_ROW_STATUS_PTR),
+        "SQL_ATTR_ROWS_FETCHED_PTR" => Ok(crate::SQL_ATTR_ROWS_FETCHED_PTR),
         "SQL_ATTR_MAX_ROWS" => Ok(SQL_ATTR_MAX_ROWS),
         "SQL_ATTR_ROW_NUMBER" => Ok(SQL_ATTR_ROW_NUMBER),
         "SQL_ATTR_CURSOR_SCROLLABLE" => Ok(SQL_ATTR_CURSOR_SCROLLABLE),
@@ -2480,6 +2517,39 @@ fn statement_attribute_code(name: &str) -> Result<SQLINTEGER, String> {
         "SQL_ATTR_KEYSET_SIZE" => Ok(SQL_ATTR_KEYSET_SIZE),
         "SQL_ROWSET_SIZE" => Ok(SQL_ROWSET_SIZE),
         other => Err(format!("unknown statement attribute '{other}'")),
+    }
+}
+
+/// Map a captured `SQLFetchScroll` orientation symbol onto its value.
+fn fetch_orientation_code(name: &str) -> Result<SQLSMALLINT, String> {
+    match name {
+        "SQL_FETCH_NEXT" => Ok(crate::SQL_FETCH_NEXT),
+        "SQL_FETCH_PRIOR" => Ok(crate::SQL_FETCH_PRIOR),
+        "SQL_FETCH_FIRST" => Ok(crate::SQL_FETCH_FIRST),
+        "SQL_FETCH_LAST" => Ok(crate::SQL_FETCH_LAST),
+        "SQL_FETCH_ABSOLUTE" => Ok(crate::SQL_FETCH_ABSOLUTE),
+        "SQL_FETCH_RELATIVE" => Ok(crate::SQL_FETCH_RELATIVE),
+        "SQL_FETCH_BOOKMARK" => Ok(crate::SQL_FETCH_BOOKMARK),
+        "SQL_FETCH_RESUME" => Ok(crate::SQL_FETCH_RESUME),
+        other => {
+            let number = other
+                .strip_prefix("FetchOrientation(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .ok_or_else(|| format!("unknown fetch orientation '{other}'"))?;
+            number
+                .parse::<SQLSMALLINT>()
+                .map_err(|_| format!("fetch orientation '{other}' is outside SQLSMALLINT"))
+        }
+    }
+}
+
+/// Map a row status value onto its captured symbol.
+fn row_status_symbol(status: SQLUSMALLINT) -> &'static str {
+    match status {
+        crate::SQL_ROW_SUCCESS => "SQL_ROW_SUCCESS",
+        crate::SQL_ROW_SUCCESS_WITH_INFO => "SQL_ROW_SUCCESS_WITH_INFO",
+        crate::SQL_ROW_ERROR => "SQL_ROW_ERROR",
+        _ => "SQL_ROW_NOROW",
     }
 }
 
@@ -2693,6 +2763,20 @@ fn info_type_code(name: &str) -> Result<SQLUSMALLINT, String> {
         "SQL_ROW_UPDATES" => Ok(11),
         "SQL_STRING_FUNCTIONS" => Ok(50),
         "SQL_ASYNC_MODE" => Ok(10021),
+        "SQL_SCROLL_OPTIONS" => Ok(crate::SQL_SCROLL_OPTIONS),
+        "SQL_SCROLL_CONCURRENCY" => Ok(crate::SQL_SCROLL_CONCURRENCY),
+        "SQL_FETCH_DIRECTION" => Ok(crate::SQL_FETCH_DIRECTION),
+        "SQL_STATIC_SENSITIVITY" => Ok(crate::SQL_STATIC_SENSITIVITY),
+        "SQL_CURSOR_COMMIT_BEHAVIOR" => Ok(crate::SQL_CURSOR_COMMIT_BEHAVIOR),
+        "SQL_CURSOR_ROLLBACK_BEHAVIOR" => Ok(crate::SQL_CURSOR_ROLLBACK_BEHAVIOR),
+        "SQL_DYNAMIC_CURSOR_ATTRIBUTES1" => Ok(crate::SQL_DYNAMIC_CURSOR_ATTRIBUTES1),
+        "SQL_DYNAMIC_CURSOR_ATTRIBUTES2" => Ok(crate::SQL_DYNAMIC_CURSOR_ATTRIBUTES2),
+        "SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1" => Ok(crate::SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1),
+        "SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2" => Ok(crate::SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2),
+        "SQL_KEYSET_CURSOR_ATTRIBUTES1" => Ok(crate::SQL_KEYSET_CURSOR_ATTRIBUTES1),
+        "SQL_KEYSET_CURSOR_ATTRIBUTES2" => Ok(crate::SQL_KEYSET_CURSOR_ATTRIBUTES2),
+        "SQL_STATIC_CURSOR_ATTRIBUTES1" => Ok(crate::SQL_STATIC_CURSOR_ATTRIBUTES1),
+        "SQL_STATIC_CURSOR_ATTRIBUTES2" => Ok(crate::SQL_STATIC_CURSOR_ATTRIBUTES2),
         other => {
             let number = other
                 .strip_prefix("InfoType(")
@@ -2751,6 +2835,31 @@ fn get_info_result(
                         bytes[7],
                     ])
                 })
+                .unwrap_or(0);
+            serde_json::json!({ "value": value, "stringLength": string_length })
+        }
+        crate::SQL_SCROLL_OPTIONS
+        | crate::SQL_SCROLL_CONCURRENCY
+        | crate::SQL_FETCH_DIRECTION
+        | crate::SQL_STATIC_SENSITIVITY
+        | crate::SQL_DYNAMIC_CURSOR_ATTRIBUTES1
+        | crate::SQL_DYNAMIC_CURSOR_ATTRIBUTES2
+        | crate::SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1
+        | crate::SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2
+        | crate::SQL_KEYSET_CURSOR_ATTRIBUTES1
+        | crate::SQL_KEYSET_CURSOR_ATTRIBUTES2
+        | crate::SQL_STATIC_CURSOR_ATTRIBUTES1
+        | crate::SQL_STATIC_CURSOR_ATTRIBUTES2 => {
+            let value = bytes
+                .get(..4)
+                .map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+                .unwrap_or(0);
+            serde_json::json!({ "value": value, "stringLength": string_length })
+        }
+        crate::SQL_CURSOR_COMMIT_BEHAVIOR | crate::SQL_CURSOR_ROLLBACK_BEHAVIOR => {
+            let value = bytes
+                .get(..2)
+                .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
                 .unwrap_or(0);
             serde_json::json!({ "value": value, "stringLength": string_length })
         }
@@ -3343,8 +3452,30 @@ mod tests {
                 "fetch_before_exec_direct",
                 "fetch_before_execute",
                 "fetch_empty_result_set",
+                "fetch_scroll_absolute_non_scrollable",
+                "fetch_scroll_before_execute",
+                "fetch_scroll_executed_no_result",
                 "fetch_scroll_get_data_forward_only_rowset_two",
+                "fetch_scroll_mix_fetch_and_scroll",
+                "fetch_scroll_next_forward_only",
+                "fetch_scroll_prior_forward_only",
+                "fetch_scroll_row_array_partial",
+                "fetch_scroll_row_bind_offset",
                 "fetch_scroll_row_bind_type",
+                "fetch_scroll_row_number",
+                "fetch_scroll_static_absolute",
+                "fetch_scroll_static_absolute_negative",
+                "fetch_scroll_static_absolute_zero",
+                "fetch_scroll_static_bookmark_off",
+                "fetch_scroll_static_first",
+                "fetch_scroll_static_last",
+                "fetch_scroll_static_next",
+                "fetch_scroll_static_prior",
+                "fetch_scroll_static_prior_overlap",
+                "fetch_scroll_static_relative",
+                "fetch_scroll_static_relative_overlap",
+                "fetch_scroll_static_resume",
+                "fetch_scroll_static_unknown_orientation",
                 "fetch_until_end",
                 "free_dbc_with_live_desc",
                 "free_dbc_with_live_stmt",
@@ -3479,6 +3610,9 @@ mod tests {
                 "get_functions_unsupported",
                 "get_info_active_statements",
                 "get_info_buffer_length_zero",
+                "get_info_cursor_attributes_forward_static",
+                "get_info_cursor_attributes_keyset_dynamic",
+                "get_info_cursor_behavior",
                 "get_info_dbms_name",
                 "get_info_dbms_ver",
                 "get_info_default_async_mode",
@@ -3495,6 +3629,7 @@ mod tests {
                 "get_info_max_concurrent_activities",
                 "get_info_name_truncated",
                 "get_info_null_info_value",
+                "get_info_scroll_options_and_limits",
                 "get_stmt_attr_implicit_descriptor_handles",
                 "get_type_info_after_disconnect",
                 "get_type_info_after_prepare",
@@ -3564,6 +3699,8 @@ mod tests {
                 "row_count_before_execute",
                 "row_count_empty_result_set",
                 "row_count_for_select",
+                "rows_size_alias",
+                "set_concurrency_read_only",
                 "set_cursor_attr_state_gates",
                 "set_cursor_name_after_close_cursor",
                 "set_cursor_name_after_free_stmt_close",
@@ -3601,6 +3738,8 @@ mod tests {
                 "set_cursor_name_w_prepared_statement",
                 "set_cursor_name_w_sql_cur_prefix",
                 "set_cursor_name_w_sqlcur_prefix",
+                "set_cursor_scrollable_consistency",
+                "set_cursor_sensitivity_insensitive",
                 "set_cursor_type_invalid",
                 "set_cursor_type_prepared",
                 "set_cursor_type_static",
@@ -3638,6 +3777,8 @@ mod tests {
                 "set_env_attr_after_alloc_connect",
                 "set_env_attr_invalid_value",
                 "set_env_attr_valid_odbc3",
+                "set_keyset_size_positive",
+                "set_keyset_size_zero",
                 "set_stmt_attr_implicit_descriptors_read_only",
                 "set_use_bookmarks_invalid",
                 "sql_column_privileges_after_disconnect",

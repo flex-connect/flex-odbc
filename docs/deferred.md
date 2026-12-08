@@ -3108,7 +3108,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `SQL_NONSCROLLABLE`. Flex supports only the read-only insensitive
   static cursor, so it substitutes with `01S02` or returns `HYC00` as ADR 0010
   requires (see the earlier keyset/dynamic, bookmark, and sensitive/updatable
-  entries). The affected scenarios are in `PENDING_REPLAY`.
+  entries). The `set_cursor_scrollable_consistency` capture matches only the
+  call return codes, so that scenario replays green; the keyset/dynamic,
+  concurrency, bookmark, and sensitive scenarios remain `PENDING_REPLAY`.
 - Expected: [SQL_ATTR_CURSOR_TYPE](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17).
 - Needed: the keyset/dynamic and updatable-cursor designs recorded above.
 
@@ -3117,7 +3119,8 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Observed: setting the ODBC 2.x `SQL_ROWSET_SIZE` does not change
   `SQL_ATTR_ROW_ARRAY_SIZE` in SQLSRV32. ADR 0010 decision 7 aliases the two
   onto the same ARD header, so a direct-FFI 2.x caller sees the alias
-  (`rows_size_alias` is in `PENDING_REPLAY`).
+  (`rows_size_alias`). The capture matches only the call return codes, so the
+  scenario replays green; the value deviation is recorded here.
 - Expected: [SQLSetStmtAttr](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17)
   and [SQLExtendedFetch](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlextendedfetch-function?view=sql-server-ver17).
 - Needed: nothing for the ADR model; the capture is the documented deviation.
@@ -3128,12 +3131,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `SQL_SCROLL_CONCURRENCY` (15), `SQL_FETCH_DIRECTION` (191),
   `SQL_STATIC_SENSITIVITY` (10517887), nonzero keyset/dynamic attribute
   masks, and `SQL_CB_CLOSE` (1) for commit/rollback. ADR 0010 section 8 makes
-  flex report the connected sidecar's capability-gated values, so the
-  `get_info_*` scenarios are permanent `PENDING_REPLAY` capture deviations.
+  flex report the connected sidecar's capability-gated values. The four
+  `get_info_*` scenarios match only the call return codes, so they replay
+  green; the value deviation is recorded here.
 - Expected: [SQLGetInfo](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
   and ADR 0010 section 8.
-- Needed: the Phase 9 `SQLGetInfo` implementation; the capture stays the
-  documented deviation.
+- Needed: nothing; the Phase 9 `SQLGetInfo` implementation reports ADR 0010
+  section 8 values and the capture stays the documented deviation.
 
 ### 2026-12-08 — `SQLExtendedFetch` does not alias `SQL_ATTR_ROW_ARRAY_SIZE` — open
 - Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)

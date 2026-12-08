@@ -172,7 +172,7 @@ reply posts its own `sql_state`. The full table is ADR 0009 decision 8.
   `ffi/connection.rs`, `ffi/statement.rs`, `ffi/allocation.rs`,
   `handles/env.rs`, `handles/connection.rs`, and `handles/statement.rs`.
   Statement-scoped entrypoints (`SQLPrepare`, `SQLExecDirect`, `SQLExecute`,
-  `SQLFetch`, `SQLBindCol`, `SQLBindParameter`, `SQLGetData`, `SQLNumParams`,
+  `SQLFetch`, `SQLFetchScroll`, `SQLBindCol`, `SQLBindParameter`, `SQLGetData`, `SQLNumParams`,
   `SQLDescribeParam`, `SQLNumResultCols`, `SQLDescribeCol`,
   `SQLColAttribute`, `SQLRowCount`, `SQLFreeStmt`, `SQLCloseCursor`,
   `SQLGetDescField`, `SQLGetDescFieldW`, `SQLGetDescRec`, `SQLSetDescField`,
@@ -328,7 +328,7 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 104 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 99 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
 
-`docs/conformance-matrix.md` maps each of the 86 exports to the SQLSTATEs and
+`docs/conformance-matrix.md` maps each of the 87 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
 The Phase 8 authentication tiers have no SQL Server capture; the frozen contract

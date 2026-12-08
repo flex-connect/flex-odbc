@@ -38,6 +38,7 @@ SQLNativeSqlW
 SQLCancel
 SQLCancelHandle
 SQLFetch direct
+SQLFetchScroll
 SQLBindCol
 SQLBindParameter
 SQLGetData direct

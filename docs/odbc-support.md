@@ -47,7 +47,8 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 |---|---|---|
 | `SQLExecDirect`, `SQLExecDirectW` | Supported | Validates the text, snapshots the APD bindings, and installs the `Result` and first `Page`. |
 | `SQLExecute` | Supported | Re-runs a successful prepare with the current APD bindings; the statement stays re-executable after its cursor closes. |
-| `SQLFetch` | Supported | Forward-only paging over the buffered `Page`; writes column-wise, row-wise, and array bindings. Forward-only is the default cursor type; scrollable static cursors and `SQLFetchScroll` are designed in ADR 0010 but not exported. `SQL_GD_BLOCK` is not advertised. |
+| `SQLFetch` | Supported | `SQLFetchScroll(SQL_FETCH_NEXT)` for an open cursor; forward-only paging over the buffered `Page`, and absolute-position paging over a static snapshot. Writes column-wise, row-wise, and array bindings. Forward-only is the default cursor type; a static/insensitive cursor is available when the sidecar advertises `supports_static_cursor`. `SQL_GD_BLOCK` is not advertised. |
+| `SQLFetchScroll` | Supported | Positions and fetches a rowset with `NEXT`, `PRIOR`, `FIRST`, `LAST`, `ABSOLUTE`, and `RELATIVE`; forward-only and non-scrollable cursors reject every non-NEXT orientation with `HY106`. Resolves the reference's positioning rules in the host and requests an absolute page from the sidecar's static snapshot, writes the row status and rows-fetched arrays, and reports `01S06` when a rowset overlaps the start. `SQL_FETCH_BOOKMARK` (bookmarks off), `SQL_FETCH_RESUME`, and an undefined orientation are `HY106`; an executed statement with no result set is `24000`. |
 | `SQLBindCol` | Supported | Host-local ARD binding written by `SQLFetch`; a null target unbinds. Known-but-deferred C targets bind but convert with `HYC00`. |
 | `SQLGetData` | Supported | `SQL_C_CHAR`/`SQL_C_WCHAR`, the integer family, float/double, bit, and date/time/timestamp targets; character part reads continue, fixed targets are consumed after one read. |
 | `SQLRowCount` | Partial | `-1` for a non-empty SELECT and a direct non-query, `0` for an empty initial page and a prepared non-query. Searched-DML counts are pending. |
@@ -75,7 +76,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 
 | Entrypoint | Status | Notes |
 |---|---|---|
-| `SQLGetInfo`, `SQLGetInfoW` | Partial | Driver identity, concurrency limit, and `SQL_GETDATA_EXTENSIONS` are host values; `SQL_DBMS_NAME`/`SQL_DBMS_VER` come from the sidecar. Every other ODBC 3.5-defined InfoType returns the reference default at its named width; ODBC-reserved-undefined values are `HY096` and unsupported driver-specific values are `HYC00`. |
+| `SQLGetInfo`, `SQLGetInfoW` | Partial | Driver identity, concurrency limit, `SQL_GETDATA_EXTENSIONS`, and the cursor surface (`SQL_SCROLL_OPTIONS`, `SQL_SCROLL_CONCURRENCY`, `SQL_FETCH_DIRECTION`, `SQL_STATIC_SENSITIVITY`, `SQL_ROW_UPDATES`, the cursor-attribute bitmasks, and the commit/rollback behaviors) are host values gated by the connected sidecar's static-cursor capability; `SQL_DBMS_NAME`/`SQL_DBMS_VER` come from the sidecar. Every other ODBC 3.5-defined InfoType returns the reference default at its named width; ODBC-reserved-undefined values are `HY096` and unsupported driver-specific values are `HYC00`. |
 | `SQLGetFunctions` | Supported | Reports the DLL's supported surface, including the Driver Manager's `SQLDataSources`/`SQLDrivers`; individual, ODBC 3.x bitmap, and ODBC 2.x array forms. |
 | `SQLGetTypeInfo`, `SQLGetTypeInfoW` | Supported | The 19 reference columns and seven basic types (`SQL_WVARCHAR`, `SQL_BIT`, `SQL_DECIMAL`, `SQL_INTEGER`, `SQL_DOUBLE`, `SQL_VARCHAR`, `SQL_TYPE_TIMESTAMP`). `SQLGetTypeInfoW` has no character argument; read text through `SQL_C_WCHAR`. |
 | `SQLTables`, `SQLTablesW` | Supported | Sidecar-backed; four filters forwarded verbatim; five reference columns. |
@@ -112,7 +113,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 
 | Entrypoint | Status | Notes |
 |---|---|---|
-| `SQLSetStmtAttr`, `SQLSetStmtAttrW` | Partial | Host-local subset: `SQL_ATTR_MAX_ROWS`, row-wise/array binding headers, `SQL_ATTR_NOSCAN`, `SQL_ATTR_RETRIEVE_DATA`, and fixed-value attributes. Unimplemented values are `HYC00` or substituted with `01S02`. |
+| `SQLSetStmtAttr`, `SQLSetStmtAttrW` | Partial | Host-local subset: `SQL_ATTR_MAX_ROWS`, row-wise/array binding headers, `SQL_ATTR_NOSCAN`, `SQL_ATTR_RETRIEVE_DATA`, the cursor attributes (`SQL_ATTR_CURSOR_TYPE`, `SQL_ATTR_CURSOR_SCROLLABLE`, `SQL_ATTR_CURSOR_SENSITIVITY`, `SQL_ATTR_CONCURRENCY`, `SQL_ATTR_KEYSET_SIZE`), and fixed-value attributes. Unimplemented values are `HYC00` or substituted with `01S02`; `SCROLLABLE`/`INSENSITIVE` are `HYC00` when the sidecar lacks static support. `SQL_ROWSET_SIZE` aliases `SQL_ATTR_ROW_ARRAY_SIZE`. |
 | `SQLGetStmtAttr`, `SQLGetStmtAttrW` | Partial | Reads the stored or substituted value; implicit descriptor tokens at `SQLULEN` width; `SQL_ATTR_ROW_NUMBER` is live. |
 | `SQLSetConnectAttr`, `SQLSetConnectAttrW` | Partial | Host-local subset: access mode, timeouts, quiet mode, packet size (before connect), catalog, and fixed values. Driver Manager attributes and `SQL_ATTR_METADATA_ID` are `HYC00`. |
 | `SQLGetConnectAttr`, `SQLGetConnectAttrW` | Partial | Reads the stored values; unset catalog is `SQL_NO_DATA`; connection-dead reflects open/closed; auto IPD reports 0. |
@@ -124,9 +125,9 @@ forms because no accepted statement attribute is character-valued.
 
 | Surface | Status | Notes |
 |---|---|---|
-| `SQL_ATTR_ROW_BIND_TYPE`, `SQL_ATTR_ROW_BIND_OFFSET_PTR` | Supported | Store the ARD bind type and offset; `SQLFetch` applies the row-wise stride and offset. |
-| `SQL_ATTR_ROW_ARRAY_SIZE`, `SQL_ATTR_ROW_STATUS_PTR`, `SQL_ATTR_ROWS_FETCHED_PTR` | Supported | Store the ARD array size and IRD output pointers; `SQLFetch` writes a block rowset with per-row statuses and returns `SQL_NO_DATA` only when the next rowset starts past the end. The same rowset model is the ADR 0010 basis for `SQLFetchScroll`/`SQLExtendedFetch`, which are not exported yet. |
-| `SQLGetData` while a block rowset is positioned | Partial | `HY109`, because `SQL_GD_BLOCK` is not advertised. |
+| `SQL_ATTR_ROW_BIND_TYPE`, `SQL_ATTR_ROW_BIND_OFFSET_PTR` | Supported | Store the ARD bind type and offset; `SQLFetch` and `SQLFetchScroll` apply the row-wise stride and offset to every rowset row. |
+| `SQL_ATTR_ROW_ARRAY_SIZE`, `SQL_ATTR_ROW_STATUS_PTR`, `SQL_ATTR_ROWS_FETCHED_PTR` | Supported | Store the ARD array size and IRD output pointers; `SQLFetch`/`SQLFetchScroll` write a block rowset with per-row statuses, mark the elements past the end `SQL_ROW_NOROW`, and set the rows-fetched count (0 on `SQL_NO_DATA`). A partial rowset leaves the remaining bound buffers untouched. |
+| `SQLGetData` while a block rowset is positioned | Partial | `HY109` for a forward-only rowset; `HYC00` for a scrollable rowset, because `SQL_GD_BLOCK` is not advertised. |
 
 ## Wide (`SQL...W`) entrypoints
 
@@ -172,8 +173,8 @@ driver.
 
 | Function | Note |
 |---|---|
-| `SQLBulkOperations`, `SQLSetPos` | No positioned update/delete or bulk operations. Scrollable static cursors are designed in ADR 0010; positioned updates remain out of scope. |
-| `SQLFetchScroll`, `SQLExtendedFetch` | Designed in ADR 0010 (forward-only and static/insensitive cursors) and queued; not exported yet. |
+| `SQLBulkOperations`, `SQLSetPos` | No positioned update/delete or bulk operations. Scrollable static cursors are implemented; positioned updates remain out of scope. |
+| `SQLExtendedFetch` | The ODBC 2.x entrypoint is queued; `SQLFetchScroll` is the supported 3.x form. |
 | `SQLMoreResults` | One result set per execute. |
 | `SQLParamData`, `SQLPutData` | No data-at-execution; binding an output or streamed parameter is `HYC00`. |
 | `SQLBrowseConnect` | Not implemented; use `SQLDriverConnect`. |
