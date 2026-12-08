@@ -24,7 +24,7 @@ coder's `8-auth-wire-static` slice; this task only freezes their tests.
 | `8-auth-wire-static` | `auth-wire.md` | Proto messages and hello bits, inference, secret sources, Basic/UID-only/anonymous, bearer/API-key, auth-config exchange, redaction, mock and sample routing defaults |
 | `8-oauth-engine` | `oauth-flows.md` | OAuth2 config and presets, discovery, PKCE, token requests, cache, refresh, `HttpTransport` |
 | `8-oauth-interactive` | `oauth-flows.md` | Browser launch, loopback callback, NOPROMPT and completion-mode policy |
-| `8-oauth-host` | `oauth-flows.md` | `SQLConnect`/`SQLDriverConnect` wiring, auth-config merge, SQLSTATE mapping |
+| `8-oauth-host` | `oauth-flows.md` (the queue record's spec pointer is this README; the substantive contract is `oauth-flows.md` §6-§7; do not hand-edit the queue file) | `SQLConnect`/`SQLDriverConnect` wiring, auth-config merge, SQLSTATE mapping |
 | `8-auth-docs-status` | — | Status, guides, deferred log; no tests |
 
 ## Normative sources and Reference digest
@@ -93,6 +93,10 @@ Reference-gap notes (not conflicts; ADR 0009 decides explicitly):
   asynchronous-cancellation state. ADR 0009 §8 reuses `IM001` for a host-side
   configuration defect (the same convention as ADR 0008 §5) and §7 uses
   `HY008` for an interactive-consent timeout. The specs follow ADR 0009.
+- The reference returns `SQL_NO_DATA` when the user cancels a completion
+  dialog: "If the user cancels a dialog box presented by the Driver Manager or
+  the driver, **SQLDriverConnect** returns SQL_NO_DATA." ADR 0009 §7 maps a
+  local cancellation to `HY008`; the specs follow ADR 0009.
 - The reference defines `28000` as the data source rejecting the user
   identifier or authorization string. ADR 0009 §8 uses it for any credential
   the data source or sidecar rejects, including OAuth2 `access_denied`, a
@@ -164,11 +168,15 @@ validation; they follow the existing single-mode fault-injection pattern.
 | `auth-config-only` | `supports_auth_config` | available; the host sends none | legacy path |
 | `auth-both` | both | methods from `MOCK_SIDECAR_AUTH_METHODS` (default all six), `required` from `MOCK_SIDECAR_AUTH_REQUIRED` (default unspecified), provider from the `MOCK_SIDECAR_AUTH_OAUTH2_*` keys | validates `auth` |
 | `auth-config-empty` | both | `methods` empty, `required` unspecified | validates `auth` |
-| `auth-config-fail` | both | `success=false` with `MOCK_SIDECAR_SQLSTATE`/`MESSAGE` | not reached |
+| `auth-config-fail` | both | `success=false` with `MOCK_SIDECAR_SQLSTATE`/`MOCK_SIDECAR_MESSAGE` | not reached |
 | `auth-config-malformed` | both | a well-formed envelope carrying an unrelated body | not reached |
 | `auth-config-hang` | both | reads `auth_config`, never replies (host deadline → `08001`) | not reached |
 | `auth-reject` | both | methods list is advisory | returns `28000` |
 | `auth-record` | both | accepts all | records the received material |
+
+The material bit alone permits `ConnectRequest.auth` (no `auth_config`); the
+config bit alone is ignored; both bits enable the full path (`auth_config`,
+then `auth`).
 
 - `MOCK_SIDECAR_AUTH_METHODS` is a comma list of `anonymous`, `basic`,
   `uid_only`, `bearer`, `api_key`, `oauth2`.
@@ -182,10 +190,11 @@ validation; they follow the existing single-mode fault-injection pattern.
   after an auth mode accepts `connect`, the next data operation fails with that
   SQLSTATE. Used to model a token rejected after the connection is established
   (`28000`).
-- `MOCK_SIDECAR_REPORT` gains `request auth_config`, `auth <kind>` (plus
-  `auth api_key <name> <location>`), and `request connect` lines. It never
-  records a password, token, API-key value, client secret, refresh token, or
-  `code_verifier`.
+- `MOCK_SIDECAR_REPORT` keeps the existing `request <name>` lines (including
+  `request connect`) and adds `request auth_config` and `auth <kind>` (plus
+  `auth api_key <name> <location>`). It records request names and non-secret
+  material fields only; it never records a password, token, API-key value,
+  client secret, refresh token, or `code_verifier`.
 - The mock validates a received `AuthMaterial`: exactly one kind, required
   fields non-empty, `token_type` equal to `Bearer` case-insensitively; a
   violation is `HY000`. This catches a host wire-shape regression.
@@ -200,12 +209,13 @@ instead):
 - Serves `/.well-known/openid-configuration` and a token endpoint; records
   `grant_type`, `client_id`, `scope`, `state`, and the presence of
   `code_verifier` without recording token values.
-- Discovery modes: valid; issuer mismatch; missing `token_endpoint`;
-  non-https endpoint; malformed JSON; HTTP error; untrusted certificate.
+- Discovery modes: `success`, `issuer-mismatch`, `missing-token-endpoint`,
+  `non-https-endpoint`, `malformed-discovery`, `discovery-http-error`,
+  `untrusted-certificate`.
 - Token modes: `success` (`access_token`, `token_type=Bearer`, optional
-  `expires_in` and `refresh_token`); `invalid_grant`; `access_denied`;
-  non-Bearer `token_type`; malformed JSON; timeout beyond
-  `OAuth2HttpTimeoutMs`; rotated refresh token (the first refresh returns a new
+  `expires_in` and `refresh_token`), `invalid_grant`, `access_denied`,
+  `non-bearer-type`, `malformed-token`, `timeout` (beyond
+  `OAuth2HttpTimeoutMs`), `rotated-refresh` (the first refresh returns a new
   `refresh_token`).
 
 ### `HttpTransport` and `BrowserLauncher` seams
@@ -219,8 +229,7 @@ instead):
   The test launcher records the URL, extracts `state`/`code_challenge`/
   `redirect_uri`, and drives exactly one loopback callback; a failing launcher
   returns an error. No real browser is opened.
-- Both are constructor or test-only install parameters (like the existing
-  `ScriptedDialog` seam), not process-global mutable state.
+- Both are test-only constructor parameters.
 - Time is a parameter to the cache/refresh API (a `now` argument or test
   clock), so expiry and refresh tests never sleep.
 
@@ -242,7 +251,9 @@ instead):
 - No real browser; only the `BrowserLauncher` seam.
 - Ephemeral ports only; a test that fixes a redirect port does so explicitly
   through `OAuth2RedirectUri`.
-- Bounded waits (2 s); no wall-clock sleeps for token expiry.
+- Bounded waits: hang and timeout cases use short settings
+  (`ipc.timeout.ms`, `OAuth2HttpTimeoutMs`, `OAuth2InteractiveTimeoutMs`) so
+  the 2 s test bound is achievable; no wall-clock sleeps for token expiry.
 - Tests that mutate `FLEX_ODBC_CONFIG`, `MOCK_SIDECAR_*`, or process-global
   caches run with `--test-threads=1`.
 

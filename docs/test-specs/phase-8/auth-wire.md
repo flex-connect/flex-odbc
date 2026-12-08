@@ -140,11 +140,11 @@ message HelloResponse {
 }
 ```
 
-- The host sends `auth_config` only when the sidecar advertises
-  `supports_auth_config`, and `ConnectRequest.auth` only when it advertises
-  `supports_auth_material`. Structured auth requires both bits;
-  `supports_auth_config` without `supports_auth_material` is ignored, so no
-  `auth_config` is sent.
+- The full structured path (`auth_config`, then `auth`) requires both bits.
+  `ConnectRequest.auth` is gated by `supports_auth_material` alone, so a
+  material-only sidecar receives `auth` and no `auth_config`. The config bit
+  alone is ignored and sends nothing. The host sends `auth_config` only when
+  both bits are advertised.
 - A sidecar with neither bit keeps the legacy path; an inferred bearer,
   API-key, or OAuth2 family then fails `IM001`. Basic, UID-only, and anonymous
   remain available through the connection string.
@@ -230,9 +230,12 @@ Sample routing defaults (all three CSV samples). Hello advertises
 `auth_config` reply lists `AUTH_METHOD_ANONYMOUS` and `AUTH_METHOD_BASIC`,
 `required = AUTH_METHOD_UNSPECIFIED`, and no OAuth2 provider. `connect` accepts
 `AnonymousAuth` and `BasicAuth`; any other received kind is rejected with
-`28000`. When `auth` is absent, the sample keeps its legacy connection-string
-parse and its existing empty-string (`08001`) and `DSN=FAIL` (`28000`) checks.
-No sample logs the connection string or the material.
+`28000`. The samples validate a received `AuthMaterial` exactly as the mock
+does (exactly one kind, non-empty required fields, `Bearer` `token_type`
+case-insensitively) and reject a malformed one with `HY000`. When `auth` is
+absent, the sample keeps its legacy connection-string parse and its existing
+empty-string (`08001`) and `DSN=FAIL` (`28000`) checks. No sample logs the
+connection string or the material.
 
 Files to change: `samples/rust-sample/src/controller/mod.rs`,
 `samples/rust-sample/src/view/response_factory.rs`,
@@ -242,8 +245,8 @@ Files to change: `samples/rust-sample/src/controller/mod.rs`,
 `samples/csharp-sample/src/View/ResponseFactory.cs`, and
 `samples/csharp-sample/src/Backend/CsvBackend.cs`;
 `samples/java-sample/src/main/java/dev/flexconnect/odbc/controller/RequestRouter.java`,
-`.../server/GrpcService.java`, `.../view/ResponseFactory.java`, and the Java
-CSV backend.
+`.../server/GrpcService.java`, `.../view/ResponseFactory.java`, and
+`samples/java-sample/src/main/java/dev/flexconnect/odbc/backend/CsvBackend.java`.
 
 ## Required tests
 
@@ -290,9 +293,9 @@ Capability and merge (new `sdk/src/odbc/auth.rs`):
 
 | Test | Contract |
 |---|---|
-| `auth_config_is_requested_only_when_advertised` | `supports_auth_config=true` sends it; false sends nothing. |
+| `auth_config_is_requested_only_when_advertised` | Both bits send `auth_config`; a config-only or material-only sidecar sends none. |
 | `connect_auth_is_sent_only_when_advertised` | `supports_auth_material=true` sets `auth`; false omits it. |
-| `both_capability_bits_are_required_for_structured_auth` | Config bit alone is ignored and behaves as no structured auth. |
+| `material_bit_alone_permits_connect_auth_and_config_alone_is_ignored` | A material-only sidecar receives `auth` and no `auth_config`; a config-only sidecar receives neither. |
 | `sidecar_with_neither_bit_keeps_the_legacy_path` | Bearer/API-key/OAuth2 inferred is `IM001`; Basic/UID-only/anonymous stay available. |
 | `empty_methods_list_means_no_auth_configuration` | The host uses its own inference and explicit keys. |
 | `explicit_values_win_over_sidecar_defaults` | Explicit client id, scope, and endpoints are not overwritten. |
@@ -362,8 +365,9 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
   an empty `PWD` Basic with an empty password, and every other field is the
   material itself.
 - **`supports_auth_config` without `supports_auth_material`.** The host sends
-  no `auth_config`. Rationale: §4 requires both bits for structured auth and
-  says the config bit alone is ignored.
+  no `auth_config`; the config bit alone is ignored. Rationale: the full
+  structured path requires both bits, while `ConnectRequest.auth` is gated by
+  the material bit alone.
 - **Sidecar `required` with no provider metadata and no application key.**
   Only `ANONYMOUS` and `OAUTH2` are satisfiable; any other required value with
   no application family is a host configuration defect (`IM001`). Rationale:

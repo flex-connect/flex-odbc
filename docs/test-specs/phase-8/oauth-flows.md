@@ -59,9 +59,12 @@ Presets supply only non-secret defaults:
 - An unknown preset or flow, a missing required key, a non-https endpoint, a
   non-loopback redirect, or a timeout that is not a positive integer is
   `IM001`.
-- Pre-acquired token sources skip discovery and token acquisition; the token is
-  sent as-is with unknown expiry. A pre-acquired refresh token may be used for
-  a silent refresh.
+- A pre-acquired access-token source skips discovery and acquisition, so
+  `OAuth2Issuer`, both endpoints, and `OAuth2ClientId` are not required; the
+  OAuth2 family is satisfiable from the token source alone. The token is sent
+  as-is with unknown expiry.
+- A pre-acquired refresh token used for silent refresh still requires a token
+  endpoint and a client id (plus a secret when the client is confidential).
 - There is no vendor preset catalog in v1.
 
 ### 2. Discovery (ADR 0009 §6)
@@ -218,9 +221,9 @@ transport instead):
   test launcher records the URL, extracts `state`/`code_challenge`/
   `redirect_uri`, and drives exactly one loopback callback; a failing launcher
   returns an error. No real browser is opened.
-- Both are constructor or test-only install parameters, not process-global
-  mutable state. The DLL ABI tier cannot install them, so interactive cases are
-  SDK conformance only.
+- Both are test-only constructor parameters. The ABI tier cannot install
+  `HttpTransport` or `BrowserLauncher`, so any case needing either seam
+  (interactive or scripted HTTP) is SDK conformance only.
 - Time is a parameter to the cache/refresh API (a `now` argument or test
   clock); no test sleeps for expiry.
 
@@ -245,8 +248,8 @@ Configuration (`sdk/src/oauth/config.rs`):
 | `redirect_defaults_to_ephemeral_loopback_callback` | Absent `OAuth2RedirectUri` is `http://127.0.0.1:<ephemeral>/callback`. |
 | `timeouts_must_be_positive_integers` | Zero, negative, or non-numeric is `IM001`; defaults are 30000 and 300000. |
 | `client_auth_defaults_to_basic_and_accepts_post` | Absent is Basic; `post` is accepted; any other value is `IM001`. |
-| `pre_acquired_access_token_skips_discovery_and_acquisition` | No discovery or token request is made. |
-| `pre_acquired_refresh_token_is_eligible_for_silent_refresh` | A configured refresh token can refresh without a browser. |
+| `pre_acquired_access_token_requires_no_issuer_endpoints_or_client_id` | The OAuth2 family is satisfiable from the token source alone; no discovery or token request is made. |
+| `pre_acquired_refresh_token_requires_a_token_endpoint_and_client_id` | A silent refresh is allowed with them; a missing token endpoint or client id is `IM001`; a confidential client also needs a secret. |
 
 Discovery (`sdk/src/oauth/discovery.rs`):
 
@@ -265,7 +268,7 @@ Token requests and PKCE (`sdk/src/oauth/token.rs`, `sdk/src/oauth/pkce.rs`):
 |---|---|
 | `client_credentials_posts_grant_type_scope_and_client_auth` | The form has `grant_type=client_credentials`, the scope, and Basic or `client_secret_post` per `OAuth2ClientAuth`. |
 | `authorization_code_generates_a_43_to_128_char_pkce_verifier_and_s256_challenge` | The verifier length and alphabet follow RFC 7636; the challenge is base64url(SHA-256(verifier)). |
-| `authorization_code_rejects_plain_pkce` | Only S256 is produced; a plain configuration is not accepted. |
+| `authorization_code_rejects_plain_pkce` | Only S256 is emitted; no plain challenge is ever produced (no input selects plain). |
 | `authorization_code_generates_and_validates_state` | A CSPRNG state is sent and a mismatch is rejected. |
 | `authorization_code_exchanges_code_with_verifier_and_configured_secret` | The exchange form carries `grant_type=authorization_code`, `code`, `redirect_uri`, `client_id`, `code_verifier`, and the secret when configured. |
 | `token_response_requires_access_token_and_bearer_type` | A missing access token or non-Bearer type is `HY000`. |
@@ -302,7 +305,6 @@ Interactive (`sdk/src/oauth/interactive.rs`):
 |---|---|
 | `oauth2_noprompt_without_a_token_reports_28000_via_diag_rec` | Mock OIDC `success` is not reached; NOPROMPT with no cache is `SQL_ERROR`/`28000`. |
 | `oauth2_discovery_network_failure_reports_08001_via_diag_rec` | Unreachable discovery is `SQL_ERROR`/`08001`. |
-| `malformed_token_response_reports_hy000_via_diag_rec` | Mock OIDC `malformed-token` is `SQL_ERROR`/`HY000`. |
 | `pre_acquired_access_token_connects_without_network` | `OAuth2AccessToken` connects with the mock sidecar and no OIDC request. |
 
 ### SDK conformance (`test-harness/tests/oauth_flows.rs`; completion modes also in `connection_driver_connect_prompt.rs`)
@@ -326,6 +328,7 @@ Interactive (`sdk/src/oauth/interactive.rs`):
 | `interactive_timeout_is_hy008_end_to_end` | No callback before the bound is `HY008`. |
 | `access_denied_is_28000_end_to_end` | Mock OIDC `access_denied` is `28000`. |
 | `non_bearer_token_type_is_hy000_end_to_end` | Mock OIDC `non-bearer-type` is `HY000`. |
+| `malformed_token_response_reports_hy000_via_diag_rec` | A scripted `HttpTransport` returns `malformed-token`; `SQLDriverConnect` is `SQL_ERROR`/`HY000` on the DBC. |
 
 ## Connect-wiring conformance cases
 
@@ -371,6 +374,14 @@ the mock sidecar and mock OIDC server:
 - **`success = false` with an empty `sql_state`.** Treat the reply as
   malformed (`HY000`). Rationale: §8 maps a malformed `AuthConfigResponse` to
   `HY000`.
+- **Pre-acquired access token.** `OAuth2Issuer`, both endpoints, and
+  `OAuth2ClientId` are not required; the OAuth2 family is satisfiable from the
+  token source alone. Rationale: §5 says pre-acquired access-token sources skip
+  discovery and acquisition.
+- **Pre-acquired refresh token.** A silent refresh still requires a token
+  endpoint and a client id, plus a secret when the client is confidential.
+  Rationale: §6's refresh grant posts to the token endpoint with the client
+  identity.
 
 ## Conflicts / pending (reference gaps)
 
