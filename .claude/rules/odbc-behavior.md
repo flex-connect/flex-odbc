@@ -63,10 +63,17 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   A statement cancel is an advisory no-op `SQL_SUCCESS` until sidecar workers
   can interrupt, but still returns `HYC00` when the sidecar lacks support and a
   statement operation is in flight.
-- Connection: `SQLAllocEnv` spawns the sidecar and can fail if the
-  configuration or handshake fails (details on stderr, since there is no handle
-  yet); empty connection string → `08001`; reconnect while open → `08002`;
-  disconnect when closed → `08003`; empty `SQLConnect` DSN → `IM002`.
+- Connection: `SQLAllocHandle(ENV)` (`SQLAllocEnv` through the Driver Manager)
+  spawns the sidecar. A configuration discovery failure does not fail
+  allocation: the environment is host-only, and the four connect entrypoints
+  report `IM002` (missing configuration) or `IM001` (present but unusable) on
+  the DBC before DSN resolution or any request. Only a spawn or handshake
+  failure fails the allocation (details on stderr, since there is no handle).
+  Host-owned `SQLGetInfo` values are available on an allocated-but-never-
+  connected DBC so the Driver Manager can classify the driver as 3.x; after a
+  later disconnect they are `08003`. Empty connection string → `08001`;
+  reconnect while open → `08002`; disconnect when closed → `08003`; empty
+  `SQLConnect` DSN → `IM002`.
   `SQLDriverConnectW` mirrors `SQLDriverConnect` at the boundary: the input and
   echoed connection strings are UTF-16LE, `StringLength1`/`BufferLength`/
   `StringLength2Ptr` are `SQLWCHAR` (16-bit unit) counts, a null input is

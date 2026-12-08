@@ -114,7 +114,7 @@ The same pages and code run in every mode; the mode toggles chrome only:
 | DSN add | editable, validated when no DSN is supplied; read-only when the request supplies one | schema defaults | Save writes the DSN |
 | DSN configure | read-only | registry values | Save writes changes |
 | DSN remove | read-only | registry values | Confirm, then delete |
-| Connect prompt | absent | connection string + resolved DSN + defaults | Connect; never persists |
+| Connect prompt | read-only when the connection string supplies a DSN; absent otherwise | connection string + resolved DSN + defaults | Connect; never persists |
 | Driver install (`ConfigDriver`) | out of v1 | | |
 
 Cancel in any mode writes nothing. In a connect prompt, cancel returns
@@ -124,7 +124,16 @@ The Add rule follows the `ConfigDSN` reference: if a DSN is passed in
 `lpszAttributes`, the dialog displays it but does not let the user change it.
 An add that starts without a DSN (only the generic-dialog path) collects the
 name in the dialog. The host pins the final name to a supplied DSN, so neither
-the dialog nor an out-of-process provider can rename it.
+the dialog nor an out-of-process provider can rename it. A supplied name that
+is present but blank-only is invalid (`ODBC_ERROR_INVALID_DSN`); it is never
+normalized to "no name", because a caller that sent `DSN=` meant to name a
+source. A connect prompt shows a supplied DSN read-only so the user can see
+which source is being completed; with no supplied DSN the row is absent.
+
+The DSN description shown by the Driver Manager in `[ODBC Data Sources]` is
+registry metadata written by the setup registry layer. It is not a schema
+property and has no dialog field; the only property schema is the connection
+configuration.
 
 ### 6. Connect-time DSN resolution
 

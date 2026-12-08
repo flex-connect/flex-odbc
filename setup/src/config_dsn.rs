@@ -113,12 +113,18 @@ pub fn config_dsn_with(
 ) -> Result<(), ConfigDsnError> {
     let mode = request_mode(request)?;
 
-    // An add with a window may start without a name: the generic dialog
-    // collects it and the engine validates the final name after the dialog.
-    let name = match attributes
-        .get(DSN_KEY)
-        .filter(|name| !name.chars().all(is_blank_char))
-    {
+    // A supplied name that is present but blank-only is invalid in every mode
+    // and with or without a window: a caller that sent `DSN=` meant to name a
+    // source, and the dialog must not run. An absent name is different: only an
+    // add with a window may omit it, because the generic dialog collects it and
+    // the engine validates the final name after the dialog.
+    let name = match attributes.get(DSN_KEY) {
+        Some(name) if name.chars().all(is_blank_char) => {
+            return Err(ConfigDsnError::new(
+                ODBC_ERROR_INVALID_DSN,
+                "the DSN attribute is present but blank",
+            ));
+        }
         Some(name) => name,
         None if mode == Mode::Add && hwnd.is_some() => "",
         None => {
@@ -482,6 +488,74 @@ mod tests {
         .unwrap_err();
 
         assert_eq!(error.installer_code(), ODBC_ERROR_REQUEST_FAILED);
+        assert!(
+            fixture
+                .ini
+                .data_sources(Scope::User)
+                .expect("sources")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn supplied_blank_only_name_is_invalid_with_a_window() {
+        let fixture = fixture();
+        let mut dialog = ScriptedDialog::new([DialogOutcome::Submit {
+            dsn: Some("Dialog Named DSN".to_owned()),
+            values: BTreeMap::from([("Server".to_owned(), "db".to_owned())]),
+        }]);
+
+        for request in [ODBC_ADD_DSN, ODBC_CONFIG_DSN, ODBC_REMOVE_DSN] {
+            for value in ["", "   ", " \t "] {
+                let attributes = attrs(&[("DSN", value), ("Server", "db")]);
+                let error = config_dsn_with(
+                    Some(1234),
+                    request,
+                    Some("flex-odbc"),
+                    &attributes,
+                    Some(&mut dialog),
+                    None,
+                )
+                .unwrap_err();
+                assert_eq!(
+                    error.installer_code(),
+                    ODBC_ERROR_INVALID_DSN,
+                    "request {request}, DSN {value:?}"
+                );
+            }
+        }
+
+        assert!(
+            dialog.observed().is_empty(),
+            "a present blank-only name is rejected before the dialog opens"
+        );
+        assert!(
+            fixture
+                .ini
+                .data_sources(Scope::User)
+                .expect("sources")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn supplied_blank_only_name_is_invalid_without_a_window() {
+        let fixture = fixture();
+
+        for request in [ODBC_ADD_DSN, ODBC_CONFIG_DSN, ODBC_REMOVE_DSN] {
+            for value in ["", "   ", " \t "] {
+                let attributes = attrs(&[("DSN", value), ("Server", "db")]);
+                let error =
+                    config_dsn_with(None, request, Some("flex-odbc"), &attributes, None, None)
+                        .unwrap_err();
+                assert_eq!(
+                    error.installer_code(),
+                    ODBC_ERROR_INVALID_DSN,
+                    "request {request}, DSN {value:?}"
+                );
+            }
+        }
+
         assert!(
             fixture
                 .ini

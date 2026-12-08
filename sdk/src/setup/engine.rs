@@ -553,10 +553,13 @@ impl SetupEngine {
         if !policy.dialog {
             return None;
         }
-        // The ConfigDSN reference displays a supplied add name but does not let
-        // the user change it; an add without one keeps the editable field so
-        // the generic dialog can collect it.
-        if mode == Mode::Add && dsn.is_some_and(|name| !name.is_empty()) {
+        // A supplied non-empty DSN is displayed read-only for an Add and a
+        // Connect prompt. An Add without one keeps the editable field so the
+        // generic dialog can collect the name; a Connect prompt without one
+        // keeps the name row absent.
+        if matches!(mode, Mode::Add | Mode::ConnectPrompt)
+            && dsn.is_some_and(|name| !name.is_empty())
+        {
             policy.name_field = NameField::ReadOnly;
         }
         Some(DialogPlan {
@@ -1496,7 +1499,7 @@ mod tests {
     }
 
     #[test]
-    fn dialog_plan_makes_a_supplied_add_name_read_only() {
+    fn dialog_plan_makes_a_supplied_name_read_only() {
         let engine = engine();
         let prefilled = values(&[("Server", "db")]);
 
@@ -1512,15 +1515,34 @@ mod tests {
             assert_eq!(editable.policy.name_field, NameField::Editable);
         }
 
-        for (mode, expected) in [
-            (Mode::Configure, NameField::ReadOnly),
-            (Mode::ConnectPrompt, NameField::Absent),
-        ] {
-            let plan = engine
-                .dialog_plan(mode, Some("Sales"), Scope::User, &prefilled, false)
+        let configured = engine
+            .dialog_plan(
+                Mode::Configure,
+                Some("Sales"),
+                Scope::User,
+                &prefilled,
+                false,
+            )
+            .expect("plan");
+        assert_eq!(configured.policy, Mode::Configure.policy());
+        assert_eq!(configured.policy.name_field, NameField::ReadOnly);
+
+        let prompted = engine
+            .dialog_plan(
+                Mode::ConnectPrompt,
+                Some("Sales"),
+                Scope::User,
+                &prefilled,
+                false,
+            )
+            .expect("plan");
+        assert_eq!(prompted.policy.name_field, NameField::ReadOnly);
+
+        for dsn in [Some(""), None] {
+            let absent = engine
+                .dialog_plan(Mode::ConnectPrompt, dsn, Scope::User, &prefilled, false)
                 .expect("plan");
-            assert_eq!(plan.policy, mode.policy(), "{mode:?}");
-            assert_eq!(plan.policy.name_field, expected, "{mode:?}");
+            assert_eq!(absent.policy.name_field, NameField::Absent);
         }
     }
 

@@ -387,22 +387,60 @@ fn remove_needs_no_schema() {
 }
 
 #[test]
-fn missing_or_blank_dsn_fails_for_every_request() {
+fn absent_or_blank_dsn_fails_before_a_dialog() {
     let fixture = setup_fixture("user", Some(TEST_SCHEMA), None);
+
+    // An absent name is the request-failed case in every mode.
     for request in [ODBC_ADD_DSN, ODBC_CONFIG_DSN, ODBC_REMOVE_DSN] {
-        for attributes in [
-            empty_attributes(),
-            attrs(&[("DSN", "")]),
-            attrs(&[("DSN", "   ")]),
-        ] {
+        let error =
+            config_dsn(None, request, Some("Sample Driver"), &empty_attributes()).unwrap_err();
+        assert_eq!(
+            error.installer_code(),
+            ODBC_ERROR_REQUEST_FAILED,
+            "request {request}"
+        );
+    }
+
+    // A present blank-only name is invalid, never normalized to absent.
+    for value in ["", "   "] {
+        let attributes = attrs(&[("DSN", value), ("Server", "db")]);
+        for request in [ODBC_ADD_DSN, ODBC_CONFIG_DSN, ODBC_REMOVE_DSN] {
             let error = config_dsn(None, request, Some("Sample Driver"), &attributes).unwrap_err();
             assert_eq!(
                 error.installer_code(),
-                ODBC_ERROR_REQUEST_FAILED,
-                "request {request}"
+                ODBC_ERROR_INVALID_DSN,
+                "request {request}, DSN {value:?}"
             );
         }
     }
+
+    // A non-null HWND is rejected before the dialog opens.
+    let mut dialog = ScriptedDialog::new([DialogOutcome::Submit {
+        dsn: Some("Dialog Named DSN".to_owned()),
+        values: BTreeMap::from([("Server".to_owned(), "db".to_owned())]),
+    }]);
+    for value in ["", "   "] {
+        let attributes = attrs(&[("DSN", value), ("Server", "db")]);
+        let error = config_dsn_with(
+            Some(1234),
+            ODBC_ADD_DSN,
+            Some("Sample Driver"),
+            &attributes,
+            Some(&mut dialog),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.installer_code(),
+            ODBC_ERROR_INVALID_DSN,
+            "DSN {value:?}"
+        );
+    }
+    assert!(
+        dialog.observed().is_empty(),
+        "a present blank-only name is rejected before the dialog opens"
+    );
+
     assert_nothing_written(&fixture.ini);
 }
 

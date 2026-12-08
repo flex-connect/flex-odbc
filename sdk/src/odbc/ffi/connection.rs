@@ -1440,6 +1440,11 @@ impl ConnectionTester for HostConnectionTester {
 #[cfg(windows)]
 fn test_connection_string(request: &TestRequest) -> String {
     let mut connection_string = String::new();
+    if !request.driver.is_empty() {
+        connection_string.push_str("DRIVER=");
+        connection_string.push_str(&quote_value(&request.driver));
+        connection_string.push(';');
+    }
     if let Some(dsn) = &request.dsn {
         connection_string.push_str("DSN=");
         connection_string.push_str(&quote_value(dsn));
@@ -2427,5 +2432,38 @@ mod tests {
         let _ =
             crate::platform::registry::delete(crate::platform::registry::Root::CurrentUser, &root);
         free_pair(env, dbc);
+    }
+
+    fn test_request(driver: &str, dsn: Option<&str>) -> TestRequest {
+        let mut values = BTreeMap::new();
+        values.insert("Server".to_owned(), "db".to_owned());
+        TestRequest {
+            mode: Mode::Add,
+            driver: driver.to_owned(),
+            dsn: dsn.map(str::to_owned),
+            values,
+            secret_keys: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn test_connection_string_prepends_the_quoted_driver() {
+        let text = test_connection_string(&test_request("flex odbc;test", Some("Sales")));
+        assert_eq!(
+            text, "DRIVER={flex odbc;test};DSN=Sales;Server=db;",
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn test_connection_string_carries_the_driver_for_an_unsaved_dsn() {
+        let text = test_connection_string(&test_request("flex-odbc", None));
+        assert_eq!(text, "DRIVER=flex-odbc;Server=db;", "{text}");
+    }
+
+    #[test]
+    fn test_connection_string_omits_an_empty_driver() {
+        let text = test_connection_string(&test_request("", None));
+        assert_eq!(text, "Server=db;", "{text}");
     }
 }

@@ -1,6 +1,7 @@
 # Build the flex-odbc driver DLL; -Register also writes the local ODBC
-# registry entries (prompting for elevation).
-[CmdletBinding()]
+# registry entries (prompting for elevation). -Register takes no argument:
+# use -DriverName to change the registered name.
+[CmdletBinding(PositionalBinding = $false)]
 param(
     # Register the built 64-bit driver and setup DLL locally (prompts for
     # elevation). The default build stays unregistered for the Driver Manager
