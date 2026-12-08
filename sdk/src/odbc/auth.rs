@@ -178,7 +178,8 @@ pub enum Selection {
     /// inference; for an explicit family the sidecar's answer never switches it.
     Family(Family),
     /// The sidecar requires OAuth2 and supplied provider metadata. The host
-    /// would acquire a token (the OAuth2 engine slice); this slice cannot.
+    /// merges the provider defaults, acquires one token with the OAuth2 engine,
+    /// and sends it as `Connect.auth`.
     OAuth2Acquire(OAuth2Provider),
 }
 

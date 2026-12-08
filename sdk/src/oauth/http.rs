@@ -143,24 +143,72 @@ pub enum TokenMode {
     RotatedRefresh,
 }
 
-/// One request the [`ScriptedTransport`] observed. It records the endpoint and
-/// the form fields; a Basic `Authorization` value is reduced to whether it was
-/// present, so no credential is exposed.
+/// One request the [`ScriptedTransport`] observed.
+///
+/// It records the endpoint and only the non-secret form fields. A secret field
+/// (`code`, `code_verifier`, `refresh_token`, `client_secret`, an access token,
+/// or a password) is kept by name in `secret_fields` so its presence is
+/// observable without storing its value. A Basic `Authorization` value is
+/// likewise reduced to whether it was present, so no credential is exposed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedHttpRequest {
     pub method: &'static str,
     pub url: String,
     pub fields: Vec<(String, String)>,
+    /// The names of secret form fields, without their values.
+    pub secret_fields: Vec<String>,
     pub has_basic_authorization: bool,
 }
 
+/// A form field whose value must never be stored or printed.
+fn is_secret_form_field(name: &str) -> bool {
+    matches!(
+        name,
+        "code"
+            | "code_verifier"
+            | "refresh_token"
+            | "client_secret"
+            | "access_token"
+            | "id_token"
+            | "password"
+    )
+}
+
 impl RecordedHttpRequest {
-    /// The value of one form field, if the request carried it.
+    fn from_form(request: &FormRequest) -> Self {
+        let mut fields = Vec::new();
+        let mut secret_fields = Vec::new();
+        for (name, value) in &request.fields {
+            if is_secret_form_field(name) {
+                secret_fields.push(name.clone());
+            } else {
+                fields.push((name.clone(), value.clone()));
+            }
+        }
+        Self {
+            method: "POST",
+            url: request.url.clone(),
+            fields,
+            secret_fields,
+            has_basic_authorization: request.basic_authorization.is_some(),
+        }
+    }
+
+    /// The value of one non-secret form field, if the request carried it.
     pub fn field(&self, name: &str) -> Option<&str> {
+        if is_secret_form_field(name) {
+            return None;
+        }
         self.fields
             .iter()
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.as_str())
+    }
+
+    /// Whether the request carried one form field, secret or not.
+    pub fn has_field(&self, name: &str) -> bool {
+        self.fields.iter().any(|(key, _)| key == name)
+            || self.secret_fields.iter().any(|key| key == name)
     }
 }
 
@@ -356,6 +404,7 @@ impl HttpTransport for ScriptedTransport {
             method: "GET",
             url: url.to_owned(),
             fields: Vec::new(),
+            secret_fields: Vec::new(),
             has_basic_authorization: false,
         });
         self.discovery_response(url)
@@ -366,12 +415,7 @@ impl HttpTransport for ScriptedTransport {
         request: &FormRequest,
         _timeout: Duration,
     ) -> Result<HttpResponse, HttpError> {
-        self.record(RecordedHttpRequest {
-            method: "POST",
-            url: request.url.clone(),
-            fields: request.fields.clone(),
-            has_basic_authorization: request.basic_authorization.is_some(),
-        });
+        self.record(RecordedHttpRequest::from_form(request));
         self.token_response(request)
     }
 }
