@@ -20,6 +20,21 @@ const MAX_FETCH_ROWS: usize = 2 * 100 + 1;
 const CUSTOMER_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
 const EMPTY_QUERY: &[u8] = b"select customer_id from customers where 1 = 0\0";
 const NON_QUERY: &[u8] = b"set nocount on\0";
+const UPDATED_ROWS: &[u8] = b"update customers set name = name where customer_id <= 2\0";
+const INSERT_ONE: &[u8] = b"insert into #row_count_temp (id, name) values (1, 'a')\0";
+const DELETE_TWO: &[u8] = b"delete from #row_count_temp where id <= 2\0";
+const ZERO_ROW_UPDATE: &[u8] = b"update #row_count_temp set name = name where id = 99\0";
+const ZERO_ROW_DELETE: &[u8] = b"delete from #row_count_temp where id = 99\0";
+
+fn exec_direct_bytes(stmt: SQLHSTMT, query: &[u8]) -> SQLRETURN {
+    let mut text = query.to_vec();
+    exec_direct(stmt, Some(text.as_mut_slice()), NTS)
+}
+
+fn prepare_bytes(stmt: SQLHSTMT, query: &[u8]) -> SQLRETURN {
+    let mut text = query.to_vec();
+    prepare(stmt, Some(text.as_mut_slice()), NTS)
+}
 
 fn connect(dbc: SQLHDBC) {
     let mut input = b"DSN=mock;\0".to_vec();
@@ -140,4 +155,103 @@ fn statement_row_count() {
         free_handle(SQL_HANDLE_ENV, env),
         "free ENV after disconnect",
     );
+}
+
+#[test]
+fn statement_row_count_searched_dml() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+
+    // A searched UPDATE/INSERT/DELETE caches its affected-row count.
+    assert_eq!(exec_direct_bytes(stmt, UPDATED_ROWS), SQL_SUCCESS);
+    assert_eq!(row_count(stmt), (SQL_SUCCESS, 2));
+    assert_eq!(exec_direct_bytes(stmt, INSERT_ONE), SQL_SUCCESS);
+    assert_eq!(row_count(stmt), (SQL_SUCCESS, 1));
+    assert_eq!(exec_direct_bytes(stmt, DELETE_TWO), SQL_SUCCESS);
+    assert_eq!(row_count(stmt), (SQL_SUCCESS, 2));
+
+    // A zero-row DML is SQL_NO_DATA with no diagnostic, and the count is 0.
+    assert_eq!(exec_direct_bytes(stmt, ZERO_ROW_UPDATE), SQL_NO_DATA);
+    assert!(
+        diagnostics(SQL_HANDLE_STMT, stmt).starts_with("no diagnostic record"),
+        "SQL_NO_DATA posts no diagnostic"
+    );
+    assert_eq!(row_count(stmt), (SQL_SUCCESS, 0));
+    assert_eq!(exec_direct_bytes(stmt, ZERO_ROW_DELETE), SQL_NO_DATA);
+    assert_eq!(row_count(stmt), (SQL_SUCCESS, 0));
+
+    // SQLExecute caches the prepared searched-DML count too.
+    assert_eq!(prepare_bytes(stmt, UPDATED_ROWS), SQL_SUCCESS);
+    assert_eq!(flex_odbc_test_harness::execute(stmt), SQL_SUCCESS);
+    assert_eq!(row_count(stmt), (SQL_SUCCESS, 2));
+
+    // SET NOCOUNT ON is connection-scoped: the DML succeeds without a count.
+    let nocount_dbc = alloc_connect(env);
+    connect(nocount_dbc);
+    let (_, nocount_stmt) = alloc_handle(SQL_HANDLE_STMT, nocount_dbc);
+    assert_eq!(exec_direct_bytes(nocount_stmt, NON_QUERY), SQL_SUCCESS);
+    assert_eq!(exec_direct_bytes(nocount_stmt, UPDATED_ROWS), SQL_SUCCESS);
+    assert_eq!(row_count(nocount_stmt), (SQL_SUCCESS, -1));
+
+    expect_success(disconnect(dbc), "SQLDisconnect");
+    expect_success(disconnect(nocount_dbc), "SQLDisconnect (nocount)");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(
+        free_handle(SQL_HANDLE_DBC, nocount_dbc),
+        "free DBC (nocount)",
+    );
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn statement_row_count_success_with_info_dml_caches_affected_rows() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    config.set_mode("exec-success-with-info-affected");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+
+    // The warning is posted normally and the affected count is still cached.
+    assert_eq!(exec_direct_bytes(stmt, UPDATED_ROWS), SQL_SUCCESS_WITH_INFO);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S02", "SUCCESS_WITH_INFO DML");
+    assert_eq!(row_count(stmt), (SQL_SUCCESS, 2));
+
+    expect_success(disconnect(dbc), "SQLDisconnect");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn statement_row_count_rejects_affected_rows_above_sqllen() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    config.set_mode("exec-affected-rows-overflow");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+
+    // An affected-row count that does not fit SQLLEN is a malformed reply.
+    assert_eq!(exec_direct_bytes(stmt, UPDATED_ROWS), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY000", "affected-row overflow");
+    expect_hy010(stmt, "row_count after an over-range affected-row count");
+
+    expect_success(disconnect(dbc), "SQLDisconnect");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
 }

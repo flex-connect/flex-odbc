@@ -106,6 +106,27 @@ fn install_result(
     }
 }
 
+/// Resolve the row count an execute reply caches. A searched-DML
+/// `affected_rows` wins over the page-derived `fallback`; a count that does
+/// not fit `SQLLEN` is a malformed reply (`HY000`).
+fn reply_row_count(
+    stmt: &handles::Statement,
+    operation: &flex_odbc_proto::OperationResponse,
+    fallback: SQLLEN,
+) -> Option<SQLLEN> {
+    match operation.affected_rows {
+        None => Some(fallback),
+        Some(count) => match SQLLEN::try_from(count) {
+            Ok(count) => Some(count),
+            Err(_) => {
+                stmt.diags
+                    .set("HY000", 0, format!("Malformed affected row count: {count}"));
+                None
+            }
+        },
+    }
+}
+
 /// Shared execution path behind `SQLExecDirect` and `SQLExecDirectW`.
 ///
 /// The caller has already validated the handle, the connection state, the text
@@ -161,15 +182,19 @@ fn exec_direct(
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
             let return_code = handle_operation_ref(&stmt.diags, &operation);
-            let result = operation.result.unwrap_or_default();
-            // The row count is fixed when the result is installed: an empty
-            // initial page is a zero-row result set, and every other
-            // successful execute (a non-empty result set or a non-query
-            // with no page) reports "not available".
-            let row_count = match operation.page.as_ref() {
+            // The row count is fixed when the result is installed: a searched
+            // DML reports its affected rows, an empty initial page is a
+            // zero-row result set, and every other successful execute (a
+            // non-empty result set or a non-query with no page) reports "not
+            // available".
+            let fallback = match operation.page.as_ref() {
                 Some(page) if page.rows.is_empty() && !page.has_more => 0,
                 _ => handles::UNKNOWN_ROW_COUNT,
             };
+            let Some(row_count) = reply_row_count(stmt, &operation, fallback) else {
+                return SQL_ERROR;
+            };
+            let result = operation.result.unwrap_or_default();
             match operation.page {
                 Some(page) => {
                     // The IRD is the host's column-metadata source and is
@@ -196,9 +221,13 @@ fn exec_direct(
             if operation_status(&operation) == OperationStatus::NoData {
                 // SQL_NO_DATA posts no diagnostic. The execution state and
                 // result/IRD were already reset before the request, so the
-                // statement is executed with no result set and the direct
-                // non-query row count.
-                stmt.mark_executed(handles::UNKNOWN_ROW_COUNT);
+                // statement is executed with no result set; a searched DML
+                // reports its affected rows (normally zero for the captured
+                // no-row update and delete).
+                let Some(row_count) = reply_row_count(stmt, &operation, 0) else {
+                    return SQL_ERROR;
+                };
+                stmt.mark_executed(row_count);
                 stmt.diags.record_return(SQL_NO_DATA);
                 return SQL_NO_DATA;
             }
@@ -672,17 +701,21 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                 // A SUCCESS_WITH_INFO reply installs the prepared result
                 // exactly like SUCCESS and then returns the warning code.
                 let return_code = handle_operation_ref(&stmt.diags, &operation);
-                let result = operation.result.unwrap_or_default();
-                // The row count is fixed when the result is installed: an empty
-                // initial page is a zero-row result set, a prepared non-query
-                // with no page is 0 (the captured prepared path differs from
-                // SQLExecDirect's -1), and every other successful execute
-                // reports "not available".
-                let row_count = match operation.page.as_ref() {
+                // The row count is fixed when the result is installed: a
+                // searched DML reports its affected rows, an empty initial page
+                // is a zero-row result set, a prepared non-query with no page
+                // is 0 (the captured prepared path differs from SQLExecDirect's
+                // -1), and every other successful execute reports "not
+                // available".
+                let fallback = match operation.page.as_ref() {
                     Some(page) if page.rows.is_empty() && !page.has_more => 0,
                     Some(_) => handles::UNKNOWN_ROW_COUNT,
                     None => 0,
                 };
+                let Some(row_count) = reply_row_count(&stmt, &operation, fallback) else {
+                    return SQL_ERROR;
+                };
+                let result = operation.result.unwrap_or_default();
                 match operation.page {
                     Some(page) => {
                         let cursor_type = if static_cursor {
@@ -707,9 +740,12 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                 if operation_status(&operation) == OperationStatus::NoData =>
             {
                 // SQL_NO_DATA posts no diagnostic. The prepared state is
-                // retained; the statement is executed with no result set and
-                // the prepared non-query row count (0).
-                stmt.mark_executed(0);
+                // retained; the statement is executed with no result set and a
+                // searched DML's affected rows (or 0 when the reply has none).
+                let Some(row_count) = reply_row_count(&stmt, &operation, 0) else {
+                    return SQL_ERROR;
+                };
+                stmt.mark_executed(row_count);
                 stmt.diags.record_return(SQL_NO_DATA);
                 SQL_NO_DATA
             }
@@ -2590,13 +2626,15 @@ unsafe fn col_attribute(
     return_code
 }
 
-/// Report the row count cached by the last successful execute.
+/// Report the row count cached by the last execute.
 ///
 /// This is host-local: the count is fixed when the result is installed and no
-/// request is sent to the sidecar. A statement that has not completed a
-/// successful execute, or whose cursor was closed, is `SQL_ERROR`/`HY010`.
-/// The count is `0` for an empty initial result page (a zero-row SELECT) and
-/// otherwise `-1`, including a non-empty SELECT and a successful non-query.
+/// request is sent to the sidecar. The cached count is the reply's
+/// `affected_rows` when present (an explicit `0` after `SQL_NO_DATA`);
+/// otherwise it is `-1` for a non-empty result page or a direct non-query, and
+/// `0` for an empty initial page or a prepared non-query. A statement that has
+/// not completed a successful execute, or whose cursor was closed, is
+/// `SQL_ERROR`/`HY010`.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLRowCount(
     statement_handle: SQLHSTMT,

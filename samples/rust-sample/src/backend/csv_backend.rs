@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use flex_odbc_proto::{
@@ -33,6 +33,8 @@ pub struct CsvBackend {
     /// The one statement on a connection with results pending (the sample
     /// reports SQL_MAX_CONCURRENT_ACTIVITIES 1).
     active_statement: HashMap<u64, u64>,
+    /// Connections on which `set nocount on` suppresses affected-row counts.
+    nocount: HashSet<u64>,
 }
 
 impl CsvBackend {
@@ -54,6 +56,7 @@ impl CsvBackend {
             cursors: HashMap::new(),
             prepared: HashMap::new(),
             active_statement: HashMap::new(),
+            nocount: HashSet::new(),
         }
     }
 
@@ -214,6 +217,7 @@ impl Backend for CsvBackend {
                 self.prepared
                     .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
                 self.clear_active_connection(connection_id);
+                self.nocount.remove(&connection_id);
                 ResponseFactory::success(connection_id)
             }
             _ => ResponseFactory::failure("08003", "connection not open"),
@@ -227,6 +231,7 @@ impl Backend for CsvBackend {
         self.prepared
             .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
         self.clear_active_connection(connection_id);
+        self.nocount.remove(&connection_id);
         ResponseFactory::success(connection_id)
     }
 
@@ -238,7 +243,7 @@ impl Backend for CsvBackend {
         self.cursors.remove(&(connection_id, statement_id));
         let normalized = QueryNormalizer::normalize(query);
         let result = match QueryCatalog::lookup(&normalized) {
-            Some(spec) if spec.kind != QueryKind::NonQuery => {
+            Some(spec) if spec.kind != QueryKind::NonQuery && !spec.kind.is_searched_dml() => {
                 Some(ResultProjection::result(&spec.schema))
             }
             // A non-query prepares without a result set, and unknown SQL also
@@ -297,11 +302,34 @@ impl Backend for CsvBackend {
         let Some(spec) = QueryCatalog::lookup(&normalized) else {
             return ResponseFactory::failure("HY000", "unknown query");
         };
+        // A searched DML succeeds without a result set; its cursor is replaced
+        // by no result, so it releases the connection's slot. NOCOUNT suppresses
+        // the affected-row count.
+        match spec.kind {
+            QueryKind::AffectedRows(rows) => {
+                self.cursors.remove(&(connection_id, statement_id));
+                self.deactivate(connection_id, statement_id);
+                return if self.nocount.contains(&connection_id) {
+                    ResponseFactory::success(connection_id)
+                } else {
+                    ResponseFactory::success_with_affected_rows(connection_id, rows)
+                };
+            }
+            QueryKind::NoRowsAffected => {
+                self.cursors.remove(&(connection_id, statement_id));
+                self.deactivate(connection_id, statement_id);
+                return ResponseFactory::no_data(connection_id);
+            }
+            _ => {}
+        }
         // A non-query succeeds without a result set or page; its cursor is
         // replaced by no result, so it releases the connection's slot.
         if spec.kind == QueryKind::NonQuery {
             self.cursors.remove(&(connection_id, statement_id));
             self.deactivate(connection_id, statement_id);
+            if normalized == "set nocount on" {
+                self.nocount.insert(connection_id);
+            }
             return ResponseFactory::success(connection_id);
         }
         if self.is_busy(connection_id, statement_id) {
@@ -355,11 +383,33 @@ impl Backend for CsvBackend {
             self.cursors.remove(&(connection_id, statement_id));
             return ResponseFactory::failure("HY000", "unknown query");
         };
+        // A searched DML reports its affected-row outcome and opens no cursor;
+        // the prepared query is kept for a later re-execution.
+        match spec.kind {
+            QueryKind::AffectedRows(rows) => {
+                self.cursors.remove(&(connection_id, statement_id));
+                self.deactivate(connection_id, statement_id);
+                return if self.nocount.contains(&connection_id) {
+                    ResponseFactory::success(connection_id)
+                } else {
+                    ResponseFactory::success_with_affected_rows(connection_id, rows)
+                };
+            }
+            QueryKind::NoRowsAffected => {
+                self.cursors.remove(&(connection_id, statement_id));
+                self.deactivate(connection_id, statement_id);
+                return ResponseFactory::no_data(connection_id);
+            }
+            _ => {}
+        }
         // A non-query and an empty statement succeed without a result or page;
         // the prepared query is kept for a later re-execution.
         if matches!(spec.kind, QueryKind::NonQuery | QueryKind::Empty) {
             self.cursors.remove(&(connection_id, statement_id));
             self.deactivate(connection_id, statement_id);
+            if normalized == "set nocount on" {
+                self.nocount.insert(connection_id);
+            }
             return ResponseFactory::success(connection_id);
         }
         if self.is_busy(connection_id, statement_id) {
@@ -1002,6 +1052,137 @@ mod tests {
         assert!(response.success);
         assert!(response.result.is_none());
         assert!(response.page.is_none());
+    }
+
+    #[test]
+    fn a_searched_dml_reports_its_affected_row_count() {
+        let (mut backend, id) = connected();
+
+        let update = backend.exec_direct(
+            id,
+            1,
+            "update customers set name = name where customer_id <= 2",
+            &[],
+            0,
+        );
+        assert!(update.success);
+        assert_eq!(update.affected_rows, Some(2));
+        assert!(update.result.is_none());
+        assert!(update.page.is_none());
+
+        let insert = backend.exec_direct(
+            id,
+            1,
+            "insert into #row_count_temp (id, name) values (1, 'a')",
+            &[],
+            0,
+        );
+        assert_eq!(insert.affected_rows, Some(1));
+
+        let delete =
+            backend.exec_direct(id, 1, "delete from #row_count_temp where id <= 2", &[], 0);
+        assert_eq!(delete.affected_rows, Some(2));
+
+        // NOCOUNT is connection-scoped and suppresses the count.
+        assert!(backend.exec_direct(id, 1, "set nocount on", &[], 0).success);
+        let suppressed = backend.exec_direct(
+            id,
+            1,
+            "update customers set name = name where customer_id <= 2",
+            &[],
+            0,
+        );
+        assert!(suppressed.success);
+        assert_eq!(suppressed.affected_rows, None);
+
+        // A different connection still reports its count.
+        let other = backend.alloc_connect().connection_id;
+        assert!(backend.connect(other, "DSN=mock", None).success);
+        let counted = backend.exec_direct(
+            other,
+            1,
+            "update customers set name = name where customer_id <= 2",
+            &[],
+            0,
+        );
+        assert_eq!(counted.affected_rows, Some(2));
+    }
+
+    #[test]
+    fn disconnect_clears_nocount() {
+        let (mut backend, id) = connected();
+        assert!(backend.exec_direct(id, 1, "set nocount on", &[], 0).success);
+        let suppressed = backend.exec_direct(
+            id,
+            1,
+            "update customers set name = name where customer_id <= 2",
+            &[],
+            0,
+        );
+        assert!(suppressed.success);
+        assert_eq!(suppressed.affected_rows, None);
+
+        // Disconnecting resets the connection-scoped session state. A reconnect
+        // reuses the same connection id, so NOCOUNT must not survive it.
+        assert!(backend.disconnect(id).success);
+        assert!(backend.connect(id, "DSN=mock", None).success);
+        let counted = backend.exec_direct(
+            id,
+            1,
+            "update customers set name = name where customer_id <= 2",
+            &[],
+            0,
+        );
+        assert!(counted.success);
+        assert_eq!(counted.affected_rows, Some(2));
+    }
+
+    #[test]
+    fn a_zero_row_searched_dml_is_no_data() {
+        let (mut backend, id) = connected();
+
+        let update = backend.exec_direct(
+            id,
+            1,
+            "update #row_count_temp set name = name where id = 99",
+            &[],
+            0,
+        );
+        assert!(!update.success);
+        assert_eq!(
+            update.status,
+            flex_odbc_proto::OperationStatus::NoData as i32
+        );
+        assert!(update.result.is_none());
+        assert!(update.page.is_none());
+
+        let delete =
+            backend.exec_direct(id, 1, "delete from #row_count_temp where id = 99", &[], 0);
+        assert!(!delete.success);
+        assert_eq!(
+            delete.status,
+            flex_odbc_proto::OperationStatus::NoData as i32
+        );
+    }
+
+    #[test]
+    fn a_prepared_searched_dml_reports_its_affected_row_count() {
+        let (mut backend, id) = connected();
+
+        assert!(
+            backend
+                .prepare(
+                    id,
+                    1,
+                    "update customers set name = name where customer_id <= 2"
+                )
+                .success
+        );
+        let executed = backend.execute(id, 1, &[], 0);
+        assert!(executed.success);
+        assert_eq!(executed.affected_rows, Some(2));
+        assert!(executed.result.is_none());
+        assert!(executed.page.is_none());
     }
 
     #[test]

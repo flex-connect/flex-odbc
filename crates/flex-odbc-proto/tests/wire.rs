@@ -331,6 +331,7 @@ fn operation_response_result_and_page_bytes_are_pinned() {
         result: Some(pinned_result()),
         page: Some(pinned_page()),
         status: OperationStatus::Unspecified as i32,
+        affected_rows: None,
     };
     assert_eq!(
         operation.encode_to_vec(),
@@ -386,6 +387,53 @@ fn operation_response_status_round_trips() {
     );
     let decoded = OperationResponse::decode(encoded.as_slice()).expect("decode");
     assert_eq!(decoded.status, OperationStatus::Unspecified as i32);
+}
+
+#[test]
+fn operation_response_affected_rows_round_trips() {
+    // Field 9 is an `optional uint64`: tag 0x48 (field 9, varint).
+    let operation = OperationResponse {
+        success: true,
+        status: OperationStatus::Success as i32,
+        affected_rows: Some(2),
+        ..Default::default()
+    };
+    assert_eq!(
+        operation.encode_to_vec(),
+        [
+            0x08, 0x01, // success = true
+            0x40, 0x01, // status = SUCCESS
+            0x48, 0x02, // affected_rows = 2
+        ]
+    );
+    let decoded = OperationResponse::decode(operation.encode_to_vec().as_slice()).expect("decode");
+    assert_eq!(decoded, operation);
+    assert_eq!(decoded.affected_rows, Some(2));
+
+    // Presence distinguishes zero rows affected from no count at all.
+    let zero = OperationResponse {
+        status: OperationStatus::NoData as i32,
+        affected_rows: Some(0),
+        ..Default::default()
+    };
+    assert_eq!(
+        zero.encode_to_vec(),
+        [0x40, 0x03, 0x48, 0x00],
+        "an explicit zero still carries field 9"
+    );
+    let decoded = OperationResponse::decode(zero.encode_to_vec().as_slice()).expect("decode");
+    assert_eq!(decoded.affected_rows, Some(0));
+
+    // Absent adds no bytes, and an old-shape reply decodes with no count.
+    let without = OperationResponse {
+        status: OperationStatus::NoData as i32,
+        ..Default::default()
+    };
+    let encoded = without.encode_to_vec();
+    assert_eq!(encoded, [0x40, 0x03]);
+    assert!(!encoded.contains(&0x48));
+    let decoded = OperationResponse::decode(encoded.as_slice()).expect("decode");
+    assert_eq!(decoded.affected_rows, None);
 }
 
 /// The `Result` used by the pinned-bytes tests: one column.
@@ -455,6 +503,7 @@ fn operation_response_carries_result_and_page() {
         result: Some(result),
         page: Some(page),
         status: OperationStatus::Unspecified as i32,
+        affected_rows: None,
     };
     let encoded = operation.encode_to_vec();
     let decoded = OperationResponse::decode(encoded.as_slice()).expect("decode");

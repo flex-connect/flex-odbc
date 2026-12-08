@@ -21,6 +21,8 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
         // The one statement on a connection with results pending
         // (SQL_MAX_CONCURRENT_ACTIVITIES is 1).
         private readonly Dictionary<ulong, ulong> activeStatement = new();
+        // Connections on which `set nocount on` suppresses affected-row counts.
+        private readonly HashSet<ulong> nocount = new();
         private ulong nextConnectionId = 1;
 
         private CsvBackend(SampleData data)
@@ -174,6 +176,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 DropCursors(connectionId);
                 DropPrepared(connectionId);
                 activeStatement.Remove(connectionId);
+                nocount.Remove(connectionId);
                 return ResponseFactory.Success(connectionId);
             }
             return ResponseFactory.Failure("08003", "connection not open");
@@ -185,6 +188,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             DropCursors(connectionId);
             DropPrepared(connectionId);
             activeStatement.Remove(connectionId);
+            nocount.Remove(connectionId);
             return ResponseFactory.Success(connectionId);
         }
 
@@ -211,7 +215,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             // A non-query prepares without a result set, and unknown SQL also
             // succeeds with no metadata because validation is deferred to
             // execute.
-            if (spec is null || spec.Kind == QueryKind.NonQuery)
+            if (spec is null || spec.Kind == QueryKind.NonQuery || QueryCatalog.IsSearchedDml(spec.Kind))
             {
                 return ResponseFactory.Success(connectionId);
             }
@@ -266,10 +270,27 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             {
                 return ResponseFactory.Failure(error.SqlState, error.Message);
             }
-            QuerySpec? selected = QueryCatalog.Lookup(QueryNormalizer.Normalize(substituted));
+            string normalized = QueryNormalizer.Normalize(substituted);
+            QuerySpec? selected = QueryCatalog.Lookup(normalized);
             if (selected is null)
             {
                 return ResponseFactory.Failure("HY000", "unknown query");
+            }
+            // A searched DML reports its affected-row outcome, or NO_DATA when
+            // no row matched. Its cursor is replaced by no result.
+            if (selected.Kind == QueryKind.AffectedRows)
+            {
+                cursors.Remove((connectionId, statementId));
+                Deactivate(connectionId, statementId);
+                return nocount.Contains(connectionId)
+                    ? ResponseFactory.Success(connectionId)
+                    : ResponseFactory.SuccessWithAffectedRows(connectionId, selected.AffectedRows ?? 0);
+            }
+            if (selected.Kind == QueryKind.NoRowsAffected)
+            {
+                cursors.Remove((connectionId, statementId));
+                Deactivate(connectionId, statementId);
+                return ResponseFactory.NoData(connectionId);
             }
             // A non-query succeeds without a result set or page; its cursor is
             // replaced by no result, so it releases the connection's slot.
@@ -277,6 +298,10 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             {
                 cursors.Remove((connectionId, statementId));
                 Deactivate(connectionId, statementId);
+                if (normalized == "set nocount on")
+                {
+                    nocount.Add(connectionId);
+                }
                 return ResponseFactory.Success(connectionId);
             }
             if (IsBusy(connectionId, statementId))
@@ -331,11 +356,28 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             }
             // Executing the prepared statement replaces the statement's catalog
             // cursor, including when the statement is a non-query.
-            QuerySpec? spec = QueryCatalog.Lookup(QueryNormalizer.Normalize(substituted));
+            string normalized = QueryNormalizer.Normalize(substituted);
+            QuerySpec? spec = QueryCatalog.Lookup(normalized);
             if (spec is null)
             {
                 cursors.Remove((connectionId, statementId));
                 return ResponseFactory.Failure("HY000", "unknown query");
+            }
+            // A searched DML reports its affected-row outcome, or NO_DATA when
+            // no row matched; the prepared query is kept for re-execution.
+            if (spec.Kind == QueryKind.AffectedRows)
+            {
+                cursors.Remove((connectionId, statementId));
+                Deactivate(connectionId, statementId);
+                return nocount.Contains(connectionId)
+                    ? ResponseFactory.Success(connectionId)
+                    : ResponseFactory.SuccessWithAffectedRows(connectionId, spec.AffectedRows ?? 0);
+            }
+            if (spec.Kind == QueryKind.NoRowsAffected)
+            {
+                cursors.Remove((connectionId, statementId));
+                Deactivate(connectionId, statementId);
+                return ResponseFactory.NoData(connectionId);
             }
             // A non-query and an empty statement succeed without a result or
             // page; the prepared query is kept for a later re-execution.
@@ -343,6 +385,10 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             {
                 cursors.Remove((connectionId, statementId));
                 Deactivate(connectionId, statementId);
+                if (normalized == "set nocount on")
+                {
+                    nocount.Add(connectionId);
+                }
                 return ResponseFactory.Success(connectionId);
             }
             if (IsBusy(connectionId, statementId))

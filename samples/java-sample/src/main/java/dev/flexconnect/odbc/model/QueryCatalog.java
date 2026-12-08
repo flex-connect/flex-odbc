@@ -8,6 +8,10 @@ public final class QueryCatalog {
     public enum Kind {
         EMPTY,
         NON_QUERY,
+        /** A searched DML that affected a known number of rows. */
+        AFFECTED_ROWS,
+        /** A searched DML that matched no rows (SQL_NO_DATA). */
+        NO_ROWS_AFFECTED,
         CUSTOMER_IDS,
         CUSTOMER_NAMES,
         CUSTOMER_NAME_BY_ID,
@@ -28,10 +32,19 @@ public final class QueryCatalog {
     }
 
     /** A matched query's kind and result descriptor. */
-    public record Spec(Kind kind, ResultSchema schema, Long customerId) {
+    public record Spec(Kind kind, ResultSchema schema, Long customerId, Long affectedRows) {
         public Spec(Kind kind, ResultSchema schema) {
-            this(kind, schema, null);
+            this(kind, schema, null, null);
         }
+
+        public Spec(Kind kind, ResultSchema schema, Long customerId) {
+            this(kind, schema, customerId, null);
+        }
+    }
+
+    /** A searched DML reports an affected-row outcome and no result set. */
+    public static boolean isSearchedDml(Kind kind) {
+        return kind == Kind.AFFECTED_ROWS || kind == Kind.NO_ROWS_AFFECTED;
     }
 
     private static final String BY_ID_PREFIX =
@@ -68,6 +81,20 @@ public final class QueryCatalog {
                 return new Spec(Kind.EMPTY, ResultSchema.empty());
             case "set nocount on":
                 return new Spec(Kind.NON_QUERY, ResultSchema.empty());
+            case "create table #row_count_temp (id int not null, name varchar(20) null)":
+                return new Spec(Kind.NON_QUERY, ResultSchema.empty());
+            case "update customers set name = name where customer_id <= 2":
+                return new Spec(Kind.AFFECTED_ROWS, ResultSchema.empty(), null, 2L);
+            case "insert into #row_count_temp (id, name) values (1, 'a')":
+                return new Spec(Kind.AFFECTED_ROWS, ResultSchema.empty(), null, 1L);
+            case "insert into #row_count_temp (id, name) values (1, 'a'), (2, 'b')":
+                return new Spec(Kind.AFFECTED_ROWS, ResultSchema.empty(), null, 2L);
+            case "delete from #row_count_temp where id <= 2":
+                return new Spec(Kind.AFFECTED_ROWS, ResultSchema.empty(), null, 2L);
+            case "update #row_count_temp set name = name where id = 99":
+                return new Spec(Kind.NO_ROWS_AFFECTED, ResultSchema.empty());
+            case "delete from #row_count_temp where id = 99":
+                return new Spec(Kind.NO_ROWS_AFFECTED, ResultSchema.empty());
             case "select customer_id from customers order by customer_id":
                 return new Spec(Kind.CUSTOMER_IDS, customerIdResult());
             case "select name from customers order by customer_id":

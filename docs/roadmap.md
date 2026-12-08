@@ -65,12 +65,16 @@ same commit that completes a phase.
   other fields on a non-query are `07005`. Errors are `HY010`, `07009`, `HY091`,
   `HY090`, and `SQL_INVALID_HANDLE`; character output uses the reference ANSI
   `StringLength` with `01004` truncation. The wide entrypoint is Phase 5.
-- `SQLRowCount` is host-local and returns the count cached at execute: `0` for
-  an empty initial result page and for a prepared non-query, `-1` for a
-  non-empty SELECT and a directly executed non-query; it is `HY010` outside the
-  executed state and fixed across fetches. The direct and prepared non-query
-  counts follow their separate captures. Searched-DML counts need the
-  `OperationResponse` status shape.
+- `SQLRowCount` is host-local and returns the count cached at execute. A
+  searched DML reports its count in `OperationResponse.affected_rows` (field 9,
+  added for this task): `SQLExecDirect` and `SQLExecute` cache that value, and
+  an explicit `0` accompanies the `SQL_NO_DATA` reply for a zero-row DML. The
+  fallback rules stay for replies without a count: `0` for an empty initial
+  result page and for a prepared non-query, `-1` for a non-empty SELECT and a
+  directly executed non-query. The count is `HY010` outside the executed state
+  and fixed across fetches. A prepared searched DML under `SET NOCOUNT ON` has
+  no count on the wire and caches the prepared non-query fallback `0` where the
+  reference expects `-1`; recorded in `docs/deferred.md`.
 - `SQLBindCol` is host-local: bindings live on the statement's
   ARD, a null target unbinds, column 0 is `07006` and out-of-range columns are
   `07009`, and `SQLFetch` writes the bound buffers with the SQLGetData
