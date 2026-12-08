@@ -216,8 +216,8 @@ try {
             }
         }
 
-        Write-Host "Running the query tier through the DLL against the Rust sample..." -ForegroundColor Cyan
-        cargo run -q -p flex-odbc-test-harness -- --dll $Dll --queries --sidecar "`"$Sidecar`""
+        Write-Host "Running the replay and query tier through the DLL against the Rust sample..." -ForegroundColor Cyan
+        cargo run -q -p flex-odbc-test-harness -- --dll $Dll --replay --queries --sidecar "`"$Sidecar`""
         if ($LASTEXITCODE -ne 0) {
             throw "Harness (DLL) query tier failed with exit code $LASTEXITCODE"
         }

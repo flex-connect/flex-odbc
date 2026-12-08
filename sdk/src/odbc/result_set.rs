@@ -44,6 +44,195 @@ pub enum CursorType {
     Static,
 }
 
+/// The cursor's current rowset position (ADR 0010 decision 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowsetPosition {
+    /// Before the first rowset (the position when a cursor opens).
+    BeforeStart,
+    /// The current rowset starts at this 1-based row.
+    At(usize),
+    /// Past the end of the result set.
+    AfterEnd,
+}
+
+/// A `SQLFetchScroll` orientation with its offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchOrientation {
+    Next,
+    Prior,
+    First,
+    Last,
+    Absolute(SQLLEN),
+    Relative(SQLLEN),
+    /// Valid only with bookmarks on; the driver rejects it with `HY106`.
+    Bookmark,
+}
+
+/// Where the reference's positioning rules place the new rowset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrientationOutcome {
+    /// The rowset starts at this row; `overlap_start` asks for `01S06`.
+    Start {
+        start: usize,
+        overlap_start: bool,
+    },
+    BeforeStart,
+    AfterEnd,
+}
+
+/// Apply the reference's `SQLFetchScroll` positioning rules (ADR 0010
+/// decision 4) to the cursor's current state.
+///
+/// `previous_rowset_size` is the rowset size used by the previous fetch, `R`
+/// is the size requested now, and `last_result_row` is the snapshot's last row.
+pub fn resolve_orientation(
+    orientation: FetchOrientation,
+    position: RowsetPosition,
+    previous_rowset_size: usize,
+    rowset_size: usize,
+    last_result_row: usize,
+) -> OrientationOutcome {
+    let last = last_result_row as i64;
+    let size = rowset_size as i64;
+    match orientation {
+        FetchOrientation::Next => match position {
+            RowsetPosition::BeforeStart => OrientationOutcome::Start {
+                start: 1,
+                overlap_start: false,
+            },
+            RowsetPosition::At(current) => {
+                let next = current as i64 + previous_rowset_size as i64;
+                if next <= last {
+                    OrientationOutcome::Start {
+                        start: next as usize,
+                        overlap_start: false,
+                    }
+                } else {
+                    OrientationOutcome::AfterEnd
+                }
+            }
+            RowsetPosition::AfterEnd => OrientationOutcome::AfterEnd,
+        },
+        FetchOrientation::Prior => match position {
+            RowsetPosition::BeforeStart => OrientationOutcome::BeforeStart,
+            RowsetPosition::At(current) => {
+                let current = current as i64;
+                if current == 1 {
+                    OrientationOutcome::BeforeStart
+                } else if current <= size {
+                    OrientationOutcome::Start {
+                        start: 1,
+                        overlap_start: true,
+                    }
+                } else {
+                    OrientationOutcome::Start {
+                        start: (current - size) as usize,
+                        overlap_start: false,
+                    }
+                }
+            }
+            RowsetPosition::AfterEnd => {
+                if last < size {
+                    OrientationOutcome::Start {
+                        start: 1,
+                        overlap_start: true,
+                    }
+                } else {
+                    OrientationOutcome::Start {
+                        start: (last - size + 1) as usize,
+                        overlap_start: false,
+                    }
+                }
+            }
+        },
+        FetchOrientation::Relative(offset) => {
+            let offset = offset as i64;
+            match position {
+                RowsetPosition::BeforeStart => {
+                    if offset > 0 {
+                        resolve_absolute(offset, size, last)
+                    } else {
+                        OrientationOutcome::BeforeStart
+                    }
+                }
+                RowsetPosition::AfterEnd => {
+                    if offset < 0 {
+                        resolve_absolute(offset, size, last)
+                    } else {
+                        OrientationOutcome::AfterEnd
+                    }
+                }
+                RowsetPosition::At(current) => {
+                    let current = current as i64;
+                    if current == 1 && offset < 0 {
+                        return OrientationOutcome::BeforeStart;
+                    }
+                    let target = current + offset;
+                    if target < 1 {
+                        if offset.abs() > size {
+                            OrientationOutcome::BeforeStart
+                        } else {
+                            OrientationOutcome::Start {
+                                start: 1,
+                                overlap_start: true,
+                            }
+                        }
+                    } else if target <= last {
+                        OrientationOutcome::Start {
+                            start: target as usize,
+                            overlap_start: false,
+                        }
+                    } else {
+                        OrientationOutcome::AfterEnd
+                    }
+                }
+            }
+        }
+        FetchOrientation::Absolute(offset) => resolve_absolute(offset as i64, size, last),
+        FetchOrientation::First => OrientationOutcome::Start {
+            start: 1,
+            overlap_start: false,
+        },
+        FetchOrientation::Last => OrientationOutcome::Start {
+            start: if size <= last {
+                (last - size + 1) as usize
+            } else {
+                1
+            },
+            overlap_start: false,
+        },
+        FetchOrientation::Bookmark => OrientationOutcome::BeforeStart,
+    }
+}
+
+fn resolve_absolute(offset: i64, size: i64, last: i64) -> OrientationOutcome {
+    if offset < 0 {
+        let magnitude = offset.abs();
+        if magnitude <= last {
+            OrientationOutcome::Start {
+                start: (last + offset + 1) as usize,
+                overlap_start: false,
+            }
+        } else if magnitude > size {
+            OrientationOutcome::BeforeStart
+        } else {
+            OrientationOutcome::Start {
+                start: 1,
+                overlap_start: true,
+            }
+        }
+    } else if offset == 0 {
+        OrientationOutcome::BeforeStart
+    } else if offset <= last {
+        OrientationOutcome::Start {
+            start: offset as usize,
+            overlap_start: false,
+        }
+    } else {
+        OrientationOutcome::AfterEnd
+    }
+}
+
 /// A malformed static-snapshot page: the sidecar's `row_count`, `first_row`,
 /// or `has_more` contradict the rows it returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +276,10 @@ pub struct Cursor {
     /// kept after the end so `advance`-level tests can read the last number;
     /// [`Self::current_row`] is `None` once the cursor is past the end.
     current_number: usize,
+    /// The positioned rowset for scrollable fetches (ADR 0010 decision 4).
+    position: RowsetPosition,
+    /// The rowset size used by the previous fetch, for the NEXT rule.
+    previous_rowset_size: usize,
 }
 
 /// Outcome of advancing the cursor without a sidecar round-trip.
@@ -113,6 +306,8 @@ impl Cursor {
             last_result_row: 0,
             current: None,
             current_number: 0,
+            position: RowsetPosition::BeforeStart,
+            previous_rowset_size: 0,
         }
     }
 
@@ -144,6 +339,53 @@ impl Cursor {
         self.current = Some(row);
         self.current_number = number;
         self.reset_read_position();
+    }
+
+    /// The cursor's positioned rowset (ADR 0010 decision 4).
+    pub fn position(&self) -> RowsetPosition {
+        self.position
+    }
+
+    /// Record the positioned rowset after a fetch or a before-start/after-end
+    /// result.
+    pub fn set_position(&mut self, position: RowsetPosition) {
+        self.position = position;
+    }
+
+    /// The rowset size used by the previous fetch, for the NEXT rule.
+    pub fn previous_rowset_size(&self) -> usize {
+        self.previous_rowset_size
+    }
+
+    /// Record the rowset size a successful fetch just used.
+    pub fn set_previous_rowset_size(&mut self, size: usize) {
+        self.previous_rowset_size = size;
+    }
+
+    /// Clear the positioned row (before start or after end).
+    pub fn clear_current(&mut self) {
+        self.current = None;
+    }
+
+    /// Take the row at `absolute_number` from the installed page.
+    ///
+    /// Unlike [`Self::advance`], this does not maintain the forward-only
+    /// `delivered` count or evaluate the `SQL_ATTR_MAX_ROWS` limit; a static
+    /// snapshot was already clamped to the limit and the caller stops at
+    /// `last_result_row`. The page is addressed by absolute row, so a page that
+    /// starts at row 1 (a host-built catalog) still answers `SQL_FETCH_ABSOLUTE`
+    /// and `SQL_FETCH_LAST`.
+    pub fn take_positioned_row(&mut self, absolute_number: usize) -> Option<Row> {
+        if self.exhausted {
+            return None;
+        }
+        let index = absolute_number.checked_sub(self.first_row)?;
+        let row = self.page.rows.get(index)?.clone();
+        self.next_row = index + 1;
+        self.current = Some(row.clone());
+        self.current_number = absolute_number;
+        self.reset_read_position();
+        Some(row)
     }
 
     /// Mark the cursor past the end of the result set. The last delivered row
@@ -193,7 +435,37 @@ impl Cursor {
         validate_static_page(&page, Some(requested_start))?;
         let first_row = usize::try_from(page.first_row).unwrap_or(usize::MAX);
         let last_result_row = static_row_count(&page, self.limit.unwrap_or(0));
-        Ok(self.install_page(page, first_row, last_result_row))
+        Ok(self.install_static_page(page, first_row, last_result_row))
+    }
+
+    /// Install a static snapshot page without the forward-only `delivered`
+    /// limit accounting: the snapshot row count was already clamped to the
+    /// limit, so the page is trimmed to `last_result_row` instead.
+    fn install_static_page(
+        &mut self,
+        mut page: Page,
+        first_row: usize,
+        last_result_row: usize,
+    ) -> bool {
+        if !page.rows.is_empty() {
+            let allowed = last_result_row.saturating_sub(first_row) + 1;
+            if page.rows.len() > allowed {
+                page.rows.truncate(allowed);
+                page.has_more = false;
+            }
+        }
+        self.page = page;
+        self.next_row = 0;
+        self.exhausted = false;
+        self.first_row = first_row;
+        self.last_result_row = last_result_row;
+        self.reset_read_position();
+        let has_rows = !self.page.rows.is_empty();
+        if !has_rows {
+            self.exhausted = true;
+            self.current = None;
+        }
+        has_rows
     }
 
     /// Install a page and reset the per-page cursor state.
@@ -303,6 +575,13 @@ pub struct ResultSet {
     pub cursor: Cursor,
     /// The cursor type snapshotted when this result set opened.
     pub cursor_type: CursorType,
+    /// The rows live in the host-built page rather than in a sidecar snapshot.
+    ///
+    /// `SQLGetTypeInfo` builds its catalog in the host, so no sidecar ever
+    /// received that result set. A static cursor over it serves every
+    /// orientation from the buffered page and never sends a `FetchRequest`
+    /// (ADR 0010 decision 3).
+    pub host_local: bool,
 }
 
 impl ResultSet {
@@ -311,6 +590,7 @@ impl ResultSet {
             result,
             cursor: Cursor::new(page),
             cursor_type: CursorType::ForwardOnly,
+            host_local: false,
         }
     }
 
@@ -322,6 +602,7 @@ impl ResultSet {
             result,
             cursor,
             cursor_type: CursorType::ForwardOnly,
+            host_local: false,
         }
     }
 
@@ -355,6 +636,7 @@ impl ResultSet {
             result,
             cursor,
             cursor_type,
+            host_local: false,
         })
     }
 
@@ -628,8 +910,9 @@ impl ResultSet {
                     return BoundRow::Row(RowOutcome::Error);
                 }
                 // SAFETY: the binding stores a non-zero indicator address the
-                // application supplied for a writable SQLLEN.
-                unsafe { *(indicator as *mut SQLLEN) = SQL_NULL_DATA };
+                // application supplied for a writable SQLLEN. The address may
+                // be unaligned when a bind offset shifts it.
+                unsafe { (indicator as *mut SQLLEN).write_unaligned(SQL_NULL_DATA) };
                 continue;
             }
 
@@ -654,8 +937,11 @@ impl ResultSet {
                         std::ptr::copy_nonoverlapping(bytes.as_ptr(), target_value, bytes.len());
                     }
                     if indicator != 0 {
-                        // SAFETY: as above, for the writable indicator.
-                        unsafe { *(indicator as *mut SQLLEN) = bytes.len() as SQLLEN };
+                        // SAFETY: as above, for the writable indicator. A bind
+                        // offset may leave it unaligned.
+                        unsafe {
+                            (indicator as *mut SQLLEN).write_unaligned(bytes.len() as SQLLEN)
+                        };
                     }
                     if let Some(warning) = conversion.warning {
                         let message = if warning == SQL_STATE_FRACTIONAL_TRUNCATION {
@@ -888,8 +1174,9 @@ unsafe fn write_bound_character(
         unsafe { std::ptr::write_bytes(target_value.add(copied), 0, unit) };
     }
     if indicator != 0 {
-        // SAFETY: as above, for the writable indicator.
-        unsafe { *(indicator as *mut SQLLEN) = encoded.len() as SQLLEN };
+        // SAFETY: as above, for the writable indicator. A bind offset may leave
+        // it unaligned.
+        unsafe { (indicator as *mut SQLLEN).write_unaligned(encoded.len() as SQLLEN) };
     }
 
     copied < encoded.len() || buffer_length < unit as SQLLEN
@@ -1000,8 +1287,9 @@ mod tests {
     use flex_odbc_proto::{Cell, Column, Page, Result as ResultMeta, Row, Value, value};
 
     use super::{
-        BoundRow, CursorStep, CursorType, ReadState, ResultSet, RowOutcome, bind_offset,
-        binding_element_size, bound_address, rowset_return_code, rowset_statuses,
+        BoundRow, CursorStep, CursorType, FetchOrientation, OrientationOutcome, ReadState,
+        ResultSet, RowOutcome, RowsetPosition, bind_offset, binding_element_size, bound_address,
+        resolve_orientation, rowset_return_code, rowset_statuses,
     };
     use crate::odbc::convert::types::{
         SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
@@ -1929,5 +2217,152 @@ mod tests {
         assert_eq!(result_set.cursor_type, CursorType::ForwardOnly);
         assert_eq!(result_set.cursor.first_row, 0);
         assert_eq!(result_set.cursor.last_result_row, 0);
+    }
+
+    fn orientation(
+        orientation: FetchOrientation,
+        position: RowsetPosition,
+        previous: usize,
+        size: usize,
+    ) -> OrientationOutcome {
+        resolve_orientation(orientation, position, previous, size, 6)
+    }
+
+    #[test]
+    fn orientation_rules_match_the_reference() {
+        use FetchOrientation::{Absolute, First, Last, Next, Prior, Relative};
+        use OrientationOutcome::{AfterEnd, BeforeStart, Start};
+        use RowsetPosition::At;
+
+        assert_eq!(
+            orientation(Next, RowsetPosition::BeforeStart, 0, 1),
+            Start {
+                start: 1,
+                overlap_start: false
+            }
+        );
+        assert_eq!(orientation(Next, At(5), 2, 2), AfterEnd);
+        assert_eq!(
+            orientation(Next, At(3), 2, 2),
+            Start {
+                start: 5,
+                overlap_start: false
+            }
+        );
+
+        assert_eq!(
+            orientation(Prior, RowsetPosition::BeforeStart, 0, 1),
+            BeforeStart
+        );
+        assert_eq!(orientation(Prior, At(1), 0, 2), BeforeStart);
+        assert_eq!(
+            orientation(Prior, At(2), 0, 2),
+            Start {
+                start: 1,
+                overlap_start: true
+            }
+        );
+        assert_eq!(
+            orientation(Prior, At(5), 0, 2),
+            Start {
+                start: 3,
+                overlap_start: false
+            }
+        );
+
+        assert_eq!(
+            orientation(Absolute(0), RowsetPosition::BeforeStart, 0, 1),
+            BeforeStart
+        );
+        assert_eq!(
+            orientation(Absolute(-2), RowsetPosition::BeforeStart, 0, 1),
+            Start {
+                start: 5,
+                overlap_start: false
+            }
+        );
+        assert_eq!(
+            orientation(Absolute(99), RowsetPosition::BeforeStart, 0, 1),
+            AfterEnd
+        );
+        assert_eq!(
+            orientation(Absolute(-99), RowsetPosition::BeforeStart, 0, 2),
+            BeforeStart
+        );
+        assert_eq!(
+            orientation(Absolute(-99), RowsetPosition::BeforeStart, 0, 100),
+            Start {
+                start: 1,
+                overlap_start: true
+            }
+        );
+
+        assert_eq!(
+            orientation(Relative(2), At(1), 1, 1),
+            Start {
+                start: 3,
+                overlap_start: false
+            }
+        );
+        assert_eq!(
+            orientation(Relative(-2), At(3), 1, 1),
+            Start {
+                start: 1,
+                overlap_start: false
+            }
+        );
+        assert_eq!(
+            orientation(Relative(-2), At(2), 2, 2),
+            Start {
+                start: 1,
+                overlap_start: true
+            }
+        );
+        assert_eq!(orientation(Relative(-2), At(1), 2, 2), BeforeStart);
+        assert_eq!(orientation(Relative(9), At(5), 1, 1), AfterEnd);
+
+        assert_eq!(
+            orientation(First, At(4), 1, 1),
+            Start {
+                start: 1,
+                overlap_start: false
+            }
+        );
+        assert_eq!(
+            orientation(Last, RowsetPosition::BeforeStart, 0, 2),
+            Start {
+                start: 5,
+                overlap_start: false
+            }
+        );
+        assert_eq!(
+            orientation(Last, RowsetPosition::BeforeStart, 0, 10),
+            Start {
+                start: 1,
+                overlap_start: false
+            }
+        );
+    }
+
+    #[test]
+    fn positioned_rows_do_not_use_the_forward_only_limit() {
+        // A limit of 2 is honored by the snapshot row count, so scrolling back
+        // to row 1 after delivering past it still returns rows.
+        let mut result_set =
+            ResultSet::with_cursor(result(), static_page(2, 1, 3, true), 2, CursorType::Static)
+                .expect("a valid initial page");
+        assert_eq!(result_set.cursor.last_result_row, 2);
+        result_set
+            .cursor
+            .load_page_at(static_page(1, 2, 3, false), 2)
+            .expect("a valid page at row 2");
+        assert!(result_set.cursor.take_positioned_row(2).is_some());
+        result_set
+            .cursor
+            .load_page_at(static_page(1, 1, 3, false), 1)
+            .expect("a valid page at row 1");
+        result_set.cursor.set_position(RowsetPosition::At(1));
+        assert!(result_set.cursor.take_positioned_row(1).is_some());
+        assert_eq!(result_set.cursor.row_number(), 1);
     }
 }

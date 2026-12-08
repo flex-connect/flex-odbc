@@ -534,6 +534,9 @@ impl Statement {
     /// statement becomes idle with no IRD.
     pub fn close_cursor(&self) {
         self.reset_execution();
+        // A `01S02` cursor substitute is valid only until the cursor closes;
+        // restore the application's requested value (ADR 0010 decision 2).
+        self.attributes.restore_requested();
         if self.is_prepared() {
             let columns = lock(&self.prepared_columns);
             self.ird.materialize(&columns);

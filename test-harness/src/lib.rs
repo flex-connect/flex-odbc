@@ -306,9 +306,12 @@ pub struct BoundValue {
 struct BoundColumn {
     target_type: SQLSMALLINT,
     data: Vec<u8>,
-    /// The indicator cell, boxed so its address stays stable while the column
-    /// entry moves through the map.
-    indicator: Option<Box<SQLLEN>>,
+    /// The application's logical buffer size (the C type's size for a fixed
+    /// target or `BufferLength` for a character target).
+    size: usize,
+    /// The indicator cell, padded so a positive `SQL_ATTR_ROW_BIND_OFFSET_PTR`
+    /// shift stays in bounds.
+    indicator: Option<Vec<u8>>,
 }
 
 /// Per-driver application buffers retained by [`DriverApi::bind_col`] so
@@ -317,7 +320,19 @@ struct BoundColumn {
 #[derive(Default)]
 struct BoundBuffers {
     columns: Mutex<HashMap<(usize, SQLUSMALLINT), BoundColumn>>,
+    /// The row-wise bind offset cell per statement, when the application set
+    /// `SQL_ATTR_ROW_BIND_OFFSET_PTR`.
+    offsets: Mutex<HashMap<usize, Box<isize>>>,
 }
+
+/// Bytes of headroom added to every retained data buffer so a positive
+/// `SQL_ATTR_ROW_BIND_OFFSET_PTR` shift stays in bounds.
+const BIND_OFFSET_HEADROOM: usize = 64;
+
+/// Rows a retained binding buffer must accommodate: the host writes one
+/// element per rowset element, and a replay scenario's rowset size is at most
+/// this. Row-wise binding multiplies this by the bind type.
+const BOUND_ARRAY_ROWS: usize = 16;
 
 impl BoundBuffers {
     fn lock(&self) -> MutexGuard<'_, HashMap<(usize, SQLUSMALLINT), BoundColumn>> {
@@ -335,6 +350,31 @@ impl BoundBuffers {
     fn remove_statement(&self, stmt: SQLHSTMT) {
         self.lock()
             .retain(|(handle, _), _| *handle != stmt as usize);
+        self.offsets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&(stmt as usize));
+    }
+
+    /// Store the row-wise bind offset cell and return its address for the
+    /// driver's `SQL_ATTR_ROW_BIND_OFFSET_PTR`.
+    fn set_bind_offset(&self, stmt: SQLHSTMT, offset: isize) -> *mut SQLLEN {
+        let mut cell = Box::new(offset as SQLLEN);
+        let pointer = &mut *cell as *mut SQLLEN;
+        self.offsets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(stmt as usize, cell);
+        pointer
+    }
+
+    fn bind_offset(&self, stmt: SQLHSTMT) -> isize {
+        self.offsets
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&(stmt as usize))
+            .map(|cell| **cell)
+            .unwrap_or(0)
     }
 
     fn store(
@@ -343,29 +383,44 @@ impl BoundBuffers {
         column: SQLUSMALLINT,
         target_type: SQLSMALLINT,
         data: Vec<u8>,
-        indicator: Option<Box<SQLLEN>>,
+        size: usize,
+        indicator: Option<Vec<u8>>,
     ) {
         self.lock().insert(
             (stmt as usize, column),
             BoundColumn {
                 target_type,
                 data,
+                size,
                 indicator,
             },
         );
     }
 
-    /// The bound columns of a statement in ascending column order.
+    /// The bound columns of a statement in ascending column order, applying
+    /// the current row-wise bind offset.
     fn snapshot(&self, stmt: SQLHSTMT) -> Vec<BoundValue> {
+        let offset = self.bind_offset(stmt);
+        let shift = usize::try_from(offset).unwrap_or(0);
         let columns = self.lock();
         let mut values: Vec<BoundValue> = columns
             .iter()
             .filter(|((handle, _), _)| *handle == stmt as usize)
-            .map(|((_, column), entry)| BoundValue {
-                column: *column,
-                target_type: entry.target_type,
-                indicator: entry.indicator.as_deref().copied(),
-                bytes: entry.data.clone(),
+            .map(|((_, column), entry)| {
+                let start = shift.min(entry.data.len());
+                let end = start.saturating_add(entry.size).min(entry.data.len());
+                let indicator = entry.indicator.as_ref().map(|bytes| {
+                    let cell = bytes
+                        .get(shift..shift + std::mem::size_of::<SQLLEN>())
+                        .unwrap_or(&[0; std::mem::size_of::<SQLLEN>()]);
+                    SQLLEN::from_le_bytes(cell.try_into().expect("an SQLLEN cell"))
+                });
+                BoundValue {
+                    column: *column,
+                    target_type: entry.target_type,
+                    indicator,
+                    bytes: entry.data[start..end].to_vec(),
+                }
             })
             .collect();
         values.sort_by_key(|value| value.column);
@@ -443,11 +498,14 @@ unsafe fn bind_parameter_retained(
 }
 
 /// The data buffer for a C target: the C type's size for fixed targets and
-/// `BufferLength` bytes for character and deferred targets.
+/// `BufferLength` bytes for character and deferred targets, plus headroom for a
+/// positive row-wise bind offset.
 fn bound_buffer(target_type: SQLSMALLINT, buffer_length: SQLLEN) -> Vec<u8> {
     let size =
         c_type_size(target_type).unwrap_or_else(|| usize::try_from(buffer_length).unwrap_or(0));
-    vec![0u8; size]
+    // Leave room for a row-wise bind type as well as column-wise array
+    // elements: the host writes one element per rowset row.
+    vec![0u8; size.max(64) * BOUND_ARRAY_ROWS + BIND_OFFSET_HEADROOM]
 }
 
 /// Bind one column through a driver call, retaining the buffers on success.
@@ -476,13 +534,17 @@ unsafe fn bind_retained(
     }
 
     let mut data = bound_buffer(target_type, buffer_length);
-    let mut indicator_value: Option<Box<SQLLEN>> = indicator.then(|| Box::new(0));
+    let size =
+        c_type_size(target_type).unwrap_or_else(|| usize::try_from(buffer_length).unwrap_or(0));
+    let mut indicator_value = indicator.then(|| {
+        vec![0u8; std::mem::size_of::<SQLLEN>() * BOUND_ARRAY_ROWS + BIND_OFFSET_HEADROOM]
+    });
     let indicator_ptr = indicator_value
         .as_mut()
-        .map_or(std::ptr::null_mut(), |value| &mut **value as *mut SQLLEN);
+        .map_or(std::ptr::null_mut(), |value| value.as_mut_ptr().cast());
     let return_code = bind(data.as_mut_ptr().cast(), buffer_length, indicator_ptr);
     if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
-        buffers.store(stmt, column, target_type, data, indicator_value);
+        buffers.store(stmt, column, target_type, data, size, indicator_value);
     }
     return_code
 }
@@ -506,7 +568,81 @@ fn fetch_bound_values(
     (return_code, values)
 }
 
-/// The ODBC entrypoints the harness needs, independent of how they are reached.
+/// Per-driver rowset output buffers retained by
+/// [`DriverApi::set_stmt_attr_row_status_ptr`] and
+/// [`DriverApi::set_stmt_attr_rows_fetched_ptr`] so a fetch can report what the
+/// driver wrote.
+#[derive(Default)]
+struct RowsetBuffers {
+    row_status: Mutex<HashMap<usize, Vec<SQLUSMALLINT>>>,
+    rows_fetched: Mutex<HashMap<usize, Box<SQLULEN>>>,
+}
+
+/// The largest status array a replay scenario needs; the driver writes one
+/// entry per rowset element.
+const ROW_STATUS_CAPACITY: usize = 1024;
+
+impl RowsetBuffers {
+    fn set_row_status(&self, stmt: SQLHSTMT) -> *mut SQLUSMALLINT {
+        let mut statuses = vec![0u16; ROW_STATUS_CAPACITY];
+        let pointer = statuses.as_mut_ptr();
+        self.row_status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(stmt as usize, statuses);
+        pointer
+    }
+
+    fn set_rows_fetched(&self, stmt: SQLHSTMT) -> *mut SQLULEN {
+        let mut cell = Box::new(0usize);
+        let pointer = &mut *cell as *mut SQLULEN;
+        self.rows_fetched
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(stmt as usize, cell);
+        pointer
+    }
+
+    fn fetched(&self, stmt: SQLHSTMT) -> Option<SQLULEN> {
+        self.rows_fetched
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&(stmt as usize))
+            .map(|cell| **cell)
+    }
+
+    fn statuses(&self, stmt: SQLHSTMT, rowset_size: usize) -> Vec<SQLUSMALLINT> {
+        self.row_status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&(stmt as usize))
+            .map(|statuses| statuses[..rowset_size.min(statuses.len())].to_vec())
+            .unwrap_or_default()
+    }
+
+    fn remove_statement(&self, stmt: SQLHSTMT) {
+        let key = &(stmt as usize);
+        self.row_status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(key);
+        self.rows_fetched
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(key);
+    }
+}
+
+/// The rowset size the host currently has for a statement.
+fn current_rowset_size(stmt: SQLHSTMT) -> usize {
+    let (return_code, value) = get_stmt_attr_handle(stmt, SQL_ATTR_ROW_ARRAY_SIZE);
+    if success(return_code) && value as usize > 0 {
+        value as usize
+    } else {
+        1
+    }
+}
+
 ///
 /// Method names follow the ODBC entrypoint minus the `SQL` prefix. Helpers that
 /// are not entrypoints are named for what they do.
@@ -595,6 +731,32 @@ pub trait DriverApi {
     /// `SQLFetch` followed by the bound buffers in column order. Buffers are
     /// reported only for `SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO`.
     fn fetch_bound(&self, stmt: SQLHSTMT) -> (SQLRETURN, Vec<BoundValue>);
+
+    /// `SQLFetchScroll` followed by the bound buffer, the rows-fetched count,
+    /// and the row status array. The outputs are `None`/empty when the
+    /// application did not set the corresponding attribute. Buffers are
+    /// reported only for `SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO`.
+    fn fetch_scroll(
+        &self,
+        stmt: SQLHSTMT,
+        fetch_orientation: SQLSMALLINT,
+        fetch_offset: SQLLEN,
+    ) -> (
+        SQLRETURN,
+        Vec<BoundValue>,
+        Option<SQLULEN>,
+        Vec<SQLUSMALLINT>,
+    );
+
+    /// `SQLSetStmtAttr(SQL_ATTR_ROW_STATUS_PTR)` with a retained status array.
+    fn set_stmt_attr_row_status_ptr(&self, stmt: SQLHSTMT) -> SQLRETURN;
+
+    /// `SQLSetStmtAttr(SQL_ATTR_ROWS_FETCHED_PTR)` with a retained counter.
+    fn set_stmt_attr_rows_fetched_ptr(&self, stmt: SQLHSTMT) -> SQLRETURN;
+
+    /// `SQLSetStmtAttr(SQL_ATTR_ROW_BIND_OFFSET_PTR)` with a retained offset
+    /// cell initialized to `offset`.
+    fn set_stmt_attr_row_bind_offset_ptr(&self, stmt: SQLHSTMT, offset: isize) -> SQLRETURN;
 
     /// `SQLBindParameter`. `value`/`indicator` false pass a null pointer. On
     /// success the harness retains the buffers so the APD pointer fields stay
@@ -1136,6 +1298,7 @@ pub trait DriverApi {
 pub struct LibraryDriver {
     bound: BoundBuffers,
     parameters: ParamBuffers,
+    rowset: RowsetBuffers,
 }
 
 impl DriverApi for LibraryDriver {
@@ -1235,6 +1398,49 @@ impl DriverApi for LibraryDriver {
 
     fn fetch_bound(&self, stmt: SQLHSTMT) -> (SQLRETURN, Vec<BoundValue>) {
         fetch_bound_values(&self.bound, fetch(stmt), stmt)
+    }
+
+    fn fetch_scroll(
+        &self,
+        stmt: SQLHSTMT,
+        fetch_orientation: SQLSMALLINT,
+        fetch_offset: SQLLEN,
+    ) -> (
+        SQLRETURN,
+        Vec<BoundValue>,
+        Option<SQLULEN>,
+        Vec<SQLUSMALLINT>,
+    ) {
+        // Read the rowset size before the fetch: SQLGetStmtAttr clears the
+        // statement's diagnostics, and a failing fetch's SQLSTATE must survive.
+        let rowset_size = current_rowset_size(stmt);
+        let return_code = fetch_scroll(stmt, fetch_orientation, fetch_offset);
+        let bindings = if success(return_code) {
+            self.bound.snapshot(stmt)
+        } else {
+            Vec::new()
+        };
+        (
+            return_code,
+            bindings,
+            self.rowset.fetched(stmt),
+            self.rowset.statuses(stmt, rowset_size),
+        )
+    }
+
+    fn set_stmt_attr_row_status_ptr(&self, stmt: SQLHSTMT) -> SQLRETURN {
+        let pointer = self.rowset.set_row_status(stmt).cast();
+        set_stmt_attr_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, pointer)
+    }
+
+    fn set_stmt_attr_rows_fetched_ptr(&self, stmt: SQLHSTMT) -> SQLRETURN {
+        let pointer = self.rowset.set_rows_fetched(stmt).cast();
+        set_stmt_attr_pointer(stmt, SQL_ATTR_ROWS_FETCHED_PTR, pointer)
+    }
+
+    fn set_stmt_attr_row_bind_offset_ptr(&self, stmt: SQLHSTMT, offset: isize) -> SQLRETURN {
+        let pointer = self.bound.set_bind_offset(stmt, offset).cast();
+        set_stmt_attr_pointer(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, pointer)
     }
 
     fn bind_parameter(
@@ -1723,6 +1929,7 @@ impl DriverApi for LibraryDriver {
         let return_code = free_stmt(stmt, option);
         if success(return_code) && (option == SQL_UNBIND || option == SQL_DROP) {
             self.bound.remove_statement(stmt);
+            self.rowset.remove_statement(stmt);
         }
         return_code
     }
@@ -1793,6 +2000,7 @@ impl DriverApi for LibraryDriver {
         let return_code = free_handle(handle_type, handle);
         if handle_type == SQL_HANDLE_STMT && success(return_code) {
             self.bound.remove_statement(handle);
+            self.rowset.remove_statement(handle);
         }
         return_code
     }
@@ -1848,6 +2056,7 @@ type ExecDirectFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLCHAR, SQLINTEGER
 type ExecDirectWFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLWCHAR, SQLINTEGER) -> SQLRETURN;
 type ExecuteFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
 type FetchFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
+type FetchScrollFn = unsafe extern "system" fn(SQLHSTMT, SQLSMALLINT, SQLLEN) -> SQLRETURN;
 type BindColFn = unsafe extern "system" fn(
     SQLHSTMT,
     SQLUSMALLINT,
@@ -2162,10 +2371,12 @@ pub struct DllDriver {
     exec_direct_w: ExecDirectWFn,
     execute: ExecuteFn,
     fetch: FetchFn,
+    fetch_scroll: FetchScrollFn,
     bind_col: BindColFn,
     bind_parameter: BindParameterFn,
     bound: BoundBuffers,
     parameters: ParamBuffers,
+    rowset: RowsetBuffers,
     get_stmt_attr: StmtAttrFn,
     set_stmt_attr: StmtAttrFn,
     get_desc_field: GetDescFieldFn,
@@ -2239,6 +2450,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLExecute: {error}"))?;
         let fetch = *unsafe { library.get::<FetchFn>(b"SQLFetch\0") }
             .map_err(|error| format!("missing SQLFetch: {error}"))?;
+        let fetch_scroll = *unsafe { library.get::<FetchScrollFn>(b"SQLFetchScroll\0") }
+            .map_err(|error| format!("missing SQLFetchScroll: {error}"))?;
         let bind_col = *unsafe { library.get::<BindColFn>(b"SQLBindCol\0") }
             .map_err(|error| format!("missing SQLBindCol: {error}"))?;
         let bind_parameter = *unsafe { library.get::<BindParameterFn>(b"SQLBindParameter\0") }
@@ -2338,10 +2551,12 @@ impl DllDriver {
             exec_direct_w,
             execute,
             fetch,
+            fetch_scroll,
             bind_col,
             bind_parameter,
             bound: BoundBuffers::default(),
             parameters: ParamBuffers::default(),
+            rowset: RowsetBuffers::default(),
             get_stmt_attr,
             set_stmt_attr,
             get_desc_field,
@@ -2548,6 +2763,95 @@ impl DriverApi for DllDriver {
         // SAFETY: the statement handle is live.
         let return_code = unsafe { (self.fetch)(stmt) };
         fetch_bound_values(&self.bound, return_code, stmt)
+    }
+
+    fn fetch_scroll(
+        &self,
+        stmt: SQLHSTMT,
+        fetch_orientation: SQLSMALLINT,
+        fetch_offset: SQLLEN,
+    ) -> (
+        SQLRETURN,
+        Vec<BoundValue>,
+        Option<SQLULEN>,
+        Vec<SQLUSMALLINT>,
+    ) {
+        // Read the rowset size before the fetch: SQLGetStmtAttr clears the
+        // statement's diagnostics, and a failing fetch's SQLSTATE must survive.
+        let mut rowset_size: SQLULEN = 0;
+        // SAFETY: the statement handle is live and the output buffer is valid.
+        let attr_return = unsafe {
+            (self.get_stmt_attr)(
+                stmt,
+                SQL_ATTR_ROW_ARRAY_SIZE,
+                (&mut rowset_size as *mut SQLULEN).cast(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        let rowset_size = if success(attr_return) && rowset_size as usize > 0 {
+            rowset_size as usize
+        } else {
+            1
+        };
+        // SAFETY: the statement handle is live.
+        let return_code = unsafe { (self.fetch_scroll)(stmt, fetch_orientation, fetch_offset) };
+        let bindings = if success(return_code) {
+            self.bound.snapshot(stmt)
+        } else {
+            Vec::new()
+        };
+        (
+            return_code,
+            bindings,
+            self.rowset.fetched(stmt),
+            self.rowset.statuses(stmt, rowset_size),
+        )
+    }
+
+    fn set_stmt_attr_row_status_ptr(&self, stmt: SQLHSTMT) -> SQLRETURN {
+        let pointer = self.rowset.set_row_status(stmt).cast();
+        // SAFETY: the statement handle is live and the pointer is a retained
+        // cell owned by this driver.
+        unsafe {
+            (self.set_stmt_attr)(
+                stmt,
+                SQL_ATTR_ROW_STATUS_PTR,
+                pointer,
+                0,
+                std::ptr::null_mut(),
+            )
+        }
+    }
+
+    fn set_stmt_attr_rows_fetched_ptr(&self, stmt: SQLHSTMT) -> SQLRETURN {
+        let pointer = self.rowset.set_rows_fetched(stmt).cast();
+        // SAFETY: the statement handle is live and the pointer is a retained
+        // cell owned by this driver.
+        unsafe {
+            (self.set_stmt_attr)(
+                stmt,
+                SQL_ATTR_ROWS_FETCHED_PTR,
+                pointer,
+                0,
+                std::ptr::null_mut(),
+            )
+        }
+    }
+
+    fn set_stmt_attr_row_bind_offset_ptr(&self, stmt: SQLHSTMT, offset: isize) -> SQLRETURN {
+        let pointer = self.bound.set_bind_offset(stmt, offset).cast();
+        // SAFETY: the statement handle is live and the pointer is a retained
+        // cell owned by this driver.
+        unsafe {
+            (self.set_stmt_attr)(
+                stmt,
+                SQL_ATTR_ROW_BIND_OFFSET_PTR,
+                pointer,
+                0,
+                std::ptr::null_mut(),
+            )
+        }
     }
 
     fn bind_parameter(
@@ -3529,6 +3833,7 @@ impl DriverApi for DllDriver {
         let return_code = unsafe { (self.free_stmt)(stmt, option) };
         if success(return_code) && (option == SQL_UNBIND || option == SQL_DROP) {
             self.bound.remove_statement(stmt);
+            self.rowset.remove_statement(stmt);
         }
         return_code
     }
@@ -3645,6 +3950,7 @@ impl DriverApi for DllDriver {
         let return_code = unsafe { (self.free)(handle_type, handle) };
         if handle_type == SQL_HANDLE_STMT && success(return_code) {
             self.bound.remove_statement(handle);
+            self.rowset.remove_statement(handle);
         }
         return_code
     }
@@ -4475,6 +4781,22 @@ pub fn describe_param(
 pub fn fetch(stmt: SQLHSTMT) -> SQLRETURN {
     // SAFETY: the statement handle is live.
     unsafe { SQLFetch(stmt) }
+}
+
+/// `SQLFetchScroll`.
+pub fn fetch_scroll(
+    stmt: SQLHSTMT,
+    fetch_orientation: SQLSMALLINT,
+    fetch_offset: SQLLEN,
+) -> SQLRETURN {
+    // SAFETY: the statement handle is live.
+    unsafe { SQLFetchScroll(stmt, fetch_orientation, fetch_offset) }
+}
+
+/// `SQLSetStmtAttr` with a pointer `ValuePtr`.
+fn set_stmt_attr_pointer(stmt: SQLHSTMT, attribute: SQLINTEGER, pointer: SQLPOINTER) -> SQLRETURN {
+    // SAFETY: the statement handle is live and `pointer` is a retained cell.
+    unsafe { SQLSetStmtAttr(stmt, attribute, pointer, 0) }
 }
 
 /// `SQLNumResultCols`: the return code and the reported column count.
@@ -5834,9 +6156,11 @@ mod tests {
         let stmt = statement(1);
         let other = statement(2);
 
-        buffers.store(stmt, 2, -8, vec![0; 4], None);
-        buffers.store(stmt, 1, 1, vec![0; 8], Some(Box::new(5)));
-        buffers.store(other, 1, 1, vec![0; 8], None);
+        let mut indicator = vec![0u8; 8];
+        indicator.copy_from_slice(&5isize.to_le_bytes());
+        buffers.store(stmt, 2, -8, vec![0; 4], 4, None);
+        buffers.store(stmt, 1, 1, vec![0; 8], 8, Some(indicator));
+        buffers.store(other, 1, 1, vec![0; 8], 8, None);
 
         // Snapshot reports one statement's columns in ascending order.
         let snapshot = buffers.snapshot(stmt);

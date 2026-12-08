@@ -99,6 +99,9 @@ pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, 
     if let Some(value) = host_value(info_type) {
         return Ok(value);
     }
+    if let Some(value) = cursor_value(dbc, info_type) {
+        return Ok(value);
+    }
     match info_type {
         SQL_DBMS_NAME | SQL_DBMS_VER => forward(dbc, info_type),
         _ => match defined_format(info_type) {
@@ -106,6 +109,56 @@ pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, 
             None => Err(range_error(info_type)),
         },
     }
+}
+
+/// The connection-scoped cursor capability values (ADR 0010 section 8).
+///
+/// These are host-local but depend on the connected sidecar's
+/// `supports_static_cursor` hello bit, so they are not in [`host_value`] and
+/// require an open connection like any other connection-scoped value.
+fn cursor_value(dbc: &Connection, info_type: SQLUSMALLINT) -> Option<InfoValue> {
+    let static_supported =
+        handles::get_env(dbc.env).is_some_and(|env| env.supports_static_cursor());
+    let static_bits = if static_supported { SQL_SO_STATIC } else { 0 };
+    let fetch_direction = SQL_FD_FETCH_NEXT
+        | if static_supported {
+            SQL_FD_FETCH_FIRST
+                | SQL_FD_FETCH_LAST
+                | SQL_FD_FETCH_PRIOR
+                | SQL_FD_FETCH_ABSOLUTE
+                | SQL_FD_FETCH_RELATIVE
+        } else {
+            0
+        };
+    let cursor_attributes2 =
+        SQL_CA2_READ_ONLY_CONCURRENCY | SQL_CA2_MAX_ROWS_SELECT | SQL_CA2_MAX_ROWS_CATALOG;
+    Some(match info_type {
+        SQL_SCROLL_OPTIONS => InfoValue::Integer(SQL_SO_FORWARD_ONLY | static_bits),
+        SQL_SCROLL_CONCURRENCY => InfoValue::Integer(SQL_SCCO_READ_ONLY),
+        SQL_FETCH_DIRECTION => InfoValue::Integer(fetch_direction),
+        SQL_STATIC_SENSITIVITY => InfoValue::Integer(0),
+        SQL_ROW_UPDATES => InfoValue::Text("N".to_owned()),
+        SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1 => InfoValue::Integer(SQL_CA1_NEXT),
+        SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2 => InfoValue::Integer(cursor_attributes2),
+        SQL_STATIC_CURSOR_ATTRIBUTES1 => InfoValue::Integer(if static_supported {
+            SQL_CA1_NEXT | SQL_CA1_ABSOLUTE | SQL_CA1_RELATIVE
+        } else {
+            0
+        }),
+        SQL_STATIC_CURSOR_ATTRIBUTES2 => InfoValue::Integer(if static_supported {
+            cursor_attributes2
+        } else {
+            0
+        }),
+        SQL_KEYSET_CURSOR_ATTRIBUTES1
+        | SQL_KEYSET_CURSOR_ATTRIBUTES2
+        | SQL_DYNAMIC_CURSOR_ATTRIBUTES1
+        | SQL_DYNAMIC_CURSOR_ATTRIBUTES2 => InfoValue::Integer(0),
+        SQL_CURSOR_COMMIT_BEHAVIOR | SQL_CURSOR_ROLLBACK_BEHAVIOR => {
+            InfoValue::SmallInt(SQL_CB_PRESERVE)
+        }
+        _ => return None,
+    })
 }
 
 /// Classify a value ODBC 3.5 does not define: the ODBC-reserved blocks are

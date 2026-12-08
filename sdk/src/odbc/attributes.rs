@@ -106,6 +106,7 @@ pub fn value_width(attribute: SQLINTEGER) -> usize {
     match attribute {
         SQL_ATTR_MAX_ROWS
         | SQL_ATTR_ROW_ARRAY_SIZE
+        | SQL_ATTR_KEYSET_SIZE
         | SQL_ATTR_ROW_NUMBER
         | SQL_ATTR_APP_ROW_DESC
         | SQL_ATTR_APP_PARAM_DESC
@@ -180,10 +181,20 @@ pub struct StatementAttributes {
     max_rows: AtomicUsize,
     noscan: AtomicIsize,
     retrieve_data: AtomicIsize,
-    /// The requested cursor type. Only forward-only and static are effective;
-    /// a static request is stored only when the connected sidecar advertises
-    /// support (ADR 0010 decision 2).
+    /// The effective cursor type (forward-only or static). A static request is
+    /// stored only when the connected sidecar advertises support (ADR 0010
+    /// decision 2).
     cursor_type: AtomicIsize,
+    /// The application's last requested cursor type (any of the four ODBC
+    /// values), restored in place of a `01S02` substitute when the cursor
+    /// closes.
+    requested_cursor_type: AtomicIsize,
+    /// The effective `SQL_ATTR_CURSOR_SCROLLABLE` value implied by the cursor
+    /// consistency table (ADR 0010 decision 2).
+    scrollable: AtomicIsize,
+    /// The effective `SQL_ATTR_CURSOR_SENSITIVITY` value implied by the cursor
+    /// consistency table.
+    sensitivity: AtomicIsize,
 }
 
 impl StatementAttributes {
@@ -193,6 +204,9 @@ impl StatementAttributes {
             noscan: AtomicIsize::new(SQL_NOSCAN_OFF),
             retrieve_data: AtomicIsize::new(SQL_RD_ON),
             cursor_type: AtomicIsize::new(SQL_CURSOR_FORWARD_ONLY),
+            requested_cursor_type: AtomicIsize::new(SQL_CURSOR_FORWARD_ONLY),
+            scrollable: AtomicIsize::new(SQL_NONSCROLLABLE),
+            sensitivity: AtomicIsize::new(SQL_SENSITIVITY_UNSPECIFIED),
         }
     }
 
@@ -209,6 +223,36 @@ impl StatementAttributes {
         } else {
             CursorType::ForwardOnly
         }
+    }
+
+    /// Restore the application's requested cursor value in place of a `01S02`
+    /// substitute when the cursor closes (ADR 0010 decision 2).
+    pub fn restore_requested(&self) {
+        let requested = self.requested_cursor_type.load(Ordering::Acquire);
+        self.cursor_type.store(requested, Ordering::Release);
+        match requested {
+            SQL_CURSOR_STATIC => {
+                self.scrollable.store(SQL_SCROLLABLE, Ordering::Release);
+                self.sensitivity
+                    .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
+            }
+            _ => {
+                self.scrollable.store(SQL_NONSCROLLABLE, Ordering::Release);
+            }
+        }
+    }
+
+    /// Store the effective cursor type and its implied scrollability.
+    fn set_effective_cursor_type(&self, cursor_type: isize) {
+        self.cursor_type.store(cursor_type, Ordering::Release);
+        self.scrollable.store(
+            if cursor_type == SQL_CURSOR_STATIC {
+                SQL_SCROLLABLE
+            } else {
+                SQL_NONSCROLLABLE
+            },
+            Ordering::Release,
+        );
     }
 
     /// Record one attribute. `value` is the application's `ValuePtr` cast to an
@@ -283,19 +327,40 @@ impl StatementAttributes {
             },
             SQL_ATTR_CURSOR_TYPE => match value {
                 SQL_CURSOR_FORWARD_ONLY => {
-                    self.cursor_type
+                    self.requested_cursor_type
                         .store(SQL_CURSOR_FORWARD_ONLY, Ordering::Release);
+                    self.set_effective_cursor_type(SQL_CURSOR_FORWARD_ONLY);
                     Ok(AttributeSet::Applied)
                 }
                 SQL_CURSOR_STATIC if static_supported => {
-                    self.cursor_type.store(SQL_CURSOR_STATIC, Ordering::Release);
+                    self.requested_cursor_type
+                        .store(SQL_CURSOR_STATIC, Ordering::Release);
+                    self.set_effective_cursor_type(SQL_CURSOR_STATIC);
+                    self.sensitivity
+                        .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
                     Ok(AttributeSet::Applied)
                 }
                 SQL_CURSOR_KEYSET_DRIVEN | SQL_CURSOR_DYNAMIC | SQL_CURSOR_STATIC => {
-                    self.cursor_type
-                        .store(SQL_CURSOR_FORWARD_ONLY, Ordering::Release);
+                    self.requested_cursor_type.store(value, Ordering::Release);
+                    // Keyset-driven and dynamic substitute static when the
+                    // sidecar supports it; everything falls back to forward-only
+                    // otherwise (ADR 0010 decision 1).
+                    let effective = if static_supported {
+                        SQL_CURSOR_STATIC
+                    } else {
+                        SQL_CURSOR_FORWARD_ONLY
+                    };
+                    self.set_effective_cursor_type(effective);
+                    self.sensitivity.store(
+                        if effective == SQL_CURSOR_STATIC {
+                            SQL_SENSITIVITY_INSENSITIVE
+                        } else {
+                            SQL_SENSITIVITY_UNSPECIFIED
+                        },
+                        Ordering::Release,
+                    );
                     Ok(AttributeSet::Substituted(
-                        "the requested scrollable cursor is not implemented; the cursor type stays forward-only",
+                        "the requested scrollable cursor is not implemented; the cursor type is substituted",
                     ))
                 }
                 _ => Err(AttributeError::InvalidValue(format!(
@@ -303,8 +368,16 @@ impl StatementAttributes {
                 ))),
             },
             SQL_ATTR_CONCURRENCY => match value {
-                SQL_CONCUR_READ_ONLY => Ok(AttributeSet::Applied),
+                SQL_CONCUR_READ_ONLY => {
+                    // Read-only concurrency implies an insensitive cursor
+                    // (ADR 0010 decision 2 consistency table).
+                    self.sensitivity
+                        .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
+                    Ok(AttributeSet::Applied)
+                }
                 SQL_CONCUR_LOCK | SQL_CONCUR_ROWVER | SQL_CONCUR_VALUES => {
+                    self.sensitivity
+                        .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
                     Ok(AttributeSet::Substituted(
                         "updatable cursors are not implemented; the concurrency stays read-only",
                     ))
@@ -314,21 +387,57 @@ impl StatementAttributes {
                 ))),
             },
             SQL_ATTR_CURSOR_SCROLLABLE => match value {
-                SQL_NONSCROLLABLE => Ok(AttributeSet::Applied),
+                SQL_NONSCROLLABLE => {
+                    self.set_effective_cursor_type(SQL_CURSOR_FORWARD_ONLY);
+                    Ok(AttributeSet::Applied)
+                }
+                SQL_SCROLLABLE if static_supported => {
+                    self.requested_cursor_type
+                        .store(SQL_CURSOR_STATIC, Ordering::Release);
+                    self.set_effective_cursor_type(SQL_CURSOR_STATIC);
+                    self.sensitivity
+                        .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
+                    Ok(AttributeSet::Applied)
+                }
+                // A valid value this environment cannot provide; the reference
+                // does not include this attribute in its 01S02 list.
                 SQL_SCROLLABLE => Err(AttributeError::Unsupported(
-                    "scrollable cursors are not implemented",
+                    "scrollable cursors are not supported by this sidecar",
                 )),
                 _ => Err(AttributeError::InvalidValue(format!(
                     "SQL_ATTR_CURSOR_SCROLLABLE does not accept {value}"
                 ))),
             },
             SQL_ATTR_CURSOR_SENSITIVITY => match value {
-                SQL_SENSITIVITY_UNSPECIFIED => Ok(AttributeSet::Applied),
+                // The consistency table has no implied cursor-type change for
+                // UNSPECIFIED; the application's value is simply read back.
+                SQL_SENSITIVITY_UNSPECIFIED => {
+                    self.sensitivity
+                        .store(SQL_SENSITIVITY_UNSPECIFIED, Ordering::Release);
+                    Ok(AttributeSet::Applied)
+                }
+                SQL_SENSITIVITY_INSENSITIVE if static_supported => {
+                    self.requested_cursor_type
+                        .store(SQL_CURSOR_STATIC, Ordering::Release);
+                    self.set_effective_cursor_type(SQL_CURSOR_STATIC);
+                    self.sensitivity
+                        .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
+                    Ok(AttributeSet::Applied)
+                }
                 SQL_SENSITIVITY_INSENSITIVE | SQL_SENSITIVITY_SENSITIVE => Err(
-                    AttributeError::Unsupported("cursor sensitivity is not implemented"),
+                    AttributeError::Unsupported("cursor sensitivity is not supported"),
                 ),
                 _ => Err(AttributeError::InvalidValue(format!(
                     "SQL_ATTR_CURSOR_SENSITIVITY does not accept {value}"
+                ))),
+            },
+            SQL_ATTR_KEYSET_SIZE => match value {
+                0 => Ok(AttributeSet::Applied),
+                value if value > 0 => Ok(AttributeSet::Substituted(
+                    "no keyset cursor exists; the keyset size is substituted with 0",
+                )),
+                _ => Err(AttributeError::InvalidValue(format!(
+                    "SQL_ATTR_KEYSET_SIZE does not accept {value}"
                 ))),
             },
             SQL_ATTR_ENABLE_AUTO_IPD => match value {
@@ -385,8 +494,9 @@ impl StatementAttributes {
             SQL_ATTR_ASYNC_ENABLE => integer(SQL_ASYNC_ENABLE_OFF),
             SQL_ATTR_CURSOR_TYPE => integer(self.cursor_type.load(Ordering::Acquire)),
             SQL_ATTR_CONCURRENCY => integer(SQL_CONCUR_READ_ONLY),
-            SQL_ATTR_CURSOR_SCROLLABLE => integer(SQL_NONSCROLLABLE),
-            SQL_ATTR_CURSOR_SENSITIVITY => integer(SQL_SENSITIVITY_UNSPECIFIED),
+            SQL_ATTR_CURSOR_SCROLLABLE => integer(self.scrollable.load(Ordering::Acquire)),
+            SQL_ATTR_CURSOR_SENSITIVITY => integer(self.sensitivity.load(Ordering::Acquire)),
+            SQL_ATTR_KEYSET_SIZE => integer(0),
             SQL_ATTR_ENABLE_AUTO_IPD => integer(0),
             SQL_ATTR_METADATA_ID => Err(AttributeError::Unsupported(
                 "metadata identifiers are not implemented",
@@ -704,7 +814,7 @@ mod tests {
         assert_eq!(
             unsupported.set_with_capability(SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC, false),
             Ok(AttributeSet::Substituted(
-                "the requested scrollable cursor is not implemented; the cursor type stays forward-only"
+                "the requested scrollable cursor is not implemented; the cursor type is substituted"
             ))
         );
         assert_eq!(unsupported.cursor_type(), CursorType::ForwardOnly);
@@ -722,6 +832,138 @@ mod tests {
     }
 
     #[test]
+    fn scroll_attributes_are_gated_by_sidecar_capability() {
+        let unsupported = StatementAttributes::new();
+        assert_eq!(
+            unsupported.set_with_capability(SQL_ATTR_CURSOR_SCROLLABLE, SQL_SCROLLABLE, false),
+            Err(AttributeError::Unsupported(
+                "scrollable cursors are not supported by this sidecar"
+            ))
+        );
+        assert_eq!(
+            unsupported.set_with_capability(
+                SQL_ATTR_CURSOR_SENSITIVITY,
+                SQL_SENSITIVITY_INSENSITIVE,
+                false
+            ),
+            Err(AttributeError::Unsupported(
+                "cursor sensitivity is not supported"
+            ))
+        );
+        assert_eq!(unsupported.cursor_type(), CursorType::ForwardOnly);
+    }
+
+    #[test]
+    fn cursor_attributes_follow_the_consistency_table() {
+        let attributes = StatementAttributes::new();
+        assert_eq!(
+            attributes.set_with_capability(SQL_ATTR_CURSOR_SCROLLABLE, SQL_SCROLLABLE, true),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(attributes.cursor_type(), CursorType::Static);
+        assert_eq!(
+            attributes.get(SQL_ATTR_CURSOR_SENSITIVITY),
+            Ok(AttributeValue::Integer(SQL_SENSITIVITY_INSENSITIVE))
+        );
+
+        assert_eq!(
+            attributes.set_with_capability(
+                SQL_ATTR_CURSOR_SENSITIVITY,
+                SQL_SENSITIVITY_INSENSITIVE,
+                true
+            ),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(attributes.cursor_type(), CursorType::Static);
+
+        let concurrency = StatementAttributes::new();
+        assert_eq!(
+            concurrency.set(SQL_ATTR_CONCURRENCY, SQL_CONCUR_READ_ONLY),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(
+            concurrency.get(SQL_ATTR_CURSOR_SENSITIVITY),
+            Ok(AttributeValue::Integer(SQL_SENSITIVITY_INSENSITIVE))
+        );
+
+        assert_eq!(
+            attributes.set(SQL_ATTR_CURSOR_SCROLLABLE, SQL_NONSCROLLABLE),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(attributes.cursor_type(), CursorType::ForwardOnly);
+    }
+
+    #[test]
+    fn unspecified_sensitivity_round_trips() {
+        let attributes = StatementAttributes::new();
+        assert_eq!(
+            attributes.set_with_capability(
+                SQL_ATTR_CURSOR_SENSITIVITY,
+                SQL_SENSITIVITY_INSENSITIVE,
+                true
+            ),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_CURSOR_SENSITIVITY),
+            Ok(AttributeValue::Integer(SQL_SENSITIVITY_INSENSITIVE))
+        );
+        assert_eq!(attributes.cursor_type(), CursorType::Static);
+
+        assert_eq!(
+            attributes.set(SQL_ATTR_CURSOR_SENSITIVITY, SQL_SENSITIVITY_UNSPECIFIED),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_CURSOR_SENSITIVITY),
+            Ok(AttributeValue::Integer(SQL_SENSITIVITY_UNSPECIFIED))
+        );
+        // UNSPECIFIED does not imply a cursor-type change (ADR 0010
+        // decision 2 has no implied row for it).
+        assert_eq!(attributes.cursor_type(), CursorType::Static);
+    }
+
+    #[test]
+    fn positive_keyset_size_is_substituted_with_zero() {
+        let attributes = StatementAttributes::new();
+        assert_eq!(
+            attributes.set(SQL_ATTR_KEYSET_SIZE, 5),
+            Ok(AttributeSet::Substituted(
+                "no keyset cursor exists; the keyset size is substituted with 0"
+            ))
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_KEYSET_SIZE),
+            Ok(AttributeValue::Integer(0))
+        );
+        assert_eq!(
+            attributes.set(SQL_ATTR_KEYSET_SIZE, 0),
+            Ok(AttributeSet::Applied)
+        );
+        assert!(matches!(
+            attributes.set(SQL_ATTR_KEYSET_SIZE, -1),
+            Err(AttributeError::InvalidValue(_))
+        ));
+    }
+
+    #[test]
+    fn closing_a_cursor_restores_the_requested_cursor_type() {
+        let attributes = StatementAttributes::new();
+        assert_eq!(
+            attributes.set_with_capability(SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_KEYSET_DRIVEN, true),
+            Ok(AttributeSet::Substituted(
+                "the requested scrollable cursor is not implemented; the cursor type is substituted"
+            ))
+        );
+        assert_eq!(attributes.cursor_type(), CursorType::Static);
+        attributes.restore_requested();
+        assert_eq!(
+            attributes.get(SQL_ATTR_CURSOR_TYPE),
+            Ok(AttributeValue::Integer(SQL_CURSOR_KEYSET_DRIVEN))
+        );
+    }
+
+    #[test]
     fn statement_unhonored_values_are_substituted() {
         let attributes = StatementAttributes::new();
         for cursor_type in [
@@ -732,7 +974,7 @@ mod tests {
             assert_eq!(
                 attributes.set(SQL_ATTR_CURSOR_TYPE, cursor_type),
                 Ok(AttributeSet::Substituted(
-                    "the requested scrollable cursor is not implemented; the cursor type stays forward-only"
+                    "the requested scrollable cursor is not implemented; the cursor type is substituted"
                 ))
             );
         }

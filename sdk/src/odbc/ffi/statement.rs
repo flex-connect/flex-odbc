@@ -18,7 +18,8 @@ use crate::odbc::descriptor::{
 use crate::odbc::handles;
 use crate::odbc::parameters;
 use crate::odbc::result_set::{
-    self, BoundRow, CursorStep, CursorType, ResultSet, rowset_return_code, rowset_statuses,
+    self, BoundRow, CursorStep, CursorType, FetchOrientation, ResultSet, RowOutcome,
+    RowsetPosition, rowset_return_code, rowset_statuses,
 };
 use crate::odbc::*;
 use crate::platform::encode_ansi;
@@ -1177,7 +1178,10 @@ pub unsafe extern "system" fn SQLBindCol(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN {
+/// The forward-only positioning path: consume the next rowset from the
+/// sequential page model. `SQLFetch` and `SQLFetchScroll(SQL_FETCH_NEXT)` share
+/// this through [`fetch_rowset`].
+unsafe fn fetch_forward_only(statement_handle: SQLHSTMT) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         let Some(stmt_id) = handles::from_handle(statement_handle) else {
             return SQL_INVALID_HANDLE;
@@ -1215,13 +1219,14 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
             unsafe { result_set::bind_offset(bind_type, stmt.ard.bind_offset_ptr()) }
         };
 
-        // Consume up to `rowset_size` rows. A page is requested only while the
-        // rowset still needs rows and the buffered page reports more; the
-        // result lock is released before each sidecar round trip.
-        // The consumption bound is the application's rowset size, but the
-        // pre-allocation is capped: that value is unbounded and must not let
-        // one call reserve an arbitrary amount of memory.
-        let mut rows: Vec<Row> = Vec::with_capacity(rowset_size.min(64));
+        // Consume up to `rowset_size` rows, writing each row into the
+        // application's bound buffers as it is consumed. Only the rowset's
+        // first row is retained for `SQLGetData`; the rowset itself is never
+        // buffered as owned rows (ADR 0010 decision 9). A page is requested
+        // only while the rowset still needs rows and the buffered page reports
+        // more; the result lock is released before each sidecar round trip.
+        let mut outcomes: Vec<RowOutcome> = Vec::with_capacity(rowset_size.min(64));
+        let mut first_row: Option<Row> = None;
         let mut first_number = 0usize;
         // A static cursor requests the page that starts at its next absolute
         // row; a forward-only cursor keeps the next-page request (`start_row`
@@ -1243,14 +1248,36 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
                     );
                     return SQL_ERROR;
                 };
-                while rows.len() < rowset_size {
+                while outcomes.len() < rowset_size {
                     match result_set.cursor.advance() {
                         CursorStep::Row => {
-                            if rows.is_empty() {
+                            let row_index = outcomes.len();
+                            if row_index == 0 {
                                 first_number = result_set.cursor.row_number();
                             }
-                            if let Some(row) = result_set.cursor.current_row() {
-                                rows.push(row.clone());
+                            let Some(row) = result_set.cursor.current_row() else {
+                                break;
+                            };
+                            // SAFETY: the application guarantees every bound
+                            // target is writable for the size its C type
+                            // selects; the binding was validated by SQLBindCol.
+                            match unsafe {
+                                result_set.write_bound_row(
+                                    &stmt.diags,
+                                    row,
+                                    &bindings,
+                                    bind_type,
+                                    bind_offset,
+                                    row_index,
+                                )
+                            } {
+                                BoundRow::Row(outcome) => {
+                                    if first_row.is_none() {
+                                        first_row = Some(row.clone());
+                                    }
+                                    outcomes.push(outcome);
+                                }
+                                BoundRow::FunctionError => return SQL_ERROR,
                             }
                         }
                         // The buffered page is consumed; the rowset still needs
@@ -1269,7 +1296,7 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
                 }
             }
 
-            if !need_page || rows.len() >= rowset_size {
+            if !need_page || outcomes.len() >= rowset_size {
                 break;
             }
 
@@ -1358,7 +1385,7 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
 
         // A fetch whose first row is past the end is SQL_NO_DATA; the status
         // array is left untouched and the rows-fetched buffer is set to 0.
-        if rows.is_empty() {
+        if outcomes.is_empty() {
             if rows_fetched_pointer != 0 {
                 // SAFETY: the application supplied a writable SQLULEN.
                 unsafe { *(rows_fetched_pointer as *mut SQLULEN) = 0 };
@@ -1367,10 +1394,9 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
             return SQL_NO_DATA;
         }
 
-        // Write every real row and collect its status. The current row becomes
-        // the first row of the new rowset, not the last one written.
-        let mut outcomes = Vec::with_capacity(rows.len());
-        {
+        // The current row becomes the first row of the new rowset, not the last
+        // one written.
+        if let Some(first) = first_row {
             let mut result_set = handles::lock(&stmt.result);
             let Some(result_set) = result_set.as_mut() else {
                 stmt.diags.set(
@@ -1380,29 +1406,9 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
                 );
                 return SQL_ERROR;
             };
-            for (row_index, row) in rows.iter().enumerate() {
-                // SAFETY: the application guarantees every bound target is
-                // writable for the size its C type selects; the binding was
-                // validated by SQLBindCol.
-                match unsafe {
-                    result_set.write_bound_row(
-                        &stmt.diags,
-                        row,
-                        &bindings,
-                        bind_type,
-                        bind_offset,
-                        row_index,
-                    )
-                } {
-                    BoundRow::Row(outcome) => outcomes.push(outcome),
-                    BoundRow::FunctionError => return SQL_ERROR,
-                }
-            }
-            if let Some(first) = rows.first() {
-                result_set
-                    .cursor
-                    .install_rowset_current(first.clone(), first_number);
-            }
+            result_set
+                .cursor
+                .install_rowset_current(first, first_number);
         }
 
         if status_pointer != 0 {
@@ -1419,7 +1425,7 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
         }
         if rows_fetched_pointer != 0 {
             // SAFETY: the application supplied a writable SQLULEN.
-            unsafe { *(rows_fetched_pointer as *mut SQLULEN) = rows.len() as SQLULEN };
+            unsafe { *(rows_fetched_pointer as *mut SQLULEN) = outcomes.len() as SQLULEN };
         }
 
         let mut return_code = rowset_return_code(&outcomes);
@@ -1431,6 +1437,410 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
         stmt.diags.record_return(return_code);
         return_code
     })
+}
+
+/// `SQLFetch`: `SQLFetchScroll(SQL_FETCH_NEXT)` for an open cursor.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe { fetch_rowset(statement_handle, SQL_FETCH_NEXT, 0, false) }
+    })
+}
+
+/// `SQLFetchScroll`: position the cursor at a rowset selected by
+/// `FetchOrientation`/`FetchOffset` and fetch it (ADR 0010 decision 6).
+///
+/// The host resolves the reference's orientation rules; the sidecar only slices
+/// its static snapshot by absolute row. A non-NEXT orientation on a
+/// forward-only or non-scrollable cursor, `SQL_FETCH_BOOKMARK` with bookmarks
+/// off, `SQL_FETCH_RESUME`, and any undefined orientation are `HY106`.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLFetchScroll(
+    statement_handle: SQLHSTMT,
+    fetch_orientation: SQLSMALLINT,
+    fetch_offset: SQLLEN,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller.
+        unsafe { fetch_rowset(statement_handle, fetch_orientation, fetch_offset, true) }
+    })
+}
+
+/// Shared validation and dispatch for `SQLFetch` and `SQLFetchScroll`.
+unsafe fn fetch_rowset(
+    statement_handle: SQLHSTMT,
+    orientation_code: SQLSMALLINT,
+    offset: SQLLEN,
+    scroll_entrypoint: bool,
+) -> SQLRETURN {
+    let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(stmt) = handles::get_stmt(stmt_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        return SQL_INVALID_HANDLE;
+    };
+    if !dbc.connected.load(Ordering::Acquire) {
+        return SQL_INVALID_HANDLE;
+    }
+    stmt.diags.clear();
+
+    // A statement that has not executed is HY010. `SQLFetchScroll` reports an
+    // executed statement without a result set as 24000; `SQLFetch` keeps its
+    // existing HY010 conflation (deferred, ADR 0010 decision 4).
+    let cursor_open = handles::lock(&stmt.result).is_some();
+    if !cursor_open {
+        if scroll_entrypoint && stmt.row_count().is_some() {
+            stmt.diags.set(
+                "24000",
+                0,
+                "Invalid cursor state: the statement has no result set",
+            );
+        } else {
+            stmt.diags.set(
+                "HY010",
+                0,
+                "Function sequence error: the statement has no open cursor",
+            );
+        }
+        return SQL_ERROR;
+    }
+
+    let cursor_type = handles::lock(&stmt.result)
+        .as_ref()
+        .map(|result_set| result_set.cursor_type)
+        .unwrap_or(CursorType::ForwardOnly);
+
+    let orientation = match orientation_code {
+        SQL_FETCH_NEXT => FetchOrientation::Next,
+        SQL_FETCH_PRIOR => FetchOrientation::Prior,
+        SQL_FETCH_FIRST => FetchOrientation::First,
+        SQL_FETCH_LAST => FetchOrientation::Last,
+        SQL_FETCH_ABSOLUTE => FetchOrientation::Absolute(offset),
+        SQL_FETCH_RELATIVE => FetchOrientation::Relative(offset),
+        SQL_FETCH_BOOKMARK => {
+            stmt.diags.set(
+                "HY106",
+                0,
+                "Fetch type out of range: SQL_FETCH_BOOKMARK requires bookmarks",
+            );
+            return SQL_ERROR;
+        }
+        _ => {
+            stmt.diags.set(
+                "HY106",
+                0,
+                "Fetch type out of range: the orientation is invalid",
+            );
+            return SQL_ERROR;
+        }
+    };
+    if cursor_type == CursorType::ForwardOnly && orientation != FetchOrientation::Next {
+        stmt.diags.set(
+            "HY106",
+            0,
+            "Fetch type out of range: the cursor is not scrollable",
+        );
+        return SQL_ERROR;
+    }
+
+    if cursor_type == CursorType::Static {
+        // SAFETY: the statement, connection, and environment are live.
+        unsafe { fetch_static(&stmt, &dbc, stmt_id, orientation) }
+    } else {
+        // SAFETY: the statement, connection, and environment are live.
+        unsafe { fetch_forward_only(statement_handle) }
+    }
+}
+
+/// The scrollable (static snapshot) fetch path (ADR 0010 decisions 3-5).
+unsafe fn fetch_static(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+    stmt_id: usize,
+    orientation: FetchOrientation,
+) -> SQLRETURN {
+    let rowset_size = usize::try_from(stmt.ard.array_size()).unwrap_or(1).max(1);
+    let status_pointer = stmt.ird.array_status_ptr();
+    let rows_fetched_pointer = stmt.ird.rows_processed_ptr();
+    let bindings = stmt.ard.bound_columns();
+    let bind_type = stmt.ard.bind_type();
+    let bind_offset = if bindings.is_empty() {
+        0
+    } else {
+        // SAFETY: in row-wise mode the application owns the offset cell.
+        unsafe { result_set::bind_offset(bind_type, stmt.ard.bind_offset_ptr()) }
+    };
+
+    // Resolve the new rowset start from the positioned state.
+    let (outcome, last_result_row) = {
+        let result_set = handles::lock(&stmt.result);
+        let Some(result_set) = result_set.as_ref() else {
+            stmt.diags.set(
+                "HY010",
+                0,
+                "Function sequence error: the statement has no open cursor",
+            );
+            return SQL_ERROR;
+        };
+        (
+            result_set::resolve_orientation(
+                orientation,
+                result_set.cursor.position(),
+                result_set.cursor.previous_rowset_size(),
+                rowset_size,
+                result_set.cursor.last_result_row,
+            ),
+            result_set.cursor.last_result_row,
+        )
+    };
+
+    let (start, overlap_start) = match outcome {
+        result_set::OrientationOutcome::Start {
+            start,
+            overlap_start,
+        } => (start, overlap_start),
+        result_set::OrientationOutcome::BeforeStart => {
+            let mut result_set = handles::lock(&stmt.result);
+            if let Some(result_set) = result_set.as_mut() {
+                result_set.cursor.set_position(RowsetPosition::BeforeStart);
+                result_set.cursor.clear_current();
+            }
+            if rows_fetched_pointer != 0 {
+                // SAFETY: the application supplied a writable SQLULEN.
+                unsafe { *(rows_fetched_pointer as *mut SQLULEN) = 0 };
+            }
+            stmt.diags.record_return(SQL_NO_DATA);
+            return SQL_NO_DATA;
+        }
+        result_set::OrientationOutcome::AfterEnd => {
+            let mut result_set = handles::lock(&stmt.result);
+            if let Some(result_set) = result_set.as_mut() {
+                result_set.cursor.set_position(RowsetPosition::AfterEnd);
+                result_set.cursor.clear_current();
+            }
+            if rows_fetched_pointer != 0 {
+                // SAFETY: the application supplied a writable SQLULEN.
+                unsafe { *(rows_fetched_pointer as *mut SQLULEN) = 0 };
+            }
+            stmt.diags.record_return(SQL_NO_DATA);
+            return SQL_NO_DATA;
+        }
+    };
+
+    // Serve one page at a time starting at the resolved row, writing each row
+    // into the application's bound buffers as it arrives. A host-built catalog
+    // is already entirely in the buffered page; a sidecar snapshot is requested
+    // by absolute row. Only the rowset's first row is retained for `SQLGetData`
+    // (ADR 0010 decision 9). The result lock is released before every request.
+    //
+    // A host-local result set never sent its rows to the sidecar, so it never
+    // receives a `FetchRequest`; every orientation is served from the page.
+    let host_local = handles::lock(&stmt.result)
+        .as_ref()
+        .is_some_and(|result_set| result_set.host_local);
+    let mut outcomes: Vec<RowOutcome> = Vec::with_capacity(rowset_size.min(64));
+    let mut first_row: Option<Row> = None;
+    let mut next = start;
+    if host_local {
+        let mut result_set = handles::lock(&stmt.result);
+        let Some(result_set) = result_set.as_mut() else {
+            stmt.diags.set(
+                "HY010",
+                0,
+                "Function sequence error: the statement has no open cursor",
+            );
+            return SQL_ERROR;
+        };
+        while outcomes.len() < rowset_size && next <= last_result_row {
+            let Some(row) = result_set.cursor.take_positioned_row(next) else {
+                break;
+            };
+            // SAFETY: the application guarantees every bound target is
+            // writable for the size its C type selects.
+            match unsafe {
+                result_set.write_bound_row(
+                    &stmt.diags,
+                    &row,
+                    &bindings,
+                    bind_type,
+                    bind_offset,
+                    outcomes.len(),
+                )
+            } {
+                BoundRow::Row(outcome) => {
+                    if first_row.is_none() {
+                        first_row = Some(row);
+                    }
+                    outcomes.push(outcome);
+                    next += 1;
+                }
+                BoundRow::FunctionError => return SQL_ERROR,
+            }
+        }
+    } else {
+        let Some(env) = handles::get_env(dbc.env) else {
+            stmt.diags
+                .set("08001", 0, "The environment is not available");
+            return SQL_ERROR;
+        };
+        while outcomes.len() < rowset_size && next <= last_result_row {
+            let request = request::Body::Fetch(FetchRequest {
+                connection_id: dbc.connection_id,
+                statement_id: stmt_id as u64,
+                max_rows: PAGE_SIZE,
+                start_row: next as u64,
+            });
+            let page = match env.request(request) {
+                Ok(response::Body::Operation(operation)) if operation.success => {
+                    match operation.page {
+                        Some(page) => page,
+                        None => {
+                            stmt.diags
+                                .set("HY000", 0, "The sidecar returned no page for fetch");
+                            return SQL_ERROR;
+                        }
+                    }
+                }
+                Ok(response::Body::Operation(operation)) => {
+                    return handle_statement_operation(stmt, operation);
+                }
+                Ok(_) => {
+                    stmt.diags.set(
+                        "HY000",
+                        0,
+                        "The sidecar returned an unexpected response to fetch",
+                    );
+                    return SQL_ERROR;
+                }
+                Err(error) => {
+                    stmt.diags
+                        .set("08S01", 0, format!("Sidecar communication failed: {error}"));
+                    if !error.transport_applied_fate() {
+                        env.shutdown();
+                    }
+                    return SQL_ERROR;
+                }
+            };
+
+            let mut result_set = handles::lock(&stmt.result);
+            let Some(result_set) = result_set.as_mut() else {
+                stmt.diags.set(
+                    "HY010",
+                    0,
+                    "Function sequence error: the statement has no open cursor",
+                );
+                return SQL_ERROR;
+            };
+            match result_set.cursor.load_page_at(page, next) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => {
+                    stmt.diags.set(
+                        "HY000",
+                        0,
+                        format!("Malformed static cursor page: {}", error.message),
+                    );
+                    return SQL_ERROR;
+                }
+            }
+            let mut consumed = 0usize;
+            while outcomes.len() < rowset_size && next <= last_result_row {
+                let Some(row) = result_set.cursor.take_positioned_row(next) else {
+                    break;
+                };
+                // SAFETY: the application guarantees every bound target is
+                // writable for the size its C type selects.
+                match unsafe {
+                    result_set.write_bound_row(
+                        &stmt.diags,
+                        &row,
+                        &bindings,
+                        bind_type,
+                        bind_offset,
+                        outcomes.len(),
+                    )
+                } {
+                    BoundRow::Row(outcome) => {
+                        if first_row.is_none() {
+                            first_row = Some(row);
+                        }
+                        outcomes.push(outcome);
+                        consumed += 1;
+                        next += 1;
+                    }
+                    BoundRow::FunctionError => return SQL_ERROR,
+                }
+            }
+            if consumed == 0 {
+                break;
+            }
+        }
+    }
+
+    if outcomes.is_empty() {
+        let mut result_set = handles::lock(&stmt.result);
+        if let Some(result_set) = result_set.as_mut() {
+            result_set.cursor.set_position(RowsetPosition::AfterEnd);
+            result_set.cursor.clear_current();
+        }
+        if rows_fetched_pointer != 0 {
+            // SAFETY: the application supplied a writable SQLULEN.
+            unsafe { *(rows_fetched_pointer as *mut SQLULEN) = 0 };
+        }
+        stmt.diags.record_return(SQL_NO_DATA);
+        return SQL_NO_DATA;
+    }
+
+    // The current row becomes the first row of the new rowset.
+    if let Some(first) = first_row {
+        let mut result_set = handles::lock(&stmt.result);
+        let Some(result_set) = result_set.as_mut() else {
+            stmt.diags.set(
+                "HY010",
+                0,
+                "Function sequence error: the statement has no open cursor",
+            );
+            return SQL_ERROR;
+        };
+        result_set.cursor.set_position(RowsetPosition::At(start));
+        result_set.cursor.set_previous_rowset_size(rowset_size);
+        result_set.cursor.install_rowset_current(first, start);
+    }
+
+    if status_pointer != 0 {
+        let statuses = rowset_statuses(&outcomes, rowset_size);
+        // SAFETY: the application supplied a SQLUSMALLINT array with at least
+        // `rowset_size` elements.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                statuses.as_ptr(),
+                status_pointer as *mut SQLUSMALLINT,
+                statuses.len(),
+            );
+        }
+    }
+    if rows_fetched_pointer != 0 {
+        // SAFETY: the application supplied a writable SQLULEN.
+        unsafe { *(rows_fetched_pointer as *mut SQLULEN) = outcomes.len() as SQLULEN };
+    }
+
+    let mut return_code = rowset_return_code(&outcomes);
+    if overlap_start {
+        stmt.diags.push(
+            "01S06",
+            0,
+            "Attempt to fetch before the result set returned the first rowset",
+        );
+        if return_code == SQL_SUCCESS {
+            return_code = SQL_SUCCESS_WITH_INFO;
+        }
+    }
+    stmt.diags.record_return(return_code);
+    return_code
 }
 
 /// Read one unbound column of the current row into the C target the
@@ -1479,11 +1889,22 @@ pub unsafe extern "system" fn SQLGetData(
         // checks.
         let rowset_size = usize::try_from(stmt.ard.array_size()).unwrap_or(1);
         if result_set.getdata_blocked(rowset_size) {
-            stmt.diags.set(
-                "HY109",
-                0,
-                "Invalid cursor position: SQLGetData is not valid for a block rowset",
-            );
+            // ADR 0010 decision 5: a forward-only block rowset is HY109 (the
+            // reference's invalid cursor position); a scrollable block rowset
+            // is HYC00 because SQL_GD_BLOCK stays unadvertised.
+            if result_set.cursor_type == CursorType::Static {
+                stmt.diags.set(
+                    "HYC00",
+                    0,
+                    "Optional feature not implemented: SQLGetData is not valid for a scrollable block rowset",
+                );
+            } else {
+                stmt.diags.set(
+                    "HY109",
+                    0,
+                    "Invalid cursor position: SQLGetData is not valid for a block rowset",
+                );
+            }
             return SQL_ERROR;
         }
 
@@ -2111,7 +2532,10 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
         stmt.attributes.max_rows(),
         cursor_type,
     ) {
-        Ok(result_set) => {
+        Ok(mut result_set) => {
+            // The catalog was built in the host; a static cursor serves it from
+            // the buffered page and never requests a sidecar snapshot.
+            result_set.host_local = true;
             stmt.ird.materialize(&columns);
             *handles::lock(&stmt.result) = Some(result_set);
             stmt.mark_executed(row_count);
@@ -5082,7 +5506,7 @@ unsafe fn set_stmt_attr(
             attributes::set_row_bind_offset_ptr(&stmt.ard, value_pointer as usize);
             return SQL_SUCCESS;
         }
-        SQL_ATTR_ROW_ARRAY_SIZE => {
+        SQL_ATTR_ROW_ARRAY_SIZE | SQL_ROWSET_SIZE => {
             return match attributes::set_row_array_size(&stmt.ard, value_pointer as isize) {
                 Ok(_) => SQL_SUCCESS,
                 Err(error) => set_attribute_error(&stmt.diags, error),
@@ -5212,7 +5636,7 @@ unsafe fn get_stmt_attr(
         AttributeValue::Integer(stmt.ard.bind_type())
     } else if attribute == SQL_ATTR_ROW_BIND_OFFSET_PTR {
         AttributeValue::Integer(stmt.ard.bind_offset_ptr() as isize)
-    } else if attribute == SQL_ATTR_ROW_ARRAY_SIZE {
+    } else if attribute == SQL_ATTR_ROW_ARRAY_SIZE || attribute == SQL_ROWSET_SIZE {
         AttributeValue::Integer(stmt.ard.array_size())
     } else if attribute == SQL_ATTR_ROW_STATUS_PTR {
         AttributeValue::Integer(stmt.ird.array_status_ptr() as isize)

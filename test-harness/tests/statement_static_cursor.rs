@@ -4,12 +4,15 @@
 //! lines: capability negotiation both ways, `static_cursor`/`row_limit` on
 //! execute, position-addressed fetch pages with `row_count`/`first_row`,
 //! bounded pages, snapshot replacement/release, and malformed snapshot
-//! rejection. The `SQLFetchScroll`/`SQLExtendedFetch` entrypoints and the
-//! orientation engine are later slices.
+//! rejection, plus the `SQLFetchScroll` orientation and `SQLGetInfo` cursor
+//! surface. A host-built `SQLGetTypeInfo` catalog is served locally without a
+//! sidecar fetch. The `SQLExtendedFetch` entrypoint is a later slice.
 
 use flex_odbc_test_harness::*;
 
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
+
+const SQL_ALL_TYPES: SQLSMALLINT = 0;
 
 const STATIC_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
 const MANY_QUERY: &[u8] = b"select n from many_rows\0";
@@ -52,6 +55,28 @@ fn get_uinteger(stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLUINTEGE
 fn exec_direct_query(stmt: SQLHSTMT, query: &[u8]) -> SQLRETURN {
     let mut text = query.to_vec();
     exec_direct(stmt, Some(text.as_mut_slice()), NTS)
+}
+
+fn info_u32(dbc: SQLHDBC, info_type: SQLUSMALLINT) -> (SQLRETURN, u32, SQLSMALLINT) {
+    let (return_code, bytes, length) = get_info(dbc, info_type, 4, false);
+    let value = bytes
+        .get(..4)
+        .map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        .unwrap_or(0);
+    (return_code, value, length)
+}
+
+fn fetch_scroll_orientation(stmt: SQLHSTMT, orientation: SQLSMALLINT) -> SQLRETURN {
+    fetch_scroll(stmt, orientation, 0)
+}
+
+fn info_u16(dbc: SQLHDBC, info_type: SQLUSMALLINT) -> (SQLRETURN, u16, SQLSMALLINT) {
+    let (return_code, bytes, length) = get_info(dbc, info_type, 2, false);
+    let value = bytes
+        .get(..2)
+        .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+        .unwrap_or(0);
+    (return_code, value, length)
 }
 
 fn free_all(env: SQLHENV, dbc: SQLHDBC, stmt: SQLHSTMT) {
@@ -171,6 +196,61 @@ fn statement_static_cursor() {
         assert_eq!(fetch(forward_stmt), SQL_SUCCESS);
     }
     assert_eq!(fetch(forward_stmt), SQL_NO_DATA);
+
+    // The SQLGetInfo cursor surface reflects the advertised capability
+    // (ADR 0010 section 8).
+    assert_eq!(
+        info_u32(dbc, SQL_SCROLL_OPTIONS),
+        (SQL_SUCCESS, SQL_SO_FORWARD_ONLY | SQL_SO_STATIC, 4)
+    );
+    assert_eq!(
+        info_u32(dbc, SQL_SCROLL_CONCURRENCY),
+        (SQL_SUCCESS, SQL_SCCO_READ_ONLY, 4)
+    );
+    assert_eq!(
+        info_u32(dbc, SQL_FETCH_DIRECTION),
+        (
+            SQL_SUCCESS,
+            SQL_FD_FETCH_NEXT
+                | SQL_FD_FETCH_FIRST
+                | SQL_FD_FETCH_LAST
+                | SQL_FD_FETCH_PRIOR
+                | SQL_FD_FETCH_ABSOLUTE
+                | SQL_FD_FETCH_RELATIVE,
+            4
+        )
+    );
+    assert_eq!(info_u32(dbc, SQL_STATIC_SENSITIVITY), (SQL_SUCCESS, 0, 4));
+    assert_eq!(
+        info_u32(dbc, SQL_STATIC_CURSOR_ATTRIBUTES1),
+        (
+            SQL_SUCCESS,
+            SQL_CA1_NEXT | SQL_CA1_ABSOLUTE | SQL_CA1_RELATIVE,
+            4
+        )
+    );
+    assert_eq!(
+        info_u32(dbc, SQL_STATIC_CURSOR_ATTRIBUTES2),
+        (
+            SQL_SUCCESS,
+            SQL_CA2_READ_ONLY_CONCURRENCY | SQL_CA2_MAX_ROWS_SELECT | SQL_CA2_MAX_ROWS_CATALOG,
+            4
+        )
+    );
+    assert_eq!(
+        info_u16(dbc, SQL_CURSOR_COMMIT_BEHAVIOR),
+        (SQL_SUCCESS, SQL_CB_PRESERVE, 2)
+    );
+    assert_eq!(
+        info_u16(dbc, SQL_CURSOR_ROLLBACK_BEHAVIOR),
+        (SQL_SUCCESS, SQL_CB_PRESERVE, 2)
+    );
+    let (return_code, bytes, length) = get_info(dbc, SQL_ROW_UPDATES, 256, false);
+    assert_eq!(
+        (return_code, &bytes[..1], length),
+        (SQL_SUCCESS, &b"N"[..], 1)
+    );
+
     free_all(env, dbc, forward_stmt);
 
     // --- the capability is absent: substitution and no static frame --------
@@ -196,7 +276,64 @@ fn statement_static_cursor() {
         get_uinteger(stmt, SQL_ATTR_CURSOR_TYPE),
         (SQL_SUCCESS, SQL_CURSOR_FORWARD_ONLY as SQLUINTEGER)
     );
+
+    // The capability also gates the scrollable/sensitive requests with HYC00
+    // (ADR 0010 decision 2) and the SQLGetInfo cursor values.
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_SCROLLABLE, SQL_SCROLLABLE),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HYC00",
+        "SQL_SCROLLABLE without sidecar support",
+    );
+    assert_eq!(
+        set_attribute(
+            stmt,
+            SQL_ATTR_CURSOR_SENSITIVITY,
+            SQL_SENSITIVITY_INSENSITIVE
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HYC00",
+        "insensitive cursor without sidecar support",
+    );
+    assert_eq!(
+        info_u32(dbc, SQL_SCROLL_OPTIONS),
+        (SQL_SUCCESS, SQL_SO_FORWARD_ONLY, 4)
+    );
+    assert_eq!(
+        info_u32(dbc, SQL_FETCH_DIRECTION),
+        (SQL_SUCCESS, SQL_FD_FETCH_NEXT, 4)
+    );
+    assert_eq!(
+        info_u32(dbc, SQL_STATIC_CURSOR_ATTRIBUTES1),
+        (SQL_SUCCESS, 0, 4)
+    );
+    assert_eq!(
+        info_u32(dbc, SQL_STATIC_CURSOR_ATTRIBUTES2),
+        (SQL_SUCCESS, 0, 4)
+    );
+    assert_eq!(
+        info_u32(dbc, SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1),
+        (SQL_SUCCESS, SQL_CA1_NEXT, 4)
+    );
     assert_eq!(exec_direct_query(stmt, STATIC_QUERY), SQL_SUCCESS);
+    // The effective cursor is forward-only, so a non-NEXT orientation is
+    // HY106 even though the sidecar omits static support.
+    assert_eq!(fetch_scroll_orientation(stmt, SQL_FETCH_PRIOR), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY106",
+        "non-NEXT orientation on the effective forward-only cursor",
+    );
+    assert_eq!(fetch_scroll_orientation(stmt, SQL_FETCH_NEXT), SQL_SUCCESS);
     assert!(
         config
             .reported()
@@ -376,4 +513,59 @@ fn statement_static_cursor() {
         free_all(env, dbc, stmt);
         config.clear_mode();
     }
+}
+
+/// A static cursor over the host-built `SQLGetTypeInfo` catalog serves every
+/// orientation from the buffered page and never sends a `FetchRequest`.
+#[test]
+fn static_host_catalog_is_served_locally() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_SUCCESS
+    );
+
+    // The catalog and its fetches are host-local: nothing reaches the mock.
+    clear_report(&config);
+    assert_eq!(get_type_info(stmt, SQL_ALL_TYPES), SQL_SUCCESS);
+
+    // `SQL_ALL_TYPES` orders the seven basic types starting with nvarchar.
+    assert_eq!(fetch_scroll_orientation(stmt, SQL_FETCH_FIRST), SQL_SUCCESS);
+    let (return_code, name, _) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(
+        (return_code, name.as_deref()),
+        (SQL_SUCCESS, Some("nvarchar"))
+    );
+
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 4), SQL_SUCCESS);
+    let (return_code, name, _) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(
+        (return_code, name.as_deref()),
+        (SQL_SUCCESS, Some("integer"))
+    );
+
+    assert_eq!(fetch_scroll_orientation(stmt, SQL_FETCH_LAST), SQL_SUCCESS);
+    let (return_code, name, _) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(
+        (return_code, name.as_deref()),
+        (SQL_SUCCESS, Some("timestamp"))
+    );
+
+    // Past the end is SQL_NO_DATA, and FIRST recovers.
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 8), SQL_NO_DATA);
+    assert_eq!(fetch_scroll_orientation(stmt, SQL_FETCH_FIRST), SQL_SUCCESS);
+
+    let reported = config.reported();
+    assert!(
+        !reported.lines().any(|line| line.starts_with("fetch")),
+        "a host-built catalog must not request a sidecar page: {reported}"
+    );
+    free_all(env, dbc, stmt);
 }
