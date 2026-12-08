@@ -1183,7 +1183,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   before re-executing); no driver change. First-run trace:
   `%TEMP%\flex-trace\SQL.LOG.flow-with-24000`.
 
-### 2026-12-02 — The DM uses Unicode entrypoints internally — open
+### 2026-12-02 — The DM uses Unicode entrypoints internally — resolved
 - Found by: architect, while running the first DM-mediated end-to-end demo
 - Observed: the demo calls the ANSI exports, but the DM trace records
   `SQLDriverConnectW` and `SQLGetDiagRecW`; the DM thunked to the driver's ANSI
@@ -1193,6 +1193,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   Phase 5 implements the wide entrypoints.
 - Needed: add at least one wide-entrypoint application case to the DM tier once
   Phase 5 lands; no driver change in this slice.
+- Resolved (task `6-dm-wide-entrypoint-case`): the DM tier now drives
+  `SQLDriverConnectW` and `SQLColAttributeW` through `odbc32.dll` and asserts
+  the SQLWCHAR argument, truncation, and diagnostic semantics; no driver
+  change.
 
 ## SQLBindParameter (Phase 3)
 

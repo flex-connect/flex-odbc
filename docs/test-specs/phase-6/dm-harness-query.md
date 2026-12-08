@@ -318,8 +318,17 @@ deviation for the driver-side path.
   `CharacterAttributePtr`, the raw `buffer_length`, a null `StringLengthPtr`,
   and `NumericAttributePtr`; it mirrors `col_attribute_numeric` (which passes
   zero) so the numeric-ignores-character-arguments rule is exercised on the
-  wide entrypoint. Reuse `col_attribute_character_w` for the character
-  scenarios.
+  wide entrypoint.
+- Add `col_attribute_character_w_into(stmt, column, field, buffer: &mut [u16],
+  buffer_length: SQLSMALLINT) -> (SQLRETURN, SQLSMALLINT)` that passes the
+  caller's buffer and the raw byte `buffer_length` to `col_attribute_w` and
+  returns the return code and `StringLengthPtr`. The caller fills the buffer
+  with a sentinel first, so scenarios 9 and 10 can prove nothing was written on
+  `HY090`; the existing `col_attribute_character_w` returns text only on
+  success, so it cannot observe a write on an error path. Size the buffer in
+  units as `ceil(buffer_length / 2)` (7 bytes needs 4 units), so an odd-length
+  call never declares more writable bytes than it allocates. Scenario 8 fills
+  its buffer with zeros and decodes the result.
 - Placement in `run()`: after `super::query::run_coverage(...)` and before
   `super::diagnostics::run_diagnostics(...)`, still between `PASS  SQLConnectW`
   and `PASS  SQLDisconnect`. The attribute scenarios execute
@@ -338,31 +347,38 @@ Method names drop the `SQL` prefix. `text`/`units` are SQLWCHAR counts unless
 stated; attribute values are bytes.
 
 - `DriverConnect` echo truncation: `driver_connect_w_units(dbc, Some("DSN=flex-odbc Test;"), SQL_NTS, Some(&mut [0u16; 8]), 8)` with `SQL_DRIVER_NOPROMPT`.
-- `DriverConnect` exact fit: same input, `Some(&mut [0u16; 20])`, `20`.
+- `DriverConnect` exact fit: same input, `Some(&mut [0u16; 20])`, `20` (in general `input` units + 1).
 - `DriverConnect` null output: same input, `None`, `0`, with a non-null `StringLength2Ptr`.
 - `DriverConnect` null input: `driver_connect_w_units(dbc, None, 0, Some(&mut [0u16; 64]), 64)`.
 - `DriverConnect` negative input length: input `DSN=flex-odbc Test;`, `input_length = -1`, output 64 units.
 - `DriverConnect` negative buffer length: same input, `SQL_NTS`, `None`, `-1`.
 - `DriverConnect` zero buffer length: same input, `SQL_NTS`, `Some(&mut [0u16; 4])`, `0`.
-- `ColAttribute` character truncation: `select name from customers where 1 = 0`, `SQL_DESC_NAME` on column 1, `BufferLength` 6.
-- `ColAttribute` odd buffer length: same, `BufferLength` 7.
-- `ColAttribute` negative buffer length: same, `BufferLength` -2.
+- `ColAttribute` character truncation: `select name from customers where 1 = 0`, `SQL_DESC_NAME` on column 1, `BufferLength` 6, zero-filled 3-unit buffer.
+- `ColAttribute` odd buffer length: same, `BufferLength` 7, sentinel-filled 4-unit buffer.
+- `ColAttribute` negative buffer length: same, `BufferLength` -2, sentinel-filled 1-unit buffer.
 - `ColAttribute` numeric ignores character args: `SQL_DESC_COUNT` on column 1 with `BufferLength` -2, then with 7.
+
+The echo text, its untruncated count, and the exact-fit buffer are derived from
+the actual input (`DSN=<dsn>;`), not hardcoded: the truncated echo is the first
+`BufferLength - 1` units of the input, `StringLength2Ptr` is the input's unit
+count, and the exact-fit buffer and `BufferLength` are the input plus its NUL.
+The values above are for the default `flex-odbc Test` DSN, so `-DsnName` still
+works.
 
 ### Expected outcomes
 
 | # | Scenario | Return | SQLSTATE (first record) | Buffer / indicator | Connection |
 |---|---|---|---|---|---|
-| 1 | Echo truncation, `BufferLength` 8 | `SQL_SUCCESS_WITH_INFO` | `01004` | text `DSN=flex` (7 units + NUL); `StringLength2Ptr` 19 | established; `SQLAllocHandle(STMT)`, ANSI `select name from customers where 1 = 0`, free, disconnect, free DBC all succeed |
-| 2 | Exact fit, `BufferLength` 20 | `SQL_SUCCESS` | none | full `DSN=flex-odbc Test;` (19 units + NUL); `StringLength2Ptr` 19 | established; disconnect and free succeed |
-| 3 | Null output, `BufferLength` 0 | `SQL_SUCCESS` | none | no text buffer; `StringLength2Ptr` 19 | established; disconnect and free succeed |
+| 1 | Echo truncation, `BufferLength` 8 | `SQL_SUCCESS_WITH_INFO` | `01004` | first 7 units of the input (`DSN=flex` for the default); `StringLength2Ptr` = input unit count (19) | established; `SQLAllocHandle(STMT)`, ANSI `select name from customers where 1 = 0`, free, disconnect, free DBC all succeed |
+| 2 | Exact fit, input units + 1 (20) | `SQL_SUCCESS` | none | full input (19 units + NUL for the default); `StringLength2Ptr` = input unit count (19) | established; disconnect and free succeed |
+| 3 | Null output, `BufferLength` 0 | `SQL_SUCCESS` | none | no text buffer; `StringLength2Ptr` = input unit count (19) | established; disconnect and free succeed |
 | 4 | Null input | `SQL_ERROR` | `08001` (driver) or `HY009`/`IM002` (DM-screened) | none | not established; free DBC |
 | 5 | Negative input length | `SQL_ERROR` | `HY090` | none | not established; free DBC |
 | 6 | Negative buffer length | `SQL_ERROR` | `HY090` (DM) or no diagnostic (driver) | nothing written | DM-screened: not established; driver-side: the connect already succeeded, so disconnect before free |
-| 7 | Zero buffer length | `SQL_SUCCESS` | none | no text; `StringLength2Ptr` 19 | established; disconnect and free succeed |
+| 7 | Zero buffer length | `SQL_SUCCESS` | none | no text; `StringLength2Ptr` = input unit count (19) | established; disconnect and free succeed |
 | 8 | `SQL_DESC_NAME`, `BufferLength` 6 | `SQL_SUCCESS_WITH_INFO` | `01004` | `na` + NUL (4 bytes); `StringLengthPtr` 8 | lifecycle connection, statement freed |
-| 9 | `SQL_DESC_NAME`, `BufferLength` 7 | `SQL_ERROR` | `HY090` | nothing written | lifecycle connection, statement freed |
-| 10 | `SQL_DESC_NAME`, `BufferLength` -2 | `SQL_ERROR` | `HY090` | nothing written | lifecycle connection, statement freed |
+| 9 | `SQL_DESC_NAME`, `BufferLength` 7 | `SQL_ERROR` | `HY090` | sentinel buffer unchanged | lifecycle connection, statement freed |
+| 10 | `SQL_DESC_NAME`, `BufferLength` -2 | `SQL_ERROR` | `HY090` | sentinel buffer unchanged | lifecycle connection, statement freed |
 | 11 | `SQL_DESC_COUNT`, `BufferLength` -2 then 7 | `SQL_SUCCESS`, `SQL_SUCCESS` | none | numeric 1 both times; character arguments ignored | lifecycle connection, statement freed |
 
 Notes on the table:
