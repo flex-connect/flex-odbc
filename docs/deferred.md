@@ -2950,3 +2950,22 @@ driver behavior to resolve an item silently.
 - Needed: a separate setter fix (one function per PR, D18). The getter's
   fixed value is independent and does not depend on the setter state.
 
+## SQLSpecialColumns (Phase 5)
+
+### 2026-12-08 — Review fallout: stale export counts/lists and the untested mock failure mode — open
+- Found by: reviewer, while reviewing `SQLSpecialColumns`
+  (`5-sql-special-columns`)
+- Observed: the entrypoint is complete and the gate is green, but (1)
+  `README.md` was updated to 85 exports while `docs/odbc-support.md:4`,
+  `DEVELOPMENT.md:267`, `docs/conformance-matrix.md:1`, `docs/handoff.md:29`,
+  and `docs/roadmap.md:11` still say 84; (2) the function/surface lists in
+  `docs/conformance-matrix.md:88`, `docs/handoff.md:33`, `docs/roadmap.md:774`,
+  and `DEVELOPMENT.md:125` omit `SQLSpecialColumns`; (3) the mock's
+  `special-columns-fail` mode has no conformance test exercising the
+  operation-reply mapping (the host path is the same code as the tested
+  catalog functions).
+- Needed: a docs/count sweep and a
+  `test-harness/tests/statement_special_columns.rs` conformance test (or drop
+  the mode). Deferred to keep this PR to one function pair; no driver behavior
+  is affected.
+
