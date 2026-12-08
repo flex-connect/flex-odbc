@@ -19,10 +19,12 @@ internal static partial class Scenarios
         }),
         new("get_functions_unsupported", 4, "flex", "portable", context =>
         {
-            // SQLCancelHandle (1550) is a valid ODBC 3.8 FunctionId the SQL
-            // Server driver does not advertise (it is absent from the ODBC3
-            // bitmap), so the DM accepts the id and the driver reports
-            // SQL_FALSE.
+            // SQLCancelHandle (1550) is a valid ODBC 3.8 FunctionId. The SQL
+            // Server driver does not advertise it (it is absent from the
+            // captured ODBC3 bitmap), so the DM accepts the id and the driver
+            // reports SQL_FALSE. The value is reference-only: the host exports
+            // both SQLCancel and SQLCancelHandle, so the reference requires it
+            // to answer SQL_TRUE, and the host-only test pins that.
             (_, IntPtr dbc) = Setup(context);
             context.GetFunctions(dbc, Odbc.SQL_API_SQLCANCELHANDLE);
         }),
