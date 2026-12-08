@@ -90,6 +90,16 @@ internal static class Odbc
     internal const short SQL_INTERVAL_YEAR = 101;
     internal const short SQL_BIT = -7;
     internal const short SQL_WVARCHAR = -9;
+    // Verbose datetime/interval SQL_DESC_TYPE values and the SQL_CODE_*
+    // datetime interval codes SQLSetDescRec writes through its SubType
+    // argument. SQL_DATETIME (9) and SQL_INTERVAL (10) are the verbose types;
+    // SQL_CODE_DATE (1) and SQL_CODE_TIMESTAMP (3) are datetime codes and
+    // SQL_CODE_YEAR (1) an interval code.
+    internal const short SQL_DATETIME = 9;
+    internal const short SQL_INTERVAL = 10;
+    internal const short SQL_CODE_DATE = 1;
+    internal const short SQL_CODE_YEAR = 1;
+    internal const short SQL_CODE_TIMESTAMP = 3;
 
     // Valid C types the host does not implement yet: captured so the bind and
     // fetch behavior is pinned before the conversion slices land.
@@ -118,6 +128,7 @@ internal static class Odbc
     internal const ushort SQL_DESC_NAME = 1011;
     internal const ushort SQL_DESC_UNNAMED = 1012;
     internal const ushort SQL_DESC_OCTET_LENGTH = 1013;
+    internal const ushort SQL_DESC_DATETIME_INTERVAL_CODE = 1007;
     internal const ushort SQL_DESC_CONCISE_TYPE = 2; // SQL_COLUMN_TYPE
     internal const ushort SQL_DESC_DISPLAY_SIZE = 6; // SQL_COLUMN_DISPLAY_SIZE
     internal const ushort SQL_DESC_UNSIGNED = 8; // SQL_COLUMN_UNSIGNED

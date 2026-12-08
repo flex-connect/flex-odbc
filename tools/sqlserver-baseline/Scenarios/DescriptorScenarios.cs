@@ -2536,5 +2536,120 @@ internal static partial class Scenarios
                 ird, 1, Odbc.SQL_DESC_DATA_PTR,
                 match: ["return", "sql_state"]);
         }),
+
+        // SQLSetDescRec follow-up gaps: the datetime/interval SubType write,
+        // bookmark record 0 on the implicit ARD and on an explicitly allocated
+        // application descriptor, and the shared SQL_DESC_DATA_PTR consistency
+        // check (its type and octet-length parts). The reference runs the
+        // check on every SQLSetDescRec call for an APD, ARD, or IPD.
+
+        new("set_desc_rec_datetime_subtype_timestamp", 5, "flex","portable", context =>
+        {
+            // Type SQL_DATETIME with SubType SQL_CODE_TIMESTAMP writes the
+            // record's datetime interval code. The record fields read back
+            // through SQLGetDescField. The host has no SubType model yet, so
+            // the capture pins SQLSRV32's answer.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.SetDescRec(
+                desc, 1, Odbc.SQL_DATETIME, Odbc.SQL_CODE_TIMESTAMP, 16, 0, 0);
+            context.GetDescFieldNumeric(desc, 0, Odbc.SQL_DESC_COUNT);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_TYPE);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_CONCISE_TYPE);
+            context.GetDescFieldNumeric(
+                desc, 1, Odbc.SQL_DESC_DATETIME_INTERVAL_CODE);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_OCTET_LENGTH);
+        }),
+        new("set_desc_rec_interval_subtype", 5, "flex","portable", context =>
+        {
+            // Type SQL_INTERVAL with SubType SQL_CODE_YEAR. The host has no
+            // interval model; the scenario records SQLSRV32's answer for the
+            // interval write and the fields it reads back.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.SetDescRec(
+                desc, 1, Odbc.SQL_INTERVAL, Odbc.SQL_CODE_YEAR, 4, 0, 0);
+            context.GetDescFieldNumeric(desc, 0, Odbc.SQL_DESC_COUNT);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_TYPE);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_CONCISE_TYPE);
+            context.GetDescFieldNumeric(
+                desc, 1, Odbc.SQL_DESC_DATETIME_INTERVAL_CODE);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_OCTET_LENGTH);
+        }),
+        new("set_desc_rec_implicit_ard_bookmark_rec_number", 5, "flex","portable", context =>
+        {
+            // RecNumber 0 on the statement's implicit ARD with bookmarks off.
+            // The reference's 07009 row lists record 0 for an implicitly
+            // allocated APD and the IPD, not for an implicit ARD, and it
+            // recommends setting SQL_ATTR_USE_BOOKMARKS before writing the
+            // bookmark record. The capture pins SQLSRV32's answer.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard", "setup");
+            context.SetDescRec(
+                ard, 0, Odbc.SQL_C_CHAR, 0, 32, 0, 0,
+                match: ["return", "sql_state"]);
+        }),
+        new("set_desc_rec_explicit_bookmark_rec_number", 5, "flex","portable", context =>
+        {
+            // RecNumber 0 on an explicitly allocated application descriptor.
+            // The reference exempts explicit application descriptors from the
+            // 07009 row because it is not known whether the descriptor is an
+            // APD or ARD until execute time; record 0 is the bookmark record.
+            // Only the return and SQLSTATE are captured: a failed write leaves
+            // the record contents undefined (reference note).
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.SetDescRec(
+                desc, 0, Odbc.SQL_C_CHAR, 0, 32, 0, 0,
+                match: ["return", "sql_state"]);
+        }),
+        new("set_desc_rec_inconsistent_length", 5, "flex","portable", context =>
+        {
+            // SQL_C_SLONG is four bytes, so Length 2 is inconsistent with the
+            // declared type. The reference performs the consistency check on
+            // every SQLSetDescRec call and returns HY021. The capture pins
+            // SQLSRV32's answer to the same write.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.SetDescRec(
+                desc, 1, Odbc.SQL_C_SLONG, 0, 2, 0, 0,
+                match: ["return", "sql_state"]);
+        }),
+        new("set_desc_rec_negative_length", 5, "flex","portable", context =>
+        {
+            // A negative SQL_DESC_OCTET_LENGTH is invalid for any type; the
+            // reference's consistency check on SQLSetDescRec returns HY021.
+            // The capture pins SQLSRV32's answer to the same write.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.SetDescRec(
+                desc, 1, Odbc.SQL_C_SLONG, 0, -1, 0, 0,
+                match: ["return", "sql_state"]);
+        }),
+        new("set_desc_rec_ipd_inconsistent_length", 5, "flex","portable", context =>
+        {
+            // An IPD record with SQL_INTEGER (four bytes) and Length 2 is
+            // inconsistent. DataPtr on an IPD forces the check and is not
+            // stored; the reference returns HY021. The capture pins
+            // SQLSRV32's answer.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr ipd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_PARAM_DESC, "ipd", "setup");
+            context.SetDescRec(
+                ipd, 1, Odbc.SQL_INTEGER, 0, 2, 0, 0,
+                match: ["return", "sql_state"]);
+        }),
+        new("set_desc_rec_explicit_fixed_length_consistent", 5, "flex","portable", context =>
+        {
+            // The consistent counterpart of the mismatches on an explicit
+            // application descriptor: SQL_C_SLONG with its four-byte Length
+            // passes the consistency check and the fields read back.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.SetDescRec(desc, 1, Odbc.SQL_C_SLONG, 0, 4, 0, 0);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_TYPE);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_OCTET_LENGTH);
+        }),
     ];
 }
