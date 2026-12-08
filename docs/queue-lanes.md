@@ -67,8 +67,9 @@ both lanes share them.
 # Plan: the planner assigns queue per the policy above.
 .\scripts\queue-runner.ps1 -Plan
 
-# Show every task with its lane; filter to one lane.
+# Show pending tasks with their lane; -All includes finished tasks.
 .\scripts\queue-runner.ps1 -Status
+.\scripts\queue-runner.ps1 -Status -All
 .\scripts\queue-runner.ps1 -Status -QueueNumber 2
 
 # Retry a blocked task.
