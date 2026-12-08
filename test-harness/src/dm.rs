@@ -23,17 +23,67 @@ impl Outcome {
     }
 }
 
+/// The configuration shape the DM observation fails the host on.
+///
+/// The shape selects the `FLEX_ODBC_ODBCINST_ROOT` scratch tree and therefore
+/// the host state the observation classifies against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigFailureShape {
+    /// The base has no `flex-odbc` driver subkey: the host state is `IM002`.
+    Missing,
+    /// The `flex-odbc` subkey exists but is unusable: the host state is `IM001`.
+    Unusable,
+}
+
+impl ConfigFailureShape {
+    /// Parse the `--dm-config-failure` value.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "missing" => Some(Self::Missing),
+            "unusable" => Some(Self::Unusable),
+            _ => None,
+        }
+    }
+
+    /// The shape name used in output and in the `--dm-config-failure` value.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Unusable => "unusable",
+        }
+    }
+
+    /// The host SQLSTATE this shape's configuration failure produces; the
+    /// classification baseline, not a required DM record.
+    pub fn expected_host_state(self) -> &'static str {
+        match self {
+            Self::Missing => "IM002",
+            Self::Unusable => "IM001",
+        }
+    }
+}
+
 /// Run the Driver Manager connect lifecycle and query coverage.
 ///
 /// The run prints `PASS` per step, `SKIP` when the host or the registration is
 /// unavailable, and `FAIL` with the first diagnostic record otherwise.
 #[cfg(windows)]
+pub use config_failure::run_config_failure;
+#[cfg(windows)]
 pub use windows::{DiagnosticRecord, DriverManager, run};
 
+#[cfg(windows)]
+mod config_failure;
 #[cfg(windows)]
 mod diagnostics;
 #[cfg(windows)]
 mod query;
+
+/// Run the Driver Manager config-failure observation for one shape.
+#[cfg(not(windows))]
+pub fn run_config_failure(_shape: ConfigFailureShape, _dsn: &str) -> Outcome {
+    skip("the Driver Manager tier requires Windows".to_owned())
+}
 
 /// Run the Driver Manager connect lifecycle and query coverage.
 #[cfg(not(windows))]
@@ -51,9 +101,10 @@ mod windows {
     use std::ffi::c_void;
 
     use flex_odbc::odbc::{
-        SQL_ATTR_ODBC_VERSION, SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_NTS, SQL_NULL_HANDLE,
-        SQL_OV_ODBC3, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLCHAR, SQLHANDLE, SQLHSTMT, SQLINTEGER,
-        SQLLEN, SQLPOINTER, SQLRETURN, SQLSMALLINT, SQLULEN, SQLUSMALLINT, SQLWCHAR,
+        SQL_ATTR_ODBC_VERSION, SQL_DRIVER_NOPROMPT, SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_ENV,
+        SQL_NTS, SQL_NULL_HANDLE, SQL_OV_ODBC3, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLCHAR,
+        SQLHANDLE, SQLHSTMT, SQLHWND, SQLINTEGER, SQLLEN, SQLPOINTER, SQLRETURN, SQLSMALLINT,
+        SQLULEN, SQLUSMALLINT, SQLWCHAR,
     };
     use flex_odbc::platform::decode_ansi;
     use libloading::Library;
@@ -73,6 +124,16 @@ mod windows {
         SQLSMALLINT,
         *mut u16,
         SQLSMALLINT,
+    ) -> SQLRETURN;
+    type DriverConnectWFn = unsafe extern "system" fn(
+        SQLHANDLE,
+        SQLHWND,
+        *mut u16,
+        SQLSMALLINT,
+        *mut u16,
+        SQLSMALLINT,
+        *mut SQLSMALLINT,
+        SQLUSMALLINT,
     ) -> SQLRETURN;
     type DisconnectFn = unsafe extern "system" fn(SQLHANDLE) -> SQLRETURN;
     type FreeHandleFn = unsafe extern "system" fn(SQLSMALLINT, SQLHANDLE) -> SQLRETURN;
@@ -190,6 +251,7 @@ mod windows {
         alloc_handle: AllocHandleFn,
         set_env_attr: SetEnvAttrFn,
         connect_w: ConnectWFn,
+        driver_connect_w: DriverConnectWFn,
         disconnect: DisconnectFn,
         free_handle: FreeHandleFn,
         get_diag_rec: GetDiagRecFn,
@@ -221,6 +283,7 @@ mod windows {
             let alloc_handle = symbol::<AllocHandleFn>(&library, b"SQLAllocHandle\0")?;
             let set_env_attr = symbol::<SetEnvAttrFn>(&library, b"SQLSetEnvAttr\0")?;
             let connect_w = symbol::<ConnectWFn>(&library, b"SQLConnectW\0")?;
+            let driver_connect_w = symbol::<DriverConnectWFn>(&library, b"SQLDriverConnectW\0")?;
             let disconnect = symbol::<DisconnectFn>(&library, b"SQLDisconnect\0")?;
             let free_handle = symbol::<FreeHandleFn>(&library, b"SQLFreeHandle\0")?;
             let get_diag_rec = symbol::<GetDiagRecFn>(&library, b"SQLGetDiagRec\0")?;
@@ -245,6 +308,7 @@ mod windows {
                 alloc_handle,
                 set_env_attr,
                 connect_w,
+                driver_connect_w,
                 disconnect,
                 free_handle,
                 get_diag_rec,
@@ -305,6 +369,28 @@ mod windows {
                     0,
                     std::ptr::null_mut(),
                     0,
+                )
+            }
+        }
+
+        /// `SQLDriverConnectW` with `DSN=<dsn>;` and `SQL_DRIVER_NOPROMPT`.
+        pub fn driver_connect_w(&self, dbc: SQLHANDLE, dsn: &str) -> SQLRETURN {
+            let mut input = wide(&format!("DSN={dsn};"));
+            let mut output = vec![0u16; 1024];
+            let mut output_length: SQLSMALLINT = 0;
+            // SAFETY: `dbc` is live, the input is NUL-terminated UTF-16, the
+            // output buffer is writable for its stated length in UTF-16 units,
+            // and prompting is disabled.
+            unsafe {
+                (self.driver_connect_w)(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    SQL_NTS,
+                    output.as_mut_ptr(),
+                    1024,
+                    &mut output_length,
+                    SQL_DRIVER_NOPROMPT,
                 )
             }
         }
@@ -968,7 +1054,7 @@ mod windows {
     }
 
     impl<'a> Cleanup<'a> {
-        fn new(manager: &'a DriverManager) -> Self {
+        pub(super) fn new(manager: &'a DriverManager) -> Self {
             Self {
                 manager,
                 env: SQL_NULL_HANDLE,

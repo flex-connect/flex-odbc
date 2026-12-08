@@ -82,3 +82,101 @@ fn dm_conflicts_with_the_golden_tiers() {
         "--dm cannot be combined with --queries",
     );
 }
+
+#[test]
+fn dm_config_failure_requires_dm() {
+    assert_usage_error(
+        &run(&["--dm-config-failure", "missing"]),
+        "--dm-config-failure requires --dm",
+    );
+    assert_usage_error(
+        &run(&["--dm-config-failure", "unusable", "--library"]),
+        "--dm-config-failure requires --dm",
+    );
+}
+
+#[test]
+fn dm_config_failure_requires_a_dsn() {
+    assert_usage_error(
+        &run(&["--dm", "--dm-config-failure", "missing"]),
+        "--dm needs --dsn",
+    );
+}
+
+#[test]
+fn dm_config_failure_rejects_an_unknown_shape() {
+    let output = run(&[
+        "--dm",
+        "--dsn",
+        "flex-odbc Test",
+        "--dm-config-failure",
+        "bogus",
+    ]);
+    assert_usage_error(&output, "--dm-config-failure needs missing|unusable");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("missing") && stderr.contains("unusable"),
+        "stderr did not name both shapes: {stderr}"
+    );
+}
+
+#[test]
+fn dm_config_failure_conflicts_with_every_dm_conflict() {
+    assert_usage_error(
+        &run(&[
+            "--dm",
+            "--dsn",
+            "flex-odbc Test",
+            "--dm-config-failure",
+            "missing",
+            "--library",
+        ]),
+        "--dm cannot be combined with --library or --dll",
+    );
+    assert_usage_error(
+        &run(&[
+            "--dm",
+            "--dsn",
+            "flex-odbc Test",
+            "--dm-config-failure",
+            "missing",
+            "--dll",
+            "missing.dll",
+        ]),
+        "--dm cannot be combined with --library or --dll",
+    );
+    assert_usage_error(
+        &run(&[
+            "--dm",
+            "--dsn",
+            "flex-odbc Test",
+            "--dm-config-failure",
+            "missing",
+            "--sidecar",
+            "missing.exe",
+        ]),
+        "--dm cannot be combined with --sidecar",
+    );
+    assert_usage_error(
+        &run(&[
+            "--dm",
+            "--dsn",
+            "flex-odbc Test",
+            "--dm-config-failure",
+            "missing",
+            "--replay",
+        ]),
+        "--dm cannot be combined with --replay",
+    );
+    assert_usage_error(
+        &run(&[
+            "--dm",
+            "--dsn",
+            "flex-odbc Test",
+            "--dm-config-failure",
+            "missing",
+            "--queries",
+        ]),
+        "--dm cannot be combined with --queries",
+    );
+}
