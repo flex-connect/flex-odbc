@@ -1,0 +1,106 @@
+syntax = "proto3";
+
+// Reverse-DNS package for flexconnect.dev / github.com/flex-connect/flex-odbc.
+package dev.flexconnect.odbc;
+
+// Language-specific options
+option java_package = "dev.flexconnect.odbc.proto";
+option java_multiple_files = true;
+option csharp_namespace = "FlexConnect.Odbc.Proto";
+
+// Data-source authentication material (ADR 0009 decision 3).
+//
+// When `ConnectRequest.auth` is present it is authoritative: the sidecar uses
+// it and does not parse credential keys out of the connection string. When it
+// is absent the sidecar keeps the legacy connection-string parse.
+message AuthMaterial {
+    oneof kind {
+        AnonymousAuth anonymous = 1;
+        BasicAuth basic = 2;
+        UidOnlyAuth uid_only = 3;
+        BearerAuth bearer = 4;
+        ApiKeyAuth api_key = 5;
+        OAuth2Auth oauth2 = 6;
+    }
+}
+
+message AnonymousAuth {}
+
+message BasicAuth {
+    string user = 1;
+    // May be empty: a UID with an empty PWD value is Basic with an empty
+    // password.
+    string password = 2;
+}
+
+message UidOnlyAuth {
+    string user = 1;
+}
+
+message BearerAuth {
+    string token = 1;
+}
+
+message ApiKeyAuth {
+    string name = 1;
+    string value = 2;
+    ApiKeyLocation location = 3;
+}
+
+enum ApiKeyLocation {
+    API_KEY_LOCATION_HEADER = 0;
+    API_KEY_LOCATION_QUERY = 1;
+}
+
+message OAuth2Auth {
+    string access_token = 1;
+    // Always "Bearer" from a well-behaved host.
+    string token_type = 2;
+    // 0 means unknown.
+    int64 expires_at_unix_seconds = 3;
+    string scope = 4;
+    string issuer = 5;
+}
+
+// Pre-connect auth configuration exchange (ADR 0009 decision 4).
+message AuthConfigRequest {
+    uint64 connection_id = 1;
+    string connection_string = 2;
+}
+
+message AuthConfigResponse {
+    bool success = 1;
+    string sql_state = 2;
+    string error_message = 3;
+    // Accepted families. An empty list means no auth configuration.
+    repeated AuthMethod methods = 4;
+    // AUTH_METHOD_UNSPECIFIED means the sidecar requires no specific family.
+    AuthMethod required = 5;
+    OAuth2Provider oauth2 = 6;
+}
+
+enum AuthMethod {
+    AUTH_METHOD_UNSPECIFIED = 0;
+    AUTH_METHOD_ANONYMOUS = 1;
+    AUTH_METHOD_BASIC = 2;
+    AUTH_METHOD_UID_ONLY = 3;
+    AUTH_METHOD_BEARER = 4;
+    AUTH_METHOD_API_KEY = 5;
+    AUTH_METHOD_OAUTH2 = 6;
+}
+
+message OAuth2Provider {
+    string issuer = 1;
+    string authorization_endpoint = 2;
+    string token_endpoint = 3;
+    string default_scope = 4;
+    // Public client id, never a secret.
+    string default_client_id = 5;
+    repeated OAuth2Flow flows = 6;
+}
+
+enum OAuth2Flow {
+    OAUTH2_FLOW_UNSPECIFIED = 0;
+    OAUTH2_FLOW_AUTHORIZATION_CODE = 1;
+    OAUTH2_FLOW_CLIENT_CREDENTIALS = 2;
+}

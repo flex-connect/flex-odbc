@@ -1,5 +1,7 @@
 package dev.flexconnect.odbc.view;
 
+import dev.flexconnect.odbc.proto.AuthConfigResponse;
+import dev.flexconnect.odbc.proto.AuthMethod;
 import dev.flexconnect.odbc.proto.CancelResponse;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.ParameterMetadata;
@@ -72,7 +74,27 @@ public final class ResponseFactory {
             .setHello(HelloResponse.newBuilder()
                 .setVersion(PROTOCOL_VERSION)
                 .setImplementation(implementation)
-                .setSupportsCancel(false))
+                .setSupportsCancel(false)
+                .setSupportsAuthMaterial(true)
+                .setSupportsAuthConfig(true))
+            .build();
+    }
+
+    /** The sample's auth configuration: anonymous and Basic only. */
+    public static AuthConfigResponse authConfig() {
+        return AuthConfigResponse.newBuilder()
+            .setSuccess(true)
+            .setRequired(AuthMethod.AUTH_METHOD_UNSPECIFIED)
+            .addMethods(AuthMethod.AUTH_METHOD_ANONYMOUS)
+            .addMethods(AuthMethod.AUTH_METHOD_BASIC)
+            .build();
+    }
+
+    public static Response authConfig(long requestId) {
+        return Response.newBuilder()
+            .setProtocolVersion(PROTOCOL_VERSION)
+            .setRequestId(requestId)
+            .setAuthConfig(authConfig())
             .build();
     }
 

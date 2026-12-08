@@ -59,13 +59,18 @@ public final class RequestRouter {
                     request.getRequestId(),
                     ConnectionHandler.allocConnect(backend));
                 break;
+            case AUTH_CONFIG:
+                return new RoutingResult(
+                    ResponseFactory.authConfig(request.getRequestId()),
+                    false);
             case CONNECT:
                 response = ResponseFactory.response(
                     request.getRequestId(),
                     ConnectionHandler.connect(
                         backend,
                         request.getConnect().getConnectionId(),
-                        request.getConnect().getConnectionString()));
+                        request.getConnect().getConnectionString(),
+                        request.getConnect().hasAuth() ? request.getConnect().getAuth() : null));
                 break;
             case DISCONNECT:
                 response = ResponseFactory.response(

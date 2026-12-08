@@ -3,7 +3,9 @@
 
 mod csv_backend;
 
-use flex_odbc_proto::{DescribeParamResponse, GetInfoResponse, OperationResponse, Parameter};
+use flex_odbc_proto::{
+    AuthMaterial, DescribeParamResponse, GetInfoResponse, OperationResponse, Parameter,
+};
 
 use crate::model::{
     ColumnFilters, ColumnPrivilegeFilters, ForeignKeyFilters, PrimaryKeyFilters,
@@ -30,8 +32,15 @@ pub trait Backend {
     /// Create a connection object. The returned `connection_id` must be unique.
     fn alloc_connect(&mut self) -> OperationResponse;
 
-    /// Open the data source for an allocated connection object.
-    fn connect(&mut self, connection_id: u64, connection_string: &str) -> OperationResponse;
+    /// Open the data source for an allocated connection object. When `auth` is
+    /// present it is authoritative and the connection string's credential keys
+    /// are not parsed.
+    fn connect(
+        &mut self,
+        connection_id: u64,
+        connection_string: &str,
+        auth: Option<&AuthMaterial>,
+    ) -> OperationResponse;
 
     /// Close the data source, keeping the connection object allocated.
     fn disconnect(&mut self, connection_id: u64) -> OperationResponse;

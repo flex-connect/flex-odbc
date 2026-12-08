@@ -1,6 +1,7 @@
 use flex_odbc_proto::{
-    CancelResponse, DescribeParamResponse, GetInfoResponse, HelloResponse, OperationResponse, Page,
-    ParameterMetadata, Response, Result as ResultMeta, get_info_response, response,
+    AuthConfigResponse, AuthMethod, CancelResponse, DescribeParamResponse, GetInfoResponse,
+    HelloResponse, OperationResponse, Page, ParameterMetadata, Response, Result as ResultMeta,
+    get_info_response, response,
 };
 
 use crate::PROTOCOL_VERSION;
@@ -128,7 +129,26 @@ impl ResponseFactory {
             // No worker here, so the sample cannot interrupt a running
             // operation and does not advertise cancellation (ADR 0002).
             supports_cancel: false,
+            // The sample validates received material and answers auth_config.
+            supports_auth_material: true,
+            supports_auth_config: true,
         }
+    }
+
+    /// The sample's auth configuration: anonymous and Basic only.
+    pub fn auth_config() -> AuthConfigResponse {
+        AuthConfigResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            methods: vec![AuthMethod::Anonymous as i32, AuthMethod::Basic as i32],
+            required: AuthMethod::Unspecified as i32,
+            oauth2: None,
+        }
+    }
+
+    pub fn auth_config_response(request_id: u64, reply: AuthConfigResponse) -> Response {
+        Self::response(request_id, response::Body::AuthConfig(reply))
     }
 
     /// A refusal for a `CancelRequest` that arrived despite the handshake

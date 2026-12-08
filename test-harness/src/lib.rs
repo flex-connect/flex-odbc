@@ -133,6 +133,19 @@ impl SidecarConfig {
         env.remove("MOCK_SIDECAR_MODE");
         env.remove("MOCK_SIDECAR_SQLSTATE");
         env.remove("MOCK_SIDECAR_MESSAGE");
+        for name in [
+            "MOCK_SIDECAR_AUTH_METHODS",
+            "MOCK_SIDECAR_AUTH_REQUIRED",
+            "MOCK_SIDECAR_AUTH_OAUTH2_ISSUER",
+            "MOCK_SIDECAR_AUTH_OAUTH2_AUTHORIZATION_ENDPOINT",
+            "MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_ENDPOINT",
+            "MOCK_SIDECAR_AUTH_OAUTH2_SCOPE",
+            "MOCK_SIDECAR_AUTH_OAUTH2_CLIENT_ID",
+            "MOCK_SIDECAR_AUTH_REJECT_FAMILY",
+            "MOCK_SIDECAR_AUTH_LATE_REJECT_SQLSTATE",
+        ] {
+            env.remove(name);
+        }
 
         Self {
             env,
@@ -141,6 +154,11 @@ impl SidecarConfig {
             report,
             pidfile,
         }
+    }
+
+    /// Set one process-global mock variable for the sidecar this fixture spawns.
+    pub fn set_env(&self, name: &'static str, value: &str) {
+        self.env.set(name, value);
     }
 
     pub fn set_mode(&self, mode: &str) {
@@ -5423,7 +5441,10 @@ pub fn run_ok_path<C: LifecycleConfig>(
     assert_eq!(dbc2_return, SQL_SUCCESS, "SQLAllocHandle(DBC 2) failed");
 
     let connection_string = b"DSN=mock;UID=user;PWD=secret;\0";
-    let expected = "DSN=mock;UID=user;PWD=secret;";
+    // The echo is the application string; the mock's report redacts the
+    // password value.
+    let echoed = "DSN=mock;UID=user;PWD=secret;";
+    let reported_line = "DSN=mock;UID=user;PWD=***;";
     let mut out = [0u8; 128];
 
     let mut input = connection_string.to_vec();
@@ -5434,8 +5455,8 @@ pub fn run_ok_path<C: LifecycleConfig>(
         "SQLDriverConnect failed: {}",
         driver.diagnostics(SQL_HANDLE_DBC, dbc1)
     );
-    assert_eq!(length as usize, expected.len());
-    assert_eq!(&out[..expected.len()], expected.as_bytes());
+    assert_eq!(length as usize, echoed.len());
+    assert_eq!(&out[..echoed.len()], echoed.as_bytes());
 
     let mut input = connection_string.to_vec();
     let (second, _) = driver.driver_connect(dbc2, &mut input, &mut out);
@@ -5449,7 +5470,11 @@ pub fn run_ok_path<C: LifecycleConfig>(
     if expectations.report {
         let reported = config.reported();
         assert!(
-            reported.lines().filter(|line| *line == expected).count() >= 2,
+            reported
+                .lines()
+                .filter(|line| *line == reported_line)
+                .count()
+                >= 2,
             "the sidecar did not receive both connection strings: {reported:?}"
         );
     }
@@ -5496,8 +5521,8 @@ pub fn run_ok_path<C: LifecycleConfig>(
     let mut input = connection_string.to_vec();
     let (truncated, small_len) = driver.driver_connect(dbc2, &mut input, &mut small);
     assert_eq!(truncated, SQL_SUCCESS_WITH_INFO);
-    assert_eq!(small_len as usize, expected.len());
-    assert_eq!(&small[..7], &expected.as_bytes()[..7]);
+    assert_eq!(small_len as usize, echoed.len());
+    assert_eq!(&small[..7], &echoed.as_bytes()[..7]);
     assert_eq!(small[7], 0);
     expect_sqlstate_with(driver, SQL_HANDLE_DBC, dbc2, "01004", "truncated output");
     expect_success(driver.disconnect(dbc2), "SQLDisconnect after truncation");

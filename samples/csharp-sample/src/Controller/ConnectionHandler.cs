@@ -14,9 +14,10 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
         public static OperationResponse Connect(
             ISidecarBackend backend,
             ulong connectionId,
-            string connectionString)
+            string connectionString,
+            AuthMaterial? auth)
         {
-            return backend.Connect(connectionId, connectionString);
+            return backend.Connect(connectionId, connectionString, auth);
         }
 
         public static OperationResponse Disconnect(ISidecarBackend backend, ulong connectionId)

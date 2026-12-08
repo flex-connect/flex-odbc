@@ -81,10 +81,20 @@ impl RequestRouter {
                 EnvironmentHandler::set_env_attr(backend, attribute.attribute, attribute.value)
             }
             request::Body::AllocConnect(_) => ConnectionHandler::alloc_connect(backend),
+            request::Body::AuthConfig(_) => {
+                return RoutingResult {
+                    response: ResponseFactory::auth_config_response(
+                        request_id,
+                        ResponseFactory::auth_config(),
+                    ),
+                    close: false,
+                };
+            }
             request::Body::Connect(connect) => ConnectionHandler::connect(
                 backend,
                 connect.connection_id,
                 &connect.connection_string,
+                connect.auth.as_ref(),
             ),
             request::Body::Disconnect(disconnect) => {
                 ConnectionHandler::disconnect(backend, disconnect.connection_id)

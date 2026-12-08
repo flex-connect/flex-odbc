@@ -10,6 +10,7 @@ use crate::config::{DriverConfig, TransportType};
 #[cfg(feature = "grpc")]
 use crate::error::SidecarError;
 use crate::ipc::PROTOCOL_VERSION;
+use crate::odbc::auth::AuthCapabilities;
 use crate::odbc::handles::{self, Environment};
 use crate::odbc::*;
 use crate::platform::CommandSpec;
@@ -36,6 +37,7 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
             return Ok(());
         }
     };
+    env.set_config_base(loaded.path.parent().map(std::path::Path::to_path_buf));
 
     if loaded.config.transport_type == TransportType::Grpc {
         if !loaded.config.protocol_type.eq_ignore_ascii_case("protobuf") {
@@ -190,11 +192,17 @@ fn run_handshake(sidecar: &Sidecar) -> Result<(), EstablishFailure> {
             min_version: PROTOCOL_VERSION,
             max_version: PROTOCOL_VERSION,
             supports_cancel: true,
+            supports_auth_material: true,
+            supports_auth_config: true,
         }),
     );
     match hello {
         Ok(response::Body::Hello(hello)) if hello.version == PROTOCOL_VERSION => {
             sidecar.set_supports_cancel(hello.supports_cancel);
+            sidecar.set_auth_capabilities(AuthCapabilities {
+                supports_auth_material: hello.supports_auth_material,
+                supports_auth_config: hello.supports_auth_config,
+            });
         }
         Ok(response::Body::Hello(hello)) => {
             return Err(EstablishFailure::Transport(format!(
@@ -701,6 +709,8 @@ mod tests {
                     version: PROTOCOL_VERSION,
                     implementation: "test".to_owned(),
                     supports_cancel: true,
+                    supports_auth_material: false,
+                    supports_auth_config: false,
                 }),
                 Some(request::Body::FreeEnv(_)) => {
                     self.free_env.store(true, Ordering::SeqCst);
@@ -748,6 +758,8 @@ mod tests {
                     version: PROTOCOL_VERSION,
                     implementation: "test".to_owned(),
                     supports_cancel: true,
+                    supports_auth_material: false,
+                    supports_auth_config: false,
                 }),
                 Some(request::Body::Connect(_)) if !self.reject_hello => {
                     return Err(Status::permission_denied("connect rejected"));
@@ -941,6 +953,8 @@ mod tests {
                     version: PROTOCOL_VERSION,
                     implementation: "test".to_owned(),
                     supports_cancel: true,
+                    supports_auth_material: false,
+                    supports_auth_config: false,
                 }),
                 Some(request::Body::ExecDirect(_))
                     if !self.delayed.swap(true, Ordering::SeqCst) =>

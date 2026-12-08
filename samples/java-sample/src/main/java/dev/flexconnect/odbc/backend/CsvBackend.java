@@ -28,6 +28,8 @@ import dev.flexconnect.odbc.model.TableCatalog;
 import dev.flexconnect.odbc.model.TableFilters;
 import dev.flexconnect.odbc.model.TablePrivilegeFilters;
 import dev.flexconnect.odbc.model.TablePrivilegesCatalog;
+import dev.flexconnect.odbc.proto.ApiKeyLocation;
+import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
@@ -100,9 +102,24 @@ public final class CsvBackend implements SidecarBackend {
     }
 
     @Override
-    public OperationResponse connect(long connectionId, String connectionString) {
+    public OperationResponse connect(
+            long connectionId, String connectionString, AuthMaterial auth) {
         if (!connections.containsKey(connectionId)) {
             return ResponseFactory.failure("HY000", "unknown connection id");
+        }
+        if (auth != null) {
+            String error = validateMaterial(auth);
+            if (error != null) {
+                return ResponseFactory.failure("HY000", error);
+            }
+            if (auth.getKindCase() != AuthMaterial.KindCase.ANONYMOUS
+                    && auth.getKindCase() != AuthMaterial.KindCase.BASIC) {
+                return ResponseFactory.failure(
+                    "28000",
+                    "the sample accepts only anonymous or Basic authentication");
+            }
+            connections.put(connectionId, Boolean.TRUE);
+            return ResponseFactory.success(connectionId);
         }
         if (connectionString == null || connectionString.isBlank()) {
             return ResponseFactory.failure("08001", "the connection string is empty");
@@ -114,6 +131,51 @@ public final class CsvBackend implements SidecarBackend {
         }
         connections.put(connectionId, Boolean.TRUE);
         return ResponseFactory.success(connectionId);
+    }
+
+    /** Validate a received material exactly as the wire-shape rules do. */
+    private static String validateMaterial(AuthMaterial material) {
+        switch (material.getKindCase()) {
+            case KIND_NOT_SET:
+                return "auth material carries no kind";
+            case ANONYMOUS:
+                return null;
+            case BASIC:
+                return material.getBasic().getUser().isEmpty()
+                    ? "Basic.user is empty" : null;
+            case UID_ONLY:
+                return material.getUidOnly().getUser().isEmpty()
+                    ? "UidOnly.user is empty" : null;
+            case BEARER:
+                return material.getBearer().getToken().isEmpty()
+                    ? "Bearer.token is empty" : null;
+            case API_KEY:
+                if (material.getApiKey().getName().isEmpty()) {
+                    return "ApiKey.name is empty";
+                }
+                if (material.getApiKey().getValue().isEmpty()) {
+                    return "ApiKey.value is empty";
+                }
+                if (material.getApiKey().getLocation() != ApiKeyLocation.API_KEY_LOCATION_HEADER
+                        && material.getApiKey().getLocation()
+                            != ApiKeyLocation.API_KEY_LOCATION_QUERY) {
+                    return "ApiKey.location is unknown";
+                }
+                return null;
+            case OAUTH2:
+                if (material.getOauth2().getAccessToken().isEmpty()) {
+                    return "OAuth2.access_token is empty";
+                }
+                if (material.getOauth2().getTokenType().isEmpty()) {
+                    return "OAuth2.token_type is empty";
+                }
+                if (!material.getOauth2().getTokenType().equalsIgnoreCase("Bearer")) {
+                    return "OAuth2.token_type is not Bearer";
+                }
+                return null;
+            default:
+                return "auth material carries an unknown kind";
+        }
     }
 
     @Override

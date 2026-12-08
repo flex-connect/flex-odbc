@@ -10,7 +10,10 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
         OperationResponse FreeEnv();
         OperationResponse SetEnvAttr(int attribute, long value);
         OperationResponse AllocConnect();
-        OperationResponse Connect(ulong connectionId, string connectionString);
+        OperationResponse Connect(
+            ulong connectionId,
+            string connectionString,
+            AuthMaterial? auth = null);
         OperationResponse Disconnect(ulong connectionId);
         OperationResponse FreeConnect(ulong connectionId);
         OperationResponse FreeStmt(ulong connectionId, ulong statementId);

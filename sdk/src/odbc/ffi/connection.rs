@@ -8,9 +8,11 @@ use flex_odbc_proto::{
 };
 
 use crate::odbc::attributes::AttributeValue;
+use crate::odbc::auth;
 use crate::odbc::handles::{self, Connection};
 use crate::odbc::info::{self, InfoError, InfoValue};
 use crate::odbc::*;
+use crate::setup::dsn::ConnectionString;
 
 use super::common::{
     guard, guard_with_handle, handle_operation, set_attribute_error, write_attribute_output,
@@ -28,7 +30,7 @@ use crate::config::{DriverConfig, select_driver_identifier};
 #[cfg(windows)]
 use crate::setup::dialog::{ConnectionTester, TestOutcome, TestRequest, Win32Dialog};
 #[cfg(windows)]
-use crate::setup::dsn::{self, ConnectionString};
+use crate::setup::dsn;
 #[cfg(windows)]
 use crate::setup::engine::{
     EngineError, Mode, Outcome, RunOptions, SetupEngine, install_scripted_dialog,
@@ -842,15 +844,132 @@ fn connect_precheck(dbc: &Connection) -> Option<SQLRETURN> {
 }
 
 /// Send a `connect` request with the final connection string.
+///
+/// The credential family is inferred from the completed string. When the
+/// sidecar advertises both auth bits the host runs the pre-connect
+/// `auth_config` exchange first; `ConnectRequest.auth` is sent when the sidecar
+/// advertises `supports_auth_material` (ADR 0009 decisions 3-4).
 fn connect_forwarded(dbc: &Connection, forwarded: &str) -> SQLRETURN {
     let Some(env) = handles::get_env(dbc.env) else {
         dbc.diags
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
+    let capabilities = env.auth_capabilities();
+    let config_base = env.config_base();
+
+    // An unparseable connection string keeps the legacy path; it carries no
+    // family the host can infer.
+    let parsed = ConnectionString::parse(forwarded).ok();
+    let inferred = match parsed.as_ref() {
+        Some(connection_string) => match auth::infer_family(connection_string) {
+            Ok(family) => family,
+            Err(error) => {
+                dbc.diags.set(error.sql_state, 0, error.message);
+                return SQL_ERROR;
+            }
+        },
+        None => auth::Family::Anonymous,
+    };
+
+    let mut selection = auth::Selection::Family(inferred);
+    if capabilities.sends_auth_config() {
+        let request =
+            request::Body::AuthConfig(auth::auth_config_request(dbc.connection_id, forwarded));
+        match env.request(request) {
+            Ok(response::Body::AuthConfig(reply)) => {
+                if !reply.success {
+                    let state = if reply.sql_state.is_empty() {
+                        "HY000"
+                    } else {
+                        reply.sql_state.as_str()
+                    };
+                    let message = if reply.error_message.is_empty() {
+                        "The sidecar rejected the auth configuration"
+                    } else {
+                        reply.error_message.as_str()
+                    };
+                    dbc.diags.set(state, 0, message);
+                    return SQL_ERROR;
+                }
+                match auth::merge_selection(inferred, &reply) {
+                    Ok(merged) => selection = merged,
+                    Err(error) => {
+                        dbc.diags.set(error.sql_state, 0, error.message);
+                        return SQL_ERROR;
+                    }
+                }
+            }
+            Ok(_) => {
+                dbc.diags.set(
+                    "HY000",
+                    0,
+                    "The sidecar returned an unexpected response to auth_config",
+                );
+                return SQL_ERROR;
+            }
+            Err(error) => {
+                dbc.diags.set(
+                    "08001",
+                    0,
+                    format!("Sidecar communication failed during auth_config: {error}"),
+                );
+                if !error.transport_applied_fate() {
+                    env.shutdown();
+                }
+                return SQL_ERROR;
+            }
+        }
+    }
+
+    let auth = match selection {
+        auth::Selection::Family(family) => {
+            if !capabilities.sends_connect_auth() {
+                if family.requires_auth_material() {
+                    dbc.diags.set(
+                        "IM001",
+                        0,
+                        format!(
+                            "The sidecar does not support {} authentication",
+                            family.name()
+                        ),
+                    );
+                    return SQL_ERROR;
+                }
+                None
+            } else {
+                match parsed.as_ref() {
+                    Some(connection_string) => {
+                        match auth::build_validated_material(
+                            family,
+                            connection_string,
+                            config_base.as_deref(),
+                        ) {
+                            Ok(material) => Some(material),
+                            Err(error) => {
+                                dbc.diags.set(error.sql_state, 0, error.message);
+                                return SQL_ERROR;
+                            }
+                        }
+                    }
+                    None => None,
+                }
+            }
+        }
+        auth::Selection::OAuth2Acquire(_) => {
+            dbc.diags.set(
+                "IM001",
+                0,
+                "OAuth2 acquisition is not available in this build",
+            );
+            return SQL_ERROR;
+        }
+    };
+
     let request = request::Body::Connect(ConnectRequest {
         connection_id: dbc.connection_id,
         connection_string: forwarded.to_owned(),
+        auth,
     });
     match env.request(request) {
         Ok(response::Body::Operation(operation)) if operation.success => {

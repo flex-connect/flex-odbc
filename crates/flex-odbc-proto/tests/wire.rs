@@ -15,6 +15,7 @@ fn connect_request_bytes_are_unchanged() {
         body: Some(request::Body::Connect(ConnectRequest {
             connection_string: "DSN=mock;".to_owned(),
             connection_id: 42,
+            auth: None,
         })),
     };
     assert_eq!(

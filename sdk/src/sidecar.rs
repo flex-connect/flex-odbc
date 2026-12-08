@@ -9,12 +9,14 @@
 //! a round trip (ADR 0002 decision 3).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use flex_odbc_proto::{CancelRequest, Request, request, response};
 
 use crate::error::{IpcError, SidecarError};
 use crate::ipc::PROTOCOL_VERSION;
+use crate::odbc::auth::AuthCapabilities;
 use crate::platform::CommandSpec;
 use crate::session::{self, InFlight, Session, WaiterKind};
 use crate::supervisor::SessionSupervisor;
@@ -27,6 +29,9 @@ pub struct Sidecar {
     session: Arc<Session>,
     /// The transport halves, their threads, and the deadline fate.
     transport: SessionSupervisor,
+    /// Auth capability bits from the handshake (ADR 0009 decision 4).
+    supports_auth_material: AtomicBool,
+    supports_auth_config: AtomicBool,
 }
 
 impl Sidecar {
@@ -34,7 +39,7 @@ impl Sidecar {
     pub fn spawn(spec: &CommandSpec, timeout: Option<Duration>) -> Result<Self, SidecarError> {
         let session = Arc::new(Session::new(timeout));
         let transport = SessionSupervisor::pipe(spec, Arc::clone(&session))?;
-        Ok(Self { session, transport })
+        Ok(Self::from_parts(session, transport))
     }
 
     /// Connect to the gRPC sidecar the plan names for an environment.
@@ -45,7 +50,7 @@ impl Sidecar {
     ) -> Result<Self, SidecarError> {
         let session = Arc::new(Session::new_remote(timeout));
         let transport = SessionSupervisor::grpc(plan, Arc::clone(&session))?;
-        Ok(Self { session, transport })
+        Ok(Self::from_parts(session, transport))
     }
 
     /// A plaintext channel for the transport tests. Production constructors
@@ -57,7 +62,16 @@ impl Sidecar {
     ) -> Result<Self, SidecarError> {
         let session = Arc::new(Session::new_remote(timeout));
         let transport = SessionSupervisor::grpc_plaintext(endpoint, Arc::clone(&session))?;
-        Ok(Self { session, transport })
+        Ok(Self::from_parts(session, transport))
+    }
+
+    fn from_parts(session: Arc<Session>, transport: SessionSupervisor) -> Self {
+        Self {
+            session,
+            transport,
+            supports_auth_material: AtomicBool::new(false),
+            supports_auth_config: AtomicBool::new(false),
+        }
     }
 
     /// Whether the session was marked dead, for the transport tests.
@@ -69,6 +83,22 @@ impl Sidecar {
     /// Record the capability the handshake reply advertised.
     pub fn set_supports_cancel(&self, supported: bool) {
         self.session.set_supports_cancel(supported);
+    }
+
+    /// Record the auth capability bits the handshake reply advertised.
+    pub fn set_auth_capabilities(&self, capabilities: AuthCapabilities) {
+        self.supports_auth_material
+            .store(capabilities.supports_auth_material, Ordering::Release);
+        self.supports_auth_config
+            .store(capabilities.supports_auth_config, Ordering::Release);
+    }
+
+    /// The auth capability bits the handshake reply advertised.
+    pub fn auth_capabilities(&self) -> AuthCapabilities {
+        AuthCapabilities {
+            supports_auth_material: self.supports_auth_material.load(Ordering::Acquire),
+            supports_auth_config: self.supports_auth_config.load(Ordering::Acquire),
+        }
     }
 
     /// Send one versioned request and decode the enveloped response.
@@ -267,6 +297,8 @@ mod tests {
         let sidecar = Sidecar {
             session: Arc::new(Session::new(timeout)),
             transport: SessionSupervisor::from_parts(Box::new(RecordingAbort(aborts)), writer),
+            supports_auth_material: AtomicBool::new(false),
+            supports_auth_config: AtomicBool::new(false),
         };
         (sidecar, requests)
     }
@@ -288,6 +320,7 @@ mod tests {
         let body = request::Body::Connect(ConnectRequest {
             connection_string: String::new(),
             connection_id: 7,
+            auth: None,
         });
         let error = match sidecar.request(1, body) {
             Ok(_) => panic!("an unanswered request must time out"),
@@ -370,6 +403,7 @@ mod grpc_tests {
         request::Body::Connect(ConnectRequest {
             connection_string: String::new(),
             connection_id,
+            auth: None,
         })
     }
 

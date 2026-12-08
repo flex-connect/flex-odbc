@@ -1,5 +1,6 @@
 package dev.flexconnect.odbc.backend;
 
+import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
@@ -16,7 +17,16 @@ public interface SidecarBackend {
 
     OperationResponse allocConnect();
 
-    OperationResponse connect(long connectionId, String connectionString);
+    /** Open a connection without structured material (legacy path). */
+    default OperationResponse connect(long connectionId, String connectionString) {
+        return connect(connectionId, connectionString, null);
+    }
+
+    /**
+     * Open the data source. When {@code auth} is present it is authoritative
+     * and the connection string's credential keys are not parsed.
+     */
+    OperationResponse connect(long connectionId, String connectionString, AuthMaterial auth);
 
     OperationResponse disconnect(long connectionId);
 

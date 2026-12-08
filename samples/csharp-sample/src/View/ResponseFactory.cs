@@ -78,7 +78,34 @@ namespace FlexOdbc.Sidecar.CSharp.View
                     Version = ProtocolVersion,
                     Implementation = implementation,
                     SupportsCancel = false,
+                    SupportsAuthMaterial = true,
+                    SupportsAuthConfig = true,
                 },
+            };
+        }
+
+        /// <summary>The sample's auth configuration: anonymous and Basic only.</summary>
+        public static AuthConfigResponse AuthConfig()
+        {
+            return new AuthConfigResponse
+            {
+                Success = true,
+                Required = AuthMethod.Unspecified,
+                Methods =
+                {
+                    AuthMethod.Anonymous,
+                    AuthMethod.Basic,
+                },
+            };
+        }
+
+        public static Response AuthConfig(ulong requestId)
+        {
+            return new Response
+            {
+                ProtocolVersion = ProtocolVersion,
+                RequestId = requestId,
+                AuthConfig = AuthConfig(),
             };
         }
 
