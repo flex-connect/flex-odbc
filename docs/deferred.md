@@ -2953,7 +2953,8 @@ driver behavior to resolve an item silently.
   follows the reference (`fetch_scroll_rows_fetched_zero_no_data`).
 - Expected: [SQLFetchScroll](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetchscroll-function?view=sql-server-ver17)
   (`SQL_NO_DATA` sets the rows-fetched count to 0).
-- Needed: nothing; the capture is the documented deviation.
+- Needed: nothing; the capture is the documented deviation and the scenario is
+  a permanent `PENDING_REPLAY` entry.
 
 ### 2026-12-08 — Block `SQLGetData` on a scrollable rowset is `HYC00` — open
 - Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
@@ -2965,8 +2966,8 @@ driver behavior to resolve an item silently.
 - Expected: [SQLGetData](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17)
   and ADR 0010 decision 5.
 - Needed: advertise `SQL_GD_BLOCK` and implement block-position reads before
-  this can succeed; the scenario stays in `PENDING_REPLAY`
-  (`fetch_scroll_get_data_scrollable_rowset_two`).
+  this can succeed; the scenario stays in `PENDING_REPLAY` as a permanent
+  capture deviation (`fetch_scroll_get_data_scrollable_rowset_two`).
 
 ### 2026-12-08 — SQLSRV32 accepts native keyset/dynamic cursors, concurrency, bookmarks, and sensitivity — open
 - Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
@@ -2996,11 +2997,75 @@ driver behavior to resolve an item silently.
   `SQL_STATIC_SENSITIVITY` (10517887), nonzero keyset/dynamic attribute
   masks, and `SQL_CB_PRESERVE` for commit/rollback. ADR 0010 section 8 makes
   flex report the connected sidecar's capability-gated values, so the
-  `get_info_*` scenarios are in `PENDING_REPLAY` until Phase 9 implements them.
+  `get_info_*` scenarios are permanent `PENDING_REPLAY` capture deviations.
 - Expected: [SQLGetInfo](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
   and ADR 0010 section 8.
 - Needed: the Phase 9 `SQLGetInfo` implementation; the capture stays the
   documented deviation.
+
+### 2026-12-08 — `SQLExtendedFetch` does not alias `SQL_ATTR_ROW_ARRAY_SIZE` — open
+- Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
+- Observed: SQLSRV32 keeps `SQL_ROWSET_SIZE` separate from
+  `SQL_ATTR_ROW_ARRAY_SIZE`, so `extended_fetch_ard_array_size` fetches one row
+  (`rowCount` 1) when the application set only the 3.x array size. ADR 0010
+  decision 7 aliases the two onto one ARD header, so flex fetches two rows.
+  The scenario is a permanent `PENDING_REPLAY` capture deviation.
+- Expected: [SQLExtendedFetch rowset
+  size](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlextendedfetch-function?view=sql-server-ver17)
+  and ADR 0010 decision 7.
+- Needed: nothing for the ADR model; the capture is the documented deviation.
+
+### 2026-12-08 — SQLSRV32 applies the bind offset on `SQLExtendedFetch` — open
+- Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
+- Observed: SQLSRV32 applies `SQL_ATTR_ROW_BIND_OFFSET_PTR` to
+  `SQLExtendedFetch` data and indicator pointers, so
+  `extended_fetch_bind_offset_ignored` captures the bound id at pointer + 4.
+  The reference says `SQLExtendedFetch` does not support binding offsets; flex
+  writes `customer_id` 1 at the binding pointer. The scenario is a permanent
+  `PENDING_REPLAY` capture deviation.
+- Expected: [SQLExtendedFetch
+  Comments](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlextendedfetch-function?view=sql-server-ver17).
+- Needed: nothing; flex follows the reference.
+
+### 2026-12-08 — `SQLExtendedFetch` per-row warning status is host-only coverage — open
+- Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
+- Observed: SQLSRV32's row statuses for a per-row truncation warning are
+  `[SQL_ROW_ERROR, SQL_ROW_SUCCESS]`, which is driver-defined. The reference
+  requires `SQL_ROW_SUCCESS` (not `SQL_ROW_SUCCESS_WITH_INFO`) and `01S01` as
+  the first record of the row's diagnostic group.
+  `extended_fetch_row_warning_status_success` asserts only the return and
+  SQLSTATE because no SQL Server capture can assert the reference rule.
+- Expected: [SQLFetchScroll Error
+  Handling](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetchscroll-function?view=sql-server-ver17).
+- Needed: host-only conformance coverage for the `SQL_ROW_SUCCESS` rule and the
+  `01S01` record ordering when `SQLExtendedFetch` lands; do not fabricate a
+  baseline.
+
+### 2026-12-08 — `supports_static_cursor = false` has no capture — open
+- Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
+- Observed: ADR 0010 decisions 1-2 make `SQL_ATTR_CURSOR_TYPE = static`
+  substitute forward-only with `01S02` when the connected sidecar does not
+  advertise `supports_static_cursor`, and make `SQL_ATTR_CURSOR_SCROLLABLE =
+  SQL_SCROLLABLE`/`SQL_SENSITIVITY_INSENSITIVE` return `HYC00`. SQL Server
+  always supports static cursors, so no capture can produce that environment.
+- Expected: ADR 0010 decisions 1-2 and [SQLSetStmtAttr
+  `01S02`](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17).
+- Needed: host-only conformance coverage with a sidecar that omits the
+  capability bit; do not invent a capture.
+
+### 2026-12-08 — `SQL_ATTR_CONCURRENCY` substitution order differs from the reference — open
+- Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
+- Observed: the reference orders the substitution `SQL_CONCUR_VALUES` ->
+  `SQL_CONCUR_ROWVER` and `SQL_CONCUR_LOCK` -> `SQL_CONCUR_ROWVER`/`VALUES`
+  when the requested concurrency is unsupported. ADR 0010 substitutes
+  `SQL_CONCUR_READ_ONLY` because flex supports neither row versions nor value
+  comparison, and the capture (`set_concurrency_values`,
+  `set_concurrency_lock`) records SQLSRV32's native values instead. This is
+  flagged for the architect/user; the ADR and the spec expectation are
+  unchanged pending that decision.
+- Expected: [SQL_ATTR_CONCURRENCY](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17).
+- Needed: an architect/user decision on whether to follow the reference's
+  substitution order or keep ADR 0010's read-only substitute.
 
 ## SQLGetEnvAttr (Phase 5)
 

@@ -381,15 +381,15 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     ),
     (
         "set_cursor_type_keyset",
-        "the host substitutes every scrollable cursor type with forward-only and returns 01S02; the capture accepts SQL_CURSOR_KEYSET_DRIVEN until Phase 9 (ADR 0010)",
+        "permanent capture deviation: SQLSRV32 supports keyset-driven cursors natively; flex per ADR 0010 substitutes static with 01S02 (docs/deferred.md)",
     ),
     (
         "set_cursor_type_dynamic",
-        "the host substitutes every scrollable cursor type with forward-only and returns 01S02; the capture accepts SQL_CURSOR_DYNAMIC until Phase 9 (ADR 0010)",
+        "permanent capture deviation: SQLSRV32 supports dynamic cursors natively; flex per ADR 0010 substitutes static with 01S02 (docs/deferred.md)",
     ),
     (
         "set_cursor_scrollable_consistency",
-        "the host returns HYC00 for SQL_SCROLLABLE; the capture accepts the defined scrollable attribute until Phase 9 (ADR 0010)",
+        "permanent capture deviation: SQLSRV32 reads SQL_ATTR_CURSOR_TYPE back as keyset-driven after SQL_SCROLLABLE and forward-only after SQL_NONSCROLLABLE; flex per ADR 0010 implies static and forward-only, and the capture cannot assert those values (docs/deferred.md)",
     ),
     (
         "set_cursor_sensitivity_insensitive",
@@ -397,7 +397,7 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     ),
     (
         "set_cursor_sensitivity_sensitive",
-        "the host returns HYC00 for SQL_SENSITIVITY_SENSITIVE; the capture accepts the value, and Phase 9 keeps HYC00 because sensitive cursors are out of scope (ADR 0010)",
+        "permanent capture deviation: SQLSRV32 accepts SQL_SENSITIVITY_SENSITIVE; flex per ADR 0010 returns HYC00 (docs/deferred.md)",
     ),
     (
         "set_concurrency_read_only",
@@ -405,23 +405,23 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     ),
     (
         "set_concurrency_values",
-        "the host substitutes read-only concurrency and returns 01S02; the capture accepts SQL_CONCUR_VALUES until Phase 9 (ADR 0010)",
+        "permanent capture deviation: SQLSRV32 supports SQL_CONCUR_VALUES natively; flex per ADR 0010 substitutes read-only with 01S02 (docs/deferred.md)",
     ),
     (
         "set_concurrency_lock",
-        "the host substitutes read-only concurrency and returns 01S02; the capture accepts SQL_CONCUR_LOCK until Phase 9 (ADR 0010)",
+        "permanent capture deviation: SQLSRV32 supports SQL_CONCUR_LOCK natively; flex per ADR 0010 substitutes read-only with 01S02 (docs/deferred.md)",
     ),
     (
         "set_keyset_size_positive",
-        "SQL_ATTR_KEYSET_SIZE is not implemented in the host (HY092); the capture returns 01S02 and substitutes 0 until Phase 9 (ADR 0010)",
+        "SQL_ATTR_KEYSET_SIZE is not implemented in the host (HY092); the capture returns 01S02, substitutes 0, and reads back 0 until Phase 9 (ADR 0010)",
     ),
     (
         "set_keyset_size_zero",
-        "SQL_ATTR_KEYSET_SIZE is not implemented in the host (HY092); the capture accepts 0 until Phase 9 (ADR 0010)",
+        "SQL_ATTR_KEYSET_SIZE is not implemented in the host (HY092); the capture accepts 0 and reads it back until Phase 9 (ADR 0010)",
     ),
     (
         "set_use_bookmarks_on",
-        "the host rejects SQL_UB_VARIABLE with HY024; the capture accepts it, and Phase 9 maps the defined on values to HYC00 (ADR 0010)",
+        "permanent capture deviation: SQLSRV32 accepts SQL_UB_VARIABLE; flex per ADR 0010 returns HYC00 (docs/deferred.md)",
     ),
     (
         "get_cursor_attrs_defaults",
@@ -429,23 +429,39 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     ),
     (
         "rows_size_alias",
-        "the host does not yet alias SQL_ROWSET_SIZE with SQL_ATTR_ROW_ARRAY_SIZE (HY092); SQLSRV32 keeps them separate, and the host follows ADR 0010 decision 7",
+        "permanent capture deviation: SQLSRV32 keeps SQL_ROWSET_SIZE separate from SQL_ATTR_ROW_ARRAY_SIZE; flex per ADR 0010 decision 7 aliases them, and the capture cannot assert the alias values (docs/deferred.md)",
     ),
     (
         "get_info_scroll_options_and_limits",
-        "the host answers HYC00 for the cursor InfoTypes; ADR 0010 section 8 defines the capability-gated values (Phase 9)",
+        "permanent capture deviation: SQLSRV32 reports its own cursor capabilities; flex per ADR 0010 section 8 reports the connected sidecar's capability-gated values (docs/deferred.md)",
     ),
     (
         "get_info_cursor_attributes_forward_static",
-        "the host answers HYC00 for the cursor InfoTypes; ADR 0010 section 8 defines the capability-gated values (Phase 9)",
+        "permanent capture deviation: SQLSRV32 reports its own cursor capabilities; flex per ADR 0010 section 8 reports the connected sidecar's capability-gated values (docs/deferred.md)",
     ),
     (
         "get_info_cursor_attributes_keyset_dynamic",
-        "the host answers HYC00 for the cursor InfoTypes; ADR 0010 section 8 defines the capability-gated values (Phase 9)",
+        "permanent capture deviation: SQLSRV32 reports its own cursor capabilities; flex per ADR 0010 section 8 reports the connected sidecar's capability-gated values (docs/deferred.md)",
     ),
     (
         "get_info_cursor_behavior",
-        "the host answers HYC00 for the cursor InfoTypes; ADR 0010 section 8 defines the capability-gated values (Phase 9)",
+        "permanent capture deviation: SQLSRV32 reports its own cursor capabilities; flex per ADR 0010 section 8 reports the connected sidecar's capability-gated values (docs/deferred.md)",
+    ),
+    (
+        "fetch_scroll_rows_fetched_zero_no_data",
+        "permanent capture deviation: SQLSRV32 leaves SQL_ATTR_ROWS_FETCHED_PTR at 2 on SQL_NO_DATA; flex per the reference sets it to 0 (docs/deferred.md)",
+    ),
+    (
+        "fetch_scroll_get_data_scrollable_rowset_two",
+        "permanent capture deviation: SQLSRV32 supports block SQLGetData on a scrollable rowset and returns SQL_SUCCESS; flex keeps SQL_GD_BLOCK unadvertised and returns HYC00 (ADR 0010 decision 5, docs/deferred.md)",
+    ),
+    (
+        "extended_fetch_ard_array_size",
+        "permanent capture deviation: SQLSRV32 keeps SQL_ROWSET_SIZE separate from SQL_ATTR_ROW_ARRAY_SIZE and fetches one row; flex per ADR 0010 decision 7 aliases them and fetches two (docs/deferred.md)",
+    ),
+    (
+        "extended_fetch_bind_offset_ignored",
+        "permanent capture deviation: SQLSRV32 applies SQL_ATTR_ROW_BIND_OFFSET_PTR on SQLExtendedFetch; flex per the reference ignores it and writes customer_id 1 at the binding pointer (docs/deferred.md)",
     ),
 ];
 

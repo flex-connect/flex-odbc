@@ -38197,6 +38197,25 @@
           ]
         },
         {
+          "id": "bind_col",
+          "call": "SQLBindCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": "SQL_C_CHAR",
+            "bufferLength": 32,
+            "target": "buffer",
+            "indicator": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
           "id": "exec_direct",
           "call": "SQLExecDirect",
           "role": "assert",
@@ -38224,8 +38243,20 @@
           "returnCode": 0,
           "origin": "driver",
           "match": [
-            "return"
-          ]
+            "return",
+            "result"
+          ],
+          "result": {
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "1"
+                }
+              ]
+            }
+          }
         }
       ]
     },
@@ -38488,6 +38519,25 @@
           ]
         },
         {
+          "id": "bind_col",
+          "call": "SQLBindCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": "SQL_C_CHAR",
+            "bufferLength": 32,
+            "target": "buffer",
+            "indicator": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
           "id": "exec_direct",
           "call": "SQLExecDirect",
           "role": "assert",
@@ -38515,8 +38565,20 @@
           "returnCode": 0,
           "origin": "driver",
           "match": [
-            "return"
-          ]
+            "return",
+            "result"
+          ],
+          "result": {
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "1"
+                }
+              ]
+            }
+          }
         }
       ]
     },
@@ -38948,6 +39010,25 @@
           ]
         },
         {
+          "id": "bind_col",
+          "call": "SQLBindCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": "SQL_C_CHAR",
+            "bufferLength": 32,
+            "target": "buffer",
+            "indicator": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
           "id": "exec_direct",
           "call": "SQLExecDirect",
           "role": "assert",
@@ -38975,8 +39056,20 @@
           "returnCode": 0,
           "origin": "driver",
           "match": [
-            "return"
-          ]
+            "return",
+            "result"
+          ],
+          "result": {
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "3"
+                }
+              ]
+            }
+          }
         },
         {
           "id": "fetch_scroll_2",
@@ -39112,6 +39205,25 @@
           ]
         },
         {
+          "id": "bind_col",
+          "call": "SQLBindCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": "SQL_C_CHAR",
+            "bufferLength": 32,
+            "target": "buffer",
+            "indicator": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
           "id": "exec_direct",
           "call": "SQLExecDirect",
           "role": "assert",
@@ -39139,8 +39251,20 @@
           "returnCode": 0,
           "origin": "driver",
           "match": [
-            "return"
-          ]
+            "return",
+            "result"
+          ],
+          "result": {
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "5"
+                }
+              ]
+            }
+          }
         }
       ]
     },
@@ -39260,6 +39384,25 @@
           ]
         },
         {
+          "id": "bind_col",
+          "call": "SQLBindCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": "SQL_C_CHAR",
+            "bufferLength": 32,
+            "target": "buffer",
+            "indicator": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
           "id": "exec_direct",
           "call": "SQLExecDirect",
           "role": "assert",
@@ -39287,8 +39430,20 @@
           "returnCode": 0,
           "origin": "driver",
           "match": [
-            "return"
-          ]
+            "return",
+            "result"
+          ],
+          "result": {
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "1"
+                }
+              ]
+            }
+          }
         },
         {
           "id": "fetch_scroll_2",
@@ -39303,8 +39458,20 @@
           "returnCode": 0,
           "origin": "driver",
           "match": [
-            "return"
-          ]
+            "return",
+            "result"
+          ],
+          "result": {
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "3"
+                }
+              ]
+            }
+          }
         },
         {
           "id": "fetch_scroll_3",
@@ -39319,8 +39486,20 @@
           "returnCode": 0,
           "origin": "driver",
           "match": [
-            "return"
-          ]
+            "return",
+            "result"
+          ],
+          "result": {
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "1"
+                }
+              ]
+            }
+          }
         }
       ]
     },
@@ -39457,6 +39636,25 @@
           ]
         },
         {
+          "id": "bind_col",
+          "call": "SQLBindCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": "SQL_C_CHAR",
+            "bufferLength": 32,
+            "target": "buffer",
+            "indicator": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
           "id": "exec_direct",
           "call": "SQLExecDirect",
           "role": "assert",
@@ -39485,7 +39683,18 @@
           "origin": "driver",
           "match": [
             "return"
-          ]
+          ],
+          "result": {
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "2"
+                }
+              ]
+            }
+          }
         },
         {
           "id": "fetch_scroll_2",
@@ -39505,8 +39714,20 @@
           "origin": "driver",
           "match": [
             "return",
-            "sql_state"
+            "sql_state",
+            "result"
           ],
+          "result": {
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "1"
+                }
+              ]
+            }
+          },
           "diagnostics": [
             {
               "sqlState": "01S06",
@@ -39650,6 +39871,25 @@
           ]
         },
         {
+          "id": "bind_col",
+          "call": "SQLBindCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": "SQL_C_CHAR",
+            "bufferLength": 32,
+            "target": "buffer",
+            "indicator": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
           "id": "exec_direct",
           "call": "SQLExecDirect",
           "role": "assert",
@@ -39678,7 +39918,18 @@
           "origin": "driver",
           "match": [
             "return"
-          ]
+          ],
+          "result": {
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "2"
+                }
+              ]
+            }
+          }
         },
         {
           "id": "fetch_scroll_2",
@@ -39698,8 +39949,20 @@
           "origin": "driver",
           "match": [
             "return",
-            "sql_state"
+            "sql_state",
+            "result"
           ],
+          "result": {
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "1"
+                }
+              ]
+            }
+          },
           "diagnostics": [
             {
               "sqlState": "01S06",
@@ -39826,6 +40089,25 @@
           ]
         },
         {
+          "id": "bind_col",
+          "call": "SQLBindCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": "SQL_C_CHAR",
+            "bufferLength": 32,
+            "target": "buffer",
+            "indicator": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
           "id": "exec_direct",
           "call": "SQLExecDirect",
           "role": "assert",
@@ -39853,8 +40135,20 @@
           "returnCode": 0,
           "origin": "driver",
           "match": [
-            "return"
-          ]
+            "return",
+            "result"
+          ],
+          "result": {
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "4"
+                }
+              ]
+            }
+          }
         },
         {
           "id": "fetch_scroll_2",
@@ -39869,8 +40163,20 @@
           "returnCode": 0,
           "origin": "driver",
           "match": [
-            "return"
-          ]
+            "return",
+            "result"
+          ],
+          "result": {
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "1"
+                }
+              ]
+            }
+          }
         }
       ]
     },
@@ -40041,6 +40347,25 @@
           ]
         },
         {
+          "id": "bind_col",
+          "call": "SQLBindCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": "SQL_C_CHAR",
+            "bufferLength": 32,
+            "target": "buffer",
+            "indicator": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
           "id": "exec_direct",
           "call": "SQLExecDirect",
           "role": "assert",
@@ -40076,7 +40401,16 @@
             "rowStatus": [
               "SQL_ROW_SUCCESS",
               "SQL_ROW_SUCCESS"
-            ]
+            ],
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "5"
+                }
+              ]
+            }
           }
         }
       ]
@@ -41108,6 +41442,25 @@
           ]
         },
         {
+          "id": "bind_col",
+          "call": "SQLBindCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": "SQL_C_CHAR",
+            "bufferLength": 32,
+            "target": "buffer",
+            "indicator": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
           "id": "exec_direct",
           "call": "SQLExecDirect",
           "role": "assert",
@@ -41133,8 +41486,18 @@
           "returnCode": 0,
           "origin": "driver",
           "match": [
-            "return"
-          ]
+            "return",
+            "result"
+          ],
+          "result": {
+            "bindings": [
+              {
+                "column": 1,
+                "indicator": 1,
+                "text": "1"
+              }
+            ]
+          }
         },
         {
           "id": "fetch_scroll",
@@ -41149,8 +41512,20 @@
           "returnCode": 0,
           "origin": "driver",
           "match": [
-            "return"
-          ]
+            "return",
+            "result"
+          ],
+          "result": {
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "2"
+                }
+              ]
+            }
+          }
         },
         {
           "id": "fetch_2",
@@ -41163,8 +41538,18 @@
           "returnCode": 0,
           "origin": "driver",
           "match": [
-            "return"
-          ]
+            "return",
+            "result"
+          ],
+          "result": {
+            "bindings": [
+              {
+                "column": 1,
+                "indicator": 1,
+                "text": "3"
+              }
+            ]
+          }
         }
       ]
     },
@@ -41301,6 +41686,25 @@
           ]
         },
         {
+          "id": "bind_col",
+          "call": "SQLBindCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": "SQL_C_CHAR",
+            "bufferLength": 32,
+            "target": "buffer",
+            "indicator": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
           "id": "exec_direct",
           "call": "SQLExecDirect",
           "role": "assert",
@@ -41328,8 +41732,20 @@
           "returnCode": 0,
           "origin": "driver",
           "match": [
-            "return"
-          ]
+            "return",
+            "result"
+          ],
+          "result": {
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "1"
+                }
+              ]
+            }
+          }
         },
         {
           "id": "get_stmt_attr",
@@ -41363,8 +41779,20 @@
           "returnCode": 0,
           "origin": "driver",
           "match": [
-            "return"
-          ]
+            "return",
+            "result"
+          ],
+          "result": {
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "3"
+                }
+              ]
+            }
+          }
         },
         {
           "id": "get_stmt_attr_2",
@@ -41919,6 +42347,25 @@
           ]
         },
         {
+          "id": "bind_col",
+          "call": "SQLBindCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": "SQL_C_CHAR",
+            "bufferLength": 32,
+            "target": "buffer",
+            "indicator": "buffer"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
           "id": "exec_direct",
           "call": "SQLExecDirect",
           "role": "assert",
@@ -41956,7 +42403,16 @@
               "SQL_ROW_SUCCESS",
               "SQL_ROW_SUCCESS",
               "SQL_ROW_SUCCESS"
-            ]
+            ],
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "1"
+                }
+              ]
+            }
           }
         },
         {
@@ -41982,7 +42438,16 @@
               "SQL_ROW_SUCCESS",
               "SQL_ROW_NOROW",
               "SQL_ROW_NOROW"
-            ]
+            ],
+            "bindings": {
+              "bindings": [
+                {
+                  "column": 1,
+                  "indicator": 1,
+                  "text": "5"
+                }
+              ]
+            }
           }
         }
       ]
@@ -43711,6 +44176,25 @@
           "result": {
             "value": 1
           }
+        },
+        {
+          "id": "get_stmt_attr_2",
+          "call": "SQLGetStmtAttr",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "attribute": "SQL_ATTR_CONCURRENCY"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 1
+          }
         }
       ]
     },
@@ -44073,6 +44557,25 @@
               "message": "[Microsoft][ODBC SQL Server Driver]Option value changed"
             }
           ]
+        },
+        {
+          "id": "get_stmt_attr",
+          "call": "SQLGetStmtAttr",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "attribute": "SQL_ATTR_KEYSET_SIZE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
         }
       ]
     },
@@ -44190,6 +44693,25 @@
             "return",
             "sql_state"
           ]
+        },
+        {
+          "id": "get_stmt_attr",
+          "call": "SQLGetStmtAttr",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "attribute": "SQL_ATTR_KEYSET_SIZE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "result"
+          ],
+          "result": {
+            "value": 0
+          }
         }
       ]
     },

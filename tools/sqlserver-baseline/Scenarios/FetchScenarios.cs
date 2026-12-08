@@ -252,10 +252,12 @@ internal static partial class Scenarios
         new("fetch_scroll_next_forward_only", 9, "flex", "portable", context =>
         {
             // A forward-only cursor accepts SQL_FETCH_NEXT, equivalent to
-            // SQLFetch (reference "Positioning the Cursor").
+            // SQLFetch (reference "Positioning the Cursor"). The bound id pins
+            // the first row (1).
             (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
             context.ExecDirect(stmt, SelectCustomerIds);
-            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
         }),
         new("fetch_scroll_prior_forward_only", 9, "flex", "portable", context =>
         {
@@ -270,11 +272,13 @@ internal static partial class Scenarios
         }),
         new("fetch_scroll_static_next", 9, "flex", "portable", context =>
         {
-            // A static cursor scrolls; NEXT returns the first rowset.
+            // A static cursor scrolls; NEXT returns the first rowset. The bound
+            // id pins the first row (1).
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
             context.ExecDirect(stmt, SelectCustomerIds);
-            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
         }),
         new("fetch_scroll_static_prior", 9, "flex", "portable", context =>
         {
@@ -296,80 +300,91 @@ internal static partial class Scenarios
         new("fetch_scroll_static_absolute", 9, "flex", "portable", context =>
         {
             // ABSOLUTE 3 positions at row 3; ABSOLUTE past the last row is
-            // after end (NO_DATA).
+            // after end (NO_DATA). The bound id pins row 3.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
             context.ExecDirect(stmt, SelectCustomerIds);
-            context.FetchScroll(stmt, Odbc.SQL_FETCH_ABSOLUTE, 3);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_ABSOLUTE, 3, match: ["return", "result"]);
             context.FetchScroll(stmt, Odbc.SQL_FETCH_ABSOLUTE, 99);
         }),
         new("fetch_scroll_static_absolute_negative", 9, "flex", "portable", context =>
         {
-            // ABSOLUTE -2 is the second row from the end: row 5 of six.
+            // ABSOLUTE -2 is the second row from the end: row 5 of six. The
+            // bound id pins row 5.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
             context.ExecDirect(stmt, SelectCustomerIds);
-            context.FetchScroll(stmt, Odbc.SQL_FETCH_ABSOLUTE, -2);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_ABSOLUTE, -2, match: ["return", "result"]);
         }),
         new("fetch_scroll_static_relative", 9, "flex", "portable", context =>
         {
             // RELATIVE is from the current rowset start: NEXT (row 1),
-            // RELATIVE 2 (row 3), RELATIVE -2 (row 1).
+            // RELATIVE 2 (row 3), RELATIVE -2 (row 1). The bound id pins each
+            // row.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
             context.ExecDirect(stmt, SelectCustomerIds);
-            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0);
-            context.FetchScroll(stmt, Odbc.SQL_FETCH_RELATIVE, 2);
-            context.FetchScroll(stmt, Odbc.SQL_FETCH_RELATIVE, -2);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_RELATIVE, 2, match: ["return", "result"]);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_RELATIVE, -2, match: ["return", "result"]);
         }),
         new("fetch_scroll_static_relative_overlap", 9, "flex", "portable", context =>
         {
             // Rowset size 2, current start 2, RELATIVE -2 underflows the start
-            // by the rowset size, so the rowset overlaps row 1: 01S06.
+            // by the rowset size, so the rowset overlaps row 1: 01S06. The
+            // bound ids pin rows 1-2.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_ARRAY_SIZE, 2);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
             context.ExecDirect(stmt, SelectCustomerIds);
             context.FetchScroll(stmt, Odbc.SQL_FETCH_ABSOLUTE, 2);
             context.FetchScroll(
                 stmt,
                 Odbc.SQL_FETCH_RELATIVE,
                 -2,
-                match: ["return", "sql_state"]);
+                match: ["return", "sql_state", "result"]);
         }),
         new("fetch_scroll_static_prior_overlap", 9, "flex", "portable", context =>
         {
             // Rowset size 2, current start 2: PRIOR overlaps the start and
-            // returns row 1 with 01S06.
+            // returns row 1 with 01S06. The bound ids pin rows 1-2.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_ARRAY_SIZE, 2);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
             context.ExecDirect(stmt, SelectCustomerIds);
             context.FetchScroll(stmt, Odbc.SQL_FETCH_ABSOLUTE, 2);
             context.FetchScroll(
                 stmt,
                 Odbc.SQL_FETCH_PRIOR,
                 0,
-                match: ["return", "sql_state"]);
+                match: ["return", "sql_state", "result"]);
         }),
         new("fetch_scroll_static_first", 9, "flex", "portable", context =>
         {
             // FIRST always positions at row 1, whatever the current position.
+            // The bound id pins row 4 then row 1.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
             context.ExecDirect(stmt, SelectCustomerIds);
-            context.FetchScroll(stmt, Odbc.SQL_FETCH_ABSOLUTE, 4);
-            context.FetchScroll(stmt, Odbc.SQL_FETCH_FIRST, 0);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_ABSOLUTE, 4, match: ["return", "result"]);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_FIRST, 0, match: ["return", "result"]);
         }),
         new("fetch_scroll_static_last", 9, "flex", "portable", context =>
         {
             // LAST returns the last complete rowset: rowset 2 of six rows
-            // starts at row 5.
+            // starts at row 5. The bound ids pin rows 5-6.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_ARRAY_SIZE, 2);
             context.SetStmtAttrRowStatusPtr(stmt);
             context.SetStmtAttrRowsFetchedPtr(stmt);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
             context.ExecDirect(stmt, SelectCustomerIds);
             context.FetchScroll(
                 stmt,
@@ -442,25 +457,29 @@ internal static partial class Scenarios
         new("fetch_scroll_mix_fetch_and_scroll", 9, "flex", "portable", context =>
         {
             // SQLFetch and SQLFetchScroll may be mixed on one cursor: SQLFetch
-            // is SQL_FETCH_NEXT for a rowset of 1.
+            // is SQL_FETCH_NEXT for a rowset of 1. The bound id pins rows 1, 2,
+            // and 3.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
             context.ExecDirect(stmt, SelectCustomerIds);
-            context.Fetch(stmt);
-            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0);
-            context.Fetch(stmt);
+            context.Fetch(stmt, match: ["return", "result"]);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
+            context.Fetch(stmt, match: ["return", "result"]);
         }),
         new("fetch_scroll_row_number", 9, "flex", "portable", context =>
         {
             // After a fetch, SQL_ATTR_ROW_NUMBER is the first row of the new
-            // rowset: 1 for the first rowset, 3 after RELATIVE 2.
+            // rowset: 1 for the first rowset, 3 after RELATIVE 2. The bound ids
+            // pin rows 1-2 then 3-4.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_ARRAY_SIZE, 2);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
             context.ExecDirect(stmt, SelectCustomerIds);
-            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
             context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_NUMBER);
-            context.FetchScroll(stmt, Odbc.SQL_FETCH_RELATIVE, 2);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_RELATIVE, 2, match: ["return", "result"]);
             context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_NUMBER);
         }),
         new("fetch_scroll_get_data_forward_only_rowset_two", 9, "flex", "portable", context =>
@@ -487,12 +506,14 @@ internal static partial class Scenarios
         new("fetch_scroll_row_array_partial", 9, "flex", "portable", context =>
         {
             // Six rows with a rowset size of four: the second fetch is a
-            // partial rowset of two rows and two SQL_ROW_NOROW entries.
+            // partial rowset of two rows and two SQL_ROW_NOROW entries. The
+            // bound ids pin rows 1-4 then 5-6.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_ARRAY_SIZE, 4);
             context.SetStmtAttrRowStatusPtr(stmt);
             context.SetStmtAttrRowsFetchedPtr(stmt);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
             context.ExecDirect(stmt, SelectCustomerIds);
             context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
             context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
@@ -608,6 +629,7 @@ internal static partial class Scenarios
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CONCURRENCY, Odbc.SQL_CONCUR_READ_ONLY);
             context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_SENSITIVITY);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_CONCURRENCY);
         }),
         new("set_concurrency_values", 9, "flex", "portable", context =>
         {
@@ -632,19 +654,21 @@ internal static partial class Scenarios
         new("set_keyset_size_positive", 9, "flex", "portable", context =>
         {
             // No keyset exists, so a positive size is substituted with 0 and
-            // 01S02.
+            // 01S02. The read-back pins the effective size (0).
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.SetStmtAttrValue(
                 stmt,
                 Odbc.SQL_ATTR_KEYSET_SIZE,
                 5,
                 ["return", "sql_state"]);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_KEYSET_SIZE);
         }),
         new("set_keyset_size_zero", 9, "flex", "portable", context =>
         {
-            // Keyset size 0 is the only accepted value.
+            // Keyset size 0 is the only accepted value. The read-back pins it.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_KEYSET_SIZE, 0);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_KEYSET_SIZE);
         }),
         new("set_use_bookmarks_on", 9, "flex", "portable", context =>
         {

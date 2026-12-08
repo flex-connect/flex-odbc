@@ -478,28 +478,28 @@ All scenarios are `flex` / `portable`. `SelectCustomerIds` is
 | --- | --- | --- |
 | `fetch_scroll_next_forward_only` | `SQL_SUCCESS`; first row (id 1) | same |
 | `fetch_scroll_prior_forward_only` | `SQL_ERROR`/`HY106` (forward-only, non-NEXT) | same |
-| `fetch_scroll_static_next` | `SQL_SUCCESS`; rowset 1 | same |
+| `fetch_scroll_static_next` | `SQL_SUCCESS`; first row (id 1) | same |
 | `fetch_scroll_static_prior` | `SQL_NO_DATA`; at rowset start 1, PRIOR is before start (no `01S06`) | same |
 | `fetch_scroll_static_absolute_zero` | `SQL_NO_DATA` (`ABSOLUTE 0` is before start) | same |
 | `fetch_scroll_static_absolute` | `ABSOLUTE 3` -> `SQL_SUCCESS` row 3; `ABSOLUTE 99` -> `SQL_NO_DATA` | same |
 | `fetch_scroll_static_absolute_negative` | `ABSOLUTE -2` -> `SQL_SUCCESS` row 5 | same |
 | `fetch_scroll_static_relative` | `NEXT` -> 1; `RELATIVE 2` -> 3; `RELATIVE -2` -> 1 | same |
-| `fetch_scroll_static_relative_overlap` | rowset 2, start 2, `RELATIVE -2` -> rows from 1 with `SQL_SUCCESS_WITH_INFO`/`01S06` | same |
-| `fetch_scroll_static_prior_overlap` | rowset 2, start 2, `PRIOR` -> rows from 1 with `01S06` | same |
-| `fetch_scroll_static_first` | `ABSOLUTE 4` then `FIRST` -> `SQL_SUCCESS` rowset from 1 | same |
-| `fetch_scroll_static_last` | rowset 2 over six: `LAST` -> start 5, rows 5-6, rows fetched 2, statuses [SUCCESS, SUCCESS] | same |
+| `fetch_scroll_static_relative_overlap` | rowset 2, start 2, `RELATIVE -2` -> rows from 1 with `SQL_SUCCESS_WITH_INFO`/`01S06`; first bound id 1 | same |
+| `fetch_scroll_static_prior_overlap` | rowset 2, start 2, `PRIOR` -> rows from 1 with `01S06`; first bound id 1 | same |
+| `fetch_scroll_static_first` | `ABSOLUTE 4` -> row 4; then `FIRST` -> row 1 | same |
+| `fetch_scroll_static_last` | rowset 2 over six: `LAST` -> start 5, rows 5-6, rows fetched 2, statuses [SUCCESS, SUCCESS], first bound id 5 | same |
 | `fetch_scroll_static_bookmark_off` | `SQL_ERROR`/`HY106` (BOOKMARK with bookmarks off) | same |
 | `fetch_scroll_static_resume` | `SQL_ERROR`/`HY106` (RESUME is not a 3.x orientation) | same |
 | `fetch_scroll_static_unknown_orientation` | orientation 99 -> `SQL_ERROR`/`HY106` | same |
 | `fetch_scroll_before_execute` | `SQL_ERROR`/`HY010` (statement never executed) | same |
 | `fetch_scroll_executed_no_result` | `SQL_ERROR`/`24000` (executed, no result set) | same |
 | `fetch_scroll_absolute_non_scrollable` | `SQL_ERROR`/`HY106` (non-scrollable cursor, non-NEXT) | same |
-| `fetch_scroll_mix_fetch_and_scroll` | `SQLFetch`, `SQLFetchScroll(NEXT)`, `SQLFetch` all `SQL_SUCCESS` (rows 1, 2, 3) | same |
-| `fetch_scroll_row_number` | rowset 2: after `NEXT` `SQL_ATTR_ROW_NUMBER` = 1; after `RELATIVE 2` it is 3 | same |
+| `fetch_scroll_mix_fetch_and_scroll` | `SQLFetch`, `SQLFetchScroll(NEXT)`, `SQLFetch` all `SQL_SUCCESS`; bound ids 1, 2, 3 | same |
+| `fetch_scroll_row_number` | rowset 2: after `NEXT` `SQL_ATTR_ROW_NUMBER` = 1 and bound id 1; after `RELATIVE 2` it is 3 and bound id 3 | same |
 | `fetch_scroll_get_data_forward_only_rowset_two` | `SQLGetData` on a block rowset of a forward-only cursor -> `SQL_ERROR`/`HY109` (`SQL_GD_BLOCK` unadvertised) | same |
-| `fetch_scroll_get_data_scrollable_rowset_two` | `SQLGetData` on a scrollable block rowset -> `SQL_ERROR`/`HYC00` (ADR decision 5) | `SQL_SUCCESS` |
-| `fetch_scroll_row_array_partial` | rowset 4 over six: first call 4 rows/statuses [S,S,S,S]/fetched 4; second call rows 5-6/statuses [S,S,NOROW,NOROW]/fetched 2 | same |
-| `fetch_scroll_rows_fetched_zero_no_data` | rowset 2 over six: three rowsets, then `SQL_NO_DATA` with rows fetched 0 | rows fetched stays 2 on `SQL_NO_DATA` |
+| `fetch_scroll_get_data_scrollable_rowset_two` | `SQLGetData` on a scrollable block rowset -> `SQL_ERROR`/`HYC00` (ADR decision 5) | `SQL_SUCCESS` (permanent deviation) |
+| `fetch_scroll_row_array_partial` | rowset 4 over six: first call 4 rows/statuses [S,S,S,S]/fetched 4/bound id 1; second call rows 5-6/statuses [S,S,NOROW,NOROW]/fetched 2/bound id 5 | same |
+| `fetch_scroll_rows_fetched_zero_no_data` | rowset 2 over six: three rowsets, then `SQL_NO_DATA` with rows fetched 0 | rows fetched stays 2 (permanent deviation) |
 | `fetch_scroll_row_bind_type` | `ROW_BIND_TYPE` get 0, set 0, get 0, set 64, get 64 | same |
 | `fetch_scroll_row_bind_offset` | row-wise stride 32, bind offset 4: `customer_id` 1 is written at bound pointer + 4 | same |
 
@@ -511,14 +511,14 @@ All scenarios are `flex` / `portable`. `SelectCustomerIds` is
 | `set_cursor_type_keyset` | `SQL_SUCCESS_WITH_INFO`/`01S02`; substituted static | `SQL_SUCCESS` (native keyset) |
 | `set_cursor_type_dynamic` | `SQL_SUCCESS_WITH_INFO`/`01S02`; substituted static | `SQL_SUCCESS` (native dynamic) |
 | `set_cursor_type_invalid` | `SQL_ERROR`/`HY024` | same |
-| `set_cursor_scrollable_consistency` | `SCROLLABLE` -> `SQL_SUCCESS` (implies static); `NONSCROLLABLE` -> `SQL_SUCCESS` (implies forward-only); the read-back values are driver-defined and only the returns are asserted | `SQL_SUCCESS`; SQLSRV32 leaves `SQL_ATTR_CURSOR_TYPE` at 0 |
+| `set_cursor_scrollable_consistency` | `SCROLLABLE` -> `SQL_SUCCESS` (implies static); `NONSCROLLABLE` -> `SQL_SUCCESS` (implies forward-only); the read-back values are driver-defined and only the returns are asserted | `SQL_SUCCESS`; SQLSRV32 reads `SQL_ATTR_CURSOR_TYPE` back as 1 (keyset-driven) after `SCROLLABLE` and 0 after `NONSCROLLABLE`, so the capture cannot assert flex's static/forward-only values |
 | `set_cursor_sensitivity_insensitive` | `SQL_SUCCESS`; `CURSOR_TYPE` = static, `CONCURRENCY` = read-only | `SQL_SUCCESS`; reads back type 3/key value per SQLSRV32 |
 | `set_cursor_sensitivity_sensitive` | `SQL_ERROR`/`HYC00` (sensitive unsupported) | `SQL_SUCCESS` (SQLSRV32 accepts it) |
-| `set_concurrency_read_only` | `SQL_SUCCESS`; `CURSOR_SENSITIVITY` reads back `SQL_INSENSITIVE` (ADR consistency table) | `SQL_SUCCESS`; sensitivity 1 |
+| `set_concurrency_read_only` | `SQL_SUCCESS`; `CURSOR_SENSITIVITY` reads back `SQL_INSENSITIVE` (ADR consistency table) and `CONCURRENCY` reads back read-only | `SQL_SUCCESS`; sensitivity 1, concurrency 1 |
 | `set_concurrency_values` | `SQL_SUCCESS_WITH_INFO`/`01S02` (substituted read-only) | `SQL_SUCCESS` (native values) |
 | `set_concurrency_lock` | `SQL_SUCCESS_WITH_INFO`/`01S02` (substituted read-only) | `SQL_SUCCESS` (native lock) |
-| `set_keyset_size_positive` | `SQL_SUCCESS_WITH_INFO`/`01S02` (substituted 0) | `SQL_SUCCESS_WITH_INFO`/`01S02` |
-| `set_keyset_size_zero` | `SQL_SUCCESS` | same |
+| `set_keyset_size_positive` | `SQL_SUCCESS_WITH_INFO`/`01S02` (substituted 0); `KEYSET_SIZE` reads back 0 | `SQL_SUCCESS_WITH_INFO`/`01S02`; reads back 0 |
+| `set_keyset_size_zero` | `SQL_SUCCESS`; `KEYSET_SIZE` reads back 0 | same |
 | `set_use_bookmarks_on` | `SQL_ERROR`/`HYC00` (`SQL_UB_VARIABLE` out of scope) | `SQL_SUCCESS` |
 | `set_use_bookmarks_invalid` | `SQL_ERROR`/`HY024` | same |
 | `set_cursor_attr_state_gates` | open cursor: `CURSOR_TYPE`, `CONCURRENCY`, `USE_BOOKMARKS` each `SQL_ERROR`/`24000` | same |
@@ -538,12 +538,15 @@ All scenarios are `flex` / `portable`. `SelectCustomerIds` is
 ## Replay plan
 
 Policy: every scenario is `flex` / `portable`, so the runner either executes it
-against the DLL or records it pending.
+against the DLL or records it pending. The replay needs a `DriverApi` method
+`fetch_scroll` (the `SQL` prefix is dropped, like the other wrappers); the
+cursor-attribute steps use the existing `set_stmt_attr_handle`/
+`get_stmt_attr_handle`.
 
 ### Auto-pending on the entrypoint mapping
 
 `SQLFetchScroll` is in `KNOWN_CALLS` but not in `SUPPORTED_CALLS`, so the
-runner reports these 24 scenarios pending with the standard reason ("call
+runner reports these 22 scenarios pending with the standard reason ("call
 'SQLFetchScroll' has no replay mapping yet") without executing them:
 
 - `fetch_scroll_next_forward_only`, `fetch_scroll_prior_forward_only`,
@@ -556,45 +559,60 @@ runner reports these 24 scenarios pending with the standard reason ("call
   `fetch_scroll_static_unknown_orientation`, `fetch_scroll_before_execute`,
   `fetch_scroll_executed_no_result`, `fetch_scroll_absolute_non_scrollable`,
   `fetch_scroll_mix_fetch_and_scroll`, `fetch_scroll_row_number`,
-  `fetch_scroll_get_data_scrollable_rowset_two`,
-  `fetch_scroll_row_array_partial`, `fetch_scroll_rows_fetched_zero_no_data`,
-  `fetch_scroll_row_bind_offset`.
+  `fetch_scroll_row_array_partial`, `fetch_scroll_row_bind_offset`.
 
-### PENDING_REPLAY (executed but red today, with the reason)
+`fetch_scroll_get_data_scrollable_rowset_two` and
+`fetch_scroll_rows_fetched_zero_no_data` also call `SQLFetchScroll`, but
+`PENDING_REPLAY` is checked before auto-pending, so they keep their permanent
+capture-deviation reasons below after the mapping lands.
 
-Every entry below uses only calls the runner supports, but the host behavior
-is not yet the Phase 9 behavior:
+### PENDING_REPLAY: permanent capture deviations
 
-- `set_cursor_type_static`, `set_cursor_type_keyset`,
-  `set_cursor_type_dynamic` — the host substitutes every scrollable type with
-  forward-only and returns `01S02`; the capture accepts static/keyset/dynamic
-  with `SQL_SUCCESS`.
-- `set_cursor_scrollable_consistency`, `set_cursor_sensitivity_insensitive`,
-  `set_cursor_sensitivity_sensitive` — the host returns `HYC00` for the
-  scrollable/sensitive attributes; the capture accepts the defined values.
-- `set_concurrency_read_only` — the host does not yet read back the implied
-  `SQL_INSENSITIVE` sensitivity.
-- `set_concurrency_values`, `set_concurrency_lock` — the host substitutes
-  read-only with `01S02`; the capture accepts the native concurrency.
-- `set_keyset_size_positive`, `set_keyset_size_zero` — `SQL_ATTR_KEYSET_SIZE`
-  is not implemented in the host yet (`HYC00`/`HY092`); the capture accepts 0
-  and substitutes a positive size with `01S02`.
-- `set_use_bookmarks_on` — the host rejects `SQL_UB_VARIABLE` with `HY024`
-  until the phase maps the defined on values to `HYC00`; the capture accepts
-  the value.
+The captured value is SQLSRV32's behavior, not flex's, so these stay pending
+after Phase 9 and are recorded in `docs/deferred.md`:
+
+- `set_cursor_type_keyset`, `set_cursor_type_dynamic` — SQLSRV32 supports the
+  native type with `SQL_SUCCESS`; flex substitutes static with `01S02`.
+- `set_cursor_scrollable_consistency` — SQLSRV32 reads `SQL_ATTR_CURSOR_TYPE`
+  back as 1 (keyset-driven) after `SCROLLABLE` and 0 after `NONSCROLLABLE`;
+  flex implies static and forward-only, and the capture cannot assert those
+  values.
+- `set_cursor_sensitivity_sensitive` — SQLSRV32 accepts the value; flex returns
+  `HYC00` because sensitive cursors are out of scope.
+- `set_concurrency_values`, `set_concurrency_lock` — SQLSRV32 supports the
+  native concurrency; flex substitutes read-only with `01S02`.
+- `set_use_bookmarks_on` — SQLSRV32 accepts `SQL_UB_VARIABLE`; flex returns
+  `HYC00`.
+- `rows_size_alias` — SQLSRV32 keeps `SQL_ROWSET_SIZE` and
+  `SQL_ATTR_ROW_ARRAY_SIZE` separate; flex aliases them (ADR 0010 decision 7),
+  and the capture cannot assert the alias values.
 - `get_cursor_attrs_defaults` — the capture's default
   `SQL_ATTR_CURSOR_SENSITIVITY` is 1 (`SQL_INSENSITIVE`); the reference's
-  default is 0 (`SQL_UNSPECIFIED`). Documented capture deviation; the host
-  follows the reference.
-- `rows_size_alias` — the host does not alias `SQL_ROWSET_SIZE` with
-  `SQL_ATTR_ROW_ARRAY_SIZE` yet; SQLSRV32 keeps them separate. Documented
-  capture deviation; the host follows ADR 0010 decision 7.
+  default is 0 (`SQL_UNSPECIFIED`).
 - `get_info_scroll_options_and_limits`,
   `get_info_cursor_attributes_forward_static`,
   `get_info_cursor_attributes_keyset_dynamic`, `get_info_cursor_behavior` —
-  the host answers `HYC00` for these InfoTypes today; ADR 0010 section 8
-  defines the capability-gated values. SQLSRV32's values are its own
-  capabilities, documented above.
+  SQLSRV32 reports its own capabilities; flex reports the connected sidecar's
+  capability-gated values (ADR 0010 section 8).
+- `fetch_scroll_rows_fetched_zero_no_data` — SQLSRV32 leaves the rows-fetched
+  buffer at 2 on `SQL_NO_DATA`; the reference says 0.
+- `fetch_scroll_get_data_scrollable_rowset_two` — SQLSRV32 supports block
+  `SQLGetData` on a scrollable rowset and returns `SQL_SUCCESS`; flex keeps
+  `SQL_GD_BLOCK` unadvertised and returns `HYC00` (ADR 0010 decision 5).
+
+### PENDING_REPLAY: until the Phase 9 implementation
+
+The capture agrees with flex; the host does not implement the behavior yet:
+
+- `set_cursor_type_static` — the host substitutes the static type with
+  forward-only and returns `01S02` today.
+- `set_cursor_sensitivity_insensitive` — the host returns `HYC00` today; the
+  capture reads back type 3 and concurrency 1, which flex also produces.
+- `set_concurrency_read_only` — the host reads the implied sensitivity back as
+  0 today; the capture reads 1, which flex also produces.
+- `set_keyset_size_positive`, `set_keyset_size_zero` — `SQL_ATTR_KEYSET_SIZE`
+  is not implemented in the host yet (`HYC00`/`HY092`); the capture accepts 0,
+  substitutes a positive size with `01S02`, and reads back 0.
 
 ### Replayed green today (golden set)
 
@@ -615,23 +633,42 @@ Their names are added to the expected replayable set in
 
 1. `get_cursor_attrs_defaults`: SQLSRV32's default
    `SQL_ATTR_CURSOR_SENSITIVITY` is 1; the reference says
-   `SQL_UNSPECIFIED` (0). Host follows the reference.
+   `SQL_UNSPECIFIED` (0). Host follows the reference. `PENDING_REPLAY`
+   permanent.
 2. `fetch_scroll_rows_fetched_zero_no_data`: SQLSRV32 leaves the rows-fetched
    buffer at 2 on `SQL_NO_DATA`; the reference says it is set to 0.
+   `PENDING_REPLAY` permanent.
 3. `fetch_scroll_get_data_scrollable_rowset_two`: SQLSRV32 supports block
    `SQLGetData` on a scrollable cursor and returns `SQL_SUCCESS`; flex does not
    advertise `SQL_GD_BLOCK`, so it returns `HYC00` (ADR decision 5). The
-   forward-only case is `HY109` on both.
+   forward-only case is `HY109` on both. `PENDING_REPLAY` permanent.
 4. `set_cursor_type_keyset` / `set_cursor_type_dynamic`,
    `set_concurrency_values` / `set_concurrency_lock`, `set_use_bookmarks_on`,
-   `set_cursor_scrollable_consistency`, `set_cursor_sensitivity_insensitive`,
-   `set_cursor_sensitivity_sensitive`: SQLSRV32 natively supports keyset and
-   dynamic cursors, updatable concurrency, bookmarks, and both sensitivity
-   values; flex is capability-limited to an insensitive static cursor and
-   returns `01S02`/`HYC00` as ADR 0010 requires.
+   `set_cursor_scrollable_consistency`, `set_cursor_sensitivity_sensitive`:
+   SQLSRV32 natively supports keyset and dynamic cursors, updatable
+   concurrency, bookmarks, and both sensitivity values; flex is
+   capability-limited to an insensitive static cursor and returns
+   `01S02`/`HYC00` as ADR 0010 requires. `PENDING_REPLAY` permanent; the
+   scrollable-consistency capture cannot assert flex's implied type values.
 5. `rows_size_alias`: SQLSRV32 keeps `SQL_ROWSET_SIZE` and
    `SQL_ATTR_ROW_ARRAY_SIZE` separate; ADR 0010 decision 7 aliases them.
+   `PENDING_REPLAY` permanent; the capture cannot assert the alias values.
 6. `get_info_*`: the SQL Server values are that driver's capabilities
    (scroll options 23, concurrency 15, fetch direction 191, static sensitivity
    10517887, keyset/dynamic masks nonzero, commit/rollback 1); flex reports
-   the capability-gated values in ADR 0010 section 8.
+   the capability-gated values in ADR 0010 section 8. `PENDING_REPLAY`
+   permanent.
+7. `SQL_ATTR_CONCURRENCY` substitution: the reference orders
+   `VALUES` -> `ROWVER` and `LOCK` -> `ROWVER`/`VALUES` when the requested
+   concurrency is unsupported, while ADR 0010 substitutes read-only because
+   flex supports neither. Open in `docs/deferred.md`, flagged for the
+   architect/user; the ADR and this spec's expected value are unchanged.
+
+## Coverage gaps (host-only, no capture)
+
+- `supports_static_cursor = false` (ADR 0010 decisions 1-2): no SQL Server
+  capture can produce a sidecar that does not advertise static cursors.
+  Deferred host-only coverage in `docs/deferred.md`; do not invent a capture.
+- The bound `customer_id` read-back pins the first row of each rowset. For a
+  rowset above 1 the capture helper records one column-wise buffer, so the
+  remaining rows are asserted by `rowsFetched`/`rowStatus`, not by id.

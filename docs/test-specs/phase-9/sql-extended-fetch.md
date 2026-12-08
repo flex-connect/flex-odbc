@@ -193,30 +193,45 @@ Each is `flex` / `portable`.
 
 ## Replay plan
 
-The replay policy admits every scenario (`flex` / `portable`). Each one calls
+The replay policy admits every scenario (`flex` / `portable`). The replay needs
+a `DriverApi` method `extended_fetch` (the `SQL` prefix is dropped, like the
+other wrappers). Each one calls
 `SQLExtendedFetch`, which is in `KNOWN_CALLS` but not in `SUPPORTED_CALLS`, so
-all nine are **auto-pending** with the runner's standard reason ("call
-'SQLExtendedFetch' has no replay mapping yet"). They are not listed in
+seven are **auto-pending** with the runner's standard reason ("call
+'SQLExtendedFetch' has no replay mapping yet"). Those seven are not listed in
 `PENDING_REPLAY`; the mapping lands with the Phase 9 implementation.
 
-- Auto-pending (9): `extended_fetch_next`, `extended_fetch_ard_array_size`,
+- Auto-pending (7): `extended_fetch_next`,
   `extended_fetch_partial_rowset`, `extended_fetch_stmt_buffers_not_written`,
-  `extended_fetch_bind_offset_ignored`, `extended_fetch_orientation_errors`,
+  `extended_fetch_orientation_errors`,
   `extended_fetch_row_warning_status_success`, `extended_fetch_all_rows_error`,
   `extended_fetch_mixing`.
+- `PENDING_REPLAY` permanent capture deviations (2):
+  `extended_fetch_ard_array_size` (SQLSRV32 keeps `SQL_ROWSET_SIZE` separate
+  and fetches one row; flex aliases the ARD header and fetches two) and
+  `extended_fetch_bind_offset_ignored` (SQLSRV32 applies the bind offset; flex
+  ignores it). `PENDING_REPLAY` is checked before auto-pending, so both stay
+  pending after the mapping lands.
+- `extended_fetch_row_warning_status_success` matches only `return` and
+  `sql_state`; the capture's row statuses ([ERROR, SUCCESS]) are driver-defined,
+  so flex's `SQL_ROW_SUCCESS` rule is not asserted by the capture. The
+  host-only coverage is recorded in `docs/deferred.md`.
 
 ## Deviations to record
 
 - `extended_fetch_ard_array_size`: SQLSRV32 does not alias `SQL_ROWSET_SIZE`
   and `SQL_ATTR_ROW_ARRAY_SIZE`; ADR decision 7 does. The capture is the
-  documented deviation, not the host expectation.
+  documented deviation, not the host expectation, and the scenario is in
+  `PENDING_REPLAY` permanently.
 - `extended_fetch_bind_offset_ignored`: SQLSRV32 applies
   `SQL_ATTR_ROW_BIND_OFFSET_PTR` on `SQLExtendedFetch`; the reference says it
-  is not supported. The capture is the documented deviation.
+  is not supported. The capture is the documented deviation, and the scenario
+  is in `PENDING_REPLAY` permanently.
 - `extended_fetch_row_warning_status_success`: SQLSRV32's row statuses
   ([SQL_ROW_ERROR, SQL_ROW_SUCCESS]) and diagnostic detail are driver-defined;
-  the scenario asserts the return and SQLSTATE only and the spec records the
-  reference's `SQL_ROW_SUCCESS` rule. The memory side effect the capture
-  exposed (SQLSRV32 applies the bind offset to the indicator pointer and can
-  write past a tightly sized buffer) is a capture-tool hazard, not driver
-  behavior under test.
+  the scenario asserts the return and SQLSTATE only. The reference's
+  `SQL_ROW_SUCCESS` rule for a per-row warning is host-only coverage recorded
+  in `docs/deferred.md`, with no fabricated baseline. The memory side effect
+  the capture exposed (SQLSRV32 applies the bind offset to the indicator
+  pointer and can write past a tightly sized buffer) is a capture-tool hazard,
+  not driver behavior under test.
