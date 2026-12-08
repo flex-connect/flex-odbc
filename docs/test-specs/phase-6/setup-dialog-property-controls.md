@@ -44,10 +44,10 @@ Verbatim from ADR 0005 §5 (mode matrix):
 
 > | Mode | Name field | Prefill | Terminal action |
 > |---|---|---|---|
-> | DSN add | editable, validated | schema defaults | Save writes the DSN |
+> | DSN add | editable, validated when no DSN is supplied; read-only when the request supplies one | schema defaults | Save writes the DSN |
 > | DSN configure | read-only | registry values | Save writes changes |
 > | DSN remove | read-only | registry values | Confirm, then delete |
-> | Connect prompt | absent | connection string + resolved DSN + defaults | Connect; never persists |
+> | Connect prompt | read-only when the connection string supplies a DSN; absent otherwise | connection string + resolved DSN + defaults | Connect; never persists |
 
 > Cancel in any mode writes nothing.
 
@@ -122,12 +122,11 @@ Verbatim current content of the shipped `config/setup-schema.json`:
 >     {
 >       "name": "Connection",
 >       "properties": [
->         {
->           "key": "Description",
->           "label": "Description",
->           "type": "string",
->           "help": "Optional description for this data source."
->         }
+>         { "key": "Server", "label": "Server", "type": "string", "default": "localhost", "help": "Host name or address of the server." },
+>         { "key": "Port", "label": "Port", "type": "int", "default": 1433, "min": 1, "max": 65535 },
+>         { "key": "Encrypt", "label": "Encrypt", "type": "bool", "default": false },
+>         { "key": "User", "label": "User", "type": "string" },
+>         { "key": "PWD", "label": "Password", "type": "password", "help": "Never persisted." }
 >       ]
 >     }
 >   ]
@@ -206,13 +205,20 @@ All representative properties must be optional (no `required: true`) and, where
 the dialog should prefill, carry a `default`, so a headless `ConfigDSN`
 add/configure that supplies only `DSN` still passes `complete`/`validate` and
 persists. An enum is optional in the shipped schema; when declared it renders as
-a dropdown. This is the user-visible fix: the current shipped schema declares
-only one `string` property, so the dialog has no connection-property inputs.
+a dropdown. This is the user-visible fix: before this task the shipped schema
+declared only one `string` property, so the dialog had no connection-property
+inputs.
+
+The shipped schema declares no `Description` property. The DSN description the
+Driver Manager shows in `[ODBC Data Sources]` is registry metadata written by
+the setup registry layer, not connection configuration, and a schema property
+of that name would persist a second, conflicting description under the DSN key.
 
 ## Scenarios
 
 - `shipped_schema_declares_every_representative_type` - the shipped schema declares a text, a masked secret, an int, and a bool property.
 - `shipped_schema_stays_headless_safe` - every representative shipped property is optional and a headless add with only `DSN` still completes and writes.
+- `shipped_schema_has_no_description_property` - the shipped schema declares no `Description` property, so the dialog cannot persist a second DSN description beside the registry's `[ODBC Data Sources]` entry.
 - `tabs_follow_schema_groups_in_order` - one tab per group, named and ordered as the schema declares.
 - `every_declared_property_renders_on_its_group_tab` - the adapter creates exactly one input per field of the active tab, in property order.
 - `text_and_path_map_to_edit` - string and path fields select the plain `EDIT` kind.
@@ -233,6 +239,7 @@ only one `string` property, so the dialog has no connection-property inputs.
 |---|---|---|
 | `shipped_schema_declares_every_representative_type` | unit test parsing `include_str!("../../../config/setup-schema.json")` | `Schema::parse` succeeds; a property of each required type exists (text, masked secret, int, bool); at least one masked secret is `is_secret()`. |
 | `shipped_schema_stays_headless_safe` | same unit test plus the existing headless engine tests | no representative property is `required`; a headless add with only `DSN` still `complete`s and persists. |
+| `shipped_schema_has_no_description_property` | same shipped-schema unit test | `property("Description")` is `None`; the schema still declares each representative type. |
 | `tabs_follow_schema_groups_in_order` | `DialogModel::tabs` unit test | tab names and order equal the schema groups; each tab's fields equal that group's property order. |
 | `every_declared_property_renders_on_its_group_tab` | `control_kind` unit test over every field of a multi-group schema, plus structural review of `rebuild_fields` | every field maps to a defined `ControlKind`; `rebuild_fields` pushes one `Control` per active field and rebuilds on tab change. |
 | `text_and_path_map_to_edit` | `control_kind` unit test | `String` and `Path` -> `Text`; adapter creates `EDIT` with `WS_BORDER \| ES_AUTOHSCROLL` and no `ES_PASSWORD`/`ES_NUMBER`. |
@@ -245,7 +252,7 @@ only one `string` property, so the dialog has no connection-property inputs.
 | `edit_writes_back_to_model` | model unit test | `set_text`/`set_checked`/`set_choice`/`set_dsn` update declared keys; an unknown key changes nothing; `set_checked` stores `"true"`/`"false"`. |
 | `submit_validates_and_returns_edited_values` | model unit test | a complete plan returns `Submit` with the edited map; a missing required field, bad int, out-of-range int, bad bool, or non-choice enum returns `None` with the matching `ProblemKind` in `validate_values` order. |
 | `persistence_excludes_secrets` | engine unit test + existing conformance test | `persistable_values` drops `PWD` and every `secret` key; `write_dsn` receives only non-secret, non-blank declared values. |
-| `empty_property_schema_renders_no_inputs` | `DialogModel::tabs` unit test | a schema whose groups have no properties yields zero fields and zero inputs; this is the current shipped-schema behavior before the fix. |
+| `empty_property_schema_renders_no_inputs` | `DialogModel::tabs` unit test | a schema whose groups have no properties yields zero fields and zero inputs; this is the pre-fix shipped-schema symptom. |
 
 ## Replay plan
 

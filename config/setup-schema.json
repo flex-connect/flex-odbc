@@ -5,12 +5,6 @@
       "name": "Connection",
       "properties": [
         {
-          "key": "Description",
-          "label": "Description",
-          "type": "string",
-          "help": "Optional description for this data source."
-        },
-        {
           "key": "Server",
           "label": "Server",
           "type": "string",

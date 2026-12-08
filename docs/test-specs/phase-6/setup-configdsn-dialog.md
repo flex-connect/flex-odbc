@@ -136,6 +136,9 @@ The resolved rule:
 - An **Add** whose request supplies no `DSN` keeps the name **editable**, so
   the generic dialog can collect it. Only the generic-dialog path can omit the
   name; a headless add and a provider add still require `DSN=`.
+- An Add whose request supplies `DSN` with a blank-only value is rejected with
+  `ODBC_ERROR_INVALID_DSN` before any dialog opens. A supplied blank-only name
+  is never normalized to "no name".
 - The engine pins the final Add name to a supplied DSN: a
   `DialogOutcome::Submit.dsn` or a provider `response.dsn` that differs is
   ignored, and the supplied name is persisted.
@@ -157,6 +160,16 @@ The resolved rule:
   sends the driver.
 - Read-only controls (the name edit in the modes above) are also disabled, so
   they are grayed rather than looking editable.
+- The dialog is keyboard-navigable: Tab/Shift+Tab cycle through the enabled
+  inputs and buttons, Enter activates the terminal action, Esc cancels, and a
+  control that gains focus is scrolled into view. PgUp/PgDn and the wheel keep
+  their scroll behavior.
+- A connect prompt shows a supplied DSN in the read-only name row; the row is
+  absent when the connection string supplies no DSN. The prompt never offers a
+  DSN description field.
+- `config/setup-schema.json` declares no `Description` property: the DSN
+  description is registry metadata in `[ODBC Data Sources]`, not connection
+  configuration.
 
 ## Slice boundary
 
@@ -403,10 +416,12 @@ one (`ProblemKind::UnknownProperty`).
      still in `values` and `try_submit` validation reports `NotAChoice`.
 3. **Name field.** `name_editable()` is true only for `Mode::Add` with no DSN
    supplied in the request; an `Add` that supplies a DSN is read-only, as are
-   `Configure`/`Remove`, and the name is absent (`""`) for `ConnectPrompt`.
-   The model still exposes `dsn()` for those modes. The engine narrows the
-   plan's `policy.name_field` to `ReadOnly` for an `Add` whose `DialogPlan.dsn`
-   is `Some` and non-empty; `Mode::policy()` keeps its base matrix.
+   `Configure`/`Remove` and a `ConnectPrompt` with a supplied DSN. The name is
+   absent (`""`) for a `ConnectPrompt` with no supplied DSN. The model still
+   exposes `dsn()` for those modes. The engine narrows the plan's
+   `policy.name_field` to `ReadOnly` for an `Add` or `ConnectPrompt` whose
+   `DialogPlan.dsn` is `Some` and non-empty; `Mode::policy()` keeps its base
+   matrix.
 4. **Terminal label.** `Save` for `Add`/`Configure`, `Remove` for `Remove`,
    `Connect` for `ConnectPrompt`.
 5. **Editing.** `set_text`/`set_checked`/`set_choice` update the value for a
@@ -424,14 +439,15 @@ one (`ProblemKind::UnknownProperty`).
    the list in `problems()` and returns `None`; nothing else changes. On
    success it returns `DialogOutcome::Submit { dsn, values }` where `values` is
    the edited map and `dsn` is `Some(dsn)` when the name field is present
-   (`Add`/`Configure`) and `None` for `ConnectPrompt`. A field the user clears
+   (`Add`/`Configure`, and `ConnectPrompt` with a supplied DSN) and `None`
+   when it is absent. A field the user clears
    is submitted as `""`; an optional field absent from the plan and untouched
    stays absent. The engine drops blank values when persisting.
 7. **Cancel.** `cancel()` returns `DialogOutcome::Cancel`. Cancel is always
    available and writes nothing.
 8. **Scrolling.** `layout()` returns one row per field in the active tab:
-   `y` starts at `PADDING = 8`, each row is `ROW_HEIGHT = 28`, and a field
-   with `help` adds `HELP_HEIGHT = 18`. `content = padding + sum(rows) +
+   `y` starts at `PADDING = 8`, each row is `ROW_HEIGHT = 28`; help text is
+   not rendered, so it adds no row height. `content = padding + sum(rows) +
    padding`. `set_scroll_offset` clamps to `0..=max(0, content - page)`;
    `scroll_by` adds and clamps; `select_tab` clamps the index and resets the
    offset to 0. Negative `page` behaves as 0. The window procedure draws only
@@ -451,11 +467,14 @@ one (`ProblemKind::UnknownProperty`).
 - A vertical scrollbar for the active tab; `WM_VSCROLL`, the wheel, and
   PgUp/PgDn use the model's clamped offset. Changing tabs resets the offset.
 - The name row: `EDIT` for `Add` with no supplied DSN; read-only `EDIT` for
-  `Add` with a supplied DSN and for `Configure`; absent for
-  `ConnectPrompt`.
+  `Add` with a supplied DSN, for `Configure`, and for a `ConnectPrompt` with a
+  supplied DSN; absent for a `ConnectPrompt` with no supplied DSN.
 - Buttons: the mode's terminal label (`Save`/`Remove`/`Connect`) and `Cancel`.
   `WM_CLOSE`, Esc, and `Cancel` return `DialogOutcome::Cancel`; the terminal
-  button calls `try_submit`. When `try_submit` returns `None`, the adapter
+  button calls `try_submit`. Tab/Shift+Tab move focus through the enabled
+  `WS_TABSTOP` controls with `IsDialogMessageW` (or an equivalent focus
+  cycle), Enter activates the terminal action, and focusing a control scrolls
+  it into view. When `try_submit` returns `None`, the adapter
   shows the stored problems in a message box and keeps the window open; it
   never posts an outcome with problems.
 - A control change writes straight into the model (`set_text`, `set_checked`,
@@ -536,8 +555,9 @@ hand-built `DialogPlan`:
 3. Required label carries the marker; optional does not; `help` is carried.
 4. Prefill from `DialogPlan::values`; a bool value `"True"` is checked.
 5. Name field: editable for `Add` with no supplied DSN; read-only for `Add`
-   with a supplied DSN and for `Configure`; absent for `ConnectPrompt`;
-   terminal labels `Save`/`Save`/`Remove`/`Connect`.
+   with a supplied DSN, for `Configure`, and for `ConnectPrompt` with a
+   supplied DSN; absent for `ConnectPrompt` with no supplied DSN; terminal
+   labels `Save`/`Save`/`Remove`/`Connect`.
 6. `set_text`, `set_checked`, `set_choice` update values; an unknown key is a
    no-op; `set_checked` writes `"true"`/`"false"`; `set_dsn` updates an
    editable Add name and is a no-op for a read-only or absent name.
@@ -554,7 +574,7 @@ hand-built `DialogPlan`:
 12. Scroll clamping: zero content, content shorter than the page, content
     taller than the page (max = content - page), negative delta, overshoot;
     `select_tab` resets to 0.
-13. Layout: row `y`/height in field order, `HELP_HEIGHT` for a help field,
+13. Layout: row `y`/height in field order, help text contributing no height,
     and content height equal to padding plus rows plus padding.
 
 `sdk/src/setup/engine.rs`:
@@ -565,7 +585,9 @@ hand-built `DialogPlan`:
 Also in `sdk/src/setup/engine.rs`: `dialog_plan` narrows `Add` to
 `NameField::ReadOnly` when its DSN is `Some` and non-empty, and keeps
 `NameField::Editable` when it is empty or absent (`Mode::policy()` is
-unchanged); and an Add with a supplied DSN ignores a scripted
+unchanged); it narrows `ConnectPrompt` to `NameField::ReadOnly` when its DSN
+is `Some` and non-empty and keeps `NameField::Absent` when it is empty or
+absent; and an Add with a supplied DSN ignores a scripted
 `DialogOutcome::Submit.dsn` or provider `response.dsn` that differs, saving the
 supplied name.
 
@@ -613,6 +635,9 @@ so a tab change is exercised:
 31. Provider configured + Add with a supplied `DSN` where the provider returns
     a different DSN: the supplied name is written and the different name is
     not (the stub `rename` provider).
+32. Add with a supplied blank-only `DSN` and a non-null `HWND`: the result is
+    `ODBC_ERROR_INVALID_DSN`, no dialog is observed, and nothing is written.
+    The same attributes through a null `HWND` are also `INVALID_DSN`.
 
 ## Fixture change: stub provider
 

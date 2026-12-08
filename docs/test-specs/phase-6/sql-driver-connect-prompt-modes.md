@@ -121,7 +121,10 @@ the driver-side check is a host choice mirroring the DM.
   absent (`connect-dsn-resolution.md` §G), so identity is the explicit keyword.
   The engine is loaded lazily, only when a prompt is needed.
 - The configured provider runs when present; otherwise the built-in Win32
-  dialog runs, parented to the decimal `HWND`.
+  dialog runs, parented to the decimal `HWND`. The dialog shows a supplied
+  `DSN` name read-only (the user cannot rename the source mid-connect) and
+  omits the name row when the connection string supplies no `DSN`. The prompt
+  has no DSN description field.
 - Cancel (provider `action: "cancel"` or dialog cancel) returns `SQL_NO_DATA`
   with no diagnostic; the output buffer and `StringLength2Ptr` are untouched
   and the connection is not open.
