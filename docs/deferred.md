@@ -1875,16 +1875,34 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `get_data_wchar_pair_insufficient_buffer`. The ANSI/`CP_ACP` DBCS part-read
   item below remains open.
 
-### 2026-12-02 — SQLGetData argument-validation deviations — open
+### 2026-12-02 — SQLGetData argument-validation deviations — resolved
 - Found by: reviewer, while reviewing the `SQLGetData` C conversions (Phase 2)
-- Observed: NULL data with a null `StrLen_or_IndPtr` returns `SQL_SUCCESS`
+- Observed: NULL data with a null `StrLen_or_IndPtr` returned `SQL_SUCCESS`
   instead of the reference's `22002`, and a null `TargetValuePtr` with
-  `BufferLength == 0` is accepted for character targets where the reference
-  requires `HY009`. Both predate this slice and no capture covers them.
+  `BufferLength == 0` was accepted for character targets where the reference
+  requires `HY009`. Both predated this slice and no capture covered them.
 - Expected: [SQLGetData reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
   arguments and the `22002`/`HY009` rows.
-- Needed: capture SQL Server's behavior, then tighten the checks; the harness's
-  zero-length read path must allocate a non-null buffer first.
+- Resolution (2026-12-08): captured `get_data_null_indicator` (SQL Server
+  returns `SQL_ERROR`/`22002`) plus `get_data_null_target` and
+  `get_data_null_target_zero_length` (the Driver Manager returns
+  `SQL_ERROR`/`HY009` at `BufferLength` 64 and 0). The result-set read now
+  returns `22002` after the consumed-column `SQL_NO_DATA` check and without
+  consuming the cell, and rejects a null character target at every
+  `BufferLength`; the harness's zero-length read path allocates a non-null
+  buffer. `get_data_null_indicator` replays green and is in the golden set;
+  the two (DM) captures stay reference-only. See
+  `docs/test-specs/phase-2/sql-get-data.md`.
+
+### 2026-12-08 — `.claude/rules/odbc-behavior.md` SQLGetData bullet omits 22002 — open
+- Found by: reviewer, while reviewing the SQLGetData argument-validation slice
+- Observed: the `SQLGetData` bullet says "A NULL cell sets `SQL_NULL_DATA` and
+  returns `SQL_SUCCESS`" and does not mention the null-indicator exception.
+- Expected: append that a null `StrLen_or_IndPtr` on NULL data is
+  `SQL_ERROR`/`22002` before the column is consumed, matching the reference and
+  the host behavior.
+- Needed: the task harness guards `.claude/`; update the rules bullet in a
+  change permitted to write there.
 
 ### 2026-12-02 — Malformed typed cells have no transport-level test — resolved
 - Found by: reviewer, while reviewing the typed result-value wire foundation

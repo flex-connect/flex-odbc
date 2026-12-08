@@ -171,7 +171,7 @@ impl Backend for DirectBackend {
     ) -> (SQLRETURN, i64, Vec<u8>) {
         let (code, indicator, bytes) =
             self.api
-                .get_data_bytes(stmt, column, target_type, buffer_length as SQLLEN);
+                .get_data_bytes(stmt, column, target_type, buffer_length as SQLLEN, false);
         (code, indicator as i64, bytes)
     }
 

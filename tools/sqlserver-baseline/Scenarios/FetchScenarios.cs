@@ -243,6 +243,55 @@ internal static partial class Scenarios
             context.GetData(stmt, 1, Odbc.SQL_C_SLONG, 0, ["return", "result"]);
             context.GetData(stmt, 1, Odbc.SQL_C_SLONG, 0, ["return"]);
         }),
+        new("get_data_null_indicator", 2, "flex", "portable", context =>
+        {
+            // A NULL data value with a null StrLen_or_IndPtr: the reference's
+            // step 2 says SQL_ERROR/22002 (not a Driver-Manager SQLSTATE). The
+            // valid character buffer proves only the indicator is missing.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectNullableValue);
+            context.Fetch(stmt);
+            context.GetData(
+                stmt,
+                1,
+                Odbc.SQL_C_CHAR,
+                64,
+                ["return", "sql_state"],
+                nullIndicator: true);
+        }),
+        new("get_data_null_target", 2, "flex", "dm", context =>
+        {
+            // TargetValuePtr cannot be NULL. HY009 is a Driver-Manager
+            // SQLSTATE, so the DM screens this call before the driver; it is
+            // reference-only and never replayed. BufferLength 64.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectNullableValue);
+            context.Fetch(stmt);
+            context.GetData(
+                stmt,
+                1,
+                Odbc.SQL_C_CHAR,
+                64,
+                ["return", "sql_state"],
+                nullTarget: true);
+        }),
+        new("get_data_null_target_zero_length", 2, "flex", "dm", context =>
+        {
+            // The reference's HY009 rule has no BufferLength exception:
+            // BufferLength 0 is legal for a non-null target (HY090 covers only
+            // negative lengths), but a null target is still HY009. The DM
+            // screens it, so this is reference-only like get_data_null_target.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectNullableValue);
+            context.Fetch(stmt);
+            context.GetData(
+                stmt,
+                1,
+                Odbc.SQL_C_CHAR,
+                0,
+                ["return", "sql_state"],
+                nullTarget: true);
+        }),
         // Phase 9: scrollable cursors (ADR 0010). SQLFetchScroll and
         // SQLExtendedFetch are not exported yet, so these scenarios are
         // captured against SQL Server and replayed once the entrypoints land.

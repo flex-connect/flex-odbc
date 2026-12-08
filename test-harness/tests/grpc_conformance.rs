@@ -155,7 +155,7 @@ fn grpc_lifecycle_and_free_env_close() {
         driver.diagnostics(SQL_HANDLE_STMT, stmt)
     );
     assert_eq!(driver.fetch(stmt), SQL_SUCCESS);
-    let (return_code, indicator, bytes) = driver.get_data_bytes(stmt, 1, SQL_C_CHAR, 64);
+    let (return_code, indicator, bytes) = driver.get_data_bytes(stmt, 1, SQL_C_CHAR, 64, false);
     assert_eq!(return_code, SQL_SUCCESS, "SQLGetData");
     assert_ne!(indicator, SQL_NULL_DATA);
     assert!(!bytes.is_empty());

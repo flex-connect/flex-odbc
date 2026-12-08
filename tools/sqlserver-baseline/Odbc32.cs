@@ -781,6 +781,17 @@ internal static class Odbc
         nint bufferLength,
         out nint strLenOrInd);
 
+    // Same entrypoint with an explicit indicator pointer, so a scenario can
+    // pass a null StrLen_or_IndPtr (the argument-validation capture).
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi, EntryPoint = "SQLGetData")]
+    internal static extern short SQLGetDataPointer(
+        IntPtr statementHandle,
+        ushort columnNumber,
+        short targetType,
+        IntPtr targetValue,
+        nint bufferLength,
+        IntPtr strLenOrInd);
+
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLCloseCursor(IntPtr statementHandle);
 

@@ -1144,8 +1144,18 @@ fn execute_step(
                     step.id
                 )
             })?;
-            let (return_code, indicator, bytes) =
-                driver.get_data_bytes(state.stmt, column, target_type, buffer_length);
+            let null_indicator = step
+                .args
+                .get("nullIndicator")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let (return_code, indicator, bytes) = driver.get_data_bytes(
+                state.stmt,
+                column,
+                target_type,
+                buffer_length,
+                null_indicator,
+            );
             let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
                 .then(|| get_data_result(target_type, indicator, &bytes));
             let sql_state = if return_code != SQL_SUCCESS {
@@ -3612,6 +3622,7 @@ mod tests {
                 "get_data_integer_targets",
                 "get_data_invalid_column",
                 "get_data_no_data_after_read",
+                "get_data_null_indicator",
                 "get_data_null_repeated",
                 "get_data_null_targets",
                 "get_data_null_value",
