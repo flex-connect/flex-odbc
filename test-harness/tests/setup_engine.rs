@@ -252,7 +252,7 @@ fn always_invalid_exhausts_the_retry() {
 }
 
 #[test]
-fn rename_applies_in_add_only() {
+fn provider_rename_is_pinned_in_add_and_ignored_in_configure() {
     let (ini, _root, _env) = fixture();
     let engine = engine("rename");
 
@@ -262,16 +262,17 @@ fn rename_applies_in_add_only() {
     let Outcome::Saved { dsn, .. } = outcome else {
         panic!("expected Saved");
     };
-    assert_eq!(dsn, "Sales-new");
+    assert_eq!(dsn, "Sales");
     assert!(
-        ini.read_dsn_in(Scope::User, "Sales-new")
+        ini.read_dsn_in(Scope::User, "Sales")
             .expect("read")
             .is_some()
     );
     assert!(
-        ini.read_dsn_in(Scope::User, "Sales")
+        ini.read_dsn_in(Scope::User, "Sales-new")
             .expect("read")
-            .is_none()
+            .is_none(),
+        "a supplied add name is pinned against a provider rename"
     );
 
     ini.write_dsn(

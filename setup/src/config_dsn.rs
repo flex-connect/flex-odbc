@@ -284,7 +284,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use flex_odbc::platform::registry as platform_registry;
-    use flex_odbc::setup::engine::{DialogOutcome, ScriptedDialog};
+    use flex_odbc::setup::engine::{DialogOutcome, NameField, ScriptedDialog};
     use flex_odbc::setup::registry::{ODBCINI_ROOT_ENV, Scope};
     use flex_odbc_test_support::DriverConfigFixture;
 
@@ -410,6 +410,12 @@ mod tests {
         )
         .expect("add");
 
+        assert_eq!(
+            dialog.observed()[0].policy.name_field,
+            NameField::Editable,
+            "an add without a supplied name lets the dialog collect it"
+        );
+
         let entry = fixture
             .ini
             .read_dsn_in(Scope::User, "Dialog Named DSN")
@@ -417,6 +423,47 @@ mod tests {
             .expect("present");
         assert_eq!(entry.get("Server"), Some("db"));
         assert_eq!(entry.get("Port"), Some("1433"));
+    }
+
+    #[test]
+    fn add_with_a_window_keeps_a_supplied_name_read_only() {
+        let fixture = fixture();
+        let attributes = attrs(&[("DSN", "Supplied DSN"), ("Server", "db")]);
+        let mut dialog = ScriptedDialog::new([DialogOutcome::Submit {
+            dsn: Some("Other DSN".to_owned()),
+            values: BTreeMap::from([("Server".to_owned(), "db".to_owned())]),
+        }]);
+
+        config_dsn_with(
+            Some(1234),
+            ODBC_ADD_DSN,
+            Some("flex-odbc"),
+            &attributes,
+            Some(&mut dialog),
+            None,
+        )
+        .expect("add");
+
+        assert_eq!(
+            dialog.observed()[0].policy.name_field,
+            NameField::ReadOnly,
+            "a supplied add name is displayed read-only"
+        );
+
+        let entry = fixture
+            .ini
+            .read_dsn_in(Scope::User, "Supplied DSN")
+            .expect("read")
+            .expect("present");
+        assert_eq!(entry.get("Server"), Some("db"));
+        assert!(
+            fixture
+                .ini
+                .read_dsn_in(Scope::User, "Other DSN")
+                .expect("read")
+                .is_none(),
+            "the submitted name is ignored when the request supplied one"
+        );
     }
 
     #[test]

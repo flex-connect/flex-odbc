@@ -549,9 +549,15 @@ impl SetupEngine {
         values: &BTreeMap<String, String>,
         required_only: bool,
     ) -> Option<DialogPlan> {
-        let policy = mode.policy();
+        let mut policy = mode.policy();
         if !policy.dialog {
             return None;
+        }
+        // The ConfigDSN reference displays a supplied add name but does not let
+        // the user change it; an add without one keeps the editable field so
+        // the generic dialog can collect it.
+        if mode == Mode::Add && dsn.is_some_and(|name| !name.is_empty()) {
+            policy.name_field = NameField::ReadOnly;
         }
         Some(DialogPlan {
             mode,
@@ -670,6 +676,7 @@ impl SetupEngine {
                 let problems = self.validate(&completed.values);
                 if problems.is_empty() {
                     if mode == Mode::Add
+                        && requested.is_empty()
                         && let Some(dsn) = response.dsn
                     {
                         final_name = dsn;
@@ -701,6 +708,7 @@ impl SetupEngine {
                     values,
                 } => {
                     if mode == Mode::Add
+                        && requested.is_empty()
                         && let Some(dsn) = submitted
                     {
                         final_name = dsn;
@@ -1488,6 +1496,35 @@ mod tests {
     }
 
     #[test]
+    fn dialog_plan_makes_a_supplied_add_name_read_only() {
+        let engine = engine();
+        let prefilled = values(&[("Server", "db")]);
+
+        let supplied = engine
+            .dialog_plan(Mode::Add, Some("Sales"), Scope::User, &prefilled, false)
+            .expect("plan");
+        assert_eq!(supplied.policy.name_field, NameField::ReadOnly);
+
+        for dsn in [Some(""), None] {
+            let editable = engine
+                .dialog_plan(Mode::Add, dsn, Scope::User, &prefilled, false)
+                .expect("plan");
+            assert_eq!(editable.policy.name_field, NameField::Editable);
+        }
+
+        for (mode, expected) in [
+            (Mode::Configure, NameField::ReadOnly),
+            (Mode::ConnectPrompt, NameField::Absent),
+        ] {
+            let plan = engine
+                .dialog_plan(mode, Some("Sales"), Scope::User, &prefilled, false)
+                .expect("plan");
+            assert_eq!(plan.policy, mode.policy(), "{mode:?}");
+            assert_eq!(plan.policy.name_field, expected, "{mode:?}");
+        }
+    }
+
+    #[test]
     fn scripted_dialog_records_plans_and_cancels_when_exhausted() {
         let engine = engine();
         let plan = engine
@@ -1618,7 +1655,7 @@ mod tests {
     }
 
     #[test]
-    fn run_add_scripted_dialog_persists_and_renames_or_cancels() {
+    fn run_add_scripted_dialog_pins_a_supplied_name_or_cancels() {
         let (ini, _root, _env) = fixture();
         let engine = engine();
         let mut options = RunOptions::new(Mode::Add, Scope::User);
@@ -1635,21 +1672,26 @@ mod tests {
             values: submitted.clone(),
         }]);
         let outcome = engine.run(&ini, &options, Some(&mut dialog)).expect("run");
+        assert_eq!(
+            dialog.observed()[0].policy.name_field,
+            NameField::ReadOnly,
+            "a supplied add name is displayed read-only"
+        );
         let Outcome::Saved {
             dsn, values: saved, ..
         } = outcome
         else {
             panic!("expected Saved");
         };
-        assert_eq!(dsn, "Renamed");
+        assert_eq!(dsn, "Requested");
         assert_eq!(saved, submitted);
         assert!(
-            ini.read_dsn_in(Scope::User, "Requested")
+            ini.read_dsn_in(Scope::User, "Renamed")
                 .expect("read")
                 .is_none()
         );
         let entry = ini
-            .read_dsn_in(Scope::User, "Renamed")
+            .read_dsn_in(Scope::User, "Requested")
             .expect("read")
             .expect("present");
         for (key, value) in &submitted {

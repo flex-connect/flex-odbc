@@ -59,6 +59,12 @@ Verbatim from the ConfigDSN page. Do not paraphrase.
 > *hwndParent* is not null, **ConfigDSN** prompts the user to overwrite the
 > existing name.
 
+> If **ConfigDSN** displays a dialog box, it must display any connection
+> information passed to it in *lpszAttributes*. In particular, if a data
+> source name was passed to it, **ConfigDSN** displays that name but does not
+> allow the user to change it. **ConfigDSN** can supply default values for
+> connection information not passed to it in *lpszAttributes*.
+
 > If **ConfigDSN** cannot get complete connection information for a data
 > source, it returns FALSE.
 
@@ -89,7 +95,7 @@ Verbatim from ADR 0005 §5 (mode matrix):
 
 > | Mode | Name field | Prefill | Terminal action |
 > |---|---|---|---|
-> | DSN add | editable, validated | schema defaults | Save writes the DSN |
+> | DSN add | editable, validated when no DSN is supplied; read-only when the request supplies one | schema defaults | Save writes the DSN |
 > | DSN configure | read-only | registry values | Save writes changes |
 > | DSN remove | read-only | registry values | Confirm, then delete |
 > | Connect prompt | absent | connection string + resolved DSN + defaults | Connect; never persists |
@@ -114,6 +120,29 @@ Verbatim from `docs/setup-dialog-plan.md` phase 2 deliverables:
 
 Remove confirmation is host policy from ADR 0005 §8; the ConfigDSN reference
 requires only the overwrite prompt.
+
+### Amendment 2026-12-08 — the Add name is read-only when supplied
+
+Resolves `docs/deferred.md` 2026-12-06. ADR 0005 §5 made the DSN Add name
+field "editable, validated" without recording a deliberate deviation from the
+reference. The ConfigDSN reference is explicit: a DSN passed in
+`lpszAttributes` is displayed but is not changeable by the user. The reference
+therefore wins, and ADR 0005 §5 is amended to match.
+
+The resolved rule:
+
+- An **Add** whose request supplies a non-blank `DSN` shows that name
+  **read-only**; the user cannot change it.
+- An **Add** whose request supplies no `DSN` keeps the name **editable**, so
+  the generic dialog can collect it. Only the generic-dialog path can omit the
+  name; a headless add and a provider add still require `DSN=`.
+- The engine pins the final Add name to a supplied DSN: a
+  `DialogOutcome::Submit.dsn` or a provider `response.dsn` that differs is
+  ignored, and the supplied name is persisted.
+- `Mode::policy()` keeps its base matrix (`Add` -> `Editable`); the engine's
+  `dialog_plan` narrows the plan's `policy.name_field` to `ReadOnly` for an
+  Add whose DSN is present and non-empty. Configure, Remove, and ConnectPrompt
+  are unchanged.
 
 ## Slice boundary
 
@@ -358,14 +387,19 @@ one (`ProblemKind::UnknownProperty`).
      as `true`/`false`; an unparseable value is displayed unchecked.
    - An enum value absent from `choices` displays with no selection; it is
      still in `values` and `try_submit` validation reports `NotAChoice`.
-3. **Name field.** `name_editable()` is true only for `Mode::Add`; the DSN is
-   read-only for `Configure`/`Remove` and absent (`""`) for `ConnectPrompt`.
-   The model still exposes `dsn()` for those modes.
+3. **Name field.** `name_editable()` is true only for `Mode::Add` with no DSN
+   supplied in the request; an `Add` that supplies a DSN is read-only, as are
+   `Configure`/`Remove`, and the name is absent (`""`) for `ConnectPrompt`.
+   The model still exposes `dsn()` for those modes. The engine narrows the
+   plan's `policy.name_field` to `ReadOnly` for an `Add` whose `DialogPlan.dsn`
+   is `Some` and non-empty; `Mode::policy()` keeps its base matrix.
 4. **Terminal label.** `Save` for `Add`/`Configure`, `Remove` for `Remove`,
    `Connect` for `ConnectPrompt`.
 5. **Editing.** `set_text`/`set_checked`/`set_choice` update the value for a
    declared key, ASCII case-insensitively. A key that is not a declared
-   property is a no-op. `set_checked` stores `"true"`/`"false"`;
+   property is a no-op. `set_dsn` replaces the name only when
+   `name_editable()`; a read-only or absent name is unchanged. `set_checked`
+   stores `"true"`/`"false"`;
    `set_choice` stores the choice verbatim. `set_text` replaces the value,
    including with `""`.
 6. **Submit.** `try_submit` first checks the name when
@@ -402,7 +436,8 @@ one (`ProblemKind::UnknownProperty`).
   bool, `COMBOBOX` with `CBS_DROPDOWNLIST` for enum. Labels are `STATIC`.
 - A vertical scrollbar for the active tab; `WM_VSCROLL`, the wheel, and
   PgUp/PgDn use the model's clamped offset. Changing tabs resets the offset.
-- The name row: `EDIT` for `Add`; read-only `EDIT` for `Configure`; absent for
+- The name row: `EDIT` for `Add` with no supplied DSN; read-only `EDIT` for
+  `Add` with a supplied DSN and for `Configure`; absent for
   `ConnectPrompt`.
 - Buttons: the mode's terminal label (`Save`/`Remove`/`Connect`) and `Cancel`.
   `WM_CLOSE`, Esc, and `Cancel` return `DialogOutcome::Cancel`; the terminal
@@ -440,6 +475,10 @@ that a non-null `HWND` is accepted and routed to `config_dsn_with`:
   confirmer. The engine chooses the provider when one is configured
   (`SetupProvider`), otherwise the dialog; a provider run never renders the
   generic dialog.
+- The engine pins an Add's final name to the DSN supplied in the request. A
+  `DialogOutcome::Submit.dsn` or a provider `response.dsn` that differs from
+  the supplied name is ignored; only an Add that started with no DSN takes its
+  name from the generic dialog.
 - `Remove` does not load a schema and keeps phase 2a's direct `remove_dsn`.
   After the scope/name validation, when `hwnd` is present and the DSN exists
   in scope (`read_dsn_in`), `config_dsn_with` calls
@@ -482,10 +521,12 @@ hand-built `DialogPlan`:
    even when undeclared.
 3. Required label carries the marker; optional does not; `help` is carried.
 4. Prefill from `DialogPlan::values`; a bool value `"True"` is checked.
-5. Name field: editable only for `Add`; read-only for `Configure`; absent for
-   `ConnectPrompt`; terminal labels `Save`/`Save`/`Remove`/`Connect`.
-6. `set_text`, `set_checked`, `set_choice`, `set_dsn` update values; an unknown
-   key is a no-op; `set_checked` writes `"true"`/`"false"`.
+5. Name field: editable for `Add` with no supplied DSN; read-only for `Add`
+   with a supplied DSN and for `Configure`; absent for `ConnectPrompt`;
+   terminal labels `Save`/`Save`/`Remove`/`Connect`.
+6. `set_text`, `set_checked`, `set_choice` update values; an unknown key is a
+   no-op; `set_checked` writes `"true"`/`"false"`; `set_dsn` updates an
+   editable Add name and is a no-op for a read-only or absent name.
 7. `try_submit` on a complete plan returns `Submit` with the edited values and
    the expected `dsn`; blank optional fields are present as `""`.
 8. `try_submit` with a missing required field returns `None`, stores
@@ -507,6 +548,13 @@ hand-built `DialogPlan`:
 14. `validate_values` matches `SetupEngine::validate` for one schema and
     values map (delegation does not change behavior).
 
+Also in `sdk/src/setup/engine.rs`: `dialog_plan` narrows `Add` to
+`NameField::ReadOnly` when its DSN is `Some` and non-empty, and keeps
+`NameField::Editable` when it is empty or absent (`Mode::policy()` is
+unchanged); and an Add with a supplied DSN ignores a scripted
+`DialogOutcome::Submit.dsn` or provider `response.dsn` that differs, saving the
+supplied name.
+
 ## Required conformance tests
 
 `test-harness/tests/setup_config_dsn.rs`, using `config_dsn_with`, the injected
@@ -514,9 +562,10 @@ hand-built `DialogPlan`:
 root, and the stub provider. The fixture's `TEST_SCHEMA` gains a second group
 so a tab change is exercised:
 
-15. Non-null `HWND` (`Some(1234)`) + `Submit`: the DSN named in the dialog is
-    written with the dialog's values; the scripted dialog observed a plan
-    with `mode: Add`, the prefilled defaults, and `secret_keys`.
+15. Non-null `HWND` (`Some(1234)`) + `Submit` for an Add with no `DSN`: the
+    DSN named in the dialog is written with the dialog's values; the scripted
+    dialog observed a plan with `mode: Add`, an editable name, the prefilled
+    defaults, and `secret_keys`.
 16. Dialog `Cancel`: `ODBC_ERROR_USER_CANCELED`, nothing written, no
     confirmation observed.
 17. Add over an existing DSN, confirm `true`: overwritten; the confirmer
@@ -544,6 +593,12 @@ so a tab change is exercised:
 29. Dialog open spawns no sidecar: `implementation.cmd` is a command that
     would create a marker file; after a scripted add the marker does not
     exist.
+30. Add with a supplied `DSN` and a scripted `Submit` naming a different DSN:
+    the observed plan has `name_field: ReadOnly`, the supplied DSN is written,
+    and the different name is not.
+31. Provider configured + Add with a supplied `DSN` where the provider returns
+    a different DSN: the supplied name is written and the different name is
+    not (the stub `rename` provider).
 
 ## Fixture change: stub provider
 

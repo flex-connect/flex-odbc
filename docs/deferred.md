@@ -447,7 +447,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `config_dsn_with` seam. The `.claude/rules` staleness item remains open until
   writes under `.claude/` are permitted.
 
-### 2026-12-06 — ConfigDSN add dialog: reference says the passed DSN is read-only, ADR 0005 §5 says editable — open
+### 2026-12-06 — ConfigDSN add dialog: reference says the passed DSN is read-only, ADR 0005 §5 says editable — resolved
 - Found by: reviewer, while reviewing `6-setup-configdsn-dialog`
 - Observed: `ConfigDSN` requires `DSN=` in `lpszAttributes` for every request,
   and the phase-2b `DialogModel` makes the Add name field editable per ADR 0005
@@ -458,9 +458,27 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   lpszAttributes. In particular, if a data source name was passed to it,
   ConfigDSN displays that name but does not allow the user to change it."
 - Expected: resolve the reference against ADR 0005 §5; no capture exercises it.
-- Needed: a product decision. The frozen phase-2b behavior (editable Add name)
-  stays until ADR 0005 §5, the phase-2b spec, and the dialog model are changed
-  together. Do not fix in a code-only change.
+- Resolved: `6-setup-configdsn-add-readonly`. ADR 0005 §5 recorded no
+  deliberate deviation, so the reference wins: an Add that supplies a DSN shows
+  it read-only (the dialog plan's `name_field` is `ReadOnly`), an Add with no
+  DSN keeps the editable name so the generic dialog can collect it, and the
+  engine pins the final Add name to the supplied DSN so a dialog or provider
+  cannot rename it. ADR 0005 §5, the phase-2b spec, and the dialog model are
+  changed together.
+
+### 2026-12-08 — ConfigDSN name-field rules beyond the Add-name task — open
+- Found by: reviewer, while reviewing `6-setup-configdsn-add-readonly`
+- Observed: (1) Configure keeps the name read-only and ignores a submitted
+  name (ADR 0005 §5), while the ConfigDSN reference's "Modifying a Data Source"
+  section describes changing the name (remove the old DSN, then add the new
+  one). (2) An Add with a non-null `HWND` and a blank-only `DSN=` is normalized
+  to "no name" and opens the editable dialog, while the reference says a passed
+  DSN must pass `SQLValidDSN` (blank-only is invalid).
+- Expected: each rule resolved against the ConfigDSN reference in its own
+  slice; no capture exercises either.
+- Needed: Configure-name editability and the blank-DSN normalization are
+  separate contract changes. This task only aligned the Add-name rule, so both
+  remain unverified and unchanged.
 
 ### 2026-12-06 — DSN names accept characters `SQLValidDSN` rejects — resolved
 - Found by: reviewer, while reviewing `6-setup-odbcini-config`

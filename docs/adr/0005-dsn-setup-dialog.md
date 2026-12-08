@@ -3,6 +3,8 @@
 - **Status:** Accepted; the setup engine and the `ConfigDSN` headless and
   dialog paths (phases 1–2), `SQLDriverConnect` prompting (phase 3), and the
   dialog Test button plus the opt-in DM smoke (phase 4) are implemented.
+  Amended 2026-12-08: §5's DSN Add name is read-only when the request supplies
+  a DSN, per the `ConfigDSN` reference.
 - **Date:** 2026-12-05
 - **Deciders:** project owner
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (IPC
@@ -109,7 +111,7 @@ The same pages and code run in every mode; the mode toggles chrome only:
 
 | Mode | Name field | Prefill | Terminal action |
 |---|---|---|---|
-| DSN add | editable, validated | schema defaults | Save writes the DSN |
+| DSN add | editable, validated when no DSN is supplied; read-only when the request supplies one | schema defaults | Save writes the DSN |
 | DSN configure | read-only | registry values | Save writes changes |
 | DSN remove | read-only | registry values | Confirm, then delete |
 | Connect prompt | absent | connection string + resolved DSN + defaults | Connect; never persists |
@@ -117,6 +119,12 @@ The same pages and code run in every mode; the mode toggles chrome only:
 
 Cancel in any mode writes nothing. In a connect prompt, cancel returns
 `SQL_NO_DATA`.
+
+The Add rule follows the `ConfigDSN` reference: if a DSN is passed in
+`lpszAttributes`, the dialog displays it but does not let the user change it.
+An add that starts without a DSN (only the generic-dialog path) collects the
+name in the dialog. The host pins the final name to a supplied DSN, so neither
+the dialog nor an out-of-process provider can rename it.
 
 ### 6. Connect-time DSN resolution
 
