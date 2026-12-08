@@ -304,6 +304,14 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "known capture/host deviation: SQLSRV32 rejects IRD SQL_DESC_ROWS_PROCESSED_PTR with HY016; the host follows the ODBC 3.5 reference and accepts the R/W field (docs/deferred.md)",
     ),
     (
+        "set_desc_field_ipd_data_ptr_inconsistent",
+        "known capture/host deviation: SQLSRV32 accepts an inconsistent IPD record's SQL_DESC_DATA_PTR with SQL_SUCCESS; the host follows the ODBC 3.5 reference and returns HY021 (docs/deferred.md)",
+    ),
+    (
+        "set_desc_field_ipd_data_ptr_not_stored",
+        "the reference-derived IPD SQL_DESC_DATA_PTR forced check is not implemented yet; the host rejects the write with HY091 (docs/deferred.md)",
+    ),
+    (
         "set_desc_field_w_ipd_name_bmp_accent",
         "known capture/host deviation: SQLSRV32 rejects wide IPD SQL_DESC_NAME with HY092; the host follows the ODBC 3.5 reference and stores the UTF-16LE BMP text (docs/deferred.md)",
     ),
@@ -3850,11 +3858,13 @@ mod tests {
                 "set_desc_field_apd_octet_length_after_bind_param",
                 "set_desc_field_ard_pointers_after_bind_col",
                 "set_desc_field_array_status_ptr_implicit",
+                "set_desc_field_data_ptr_inconsistent_length",
                 "set_desc_field_explicit_count_growth",
                 "set_desc_field_explicit_header_round_trip",
                 "set_desc_field_explicit_record_round_trip",
                 "set_desc_field_header_ignores_rec_number",
                 "set_desc_field_ipd_bookmark_rec_number",
+                "set_desc_field_ird_data_ptr_no_check",
                 "set_desc_field_ird_read_only",
                 "set_desc_field_negative_character_buffer_length",
                 "set_desc_field_negative_rec_number",

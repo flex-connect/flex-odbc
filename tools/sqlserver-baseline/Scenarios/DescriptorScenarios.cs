@@ -2472,5 +2472,69 @@ internal static partial class Scenarios
                 match: ["return", "sql_state"],
                 handleName: "stmt");
         }),
+
+        // SQLSetDescField: the SQL_DESC_DATA_PTR consistency check. The
+        // reference runs the check automatically whenever DATA_PTR is set on
+        // an ARD, APD, or IPD; the record's declared type and length must
+        // agree (HY021 otherwise), an IPD DATA_PTR is not stored and only
+        // forces the check, and an IRD never runs it.
+
+        new("set_desc_field_data_ptr_inconsistent_length", 5, "flex","portable", context =>
+        {
+            // SQL_C_SLONG is four bytes, so OCTET_LENGTH 2 disagrees with the
+            // declared type; the reference returns HY021 when DATA_PTR is set.
+            // The capture pins SQLSRV32's answer to the same write.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.SetDescFieldNumeric(
+                desc, 1, Odbc.SQL_DESC_CONCISE_TYPE, Odbc.SQL_C_SLONG);
+            context.SetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_OCTET_LENGTH, 2);
+            context.SetDescFieldPointer(
+                desc, 1, Odbc.SQL_DESC_DATA_PTR,
+                match: ["return", "sql_state"]);
+        }),
+        new("set_desc_field_ipd_data_ptr_inconsistent", 5, "flex","portable", context =>
+        {
+            // An IPD DATA_PTR forces the check and is not stored. SQL_INTEGER
+            // is four bytes, so OCTET_LENGTH 2 is inconsistent and the
+            // reference returns HY021. The capture pins SQLSRV32's answer.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr ipd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_PARAM_DESC, "ipd", "setup");
+            context.SetDescFieldNumeric(
+                ipd, 1, Odbc.SQL_DESC_CONCISE_TYPE, Odbc.SQL_INTEGER);
+            context.SetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_OCTET_LENGTH, 2);
+            context.SetDescFieldPointer(
+                ipd, 1, Odbc.SQL_DESC_DATA_PTR,
+                match: ["return", "sql_state"]);
+        }),
+        new("set_desc_field_ipd_data_ptr_not_stored", 5, "flex","portable", context =>
+        {
+            // A consistent IPD record accepts a DATA_PTR write to force the
+            // check, but the pointer is not stored: a following read does not
+            // return the written value.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr ipd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_PARAM_DESC, "ipd", "setup");
+            context.SetDescFieldNumeric(
+                ipd, 1, Odbc.SQL_DESC_CONCISE_TYPE, Odbc.SQL_INTEGER);
+            context.SetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_OCTET_LENGTH, 4);
+            context.SetDescFieldPointer(ipd, 1, Odbc.SQL_DESC_DATA_PTR);
+            context.GetDescFieldPointer(
+                ipd, 1, Odbc.SQL_DESC_DATA_PTR,
+                match: ["return", "sql_state"]);
+        }),
+        new("set_desc_field_ird_data_ptr_no_check", 5, "flex","portable", context =>
+        {
+            // A consistency check cannot be performed on an IRD. DATA_PTR is
+            // not one of the two writable IRD pointer headers, so the write
+            // is HY016 rather than HY021.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.SetDescFieldPointer(
+                ird, 1, Odbc.SQL_DESC_DATA_PTR,
+                match: ["return", "sql_state"]);
+        }),
     ];
 }
