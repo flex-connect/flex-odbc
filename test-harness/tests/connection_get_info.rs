@@ -51,6 +51,24 @@ fn connection_get_info() {
     assert_eq!(get_info(dbc, SQL_DBMS_NAME, 256, false).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_DBC, dbc, "08003", "get_info before connect");
 
+    // Defaults and range errors are not host-owned, so they also require an
+    // open connection (the DM's pre-connect probe only reaches the host-owned
+    // values above).
+    assert_eq!(get_info(dbc, SQL_ROW_UPDATES, 256, false).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08003",
+        "get_info default before connect",
+    );
+    assert_eq!(get_info(dbc, 999, 256, false).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08003",
+        "get_info reserved before connect",
+    );
+
     connect(dbc);
 
     // SQL_DRIVER_NAME is the driver DLL name; StringLengthPtr excludes the
@@ -87,6 +105,69 @@ fn connection_get_info() {
         assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), 1);
     }
 
+    // A defined but inapplicable InfoType returns the reference default at
+    // the C width it names: "N" for Y/N character, the empty string for other
+    // character, and 0 at 2, 4, or 8 bytes for the numeric formats.
+    let (code, bytes, length) = get_info(dbc, SQL_ROW_UPDATES, 256, false);
+    assert_eq!((code, length), (SQL_SUCCESS, 1));
+    assert_eq!(text_bytes(&bytes), b"N");
+
+    let (code, bytes, length) = get_info(dbc, SQL_SEARCH_PATTERN_ESCAPE, 256, false);
+    assert_eq!((code, length), (SQL_SUCCESS, 0));
+    assert_eq!(text_bytes(&bytes), b"");
+
+    let (code, bytes, length) = get_info(dbc, SQL_MAX_DRIVER_CONNECTIONS, 2, false);
+    assert_eq!((code, length), (SQL_SUCCESS, 2));
+    assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), 0);
+
+    let (code, bytes, length) = get_info(dbc, SQL_STRING_FUNCTIONS, 4, false);
+    assert_eq!((code, length), (SQL_SUCCESS, 4));
+    assert_eq!(
+        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        0
+    );
+
+    // SQL_ASYNC_MODE is a plain SQLUINTEGER (not in the reference's fallback
+    // table); the architect decision returns 0 at 4 bytes.
+    let (code, bytes, length) = get_info(dbc, SQL_ASYNC_MODE, 4, false);
+    assert_eq!((code, length), (SQL_SUCCESS, 4));
+    assert_eq!(
+        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        0
+    );
+
+    // SQL_DRIVER_HDBC is SQLULEN: 0 at 8 bytes on x64 (direct FFI; the DM
+    // implements this type itself).
+    let (code, bytes, length) = get_info(dbc, SQL_DRIVER_HDBC, 8, false);
+    assert_eq!((code, length), (SQL_SUCCESS, 8));
+    assert_eq!(
+        usize::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]),
+        0
+    );
+
+    // Numeric output ignores BufferLength, including a negative value.
+    let (code, _, length) = get_info(dbc, SQL_DRIVER_HDBC, -1, false);
+    assert_eq!((code, length), (SQL_SUCCESS, 8));
+
+    // The wide form writes the SQLULEN default identically and ignores
+    // BufferLength; only character output counts bytes.
+    let mut size_value: SQLULEN = 1;
+    let mut wide_length: SQLSMALLINT = 0;
+    // SAFETY: the connection handle is live, the destination is an SQLULEN,
+    // and the length pointer is valid.
+    let code = unsafe {
+        SQLGetInfoW(
+            dbc,
+            SQL_DRIVER_HDBC,
+            (&mut size_value as *mut SQLULEN).cast(),
+            3,
+            &mut wide_length,
+        )
+    };
+    assert_eq!((code, size_value, wide_length), (SQL_SUCCESS, 0, 8));
+
     // SQL_DBMS_NAME and SQL_DBMS_VER come from the sidecar.
     let (code, bytes, length) = get_info(dbc, SQL_DBMS_NAME, 256, false);
     assert_eq!((code, length), (SQL_SUCCESS, 20));
@@ -119,9 +200,28 @@ fn connection_get_info() {
     assert_eq!((code, length), (SQL_SUCCESS, 13));
     assert!(bytes.is_empty());
 
-    // An unimplemented InfoType is HYC00.
-    assert_eq!(get_info(dbc, 9999, 256, false).0, SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYC00", "unsupported info type");
+    // An ODBC-reserved value ODBC 3.5 does not define is HY096: 999 is in the
+    // reserved low block and 10023 is a later ODBC version's type.
+    for info_type in [999, 10023, 19999] {
+        assert_eq!(get_info(dbc, info_type, 256, false).0, SQL_ERROR);
+        expect_sqlstate(
+            SQL_HANDLE_DBC,
+            dbc,
+            "HY096",
+            "reserved, undefined info type",
+        );
+    }
+
+    // A driver-specific value the driver does not support is HYC00.
+    for info_type in [1000, 9999, 20000] {
+        assert_eq!(get_info(dbc, info_type, 256, false).0, SQL_ERROR);
+        expect_sqlstate(
+            SQL_HANDLE_DBC,
+            dbc,
+            "HYC00",
+            "unsupported driver-specific info type",
+        );
+    }
 
     // A negative buffer length is HY090 for character output with a real
     // value pointer.
@@ -146,6 +246,16 @@ fn connection_get_info() {
     assert_eq!(disconnect(dbc), SQL_SUCCESS);
     assert_eq!(get_info(dbc, SQL_DRIVER_NAME, 256, false).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_DBC, dbc, "08003", "get_info after disconnect");
+
+    // Defaults are not host-owned, so they require a connection again after a
+    // later disconnect.
+    assert_eq!(get_info(dbc, SQL_ROW_UPDATES, 256, false).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08003",
+        "get_info default after disconnect",
+    );
 
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");

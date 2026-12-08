@@ -466,24 +466,8 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "permanent capture deviation: SQLSRV32 applies SQL_ATTR_ROW_BIND_OFFSET_PTR on SQLExtendedFetch; flex per the reference ignores it and writes customer_id 1 at the binding pointer (docs/deferred.md)",
     ),
     (
-        "get_info_default_row_updates_yn",
-        "the host returns HYC00 for this unimplemented InfoType until the SQLGetInfo default-value slice lands; the reference default table requires SQL_SUCCESS with \"N\" (docs/deferred.md)",
-    ),
-    (
-        "get_info_default_search_pattern_escape",
-        "the host returns HYC00 for this unimplemented InfoType until the SQLGetInfo default-value slice lands; the reference default table requires SQL_SUCCESS with an empty string (docs/deferred.md)",
-    ),
-    (
-        "get_info_default_max_driver_connections",
-        "the host returns HYC00 for this unimplemented InfoType until the SQLGetInfo default-value slice lands; the reference default table requires SQL_SUCCESS with a SQLUSMALLINT 0 (docs/deferred.md)",
-    ),
-    (
-        "get_info_default_string_functions",
-        "the host returns HYC00 for this unimplemented InfoType until the SQLGetInfo default-value slice lands; the reference default table requires SQL_SUCCESS with a SQLUINTEGER bitmask 0L (docs/deferred.md)",
-    ),
-    (
-        "get_info_default_async_mode",
-        "the host returns HYC00 for this unimplemented InfoType until the SQLGetInfo default-value slice lands; the architect decision for plain SQLUINTEGER is SQL_SUCCESS with 0 (docs/deferred.md)",
+        "get_info_reserved_undefined_info_type",
+        "known capture/host deviation: SQLSRV32 returns HYC00 for InfoType 999; the reference requires HY096 because 999 is in the ODBC-reserved low block 0-999 and ODBC 3.5 defines no InfoType 999 (docs/deferred.md)",
     ),
 ];
 
@@ -2762,6 +2746,18 @@ fn get_info_result(
                 .unwrap_or(0);
             serde_json::json!({ "value": value, "stringLength": string_length })
         }
+        crate::SQL_DRIVER_HDBC => {
+            let value = bytes
+                .get(..8)
+                .map(|bytes| {
+                    u64::from_le_bytes([
+                        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6],
+                        bytes[7],
+                    ])
+                })
+                .unwrap_or(0);
+            serde_json::json!({ "value": value, "stringLength": string_length })
+        }
         _ if null_value => serde_json::json!({ "stringLength": string_length }),
         _ => {
             let length = bytes
@@ -3489,6 +3485,11 @@ mod tests {
                 "get_info_buffer_length_zero",
                 "get_info_dbms_name",
                 "get_info_dbms_ver",
+                "get_info_default_async_mode",
+                "get_info_default_max_driver_connections",
+                "get_info_default_row_updates_yn",
+                "get_info_default_search_pattern_escape",
+                "get_info_default_string_functions",
                 "get_info_driver_name",
                 "get_info_driver_odbc_ver",
                 "get_info_driver_specific_info_type",
@@ -3498,7 +3499,6 @@ mod tests {
                 "get_info_max_concurrent_activities",
                 "get_info_name_truncated",
                 "get_info_null_info_value",
-                "get_info_reserved_undefined_info_type",
                 "get_stmt_attr_implicit_descriptor_handles",
                 "get_type_info_after_disconnect",
                 "get_type_info_after_prepare",

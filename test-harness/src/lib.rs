@@ -4947,8 +4947,13 @@ fn info_buffer(info_type: SQLUSMALLINT, buffer_length: SQLSMALLINT, null_value: 
         return Vec::new();
     }
     let width = match info_type {
-        SQL_MAX_CONCURRENT_ACTIVITIES => std::mem::size_of::<SQLUSMALLINT>(),
-        SQL_GETDATA_EXTENSIONS => std::mem::size_of::<SQLUINTEGER>(),
+        SQL_MAX_CONCURRENT_ACTIVITIES | SQL_MAX_DRIVER_CONNECTIONS => {
+            std::mem::size_of::<SQLUSMALLINT>()
+        }
+        SQL_GETDATA_EXTENSIONS | SQL_STRING_FUNCTIONS | SQL_ASYNC_MODE => {
+            std::mem::size_of::<SQLUINTEGER>()
+        }
+        SQL_DRIVER_HDBC => std::mem::size_of::<SQLULEN>(),
         _ => usize::try_from(buffer_length).unwrap_or(0),
     };
     vec![0u8; width]

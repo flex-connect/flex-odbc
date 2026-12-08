@@ -7,7 +7,9 @@
 //! Host-owned values are answered without IPC. `SQL_DBMS_NAME` and
 //! `SQL_DBMS_VER` are backend-specific and cross the process boundary through
 //! the versioned `get_info` request. Every other information type is
-//! unsupported in this slice and answered `HYC00`.
+//! classified by ODBC 3.5: a defined type that does not apply returns its
+//! default at the named C width, an ODBC-reserved value ODBC 3.5 does not
+//! define is `HY096`, and an unsupported driver-specific value is `HYC00`.
 
 use flex_odbc_proto::{GetInfoRequest, get_info_response, request, response};
 
@@ -25,6 +27,8 @@ pub enum InfoValue {
     SmallInt(SQLUSMALLINT),
     /// A `SQLUINTEGER` value.
     Integer(SQLUINTEGER),
+    /// A `SQLULEN` value.
+    Size(SQLULEN),
 }
 
 impl InfoValue {
@@ -33,7 +37,39 @@ impl InfoValue {
         match self {
             Self::SmallInt(_) => Some(std::mem::size_of::<SQLUSMALLINT>()),
             Self::Integer(_) => Some(std::mem::size_of::<SQLUINTEGER>()),
+            Self::Size(_) => Some(std::mem::size_of::<SQLULEN>()),
             Self::Text(_) => None,
+        }
+    }
+}
+
+/// The output format the reference's "Information Types" table names for a
+/// defined InfoType.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InfoFormat {
+    /// A character string whose only values are `"Y"` and `"N"`.
+    YesNo,
+    /// Any other character string.
+    Text,
+    /// An `SQLUSMALLINT` value.
+    SmallInt,
+    /// A binary value: an `SQLUINTEGER` bitmask, binary value, or plain value.
+    Integer,
+    /// A `SQLULEN` value.
+    Size,
+}
+
+impl InfoFormat {
+    /// The reference's default value for a defined but inapplicable InfoType.
+    /// The reference table omits plain `SQLUINTEGER` and `SQLULEN`; the
+    /// architect decision returns 0 at the C width the InfoType names.
+    fn default_value(self) -> InfoValue {
+        match self {
+            Self::YesNo => InfoValue::Text("N".to_owned()),
+            Self::Text => InfoValue::Text(String::new()),
+            Self::SmallInt => InfoValue::SmallInt(0),
+            Self::Integer => InfoValue::Integer(0),
+            Self::Size => InfoValue::Size(0),
         }
     }
 }
@@ -43,6 +79,9 @@ impl InfoValue {
 pub enum InfoError {
     /// The driver does not implement this InfoType (`HYC00`).
     Unsupported,
+    /// The InfoType is in an ODBC-reserved range that ODBC 3.5 does not define
+    /// (`HY096`).
+    Reserved,
     /// The connection's environment is unavailable (`08001`).
     NoEnvironment,
     /// The sidecar answered with a failure record.
@@ -62,8 +101,57 @@ pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, 
     }
     match info_type {
         SQL_DBMS_NAME | SQL_DBMS_VER => forward(dbc, info_type),
-        _ => Err(InfoError::Unsupported),
+        _ => match defined_format(info_type) {
+            Some(format) => Ok(format.default_value()),
+            None => Err(range_error(info_type)),
+        },
     }
+}
+
+/// Classify a value ODBC 3.5 does not define: the ODBC-reserved blocks are
+/// 0-999 and 10000-19999 (`HY096`), while the driver-specific blocks are
+/// 1000-9999 and 20000 and above (`HYC00`).
+fn range_error(info_type: SQLUSMALLINT) -> InfoError {
+    if info_type < SQL_INFO_DRIVER_START || (10000..20000).contains(&info_type) {
+        InfoError::Reserved
+    } else {
+        InfoError::Unsupported
+    }
+}
+
+/// The ODBC 3.5 output format for a defined InfoType, or `None` when ODBC 3.5
+/// does not define it. The numeric keys are the Windows SDK values, recorded
+/// with the format in `docs/test-specs/phase-4/sql-get-info.md`; the output
+/// format is the reference page's "Information Types" table.
+fn defined_format(info_type: SQLUSMALLINT) -> Option<InfoFormat> {
+    Some(match info_type {
+        // Y/N character.
+        11 | 19 | 20 | 21 | 25 | 27 | 36 | 37 | 73 | 87 | 90 | 103 | 111 | 113 | 10002 | 10003 => {
+            InfoFormat::YesNo
+        }
+        // Other character.
+        2 | 6 | 7 | 10 | 13 | 14 | 16 | 17 | 18 | 29 | 38 | 39 | 40 | 41 | 42 | 45 | 47 | 77
+        | 89 | 94 | 171 | 10000 | 10004 => InfoFormat::Text,
+        // SQLUSMALLINT.
+        0 | 1 | 9 | 15 | 22 | 23 | 24 | 28 | 30 | 31 | 32 | 33 | 34 | 35 | 46 | 74 | 75 | 84
+        | 85 | 88 | 93 | 97 | 98 | 99 | 100 | 101 | 106 | 107 | 114 | 116 | 10005 => {
+            InfoFormat::SmallInt
+        }
+        // SQLULEN.
+        3 | 4 | 5 | 76 | 135 => InfoFormat::Size,
+        // Plain SQLUINTEGER (not a bitmask or binary value).
+        26 | 102 | 104 | 105 | 108 | 112 | 118 | 152 | 153 | 154 | 170 | 10001 | 10021 | 10022 => {
+            InfoFormat::Integer
+        }
+        // SQLUINTEGER bitmask.
+        8 | 43 | 44 | 48 | 49 | 50 | 51 | 52 | 53 | 54 | 55 | 56 | 57 | 58 | 59 | 60 | 61 | 62
+        | 63 | 64 | 65 | 66 | 67 | 68 | 69 | 70 | 71 | 72 | 78 | 79 | 80 | 81 | 82 | 83 | 86
+        | 91 | 92 | 95 | 96 | 109 | 110 | 115 | 117 | 119 | 120 | 121 | 123 | 124 | 127 | 128
+        | 129 | 130 | 131 | 132 | 133 | 134 | 136 | 137 | 138 | 139 | 140 | 141 | 142 | 143
+        | 144 | 145 | 146 | 147 | 148 | 149 | 150 | 151 | 155 | 156 | 157 | 158 | 159 | 160
+        | 161 | 162 | 163 | 164 | 165 | 166 | 167 | 168 | 169 | 172 | 173 => InfoFormat::Integer,
+        _ => return None,
+    })
 }
 
 /// True for values the driver owns and answers without a sidecar session.
@@ -168,6 +256,66 @@ mod tests {
     fn numeric_widths_follow_the_information_type() {
         assert_eq!(InfoValue::SmallInt(1).numeric_width(), Some(2));
         assert_eq!(InfoValue::Integer(3).numeric_width(), Some(4));
+        assert_eq!(
+            InfoValue::Size(0).numeric_width(),
+            Some(std::mem::size_of::<SQLULEN>())
+        );
         assert_eq!(InfoValue::Text(String::new()).numeric_width(), None);
+    }
+
+    #[test]
+    fn defined_information_types_take_their_default_format() {
+        assert_eq!(defined_format(SQL_ROW_UPDATES), Some(InfoFormat::YesNo));
+        assert_eq!(
+            defined_format(SQL_SEARCH_PATTERN_ESCAPE),
+            Some(InfoFormat::Text)
+        );
+        assert_eq!(
+            defined_format(SQL_MAX_DRIVER_CONNECTIONS),
+            Some(InfoFormat::SmallInt)
+        );
+        assert_eq!(
+            defined_format(SQL_STRING_FUNCTIONS),
+            Some(InfoFormat::Integer)
+        );
+        assert_eq!(defined_format(SQL_ASYNC_MODE), Some(InfoFormat::Integer));
+        assert_eq!(defined_format(SQL_DRIVER_HDBC), Some(InfoFormat::Size));
+        // Defined types that are host-owned or forwarded still carry a format.
+        assert_eq!(defined_format(SQL_DRIVER_NAME), Some(InfoFormat::Text));
+        assert_eq!(
+            defined_format(SQL_GETDATA_EXTENSIONS),
+            Some(InfoFormat::Integer)
+        );
+        assert_eq!(
+            defined_format(SQL_MAX_CONCURRENT_ACTIVITIES),
+            Some(InfoFormat::SmallInt)
+        );
+        assert_eq!(defined_format(SQL_DBMS_NAME), Some(InfoFormat::Text));
+        assert_eq!(defined_format(SQL_DBMS_VER), Some(InfoFormat::Text));
+    }
+
+    #[test]
+    fn catalog_matches_the_odbc_35_table() {
+        let defined = (0..=u16::MAX)
+            .filter(|info_type| defined_format(*info_type).is_some())
+            .count();
+        assert_eq!(defined, 178);
+        // ODBC 3.8 types are outside the ODBC 3.5 catalog.
+        assert_eq!(defined_format(10023), None);
+        assert_eq!(defined_format(10024), None);
+        assert_eq!(defined_format(10025), None);
+    }
+
+    #[test]
+    fn undefined_information_types_split_into_reserved_and_driver_specific() {
+        // ODBC-reserved blocks: 0-999 and 10000-19999.
+        assert!(matches!(range_error(999), InfoError::Reserved));
+        assert!(matches!(range_error(10023), InfoError::Reserved));
+        assert!(matches!(range_error(19999), InfoError::Reserved));
+        // Driver-specific blocks: 1000-9999 and 20000 and above.
+        assert!(matches!(range_error(1000), InfoError::Unsupported));
+        assert!(matches!(range_error(9999), InfoError::Unsupported));
+        assert!(matches!(range_error(20000), InfoError::Unsupported));
+        assert!(matches!(range_error(u16::MAX), InfoError::Unsupported));
     }
 }

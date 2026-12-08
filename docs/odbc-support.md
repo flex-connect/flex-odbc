@@ -75,7 +75,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 
 | Entrypoint | Status | Notes |
 |---|---|---|
-| `SQLGetInfo`, `SQLGetInfoW` | Partial | Driver identity, concurrency limit, and `SQL_GETDATA_EXTENSIONS` are host values; `SQL_DBMS_NAME`/`SQL_DBMS_VER` come from the sidecar. Other InfoTypes are `HYC00`. |
+| `SQLGetInfo`, `SQLGetInfoW` | Partial | Driver identity, concurrency limit, and `SQL_GETDATA_EXTENSIONS` are host values; `SQL_DBMS_NAME`/`SQL_DBMS_VER` come from the sidecar. Every other ODBC 3.5-defined InfoType returns the reference default at its named width; ODBC-reserved-undefined values are `HY096` and unsupported driver-specific values are `HYC00`. |
 | `SQLGetFunctions` | Supported | Reports the DLL's supported surface, including the Driver Manager's `SQLDataSources`/`SQLDrivers`; individual, ODBC 3.x bitmap, and ODBC 2.x array forms. |
 | `SQLGetTypeInfo`, `SQLGetTypeInfoW` | Supported | The 19 reference columns and seven basic types (`SQL_WVARCHAR`, `SQL_BIT`, `SQL_DECIMAL`, `SQL_INTEGER`, `SQL_DOUBLE`, `SQL_VARCHAR`, `SQL_TYPE_TIMESTAMP`). `SQLGetTypeInfoW` has no character argument; read text through `SQL_C_WCHAR`. |
 | `SQLTables`, `SQLTablesW` | Supported | Sidecar-backed; four filters forwarded verbatim; five reference columns. |
@@ -144,7 +144,7 @@ character argument.
 | Diagnostics | `SQLGetDiagRecW`, `SQLGetDiagFieldW` | Supported |
 | Cursor names and native SQL | `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW` | Supported |
 | Metadata | `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetTypeInfoW` | Supported |
-| Metadata (InfoTypes) | `SQLGetInfoW` | Partial (same InfoType subset as the ANSI form) |
+| Metadata (InfoTypes) | `SQLGetInfoW` | Partial (same InfoType classification as the ANSI form; numeric output uses the ANSI width) |
 | Catalog | `SQLTablesW`, `SQLColumnsW`, `SQLColumnPrivilegesW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLStatisticsW`, `SQLProceduresW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW` | Supported |
 | Descriptors | `SQLGetDescFieldW`, `SQLGetDescRecW`, `SQLSetDescFieldW` | Supported |
 | Attributes | `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW` | Partial (same subset as the ANSI forms) |

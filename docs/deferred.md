@@ -648,6 +648,22 @@ driver behavior to resolve an item silently.
   `get_info_reserved_undefined_info_type` from the golden list to
   `PENDING_REPLAY` with this reason.
 
+### 2026-12-08 — `SQL_ODBC_VER` requires an open connection — open
+- Found by: odbc-coder, while implementing the `SQLGetInfo` defaults (Phase 4)
+- Observed: after the default-value slice, InfoType 10 (`SQL_ODBC_VER`) returns
+  the empty-string default only on an open connection. On an
+  allocated-but-never-connected DBC and after a later disconnect it is
+  `SQL_ERROR`/`08003`.
+- Expected: the [SQLGetInfo
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
+  `08003` row says only `SQL_ODBC_VER` can be returned without an open
+  connection.
+- Decision (architect): keep `is_host_owned` limited to the eight implemented
+  values so the Windows DM's pre-connect probe path is unchanged; revisit with
+  the deferred DM 3.x classification work.
+- Needed: allow `SQL_ODBC_VER` on a never-connected DBC (and after disconnect)
+  and pin it with a host-only test.
+
 ### 2026-12-02 — Unimplemented InfoTypes return HYC00 instead of the reference default values — resolved
 - Found by: tester, while capturing `SQLGetInfo` (Phase 4)
 - Observed: the host slice implements only SQL_DRIVER_NAME, SQL_DRIVER_VER,
