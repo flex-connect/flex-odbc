@@ -58,19 +58,23 @@ naming the task, and `-Status` reports it instead of guessing a lane.
 ## Two worktrees, one queue
 
 Each worktree has its own `target/`, so the queue does not follow the
-worktree. Run each lane from its own worktree, but pass the same absolute
-`-QueuePath` to both:
+worktree. Lane N always runs in `.worktrees\lane<N>` under the primary
+checkout, created detached at `origin/main` when missing; the primary checkout
+is never used for lane work. Both lanes take the same absolute `-QueuePath`:
 
 ```powershell
-# worktree A
+# runs in .worktrees\lane1, creating it on first use
 .\scripts\queue-runner.ps1 -QueueNumber 1 -QueuePath 'C:\src\flex-odbc\target\queue\tasks.json'
 
-# worktree B
+# runs in .worktrees\lane2, creating it on first use
 .\scripts\queue-runner.ps1 -QueueNumber 2 -QueuePath 'C:\src\flex-odbc\target\queue\tasks.json'
 ```
 
-Logs and the lock file live beside that queue (`logs/`, `tasks.json.lock`), so
-both lanes share them.
+The lane worktree is seeded with the primary checkout's
+`.claude/settings.local.json`, because a linked worktree is its own Claude Code
+project root and `claude -p` denies anything the local allow rules do not
+cover; a stale copy is overwritten from the primary. Logs and the lock file
+live beside that queue (`logs/`, `tasks.json.lock`), so both lanes share them.
 
 ## Commands
 
