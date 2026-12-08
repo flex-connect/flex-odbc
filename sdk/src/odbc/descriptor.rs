@@ -25,10 +25,11 @@ use flex_odbc_proto::Column;
 
 use crate::odbc::convert::types::{
     SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_DEFAULT, SQL_CHAR, SQL_CODE_DATE, SQL_CODE_TIME,
-    SQL_CODE_TIMESTAMP, SQL_DATETIME, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_INTEGER,
-    SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TINYINT,
-    SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR,
-    SQL_WLONGVARCHAR, SQL_WVARCHAR, c_type_size,
+    SQL_CODE_TIMESTAMP, SQL_DATE, SQL_DATETIME, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_INTEGER,
+    SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TIME,
+    SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY,
+    SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR, c_type_size, is_known_c_type,
+    is_known_sql_type,
 };
 use crate::odbc::diag::DiagSink;
 use crate::odbc::handles::lock;
@@ -1005,6 +1006,84 @@ impl Descriptor {
         Ok(())
     }
 
+    /// The `SQL_DESC_DATA_PTR` consistency check (`HY021`) for one record.
+    ///
+    /// The check runs on every `SQL_DESC_DATA_PTR` write of an ARD, APD,
+    /// explicitly allocated application descriptor, or IPD; it never runs on an
+    /// IRD. The declared type is the record's effective type (an application
+    /// write, a `SQLBindCol`/`SQLBindParameter` binding, a copied record, or
+    /// `SQL_C_DEFAULT` when nothing established one), and the declared length is
+    /// the effective `SQL_DESC_OCTET_LENGTH` when a source established one. An
+    /// application descriptor accepts the known C types; an IPD requires a
+    /// known SQL type. A negative length, or a length that disagrees with a
+    /// fixed-size type, is inconsistent.
+    pub fn check_data_ptr_record(&self, rec_number: i32) -> Result<(), DescriptorSetError> {
+        if self.kind == Some(DescriptorKind::Ird) {
+            return Err(DescriptorSetError::ImplementationRow);
+        }
+        if rec_number <= 0 {
+            return Err(DescriptorSetError::InvalidIndex);
+        }
+        let index = (rec_number as usize) - 1;
+        let records = self.records();
+        let fresh;
+        let record = match records.get(index) {
+            Some(record) => record,
+            None => {
+                fresh = DescriptorRecord::metadata(Column::default());
+                &fresh
+            }
+        };
+        let ipd = self.kind == Some(DescriptorKind::Ipd);
+        let type_code = match self.effective_type(record) {
+            Some(type_code) => type_code,
+            // An IPD record has no `SQL_C_DEFAULT`; it must declare a SQL type.
+            None if ipd => return Err(DescriptorSetError::InconsistentData),
+            None => SQL_C_DEFAULT,
+        };
+        let valid = if ipd {
+            is_known_sql_type(type_code)
+        } else {
+            is_known_c_type(type_code)
+        };
+        if !valid {
+            return Err(DescriptorSetError::InconsistentData);
+        }
+        if let Some(length) = self.declared_octet_length(record) {
+            if length < 0 {
+                return Err(DescriptorSetError::InconsistentData);
+            }
+            let fixed = if ipd {
+                fixed_sql_type_size(type_code)
+            } else {
+                c_type_size(type_code).map(|size| size as SQLLEN)
+            };
+            if fixed.is_some_and(|size| size != length) {
+                return Err(DescriptorSetError::InconsistentData);
+            }
+        }
+        Ok(())
+    }
+
+    /// The record's declared `SQL_DESC_OCTET_LENGTH` for the consistency check,
+    /// or `None` when no source establishes one.
+    ///
+    /// An application field write declares the length everywhere. A
+    /// `SQLBindCol` binding declares the ARD buffer length and a
+    /// `SQLBindParameter` binding the APD one; the IPD's record is the
+    /// parameter's SQL description, so only an explicit write declares a length
+    /// there.
+    fn declared_octet_length(&self, record: &DescriptorRecord) -> Option<SQLLEN> {
+        let from_binding = matches!(
+            self.kind,
+            Some(DescriptorKind::Ard) | Some(DescriptorKind::Apd)
+        ) && (record.binding.is_some() || record.parameter.is_some());
+        if record.overrides.octet_length.is_none() && !from_binding {
+            return None;
+        }
+        record.descriptor_numeric(self.kind, SQL_DESC_OCTET_LENGTH)
+    }
+
     /// `SQLSetDescField`: write one header or record field.
     ///
     /// The `RecNumber` argument is ignored for header fields. Record fields use
@@ -1037,6 +1116,16 @@ impl Descriptor {
             return Err(DescriptorSetError::InvalidIndex);
         }
         let index = (rec_number as usize) - 1;
+        // Every `SQL_DESC_DATA_PTR` write runs the consistency check after the
+        // IRD and record-index errors above. On an IPD the write only forces
+        // the check and stores nothing; the other record pointer fields keep
+        // their field-validity outcome.
+        if field == SQL_DESC_DATA_PTR {
+            self.check_data_ptr_record(rec_number)?;
+            if self.kind == Some(DescriptorKind::Ipd) {
+                return Ok(());
+            }
+        }
         match value {
             DescriptorFieldValue::Integer(value) => self.set_record_numeric(index, field, value),
             DescriptorFieldValue::Pointer(value) => self.set_record_pointer(index, field, value),
@@ -1301,6 +1390,9 @@ pub enum DescriptorSetError {
     /// `22001`: an ANSI `SQL_DESC_NAME` write whose explicit `BufferLength`
     /// exceeds `MAX_IDENTIFIER_LEN`.
     StringRightTruncated,
+    /// `HY021`: a `SQL_DESC_DATA_PTR` write whose record's declared type or
+    /// length is invalid or inconsistent.
+    InconsistentData,
 }
 
 impl DescriptorSetError {
@@ -1310,6 +1402,7 @@ impl DescriptorSetError {
             Self::ReadOnly | Self::InvalidIdentifier => "HY091",
             Self::ImplementationRow => "HY016",
             Self::StringRightTruncated => "22001",
+            Self::InconsistentData => "HY021",
         }
     }
 
@@ -1319,6 +1412,7 @@ impl DescriptorSetError {
             Self::ReadOnly | Self::InvalidIdentifier => "Invalid descriptor field identifier",
             Self::ImplementationRow => "Cannot modify an implementation row descriptor",
             Self::StringRightTruncated => "String data, right truncated",
+            Self::InconsistentData => "Inconsistent descriptor information",
         }
     }
 }
@@ -1378,6 +1472,22 @@ fn concise_type(type_code: i32) -> SQLSMALLINT {
 
 fn column_size(column: &Column) -> SQLLEN {
     SQLLEN::try_from(column.column_size).unwrap_or(SQLLEN::MAX)
+}
+
+/// The byte size of a fixed-size ODBC SQL type, or `None` for the
+/// variable-length character, binary, numeric, and interval types. The sizes
+/// are the C-struct sizes the reference names for the corresponding C types.
+fn fixed_sql_type_size(sql_type: SQLSMALLINT) -> Option<SQLLEN> {
+    let size = match sql_type {
+        SQL_BIT | SQL_TINYINT => 1,
+        SQL_SMALLINT => 2,
+        SQL_INTEGER | SQL_REAL => 4,
+        SQL_BIGINT | SQL_FLOAT | SQL_DOUBLE => 8,
+        SQL_DATE | SQL_TIME | SQL_TYPE_DATE | SQL_TYPE_TIME => 6,
+        SQL_TIMESTAMP | SQL_TYPE_TIMESTAMP => 16,
+        _ => return None,
+    };
+    Some(size)
 }
 
 fn decimal_digits(column: &Column) -> SQLLEN {
@@ -1458,7 +1568,8 @@ mod tests {
         MAX_IDENTIFIER_LEN,
     };
     use crate::odbc::convert::types::{
-        SQL_C_DEFAULT, SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP, SQL_DATETIME,
+        SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_SLONG, SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP,
+        SQL_DATETIME, SQL_INTEGER,
     };
     use crate::odbc::*;
 
@@ -2214,6 +2325,191 @@ mod tests {
         assert_eq!(
             explicit.check_name_field(1, 129),
             Err(DescriptorSetError::InvalidIdentifier)
+        );
+    }
+
+    #[test]
+    fn data_ptr_check_accepts_default_and_consistent_records() {
+        let explicit = Descriptor::explicit(1);
+        // A fresh application record is `SQL_C_DEFAULT` with no length.
+        assert_eq!(explicit.check_data_ptr_record(1), Ok(()));
+
+        explicit
+            .set_field(
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_SLONG)),
+            )
+            .expect("type");
+        explicit
+            .set_field(1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(4))
+            .expect("length");
+        assert_eq!(explicit.check_data_ptr_record(1), Ok(()));
+
+        // A character target accepts any non-negative length.
+        let character = Descriptor::explicit(2);
+        character
+            .set_field(
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_CHAR)),
+            )
+            .expect("type");
+        character
+            .set_field(1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(32))
+            .expect("length");
+        assert_eq!(character.check_data_ptr_record(1), Ok(()));
+
+        // An implicit ARD binding declares its buffer length.
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 3);
+        ard.bind_column(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_SLONG,
+                target_value: 0x1000,
+                buffer_length: 4,
+                indicator: 0,
+            },
+        );
+        assert_eq!(ard.check_data_ptr_record(1), Ok(()));
+
+        // A consistent IPD record passes; the forced check stores nothing.
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 4);
+        ipd.set_field(
+            1,
+            SQL_DESC_CONCISE_TYPE,
+            DescriptorFieldValue::Integer(SQLLEN::from(SQL_INTEGER)),
+        )
+        .expect("type");
+        ipd.set_field(1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(4))
+            .expect("length");
+        assert_eq!(
+            ipd.set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000)),
+            Ok(())
+        );
+        let record = ipd.record(1).expect("record 1");
+        assert!(record.overrides.data_ptr.is_none());
+    }
+
+    #[test]
+    fn data_ptr_check_rejects_inconsistent_type_and_length() {
+        let explicit = Descriptor::explicit(1);
+        // A fixed-size type requires its byte size.
+        explicit
+            .set_field(
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_SLONG)),
+            )
+            .expect("type");
+        explicit
+            .set_field(1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(2))
+            .expect("length");
+        assert_eq!(
+            explicit.check_data_ptr_record(1),
+            Err(DescriptorSetError::InconsistentData)
+        );
+
+        // A negative declared length is inconsistent.
+        explicit
+            .set_field(
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_CHAR)),
+            )
+            .expect("type");
+        explicit
+            .set_field(1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(-1))
+            .expect("length");
+        assert_eq!(
+            explicit.check_data_ptr_record(1),
+            Err(DescriptorSetError::InconsistentData)
+        );
+
+        // An unknown C type is inconsistent on an application descriptor.
+        explicit
+            .set_field(
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(9999),
+            )
+            .expect("type");
+        assert_eq!(
+            explicit.check_data_ptr_record(1),
+            Err(DescriptorSetError::InconsistentData)
+        );
+
+        // An IPD record with no declared SQL type is inconsistent, and its
+        // length must match a fixed-size SQL type.
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 2);
+        assert_eq!(
+            ipd.check_data_ptr_record(1),
+            Err(DescriptorSetError::InconsistentData)
+        );
+        ipd.set_field(
+            1,
+            SQL_DESC_CONCISE_TYPE,
+            DescriptorFieldValue::Integer(SQLLEN::from(SQL_INTEGER)),
+        )
+        .expect("type");
+        ipd.set_field(1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(2))
+            .expect("length");
+        assert_eq!(
+            ipd.check_data_ptr_record(1),
+            Err(DescriptorSetError::InconsistentData)
+        );
+        ipd.set_field(1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(4))
+            .expect("length");
+        assert_eq!(ipd.check_data_ptr_record(1), Ok(()));
+
+        // An IRD never runs the check, and record/index errors precede it.
+        let ird = Descriptor::implicit(DescriptorKind::Ird, 3);
+        assert_eq!(
+            ird.check_data_ptr_record(1),
+            Err(DescriptorSetError::ImplementationRow)
+        );
+        assert_eq!(
+            explicit.check_data_ptr_record(0),
+            Err(DescriptorSetError::InvalidIndex)
+        );
+        assert_eq!(
+            explicit.check_data_ptr_record(-1),
+            Err(DescriptorSetError::InvalidIndex)
+        );
+    }
+
+    #[test]
+    fn data_ptr_write_runs_the_check_on_the_shared_set_path() {
+        let explicit = Descriptor::explicit(1);
+        explicit
+            .set_field(
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_SLONG)),
+            )
+            .expect("type");
+        explicit
+            .set_field(1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(2))
+            .expect("length");
+        assert_eq!(
+            explicit.set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000)),
+            Err(DescriptorSetError::InconsistentData)
+        );
+
+        // A null pointer write is still a write; a fresh record passes and
+        // stores the null pointer.
+        let null_explicit = Descriptor::explicit(2);
+        assert_eq!(
+            null_explicit.set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0)),
+            Ok(())
+        );
+        assert_eq!(
+            null_explicit
+                .record(1)
+                .expect("record 1")
+                .overrides
+                .data_ptr,
+            Some(0)
         );
     }
 
