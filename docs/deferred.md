@@ -2024,7 +2024,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: apply the update when writes under `.claude/` are permitted; the
   harness denies architect writes. No code change.
 
-### 2026-12-05 — Quoted cursor-name case sensitivity is not implemented — open
+### 2026-12-05 — Quoted cursor-name case sensitivity is not implemented — resolved (2026-12-08)
 - Found by: reviewer, while reviewing `SQLSetCursorName` (Phase 5)
 - Observed: `Statement::set_cursor_name` compares every duplicate with
   `eq_ignore_ascii_case`. The capture proves bare names are case-insensitive
@@ -2040,6 +2040,18 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   captured bare-name semantics are the whole contract. The wide form shares
   the same `eq_ignore_ascii_case` comparison, so the gap applies to
   `SQLSetCursorNameW` too.
+- Decision (2026-12-08): reference wins. The capture added five scenarios
+  (`set_cursor_name_quoted_*`, `set_cursor_name_w_quoted_case_variant`) to
+  `docs/test-specs/phase-5/sql-set-cursor-name.md`. SQLSRV32 accepts delimited
+  names but compares `"Foo"` and `"foo"` as a `3C000` duplicate, contradicting
+  the reference's quoted-identifier rule. The host follows the reference
+  (quoted names compare case-sensitively; bare names stay ASCII
+  case-insensitive), the two case-variant capture scenarios are a documented
+  deviation moved to `PENDING_REPLAY` in the implementation, and the capture
+  stays in the baseline unchanged. `"Foo"` vs bare `Foo` succeed (the capture
+  is the oracle there because the reference is silent), and identical quoted
+  names stay `3C000`. Resolved by the implementation on
+  `feat/sql-set-cursor-name-quoted-case`.
 
 ### 2026-12-05 — `.claude/rules` are stale after SQLSetCursorName — open
 - Found by: architect, while landing `SQLSetCursorName` (Phase 5)

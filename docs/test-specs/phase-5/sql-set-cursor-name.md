@@ -102,6 +102,15 @@ Manager, as an application sees the call.
   the same statement replaces the name.
 - **Explicit length:** `NameLength` 6 over `"prefix_length"` applies
   `"prefix"` (proved by the second statement's `3C000` duplicate).
+- **Quoted identifiers:** the SQL Server driver accepts a delimited name (the
+  delimiter as the first character) but still compares it case-insensitively.
+  `"Foo"` then `"foo"` is `SQL_ERROR`/`3C000` for both the ANSI and wide
+  entrypoints, so this driver does not implement the reference's
+  quoted-identifier case-sensitivity rule. Identical quoted names (`"Foo"`
+  twice) are `3C000`, a quoted name may contain a blank (`"cursor name"`
+  succeeds), and a quoted name and the same bare text (`"Foo"` vs `Foo`) are
+  distinct names (both succeed), so the delimiter is part of the stored name.
+  The `3C000` results come from the SQL Server driver, not the Driver Manager.
 
 ## Scenarios
 - `set_cursor_name_allocated_statement` - an allocated statement accepts a name (success).
@@ -131,6 +140,11 @@ Manager, as an application sees the call.
 - `set_cursor_name_negative_length` - a negative `NameLength` other than `SQL_NTS` is `HY090` (DM-screened).
 - `set_cursor_name_null_handle` - a null statement handle is `SQL_INVALID_HANDLE` (DM-screened).
 - `set_cursor_name_after_free` - a stale statement handle is `SQL_INVALID_HANDLE` (DM-screened).
+- `set_cursor_name_quoted_case_variant` - quoted `"Foo"` then `"foo"` is `3C000` in the capture (the driver compares quoted names case-insensitively, contrary to the reference).
+- `set_cursor_name_quoted_vs_bare` - quoted `"Foo"` and bare `Foo` are distinct names (both succeed).
+- `set_cursor_name_quoted_duplicate` - identical quoted names (`"Foo"` twice) are `3C000`.
+- `set_cursor_name_quoted_space` - a quoted name containing a blank (`"cursor name"`) succeeds.
+- `set_cursor_name_w_quoted_case_variant` - the wide form mirrors the quoted case-variant collision (`"Foo"` then `"foo"` is `3C000`).
 
 ## Expected outcomes
 | Call | Return | SQLSTATE | Match |
@@ -154,42 +168,73 @@ Manager, as an application sees the call.
 | `set_cursor_name_null_name` | SQL_ERROR | HY009 (DM) | return, sql_state |
 | `set_cursor_name_negative_length` | SQL_ERROR | HY090 (DM) | return, sql_state |
 | `set_cursor_name_null_handle` / `after_free` | SQL_INVALID_HANDLE | - | return |
+| `set_cursor_name_quoted_case_variant` first call | SQL_SUCCESS | - | return |
+| `set_cursor_name_quoted_case_variant` stmt2 `"foo"` | SQL_ERROR | 3C000 | return, sql_state |
+| `set_cursor_name_quoted_vs_bare` both calls | SQL_SUCCESS | - | return |
+| `set_cursor_name_quoted_duplicate` second call | SQL_ERROR | 3C000 | return, sql_state |
+| `set_cursor_name_quoted_space` | SQL_SUCCESS | - | return |
+| `set_cursor_name_w_quoted_case_variant` first call | SQL_SUCCESS | - | return |
+| `set_cursor_name_w_quoted_case_variant` stmt2 `"foo"` | SQL_ERROR | 3C000 | return, sql_state |
 
 ## Replay plan
-- `DriverApi` methods needed: none exists for `SQLSetCursorName`. Add
-  `set_cursor_name(&self, stmt: SQLHSTMT, name: Option<&mut [u8]>,
-  name_length: SQLSMALLINT) -> SQLRETURN` (entrypoint minus the `SQL` prefix).
-  `None` is a null `CursorName`; `name_length` is the recorded `nameLength`
-  (`SQL_NTS` when absent). The recorded `appliedName` is reference-only.
+- `DriverApi` methods needed: `set_cursor_name(&self, stmt: SQLHSTMT,
+  name: Option<&mut [u8]>, name_length: SQLSMALLINT) -> SQLRETURN` and the
+  wide `set_cursor_name_w` (entrypoint minus the `SQL` prefix). `None` is a
+  null `CursorName`; `name_length` is the recorded `nameLength` (`SQL_NTS` when
+  absent). The recorded `appliedName` is reference-only.
 - Call decoding: the handle is `"stmt"` / `"stmt2"` / `"null"`; `cursorName`
   is text or null. A null handle goes to the driver (direct-FFI callers see
   `SQL_INVALID_HANDLE`); in the capture the DM screens it.
-- Second statement: `ReplayState` tracks one statement and rejects a second
-  allocation today. Extend it with a `stmt2` slot so the six two-statement
-  scenarios can replay: `set_cursor_name_rename_same_statement`,
-  `set_cursor_name_duplicate`, `set_cursor_name_duplicate_case_variant`,
+- Second statement: the runner's `stmt2` slot covers the two-statement
+  scenarios, including the four new ones:
+  `set_cursor_name_rename_same_statement`, `set_cursor_name_duplicate`,
+  `set_cursor_name_duplicate_case_variant`,
   `set_cursor_name_explicit_length`,
-  `set_cursor_name_persists_after_close_cursor`, and
-  `set_cursor_name_released_on_free_handle`. The second `alloc_stmt` step has
+  `set_cursor_name_persists_after_close_cursor`,
+  `set_cursor_name_released_on_free_handle`,
+  `set_cursor_name_quoted_case_variant`, `set_cursor_name_quoted_vs_bare`,
+  `set_cursor_name_quoted_duplicate`, and
+  `set_cursor_name_w_quoted_case_variant`. The second `alloc_stmt` step has
   no label in `args`; allocate it in step order.
 - Replay test location and scenario filter: `test-harness/src/function_baseline_replay.rs`
-  (`--replay`), filtering the 20 `flex`/`portable` scenarios above. The seven
+  (`--replay`), filtering the ANSI `flex`/`portable` scenarios above plus the
+  existing wide `set_cursor_name_w_*` group. The seven ANSI and seven wide
   `dm` scenarios are reference-only.
-- Registry: `"SQLSetCursorName"` is added to `KNOWN_CALLS` in this fixture
-  commit and deliberately **not** to `SUPPORTED_CALLS`. When the entrypoint
-  lands, add it to `SUPPORTED_CALLS` with an `execute_step` arm.
-- `PENDING_REPLAY` entries this spec adds or removes: none. The 20 portable
-  scenarios are auto-pending on the missing replay mapping.
-- Golden list: when the mapping and second-statement slot land and the 20
-  scenarios go green, add them to
-  `replayable_scenarios_are_the_expected_set`; that test deliberately fails
-  until the new replayable set is acknowledged.
+- Registry: `"SQLSetCursorName"` and `"SQLSetCursorNameW"` are in both
+  `KNOWN_CALLS` and `SUPPORTED_CALLS`, and the existing set cursor-name
+  scenarios replay green.
+- `PENDING_REPLAY` entries this spec adds or removes: none in the fixture
+  commit. `set_cursor_name_quoted_case_variant` and
+  `set_cursor_name_w_quoted_case_variant` replay green today because the host
+  still compares every name with `eq_ignore_ascii_case` (the capture's
+  behavior). The implementation commit that makes quoted identifiers
+  case-sensitive must move both into `PENDING_REPLAY` with the reason
+  "known capture/host deviation: SQLSRV32 compares quoted cursor names
+  case-insensitively (3C000); the host follows the reference's case-sensitive
+  quoted-identifier rule (docs/deferred.md)".
+- Golden list: the five new scenarios are added to
+  `replayable_scenarios_are_the_expected_set` in this fixture commit because
+  all five replay green against the current host. Remove the two quoted
+  case-variant entries from the golden list when the reference rule lands;
+  their `PENDING_REPLAY` entries replace them.
 - Assertions: `step_matches`; `match` is `["return"]` for every success and
   `["return", "sql_state"]` for `34000`, `3C000`, `24000`, `HY009`, and
   `HY090`. No `result` field is matched. DM scenarios assert only the return.
-- Scenario outcomes: 20 flex/portable auto-pending (no mapping yet); 7
-  flex/dm reference-only (`executed_cursor`, `after_fetch`, `empty`,
-  `null_name`, `negative_length`, `null_handle`, `after_free`).
+  The quoted-name success steps match `["return"]`; the `3C000` duplicate
+  steps match `["return", "sql_state"]`.
+- Scenario outcomes:
+  - `set_cursor_name_quoted_vs_bare` - flex/portable, golden (green); the
+    reference is silent on quoted-vs-bare namespaces, so the capture is the
+    oracle.
+  - `set_cursor_name_quoted_duplicate` - flex/portable, golden (green); the
+    capture aligns with the reference (all names are unique).
+  - `set_cursor_name_quoted_space` - flex/portable, golden (green); the capture
+    aligns with the reference (a quoted name may contain a blank).
+  - `set_cursor_name_quoted_case_variant` - flex/portable, golden today;
+    `PENDING_REPLAY` once the reference's case-sensitive quoted-identifier
+    rule lands (capture says `3C000`, reference says success).
+  - `set_cursor_name_w_quoted_case_variant` - same as the ANSI variant.
+  - The existing seven ANSI and seven wide `dm` scenarios stay reference-only.
 
 ## Conflicts / pending
 - The reference lists both `01004` (truncate to the driver maximum) and
@@ -207,3 +252,19 @@ Manager, as an application sees the call.
 - `SQLGetCursorName` is out of scope and is not used by any flex/portable
   scenario; the stored name is proved only through duplicate/rename/free
   transitions.
+- **Reference/capture conflict — quoted cursor-name case sensitivity.** The
+  reference (Comments) requires a quoted cursor name to be treated
+  case-sensitively: `"Foo"` and `"foo"` are different names. The SQL Server
+  driver captures both the ANSI and wide case variants as
+  `SQL_ERROR`/`3C000`, i.e. case-insensitive, so the capture contradicts the
+  reference. Per the specification precedence the host follows the reference
+  (quoted names are distinct; the second call succeeds); the capture stays in
+  the baseline as a documented deviation and the two scenarios move to
+  `PENDING_REPLAY` after the implementation. The driver does accept delimited
+  names (the exact-duplicate and blank probes succeed), so it supports the
+  delimiter syntax but not the case-sensitivity semantics. The open
+  `docs/deferred.md` item "Quoted cursor-name case sensitivity is not
+  implemented" tracks this. The tester does not edit `docs/deferred.md`; the
+  architect should confirm that entry and decide whether the two
+  case-variant scenarios need a different capture target. This conflict is
+  escalated, not resolved by the tester.

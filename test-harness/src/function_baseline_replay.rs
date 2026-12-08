@@ -427,6 +427,14 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "get_info_reserved_undefined_info_type",
         "known capture/host deviation: SQLSRV32 returns HYC00 for InfoType 999; the reference requires HY096 because 999 is in the ODBC-reserved low block 0-999 and ODBC 3.5 defines no InfoType 999 (docs/deferred.md)",
     ),
+    (
+        "set_cursor_name_quoted_case_variant",
+        "known capture/host deviation: SQLSRV32 compares quoted cursor names case-insensitively (3C000); the host follows the reference's case-sensitive quoted-identifier rule (docs/deferred.md)",
+    ),
+    (
+        "set_cursor_name_w_quoted_case_variant",
+        "known capture/host deviation: SQLSRV32 compares quoted cursor names case-insensitively (3C000); the host follows the reference's case-sensitive quoted-identifier rule (docs/deferred.md)",
+    ),
 ];
 
 /// Whether the replay policy admits a scenario.
@@ -3811,6 +3819,9 @@ mod tests {
                 "set_cursor_name_length_64",
                 "set_cursor_name_persists_after_close_cursor",
                 "set_cursor_name_prepared_statement",
+                "set_cursor_name_quoted_duplicate",
+                "set_cursor_name_quoted_space",
+                "set_cursor_name_quoted_vs_bare",
                 "set_cursor_name_released_on_free_handle",
                 "set_cursor_name_rename_same_statement",
                 "set_cursor_name_sql_cur_prefix",

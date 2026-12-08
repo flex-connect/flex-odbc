@@ -641,9 +641,12 @@ impl Statement {
     /// statement is settable. An empty name, a name longer than 128 characters,
     /// or a name that starts with `SQLCUR`/`SQL_CUR` (ASCII case-insensitive)
     /// is `34000`. A name already held by another live statement on the
-    /// connection is `3C000`, compared ASCII case-insensitively for bare names.
-    /// A successful rename replaces the statement's previous name; a failed
-    /// call leaves it unchanged.
+    /// connection is `3C000`: a name whose first character is the double-quote
+    /// identifier delimiter is a quoted identifier, so a duplicate check with a
+    /// quoted name on either side compares the stored names exactly
+    /// (case-sensitively), while two bare names compare ASCII
+    /// case-insensitively. A successful rename replaces the statement's
+    /// previous name; a failed call leaves it unchanged.
     ///
     /// Lock order: the connection's `cursor_name_lock` serializes the whole
     /// duplicate check and store, then the statement-id snapshot is taken under
@@ -671,6 +674,14 @@ impl Statement {
         self.set_cursor_name_by_length(dbc, statement_id, name, name.encode_utf16().count())
     }
 
+    /// Store a cursor name after applying the captured driver-defined rules
+    /// and the reference's quoted-identifier comparison rule.
+    ///
+    /// Both entrypoints funnel here; `length` is the entrypoint's length metric
+    /// (characters for [`Self::set_cursor_name`], `SQLWCHAR` units for
+    /// [`Self::set_cursor_name_wide`]). A duplicate check compares the stored
+    /// names case-sensitively when either starts with `"`, and ASCII
+    /// case-insensitively otherwise.
     fn set_cursor_name_by_length(
         &self,
         dbc: &Connection,
@@ -708,7 +719,7 @@ impl Statement {
                 continue;
             };
             if let Some(existing) = sibling.cursor_name() {
-                if existing.eq_ignore_ascii_case(name) {
+                if duplicates_cursor_name(&existing, name) {
                     self.diags.set("3C000", 0, "Duplicate cursor name");
                     return SQL_ERROR;
                 }
@@ -749,8 +760,24 @@ fn starts_with_reserved_cursor_prefix(name: &str) -> bool {
     prefix.starts_with("SQLCUR") || prefix.starts_with("SQL_CUR")
 }
 
+/// Whether `candidate` duplicates the stored cursor name `existing`.
+///
+/// The reference treats a quoted cursor name, whose first character is the
+/// double-quote identifier delimiter, case-sensitively. If either name is
+/// quoted the stored names must match exactly, so the delimiter is part of the
+/// name; two bare names compare ASCII case-insensitively.
+fn duplicates_cursor_name(existing: &str, candidate: &str) -> bool {
+    if existing.starts_with('"') || candidate.starts_with('"') {
+        existing == candidate
+    } else {
+        existing.eq_ignore_ascii_case(candidate)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{Connection, MAX_CURSOR_NAME_LENGTH, Statement, UNKNOWN_ROW_COUNT};
 
     #[test]
@@ -912,6 +939,25 @@ mod tests {
         (Statement::new(1, 2), Connection::new(3, 4))
     }
 
+    /// A connection with two registered statements, for the connection-wide
+    /// duplicate check.
+    fn connection_with_two_statements() -> (
+        Arc<Statement>,
+        usize,
+        Arc<Statement>,
+        usize,
+        Arc<Connection>,
+    ) {
+        let env = crate::odbc::handles::alloc_env();
+        let dbc_id = crate::odbc::handles::alloc_dbc(env, 1).expect("dbc");
+        let first_id = crate::odbc::handles::alloc_stmt(dbc_id).expect("first statement");
+        let second_id = crate::odbc::handles::alloc_stmt(dbc_id).expect("second statement");
+        let dbc = crate::odbc::handles::get_dbc(dbc_id).expect("dbc");
+        let first = crate::odbc::handles::get_stmt(first_id).expect("first statement");
+        let second = crate::odbc::handles::get_stmt(second_id).expect("second statement");
+        (first, first_id, second, second_id, dbc)
+    }
+
     #[test]
     fn a_new_statement_reports_a_generated_sql_cur_name() {
         let statement = Statement::new(1, 2);
@@ -1047,5 +1093,95 @@ mod tests {
             statement.set_cursor_name(&connection, 1, "after_close"),
             crate::odbc::SQL_SUCCESS
         );
+    }
+
+    #[test]
+    fn quoted_cursor_name_case_variants_are_distinct() {
+        let (first, first_id, second, second_id, connection) = connection_with_two_statements();
+
+        assert_eq!(
+            first.set_cursor_name(&connection, first_id, "\"Foo\""),
+            crate::odbc::SQL_SUCCESS
+        );
+        assert_eq!(
+            second.set_cursor_name(&connection, second_id, "\"foo\""),
+            crate::odbc::SQL_SUCCESS
+        );
+        assert_eq!(second.cursor_name().as_deref(), Some("\"foo\""));
+    }
+
+    #[test]
+    fn wide_quoted_cursor_name_case_variants_are_distinct() {
+        let (first, first_id, second, second_id, connection) = connection_with_two_statements();
+
+        assert_eq!(
+            first.set_cursor_name_wide(&connection, first_id, "\"Foo\""),
+            crate::odbc::SQL_SUCCESS
+        );
+        assert_eq!(
+            second.set_cursor_name_wide(&connection, second_id, "\"foo\""),
+            crate::odbc::SQL_SUCCESS
+        );
+        assert_eq!(second.cursor_name().as_deref(), Some("\"foo\""));
+    }
+
+    #[test]
+    fn bare_cursor_name_case_variants_are_duplicates() {
+        let (first, first_id, second, second_id, connection) = connection_with_two_statements();
+
+        assert_eq!(
+            first.set_cursor_name(&connection, first_id, "CursorCase"),
+            crate::odbc::SQL_SUCCESS
+        );
+        assert_eq!(
+            second.set_cursor_name(&connection, second_id, "cursorcase"),
+            crate::odbc::SQL_ERROR
+        );
+        assert_eq!(second.cursor_name(), None);
+        let records = second.diags.records();
+        assert_eq!(records[0].state_str(), "3C000");
+    }
+
+    #[test]
+    fn identical_quoted_cursor_names_are_duplicates() {
+        let (first, first_id, second, second_id, connection) = connection_with_two_statements();
+
+        assert_eq!(
+            first.set_cursor_name(&connection, first_id, "\"Foo\""),
+            crate::odbc::SQL_SUCCESS
+        );
+        assert_eq!(
+            second.set_cursor_name(&connection, second_id, "\"Foo\""),
+            crate::odbc::SQL_ERROR
+        );
+        assert_eq!(second.cursor_name(), None);
+        let records = second.diags.records();
+        assert_eq!(records[0].state_str(), "3C000");
+    }
+
+    #[test]
+    fn quoted_and_bare_cursor_names_are_distinct() {
+        let (first, first_id, second, second_id, connection) = connection_with_two_statements();
+
+        assert_eq!(
+            first.set_cursor_name(&connection, first_id, "\"Foo\""),
+            crate::odbc::SQL_SUCCESS
+        );
+        assert_eq!(
+            second.set_cursor_name(&connection, second_id, "Foo"),
+            crate::odbc::SQL_SUCCESS
+        );
+        assert_eq!(second.cursor_name().as_deref(), Some("Foo"));
+    }
+
+    #[test]
+    fn a_quoted_cursor_name_may_contain_a_blank() {
+        let (statement, connection) = statement_and_connection();
+
+        assert_eq!(
+            statement.set_cursor_name(&connection, 1, "\"cursor name\""),
+            crate::odbc::SQL_SUCCESS
+        );
+        assert_eq!(statement.cursor_name().as_deref(), Some("\"cursor name\""));
     }
 }

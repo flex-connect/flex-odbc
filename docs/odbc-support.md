@@ -95,7 +95,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 
 | Entrypoint | Status | Notes |
 |---|---|---|
-| `SQLSetCursorName`, `SQLSetCursorNameW` | Supported | Host-local; 128-unit maximum, reserved `SQLCUR`/`SQL_CUR` prefixes, and connection-wide duplicate detection (`3C000`). |
+| `SQLSetCursorName`, `SQLSetCursorNameW` | Supported | Host-local; 128-unit maximum, reserved `SQLCUR`/`SQL_CUR` prefixes, and connection-wide duplicate detection (`3C000`; a quoted name compares case-sensitively, bare names ASCII case-insensitively). |
 | `SQLGetCursorName`, `SQLGetCursorNameW` | Supported | Reports the set name or the generated `SQL_CUR`-prefixed default; truncation is `01004`. |
 | `SQLNativeSql`, `SQLNativeSqlW` | Supported | Host-local passthrough: returns the input text unchanged (the driver has no parser or dialect contract). |
 
