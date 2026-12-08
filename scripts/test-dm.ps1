@@ -100,7 +100,10 @@ if (-not [Environment]::Is64BitProcess) {
 # --- Staged artifacts ------------------------------------------------------
 $Dll = Join-Path $RepoRoot "target\release\flex_odbc.dll"
 $SetupDll = Join-Path $RepoRoot "target\release\flex_odbc_setup.dll"
-$Config = Join-Path $RepoRoot "target\release\config\driver.properties"
+$StagedSchema = Join-Path $RepoRoot "target\release\config\setup-schema.json"
+$Sidecar = Join-Path $RepoRoot "target\debug\rust-sidecar.exe"
+# A full command line is split by the driver, so quote the path.
+$QuotedSidecar = '"' + $Sidecar + '"'
 
 # --- Registry keys ---------------------------------------------------------
 # The Driver Manager resolves driver names from HKLM ODBCINST.INI; user DSNs
@@ -113,7 +116,7 @@ $SourcesKey = Join-Path $IniRoot "ODBC Data Sources"
 $DsnKey = Join-Path $IniRoot $DsnName
 
 function Test-StagedSetup {
-    foreach ($path in @($Dll, $SetupDll, $Config)) {
+    foreach ($path in @($Dll, $SetupDll, $StagedSchema, $Sidecar)) {
         if (-not (Test-Path $path)) {
             Skip "the staged setup is missing $path; run .\scripts\build-sdk.ps1 first."
         }
@@ -163,6 +166,9 @@ function Invoke-Lifecycle {
                 New-Item -Path $DriverKey -Force | Out-Null
                 New-ItemProperty -Path $DriverKey -Name "Driver" -Value $Dll -PropertyType String -Force | Out-Null
                 New-ItemProperty -Path $DriverKey -Name "Setup" -Value $SetupDll -PropertyType String -Force | Out-Null
+                New-ItemProperty -Path $DriverKey -Name "SidecarCommand" -Value $QuotedSidecar -PropertyType String -Force | Out-Null
+                New-ItemProperty -Path $DriverKey -Name "ProtocolType" -Value "protobuf" -PropertyType String -Force | Out-Null
+                New-ItemProperty -Path $DriverKey -Name "SetupSchema" -Value $StagedSchema -PropertyType String -Force | Out-Null
                 $createdDriverKey = $true
             }
 
@@ -343,6 +349,9 @@ function Invoke-SetupSmoke {
                 New-Item -Path $DriverKey -Force | Out-Null
                 New-ItemProperty -Path $DriverKey -Name "Driver" -Value $Dll -PropertyType String -Force | Out-Null
                 New-ItemProperty -Path $DriverKey -Name "Setup" -Value $SetupDll -PropertyType String -Force | Out-Null
+                New-ItemProperty -Path $DriverKey -Name "SidecarCommand" -Value $QuotedSidecar -PropertyType String -Force | Out-Null
+                New-ItemProperty -Path $DriverKey -Name "ProtocolType" -Value "protobuf" -PropertyType String -Force | Out-Null
+                New-ItemProperty -Path $DriverKey -Name "SetupSchema" -Value $StagedSchema -PropertyType String -Force | Out-Null
                 $createdDriverKey = $true
             }
 

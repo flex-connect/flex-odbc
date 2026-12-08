@@ -7,7 +7,7 @@
 //! Layers:
 //! - [`odbc`]: C types, constants, the exported entrypoints, handles, diagnostics
 //! - [`sidecar`] + [`ipc`]: process spawn, framing, request/response
-//! - [`config`]: `driver.properties` discovery and parsing
+//! - [`config`]: the `ODBCINST.INI` driver key and its values
 //! - [`platform`]: Windows-specific helpers (module path, command-line splitting)
 
 #![allow(non_camel_case_types)]

@@ -21,9 +21,9 @@ use flex_odbc::setup::provider::SetupScope;
 use flex_odbc::setup::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
 use flex_odbc::setup::schema;
 use flex_odbc_test_harness::*;
+use flex_odbc_test_support::DriverConfigFixture;
 
 const MOCK: &str = env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar");
-const CONFIG_ENV: &str = "FLEX_ODBC_CONFIG";
 const SQLSTATE_ENV: &str = "MOCK_SIDECAR_SQLSTATE";
 const MESSAGE_ENV: &str = "MOCK_SIDECAR_MESSAGE";
 
@@ -175,31 +175,22 @@ fn a_connect_failure_maps_the_sqlstate_and_still_reaps() {
 
 #[test]
 fn a_discovery_or_spawn_failure_is_an_inline_failure() {
-    let directory = tempfile::tempdir().expect("tempdir");
     let root = TestRoot::new();
     let _root_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root.0);
 
     // Missing configuration: discovery fails, the environment is host-only,
     // and the connect path reports the stored failure.
-    let missing = directory.path().join("missing.properties");
-    let missing = missing.to_string_lossy().into_owned();
-    let config = EnvGuard::set(CONFIG_ENV, &missing);
-    let outcome = HostConnectionTester::new().test(&request());
-    assert!(matches!(outcome, TestOutcome::Failed { .. }), "{outcome:?}");
-    drop(config);
+    {
+        let _config = DriverConfigFixture::empty();
+        let outcome = HostConnectionTester::new().test(&request());
+        assert!(matches!(outcome, TestOutcome::Failed { .. }), "{outcome:?}");
+    }
 
     // An absolute command that cannot be spawned: environment allocation fails
     // with a message, not a panic.
-    let config_path = directory.path().join("driver.properties");
-    std::fs::write(
-        &config_path,
-        "implementation.cmd=C:\\does-not-exist\\flex-odbc-sidecar.exe\n\
-         protocol.type=protobuf\n\
-         ipc.mode=pipe\n",
-    )
-    .expect("write the driver config");
-    let config_path = config_path.to_string_lossy().into_owned();
-    let _config = EnvGuard::set(CONFIG_ENV, &config_path);
+    let _config = DriverConfigFixture::new();
+    _config.set("SidecarCommand", r"C:\does-not-exist\flex-odbc-sidecar.exe");
+    _config.set("ProtocolType", "protobuf");
     match HostConnectionTester::new().test(&request()) {
         TestOutcome::Failed { message, .. } => assert!(!message.is_empty()),
         other => panic!("expected an inline failure, got {other:?}"),

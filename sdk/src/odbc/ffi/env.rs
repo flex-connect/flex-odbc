@@ -1,7 +1,5 @@
 //! Environment entrypoints.
 
-#[cfg(feature = "grpc")]
-use std::path::Path;
 use std::sync::Arc;
 
 use flex_odbc_proto::{AllocEnvRequest, HelloRequest, SetEnvAttrRequest, request, response};
@@ -37,7 +35,7 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
             return Ok(());
         }
     };
-    env.set_config_base(loaded.path.parent().map(std::path::Path::to_path_buf));
+    env.set_config_base(Some(loaded.base.clone()));
 
     if loaded.config.transport_type == TransportType::Grpc {
         if !loaded.config.protocol_type.eq_ignore_ascii_case("protobuf") {
@@ -52,8 +50,7 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
         }
         #[cfg(feature = "grpc")]
         {
-            let base = loaded.path.parent().unwrap_or_else(|| Path::new(""));
-            let plan = match loaded.config.grpc_client_plan(base) {
+            let plan = match loaded.config.grpc_client_plan(&loaded.base) {
                 Ok(plan) => plan,
                 Err(error) => {
                     // Local material and credential defects are IM001, not an
@@ -106,7 +103,7 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
         .implementation_cmd
         .as_deref()
         .unwrap_or_default();
-    let spec = CommandSpec::parse(command, loaded.path.parent())
+    let spec = CommandSpec::parse(command, Some(&loaded.base))
         .map_err(|error| format!("Cannot launch the sidecar: {error}"))?;
     let timeout = loaded.config.ipc_timeout();
     let sidecar = Sidecar::spawn(&spec, timeout)
@@ -355,7 +352,11 @@ mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
 
-    use crate::config::CONFIG_PATH_ENV;
+    use crate::config::test_support::TestDriverKey;
+    use crate::config::{
+        REGISTRY_PROTOCOL_TYPE, REGISTRY_SIDECAR_COMMAND, REGISTRY_TRANSPORT_ENDPOINT,
+        REGISTRY_TRANSPORT_TYPE,
+    };
     use crate::odbc::ffi::allocation::{SQLAllocHandle, SQLFreeHandle};
 
     #[cfg(feature = "grpc")]
@@ -381,29 +382,22 @@ mod tests {
     #[cfg(feature = "grpc")]
     use crate::test_certs::TlsIdentity;
 
-    /// Sets or clears the process-global `FLEX_ODBC_CONFIG` for a test and
-    /// restores it on drop, so a panic does not leak it into the next test.
-    struct ConfigGuard;
-
-    impl ConfigGuard {
-        fn set(path: &Path) -> Self {
-            // SAFETY: the SDK tests run with --test-threads=1.
-            unsafe { std::env::set_var(CONFIG_PATH_ENV, path) };
-            Self
-        }
+    fn pipe_key(command: &Path) -> TestDriverKey {
+        let key = TestDriverKey::new();
+        key.set(
+            REGISTRY_SIDECAR_COMMAND,
+            &format!("\"{}\"", command.display()),
+        );
+        key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+        key
     }
 
-    impl Drop for ConfigGuard {
-        fn drop(&mut self) {
-            // SAFETY: as above.
-            unsafe { std::env::remove_var(CONFIG_PATH_ENV) };
-        }
-    }
-
-    fn write_config(dir: &Path, text: &str) -> PathBuf {
-        let path = dir.join("driver.properties");
-        std::fs::write(&path, text).expect("write driver.properties");
-        path
+    fn grpc_key(endpoint: &str) -> TestDriverKey {
+        let key = TestDriverKey::new();
+        key.set(REGISTRY_TRANSPORT_TYPE, "grpc");
+        key.set(REGISTRY_TRANSPORT_ENDPOINT, endpoint);
+        key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+        key
     }
 
     fn allocate_environment() -> SQLHANDLE {
@@ -431,9 +425,7 @@ mod tests {
 
     #[test]
     fn alloc_handle_env_missing_config_returns_a_handle() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let missing = temp.path().join("missing.properties");
-        let _config = ConfigGuard::set(&missing);
+        let _key = TestDriverKey::empty();
 
         let handle = allocate_environment();
         let id = handles::from_handle(handle).expect("handle");
@@ -444,15 +436,14 @@ mod tests {
 
     #[test]
     fn alloc_handle_env_missing_config_stores_im002() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let missing = temp.path().join("missing.properties");
-        let _config = ConfigGuard::set(&missing);
+        let _key = TestDriverKey::empty();
 
         let handle = allocate_environment();
         let failure = stored_state(handle).expect("stored failure");
         assert_eq!(failure.sql_state, "IM002");
+        assert!(failure.message.contains("flex-odbc"), "{}", failure.message);
         assert!(
-            failure.message.starts_with("could not read"),
+            !failure.message.contains("driver.properties"),
             "{}",
             failure.message
         );
@@ -461,12 +452,7 @@ mod tests {
 
     #[test]
     fn alloc_handle_env_invalid_property_stores_im001() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let path = write_config(
-            temp.path(),
-            "implementation.cmd=sidecar.exe\nipc.mode=pipe\n",
-        );
-        let _config = ConfigGuard::set(&path);
+        let _key = TestDriverKey::unusable();
 
         let handle = allocate_environment();
         let failure = stored_state(handle).expect("stored failure");
@@ -480,10 +466,9 @@ mod tests {
     }
 
     #[test]
-    fn alloc_handle_env_non_not_found_io_stores_im001() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        // A directory is readable as a path but cannot be read as text.
-        let _config = ConfigGuard::set(temp.path());
+    fn alloc_handle_env_typed_registry_value_stores_im001() {
+        let key = TestDriverKey::new();
+        key.set_u32(REGISTRY_SIDECAR_COMMAND, 7);
 
         let handle = allocate_environment();
         let failure = stored_state(handle).expect("stored failure");
@@ -492,13 +477,38 @@ mod tests {
     }
 
     #[test]
-    fn alloc_handle_env_unsupported_protocol_type_stores_im001() {
+    fn alloc_handle_env_flex_odbc_config_is_not_a_source() {
+        let _key = TestDriverKey::empty();
         let temp = tempfile::tempdir().expect("tempdir");
-        let path = write_config(
-            temp.path(),
-            "implementation.cmd=sidecar.exe\nprotocol.type=carrier-pigeon\nipc.mode=pipe\n",
-        );
-        let _config = ConfigGuard::set(&path);
+        let file = temp.path().join("driver.properties");
+        std::fs::write(
+            &file,
+            "implementation.cmd=sidecar.exe\nprotocol.type=protobuf\n",
+        )
+        .expect("write driver.properties");
+
+        let previous = std::env::var_os("FLEX_ODBC_CONFIG");
+        // SAFETY: the SDK tests run with --test-threads=1.
+        unsafe { std::env::set_var("FLEX_ODBC_CONFIG", &file) };
+        let handle = allocate_environment();
+        // SAFETY: as above.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("FLEX_ODBC_CONFIG", value),
+                None => std::env::remove_var("FLEX_ODBC_CONFIG"),
+            }
+        }
+
+        let failure = stored_state(handle).expect("stored failure");
+        assert_eq!(failure.sql_state, "IM002");
+        free_environment(handle);
+    }
+
+    #[test]
+    fn alloc_handle_env_unsupported_protocol_type_stores_im001() {
+        let key = TestDriverKey::new();
+        key.set(REGISTRY_SIDECAR_COMMAND, "sidecar.exe");
+        key.set(REGISTRY_PROTOCOL_TYPE, "carrier-pigeon");
 
         let handle = allocate_environment();
         let failure = stored_state(handle).expect("stored failure");
@@ -514,12 +524,7 @@ mod tests {
     #[cfg(not(feature = "grpc"))]
     #[test]
     fn grpc_config_allocates_host_only_env_with_stored_im001() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let path = write_config(
-            temp.path(),
-            "transport.type=grpc\ntransport.endpoint=https://host:443\nprotocol.type=protobuf\n",
-        );
-        let _config = ConfigGuard::set(&path);
+        let _key = grpc_key("https://host:443");
 
         let handle = allocate_environment();
         let id = handles::from_handle(handle).expect("handle");
@@ -539,13 +544,8 @@ mod tests {
     #[cfg(not(feature = "grpc"))]
     #[test]
     fn grpc_with_ipc_mode_allocates_host_only_im001() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let path = write_config(
-            temp.path(),
-            "transport.type=grpc\ntransport.endpoint=https://host:443\n\
-             protocol.type=protobuf\nipc.mode=pipe\n",
-        );
-        let _config = ConfigGuard::set(&path);
+        let key = grpc_key("https://host:443");
+        key.set("IpcMode", "pipe");
 
         let handle = allocate_environment();
         let id = handles::from_handle(handle).expect("handle");
@@ -568,12 +568,7 @@ mod tests {
     fn grpc_config_connect_reports_stored_im001() {
         use std::sync::atomic::Ordering;
 
-        let temp = tempfile::tempdir().expect("tempdir");
-        let path = write_config(
-            temp.path(),
-            "transport.type=grpc\ntransport.endpoint=https://host:443\nprotocol.type=protobuf\n",
-        );
-        let _config = ConfigGuard::set(&path);
+        let _key = grpc_key("https://host:443");
 
         let env_handle = allocate_environment();
         let mut dbc: SQLHANDLE = std::ptr::null_mut();
@@ -621,13 +616,8 @@ mod tests {
 
     #[test]
     fn grpc_non_protobuf_protocol_is_rejected_before_grpc_not_implemented() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let path = write_config(
-            temp.path(),
-            "transport.type=grpc\ntransport.endpoint=https://host:443\n\
-             protocol.type=carrier-pigeon\n",
-        );
-        let _config = ConfigGuard::set(&path);
+        let key = grpc_key("https://host:443");
+        key.set(REGISTRY_PROTOCOL_TYPE, "carrier-pigeon");
 
         let handle = allocate_environment();
         let failure = stored_state(handle).expect("stored failure");
@@ -648,36 +638,43 @@ mod tests {
         path
     }
 
-    /// Write a TLS gRPC configuration (CA, server-name override, loopback token
-    /// file) beside its `driver.properties`.
+    /// A TLS gRPC driver key (CA, server-name override, loopback token file)
+    /// whose material lives in `dir`.
     #[cfg(feature = "grpc")]
-    fn grpc_tls_config(dir: &Path, endpoint: &str, identity: &TlsIdentity) -> PathBuf {
+    fn grpc_tls_config(dir: &Path, endpoint: &str, identity: &TlsIdentity) -> TestDriverKey {
         grpc_tls_config_with_timeout(dir, endpoint, identity, None)
     }
 
-    /// Like [`grpc_tls_config`], with an optional `ipc.timeout.ms`.
+    /// Like [`grpc_tls_config`], with an optional `IpcTimeoutMs`.
     #[cfg(feature = "grpc")]
     fn grpc_tls_config_with_timeout(
         dir: &Path,
         endpoint: &str,
         identity: &TlsIdentity,
         timeout_ms: Option<u64>,
-    ) -> PathBuf {
+    ) -> TestDriverKey {
         let ca = write_material(dir, "ca.pem", identity.ca_cert.as_bytes());
         let token = write_material(dir, "token", b"env-token\n");
-        let timeout = timeout_ms
-            .map(|timeout_ms| format!("ipc.timeout.ms={timeout_ms}\n"))
-            .unwrap_or_default();
-        write_config(
-            dir,
-            &format!(
-                "transport.type=grpc\ntransport.endpoint={endpoint}\nprotocol.type=protobuf\n\
-                 transport.tls.ca={}\ntransport.tls.server_name=localhost\n\
-                 transport.token.file={}\n{timeout}",
-                ca.display(),
-                token.display()
-            ),
-        )
+        let key = grpc_key(endpoint);
+        key.set(
+            crate::config::REGISTRY_TRANSPORT_TLS_CA,
+            &ca.display().to_string(),
+        );
+        key.set(
+            crate::config::REGISTRY_TRANSPORT_TLS_SERVER_NAME,
+            "localhost",
+        );
+        key.set(
+            crate::config::REGISTRY_TRANSPORT_TOKEN_FILE,
+            &token.display().to_string(),
+        );
+        if let Some(timeout_ms) = timeout_ms {
+            key.set(
+                crate::config::REGISTRY_IPC_TIMEOUT_MS,
+                &timeout_ms.to_string(),
+            );
+        }
+        key
     }
 
     #[cfg(feature = "grpc")]
@@ -795,8 +792,7 @@ mod tests {
         );
 
         let temp = tempfile::tempdir().expect("tempdir");
-        let path = grpc_tls_config(temp.path(), server.endpoint(), &identity);
-        let _config = ConfigGuard::set(&path);
+        let _key = grpc_tls_config(temp.path(), server.endpoint(), &identity);
 
         let handle = allocate_environment();
         let id = handles::from_handle(handle).expect("handle");
@@ -821,8 +817,7 @@ mod tests {
             TestServer::start_tls(RejectingServer { reject_hello: true }, &identity, false);
 
         let temp = tempfile::tempdir().expect("tempdir");
-        let path = grpc_tls_config(temp.path(), server.endpoint(), &identity);
-        let _config = ConfigGuard::set(&path);
+        let _key = grpc_tls_config(temp.path(), server.endpoint(), &identity);
 
         let env_handle = allocate_environment();
         let env_id = handles::from_handle(env_handle).expect("handle");
@@ -882,8 +877,7 @@ mod tests {
         );
 
         let temp = tempfile::tempdir().expect("tempdir");
-        let path = grpc_tls_config(temp.path(), server.endpoint(), &identity);
-        let _config = ConfigGuard::set(&path);
+        let _key = grpc_tls_config(temp.path(), server.endpoint(), &identity);
 
         let env_handle = allocate_environment();
         let env_id = handles::from_handle(env_handle).expect("handle");
@@ -1002,9 +996,8 @@ mod tests {
         );
 
         let temp = tempfile::tempdir().expect("tempdir");
-        let path =
+        let _key =
             grpc_tls_config_with_timeout(temp.path(), server.endpoint(), &identity, Some(200));
-        let _config = ConfigGuard::set(&path);
 
         let env_handle = allocate_environment();
         let env_id = handles::from_handle(env_handle).expect("handle");
@@ -1084,17 +1077,9 @@ mod tests {
 
     #[test]
     fn explicit_pipe_transport_spawns_and_round_trips() {
-        let temp = tempfile::tempdir().expect("tempdir");
         let mock = mock_sidecar_path();
-        let path = write_config(
-            temp.path(),
-            &format!(
-                "transport.type=pipe\nimplementation.cmd=\"{}\"\nprotocol.type=protobuf\n\
-                 ipc.mode=pipe\n",
-                mock.display()
-            ),
-        );
-        let _config = ConfigGuard::set(&path);
+        let key = pipe_key(&mock);
+        key.set(REGISTRY_TRANSPORT_TYPE, "pipe");
 
         let handle = allocate_environment();
         let id = handles::from_handle(handle).expect("handle");
@@ -1119,13 +1104,12 @@ mod tests {
 
     #[test]
     fn alloc_handle_env_spawn_failure_after_valid_config_still_returns_sql_error() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let path = write_config(
-            temp.path(),
-            "implementation.cmd=C:\\definitely\\not\\here\\sidecar.exe\n\
-             protocol.type=protobuf\nipc.mode=pipe\n",
+        let key = TestDriverKey::new();
+        key.set(
+            REGISTRY_SIDECAR_COMMAND,
+            r"C:\definitely\not\here\sidecar.exe",
         );
-        let _config = ConfigGuard::set(&path);
+        key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
 
         let mut handle: SQLHANDLE = std::ptr::null_mut();
         // SAFETY: `handle` is writable; failure leaves it null.
@@ -1156,36 +1140,26 @@ mod tests {
 
     #[test]
     fn config_failure_does_not_poison_a_later_env() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let missing = temp.path().join("missing.properties");
-        {
-            let _config = ConfigGuard::set(&missing);
+        let failed = {
+            let _failed_key = TestDriverKey::empty();
             let failed = allocate_environment();
             let failure = stored_state(failed).expect("stored failure");
             assert_eq!(failure.sql_state, "IM002");
+            failed
+        };
 
-            {
-                let mock = mock_sidecar_path();
-                let valid = write_config(
-                    temp.path(),
-                    &format!(
-                        "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-                        mock.display()
-                    ),
-                );
-                let _valid_config = ConfigGuard::set(&valid);
-                let healthy = allocate_environment();
-                let id = handles::from_handle(healthy).expect("handle");
-                let env = handles::get_env(id).expect("env");
-                assert!(handles::lock(&env.sidecar).is_some());
-                assert!(stored_state(healthy).is_none());
-                free_environment(healthy);
-            }
+        let mock = mock_sidecar_path();
+        let _valid_key = pipe_key(&mock);
+        let healthy = allocate_environment();
+        let id = handles::from_handle(healthy).expect("handle");
+        let env = handles::get_env(id).expect("env");
+        assert!(handles::lock(&env.sidecar).is_some());
+        assert!(stored_state(healthy).is_none());
+        free_environment(healthy);
 
-            let failure = stored_state(failed).expect("stored failure");
-            assert_eq!(failure.sql_state, "IM002");
-            free_environment(failed);
-        }
+        let failure = stored_state(failed).expect("stored failure");
+        assert_eq!(failure.sql_state, "IM002");
+        free_environment(failed);
     }
 
     #[test]
@@ -1247,9 +1221,7 @@ mod tests {
 
     #[test]
     fn set_env_attr_version_on_config_failed_env_succeeds_locally() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let missing = temp.path().join("missing.properties");
-        let _config = ConfigGuard::set(&missing);
+        let _key = TestDriverKey::empty();
         let handle = allocate_environment();
 
         // SAFETY: valid handle and value pointer.
@@ -1273,9 +1245,7 @@ mod tests {
 
     #[test]
     fn set_env_attr_invalid_version_on_config_failed_env_is_hy024() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let missing = temp.path().join("missing.properties");
-        let _config = ConfigGuard::set(&missing);
+        let _key = TestDriverKey::empty();
         let handle = allocate_environment();
 
         // SAFETY: valid handle; the value is rejected before use.
@@ -1293,9 +1263,7 @@ mod tests {
 
     #[test]
     fn set_env_attr_unknown_attribute_on_config_failed_env_is_hy092() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let missing = temp.path().join("missing.properties");
-        let _config = ConfigGuard::set(&missing);
+        let _key = TestDriverKey::empty();
         let handle = allocate_environment();
 
         // SAFETY: valid handle; the attribute is rejected before use.
@@ -1313,16 +1281,8 @@ mod tests {
 
     #[test]
     fn set_env_attr_version_on_valid_env_still_round_trips() {
-        let temp = tempfile::tempdir().expect("tempdir");
         let mock = mock_sidecar_path();
-        let path = write_config(
-            temp.path(),
-            &format!(
-                "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-                mock.display()
-            ),
-        );
-        let _config = ConfigGuard::set(&path);
+        let _key = pipe_key(&mock);
         let handle = allocate_environment();
 
         // SAFETY: valid handle and value pointer.

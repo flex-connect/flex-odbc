@@ -208,42 +208,19 @@ pub unsafe extern "system" fn SQLFreeHandle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
-    use crate::config::CONFIG_PATH_ENV;
+    use crate::config::test_support::TestDriverKey;
 
-    /// Sets the process-global `FLEX_ODBC_CONFIG` for a test and clears it on
-    /// drop, so a panic does not leak it into the next test.
-    struct ConfigGuard;
-
-    impl ConfigGuard {
-        fn set(path: &Path) -> Self {
-            // SAFETY: the SDK tests run with --test-threads=1.
-            unsafe { std::env::set_var(CONFIG_PATH_ENV, path) };
-            Self
-        }
-    }
-
-    impl Drop for ConfigGuard {
-        fn drop(&mut self) {
-            // SAFETY: as above.
-            unsafe { std::env::remove_var(CONFIG_PATH_ENV) };
-        }
-    }
-
-    fn config_failed_environment() -> (tempfile::TempDir, SQLHANDLE) {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let missing = temp.path().join("missing.properties");
-        let _config = ConfigGuard::set(&missing);
+    fn config_failed_environment() -> (TestDriverKey, SQLHANDLE) {
+        let key = TestDriverKey::empty();
         let mut handle: SQLHANDLE = std::ptr::null_mut();
         // SAFETY: `handle` is writable and the input handle is null.
         assert_eq!(
             unsafe { SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &mut handle) },
             SQL_SUCCESS
         );
-        // The guard has cleared `FLEX_ODBC_CONFIG`; the environment keeps the
-        // failure it recorded during allocation.
-        (temp, handle)
+        // The environment keeps the failure it recorded during allocation.
+        (key, handle)
     }
 
     fn allocate_dbc(env: SQLHANDLE) -> SQLHANDLE {

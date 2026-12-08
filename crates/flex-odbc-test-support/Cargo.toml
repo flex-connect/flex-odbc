@@ -9,3 +9,16 @@ description = "Test-only helpers shared by the flex-odbc ABI and harness tests"
 
 [lib]
 name = "flex_odbc_test_support"
+# The helpers are exercised through integration tests; the lib target itself
+# has no unit-test harness.
+test = false
+
+[dependencies]
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Registry",
+] }

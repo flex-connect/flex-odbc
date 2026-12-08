@@ -6,8 +6,8 @@
 //! `flex-odbc-test-harness` binary by anyone implementing a sidecar.
 //!
 //! Each test binary runs a single test, so the process-global environment
-//! variables (`FLEX_ODBC_CONFIG`, `MOCK_SIDECAR_*`) cannot race with another
-//! test in the same process.
+//! variables (`FLEX_ODBC_ODBCINST_ROOT`, `MOCK_SIDECAR_*`) cannot race with
+//! another test in the same process.
 
 // The wrappers take ODBC handles as raw pointers and assume the caller passes
 // handles obtained from this harness; that contract is what keeps the test code
@@ -20,7 +20,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use flex_odbc_test_support::EnvGuard;
+use flex_odbc_test_support::{DriverConfigFixture, EnvGuard};
 use libloading::Library;
 
 pub mod dm;
@@ -82,11 +82,11 @@ pub fn configured_sidecar_commands() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A temporary `driver.properties` plus the mock's report/pid files.
+/// A temporary driver key plus the mock's report/pid files.
 pub struct SidecarConfig {
     env: EnvGuard,
     _temp: tempfile::TempDir,
-    pub config: PathBuf,
+    _config: DriverConfigFixture,
     pub report: PathBuf,
     pub pidfile: PathBuf,
 }
@@ -96,12 +96,12 @@ impl SidecarConfig {
         Self::from_command(&format!("\"{}\"", executable.display()))
     }
 
-    /// Like [`SidecarConfig::new`], with an explicit `ipc.timeout.ms`.
+    /// Like [`SidecarConfig::new`], with an explicit `IpcTimeoutMs`.
     pub fn new_with_timeout(executable: &Path, timeout_ms: u64) -> Self {
         Self::from_command_with_timeout(&format!("\"{}\"", executable.display()), Some(timeout_ms))
     }
 
-    /// Use a full command line as `implementation.cmd`.
+    /// Use a full command line as `SidecarCommand`.
     ///
     /// This allows sidecars that are launched through a runtime, such as
     /// `java -jar …` or `dotnet … CSharpSidecar.dll`.
@@ -109,16 +109,15 @@ impl SidecarConfig {
         Self::from_command_with_timeout(command, None)
     }
 
-    /// Like [`SidecarConfig::from_command`], with an explicit `ipc.timeout.ms`.
+    /// Like [`SidecarConfig::from_command`], with an explicit `IpcTimeoutMs`.
     pub fn from_command_with_timeout(command: &str, timeout_ms: Option<u64>) -> Self {
         let temp = tempfile::tempdir().expect("tempdir");
-        let config = temp.path().join("driver.properties");
-        let mut text =
-            format!("implementation.cmd={command}\nprotocol.type=protobuf\nipc.mode=pipe\n");
-        if let Some(timeout_ms) = timeout_ms {
-            text.push_str(&format!("ipc.timeout.ms={timeout_ms}\n"));
-        }
-        std::fs::write(&config, text).expect("write driver.properties");
+        let config = match timeout_ms {
+            Some(timeout_ms) => {
+                DriverConfigFixture::with_sidecar_command_and_timeout(command, timeout_ms)
+            }
+            None => DriverConfigFixture::with_sidecar_command(command),
+        };
 
         let report = temp.path().join("report.txt");
         let pidfile = temp.path().join("pid.txt");
@@ -126,7 +125,6 @@ impl SidecarConfig {
         // Spawned sidecars inherit these variables. The mock ignores the
         // report/pid variables if it does not write them.
         let env = EnvGuard::new();
-        env.set("FLEX_ODBC_CONFIG", &config);
         env.set("MOCK_SIDECAR_REPORT", &report);
         env.set("MOCK_SIDECAR_PIDFILE", &pidfile);
         env.set(SAMPLE_DATA_ENV, query_baselines::data_dir());
@@ -150,9 +148,25 @@ impl SidecarConfig {
         Self {
             env,
             _temp: temp,
-            config,
+            _config: config,
             report,
             pidfile,
+        }
+    }
+
+    /// The fixture's temporary directory, for setup schemas and material.
+    pub fn dir(&self) -> &Path {
+        self._config.dir()
+    }
+
+    /// Set `SetupSchema` and `SetupProvider` on the driver key.
+    pub fn set_setup(&self, schema: Option<&Path>, provider: Option<&str>) {
+        if let Some(schema) = schema {
+            self._config
+                .set("SetupSchema", &schema.display().to_string());
+        }
+        if let Some(provider) = provider {
+            self._config.set("SetupProvider", provider);
         }
     }
 

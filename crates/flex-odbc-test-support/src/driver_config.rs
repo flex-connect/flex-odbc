@@ -1,0 +1,292 @@
+//! A throwaway `HKCU` ODBCINST.INI base for tests.
+//!
+//! The fixture creates a unique `HKCU\SOFTWARE\FlexOdbcTests\...` tree with a
+//! `flex-odbc` driver subkey, points `FLEX_ODBC_ODBCINST_ROOT` at it, holds a
+//! process-wide lock, and deletes the tree and restores the environment on
+//! drop. It needs no elevation and mirrors the SDK's test-only driver key.
+
+use std::cell::Cell;
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WOW64_64KEY, KEY_WRITE, REG_DWORD, REG_SZ, RegCloseKey,
+    RegCreateKeyExW, RegDeleteKeyExW, RegDeleteTreeW, RegSetValueExW,
+};
+
+use crate::EnvGuard;
+
+/// The test/deployment registry-base override, relative to `HKCU`.
+pub const ODBCINST_ROOT_ENV: &str = "FLEX_ODBC_ODBCINST_ROOT";
+
+/// The registered driver name.
+pub const DRIVER_NAME: &str = "flex-odbc";
+
+const TEST_ROOT: &str = r"SOFTWARE\FlexOdbcTests";
+
+/// Serializes every fixture in this process. Tests run with
+/// `--test-threads=1`, and this lock keeps a binary that does not honor that
+/// flag from racing the process-global environment.
+static LOCK: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    /// How many fixtures this thread holds. Only the outermost one holds
+    /// `LOCK`, so a test that keeps two fixtures alive on one thread does not
+    /// deadlock; the environment stays last-fixture-wins.
+    static LOCK_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Take `LOCK` for the outermost live fixture on this thread, and count a
+/// nested fixture without blocking.
+fn acquire_lock() -> Option<MutexGuard<'static, ()>> {
+    LOCK_DEPTH.with(|depth| {
+        let held = depth.get();
+        depth.set(held + 1);
+        if held == 0 {
+            Some(LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+        } else {
+            None
+        }
+    })
+}
+
+/// A writable registry key, closed on drop.
+struct Key(HKEY);
+
+impl Drop for Key {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from `RegCreateKeyExW` and is closed once.
+        unsafe { RegCloseKey(self.0) };
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    OsStr::new(text)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+/// Create `path` under `HKEY_CURRENT_USER`, one component at a time, and return
+/// the leaf key open for reading and writing.
+fn create_key(path: &str) -> Result<Key, WIN32_ERROR> {
+    let mut current = HKEY_CURRENT_USER;
+    let mut leaf: Option<Key> = None;
+    for component in path.split('\\').filter(|component| !component.is_empty()) {
+        let component = wide(component);
+        let mut key: HKEY = std::ptr::null_mut();
+        let mut disposition = 0u32;
+        // SAFETY: `component` is NUL-terminated, the class and security
+        // pointers are null, and `key`/`disposition` are writable.
+        let status = unsafe {
+            RegCreateKeyExW(
+                current,
+                component.as_ptr(),
+                0,
+                std::ptr::null(),
+                0,
+                KEY_READ | KEY_WRITE | KEY_WOW64_64KEY,
+                std::ptr::null(),
+                &mut key,
+                &mut disposition,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(status);
+        }
+        leaf = Some(Key(key));
+        current = key;
+    }
+    leaf.ok_or(ERROR_FILE_NOT_FOUND)
+}
+
+fn set_value(key: &Key, name: &str, kind: u32, data: &[u8]) -> Result<(), WIN32_ERROR> {
+    let name = wide(name);
+    // SAFETY: `name` is NUL-terminated and `data` is a buffer of `data.len()`.
+    let status = unsafe {
+        RegSetValueExW(
+            key.0,
+            name.as_ptr(),
+            0,
+            kind,
+            data.as_ptr(),
+            data.len() as u32,
+        )
+    };
+    if status == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(status)
+    }
+}
+
+fn delete_tree(path: &str) {
+    let path = wide(path);
+    // SAFETY: `path` is NUL-terminated and the hive is valid.
+    let status = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, path.as_ptr()) };
+    if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND {
+        // SAFETY: as above; the leaf no longer has subkeys.
+        unsafe { RegDeleteKeyExW(HKEY_CURRENT_USER, path.as_ptr(), KEY_WOW64_64KEY, 0) };
+    }
+}
+
+/// Map a former property key to its registry value name.
+pub fn registry_value_name(property: &str) -> Option<&'static str> {
+    Some(match property {
+        "implementation.cmd" => "SidecarCommand",
+        "protocol.type" => "ProtocolType",
+        "transport.type" => "TransportType",
+        "transport.endpoint" => "TransportEndpoint",
+        "transport.tls.ca" => "TransportTlsCa",
+        "transport.tls.cert" => "TransportTlsCert",
+        "transport.tls.key" => "TransportTlsKey",
+        "transport.tls.server_name" => "TransportTlsServerName",
+        "transport.token.file" => "TransportTokenFile",
+        "ipc.timeout.ms" => "IpcTimeoutMs",
+        "setup.schema" => "SetupSchema",
+        "setup.provider" => "SetupProvider",
+        _ => return None,
+    })
+}
+
+/// A temporary driver key plus its environment and lock guard.
+pub struct DriverConfigFixture {
+    // Declared first so the environment is restored before the lock releases.
+    _env: EnvGuard,
+    _lock: Option<MutexGuard<'static, ()>>,
+    base: String,
+    key: Option<Key>,
+    dir: tempfile::TempDir,
+}
+
+impl DriverConfigFixture {
+    /// A base with a writable `flex-odbc` driver subkey and no values.
+    pub fn new() -> Self {
+        Self::create(true)
+    }
+
+    /// A base with no `flex-odbc` driver subkey.
+    pub fn empty() -> Self {
+        Self::create(false)
+    }
+
+    /// A key that loads but is unusable: `SidecarCommand` only.
+    pub fn unusable() -> Self {
+        let fixture = Self::new();
+        fixture.set("SidecarCommand", "sidecar.exe");
+        fixture
+    }
+
+    /// A base whose `flex-odbc` key runs the quoted `command` path over
+    /// protobuf.
+    pub fn with_sidecar(command: &Path) -> Self {
+        Self::with_sidecar_command(&format!("\"{}\"", command.display()))
+    }
+
+    /// Like [`DriverConfigFixture::with_sidecar`], with `IpcTimeoutMs`.
+    pub fn with_sidecar_and_timeout(command: &Path, timeout_ms: u64) -> Self {
+        Self::with_sidecar_command_and_timeout(&format!("\"{}\"", command.display()), timeout_ms)
+    }
+
+    /// A base whose `flex-odbc` key runs the full `command` line over protobuf.
+    pub fn with_sidecar_command(command: &str) -> Self {
+        let fixture = Self::new();
+        fixture.set("SidecarCommand", command);
+        fixture.set("ProtocolType", "protobuf");
+        fixture
+    }
+
+    /// Like [`DriverConfigFixture::with_sidecar_command`], with `IpcTimeoutMs`.
+    pub fn with_sidecar_command_and_timeout(command: &str, timeout_ms: u64) -> Self {
+        let fixture = Self::with_sidecar_command(command);
+        fixture.set("IpcTimeoutMs", &timeout_ms.to_string());
+        fixture
+    }
+
+    fn create(create_driver: bool) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let lock = acquire_lock();
+        let base = format!(
+            r"{}\fixture-{}-{}",
+            TEST_ROOT,
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let env = EnvGuard::new();
+        env.set(ODBCINST_ROOT_ENV, &base);
+
+        let key = if create_driver {
+            Some(
+                create_key(&format!(r"{}\{}", base, DRIVER_NAME))
+                    .expect("create the HKCU test driver key"),
+            )
+        } else {
+            create_key(&base).expect("create the HKCU test base");
+            None
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        Self {
+            _env: env,
+            _lock: lock,
+            base,
+            key,
+            dir,
+        }
+    }
+
+    /// Write a `REG_SZ` value under the driver key.
+    pub fn set(&self, name: &str, value: &str) {
+        let key = self.key.as_ref().expect("the fixture driver key is open");
+        let data: Vec<u8> = OsStr::new(value)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        set_value(key, name, REG_SZ, &data)
+            .unwrap_or_else(|code| panic!("write registry value {name}: Windows error {code}"));
+    }
+
+    /// Write a `REG_DWORD` value under the driver key.
+    pub fn set_u32(&self, name: &str, value: u32) {
+        let key = self.key.as_ref().expect("the fixture driver key is open");
+        set_value(key, name, REG_DWORD, &value.to_le_bytes())
+            .unwrap_or_else(|code| panic!("write registry value {name}: Windows error {code}"));
+    }
+
+    /// Write a former dotted property key by its registry value name.
+    pub fn set_property(&self, property: &str, value: &str) {
+        let name = registry_value_name(property)
+            .unwrap_or_else(|| panic!("unknown former property key {property}"));
+        self.set(name, value);
+    }
+
+    /// A directory the test may use for setup schemas and material files.
+    pub fn dir(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// The registry path relative to `HKCU`.
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+}
+
+impl Default for DriverConfigFixture {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for DriverConfigFixture {
+    fn drop(&mut self) {
+        self.key.take();
+        delete_tree(&self.base);
+        LOCK_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}

@@ -11,7 +11,6 @@ fn run(args: &[&str]) -> Output {
     Command::new(HARNESS)
         .args(args)
         .env_remove("FLEX_ODBC_CONFORMANCE_SIDECARS")
-        .env_remove("FLEX_ODBC_CONFIG")
         .output()
         .expect("run the harness binary")
 }

@@ -269,7 +269,7 @@ fn replay(args: ReplayArgs) -> Result<(), String> {
 
     let mut failed = false;
     for command in &sidecars {
-        // The config sets FLEX_ODBC_CONFIG/FLEX_ODBC_SAMPLE_DATA and is
+        // The config sets FLEX_ODBC_ODBCINST_ROOT/FLEX_ODBC_SAMPLE_DATA and is
         // dropped (clearing them) before the next sidecar starts.
         let _config = SidecarConfig::from_command(command);
         let mut backend = if let Some(dll) = &args.dll {

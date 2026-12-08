@@ -1,10 +1,10 @@
 //! gRPC transport configuration: the endpoint grammar, host classification,
 //! and the resolved client plan.
 //!
-//! Parsing is feature-neutral: a `grpc` configuration's `transport.endpoint`
-//! is validated when the property file is parsed, in every build. Reading TLS
-//! material and resolving the bearer token happens at `SQLAllocHandle(ENV)`
-//! and only in the `grpc` feature build (ADR 0008 §10).
+//! Parsing is feature-neutral: a `grpc` configuration's `TransportEndpoint` is
+//! validated when the driver key is loaded, in every build. Reading TLS
+//! material and the bearer token happens at `SQLAllocHandle(ENV)` and only in
+//! the `grpc` feature build (ADR 0008 §10).
 
 use std::fmt;
 use std::net::{IpAddr, Ipv6Addr};
@@ -245,10 +245,7 @@ mod plan {
     use std::net::ToSocketAddrs;
     use std::path::{Path, PathBuf};
 
-    use crate::config::{
-        DriverConfig, PROPERTY_TRANSPORT_TOKEN, PROPERTY_TRANSPORT_TOKEN_ENV,
-        PROPERTY_TRANSPORT_TOKEN_FILE,
-    };
+    use crate::config::{DriverConfig, PROPERTY_TRANSPORT_TOKEN_FILE};
     use crate::error::ConfigError;
     use crate::secret::Secret;
 
@@ -312,19 +309,7 @@ mod plan {
         }
 
         if classification.loopback {
-            // Applicability is checked per key, before precedence selection: a
-            // loopback endpoint may not read a token from the general
-            // environment block or a literal property value.
-            if auth.token_env.is_some() {
-                return Err(ConfigError::InapplicableLoopbackTokenSource {
-                    property: PROPERTY_TRANSPORT_TOKEN_ENV,
-                });
-            }
-            if auth.token.is_some() {
-                return Err(ConfigError::InapplicableLoopbackTokenSource {
-                    property: PROPERTY_TRANSPORT_TOKEN,
-                });
-            }
+            // The file is the only token source, and it is acceptable here.
             if !has_mtls && auth.token_file.is_none() {
                 return Err(ConfigError::LoopbackCredentialRequired {
                     endpoint: endpoint.to_string(),
@@ -348,27 +333,14 @@ mod plan {
             Some(path) => Some(read_pem_key(&resolve_path(base, path))?),
             None => None,
         };
-        let token_source = auth.token_source();
-        let token = match token_source {
-            Some(crate::config::TokenSource::File) => Some(read_token_file(&resolve_path(
-                base,
-                auth.token_file.as_ref().expect("selected"),
-            ))?),
-            Some(crate::config::TokenSource::Env) => Some(read_token_env(
-                auth.token_env.as_deref().expect("selected"),
-            )?),
-            Some(crate::config::TokenSource::Literal) => {
-                let token = auth.token.as_ref().expect("selected").expose().clone();
-                validate_token(&token, PROPERTY_TRANSPORT_TOKEN)?;
-                Some(Secret::new(token))
-            }
+        let token = match &auth.token_file {
+            Some(path) => Some(read_token_file(&resolve_path(base, path))?),
             None => None,
         };
-        let token_property = token_source.map(|source| match source {
-            crate::config::TokenSource::File => PROPERTY_TRANSPORT_TOKEN_FILE,
-            crate::config::TokenSource::Env => PROPERTY_TRANSPORT_TOKEN_ENV,
-            crate::config::TokenSource::Literal => PROPERTY_TRANSPORT_TOKEN,
-        });
+        let token_property = auth
+            .token_file
+            .as_ref()
+            .map(|_| PROPERTY_TRANSPORT_TOKEN_FILE);
 
         Ok(GrpcClientPlan {
             uri_host,
@@ -526,18 +498,6 @@ mod plan {
         bytes
     }
 
-    fn read_token_env(name: &str) -> Result<Secret<String>, ConfigError> {
-        match std::env::var(name) {
-            Ok(value) if !value.is_empty() => {
-                validate_token(&value, PROPERTY_TRANSPORT_TOKEN_ENV)?;
-                Ok(Secret::new(value))
-            }
-            _ => Err(ConfigError::UnsetTokenEnvironment {
-                name: name.to_owned(),
-            }),
-        }
-    }
-
     /// A token is a legal gRPC metadata value: non-empty, visible ASCII, or
     /// horizontal tab.
     fn validate_token(value: &str, property: &'static str) -> Result<(), ConfigError> {
@@ -677,17 +637,11 @@ mod tests {
         use super::*;
         use std::path::{Path, PathBuf};
 
-        use crate::config::DriverConfig;
+        use crate::config::{DriverConfig, GrpcAuthKeys};
         use crate::test_certs::TlsIdentity;
 
-        fn config(text: &str) -> DriverConfig {
-            DriverConfig::parse(text).unwrap_or_else(|error| panic!("parse: {error}"))
-        }
-
-        fn grpc_config(endpoint: &str, extra: &str) -> DriverConfig {
-            config(&format!(
-                "transport.type=grpc\ntransport.endpoint={endpoint}\nprotocol.type=protobuf\n{extra}"
-            ))
+        fn grpc_config(endpoint: &str, auth: GrpcAuthKeys) -> DriverConfig {
+            DriverConfig::test_grpc(endpoint, auth)
         }
 
         fn write(dir: &Path, name: &str, contents: &[u8]) -> PathBuf {
@@ -709,7 +663,7 @@ mod tests {
         #[test]
         fn loopback_requires_a_credential() {
             let temp = tempfile::tempdir().expect("tempdir");
-            let config = grpc_config("https://127.0.0.1:9", "");
+            let config = grpc_config("https://127.0.0.1:9", GrpcAuthKeys::default());
             let error = config
                 .grpc_client_plan(temp.path())
                 .expect_err("anonymous loopback");
@@ -721,55 +675,9 @@ mod tests {
         }
 
         #[test]
-        fn loopback_rejects_env_and_literal_tokens() {
+        fn remote_requires_mutual_tls_and_accepts_the_file_token() {
             let temp = tempfile::tempdir().expect("tempdir");
-            let token = write(temp.path(), "token", b"loopback-token\n");
-
-            let env_config = grpc_config(
-                "https://127.0.0.1:9",
-                &format!(
-                    "transport.token.file={}\ntransport.token.env=UNUSED_TOKEN_VAR\n",
-                    token.display()
-                ),
-            );
-            assert!(matches!(
-                env_config.grpc_client_plan(temp.path()),
-                Err(ConfigError::InapplicableLoopbackTokenSource {
-                    property: "transport.token.env"
-                })
-            ));
-
-            let literal_config = grpc_config(
-                "https://127.0.0.1:9",
-                &format!(
-                    "transport.token.file={}\ntransport.token=literal\n",
-                    token.display()
-                ),
-            );
-            assert!(matches!(
-                literal_config.grpc_client_plan(temp.path()),
-                Err(ConfigError::InapplicableLoopbackTokenSource {
-                    property: "transport.token"
-                })
-            ));
-
-            let file_config = grpc_config(
-                "https://127.0.0.1:9",
-                &format!("transport.token.file={}\n", token.display()),
-            );
-            let plan = file_config
-                .grpc_client_plan(temp.path())
-                .expect("the file source is accepted");
-            assert_eq!(
-                plan.token.as_ref().expect("token").expose().as_str(),
-                "loopback-token"
-            );
-        }
-
-        #[test]
-        fn remote_requires_mutual_tls() {
-            let temp = tempfile::tempdir().expect("tempdir");
-            let error = grpc_config("https://example.com", "")
+            let error = grpc_config("https://example.com", GrpcAuthKeys::default())
                 .grpc_client_plan(temp.path())
                 .expect_err("remote without mTLS");
             assert!(matches!(error, ConfigError::RemoteMutualTlsRequired { .. }));
@@ -778,43 +686,21 @@ mod tests {
             let identity = TlsIdentity::generate();
             write_identity(temp.path(), &identity);
             let token = write(temp.path(), "token", b"remote-token\n");
-            let env_config = grpc_config(
+            let config = grpc_config(
                 "https://example.com",
-                &format!(
-                    "transport.tls.cert={}\ntransport.tls.key={}\ntransport.token.file={}\n\
-                     transport.token.env=PATH_TOKEN_VAR\n",
-                    temp.path().join("client.pem").display(),
-                    temp.path().join("client.key").display(),
-                    token.display()
-                ),
+                GrpcAuthKeys {
+                    cert: Some(temp.path().join("client.pem")),
+                    key: Some(temp.path().join("client.key")),
+                    token_file: Some(token),
+                    ..GrpcAuthKeys::default()
+                },
             );
-            // SAFETY: the SDK tests run with --test-threads=1.
-            unsafe { std::env::set_var("PATH_TOKEN_VAR", "env-token") };
-            let plan = env_config
+            let plan = config
                 .grpc_client_plan(temp.path())
                 .expect("remote with mTLS");
-            // The file outranks the environment.
             assert_eq!(
                 plan.token.as_ref().expect("token").expose().as_str(),
                 "remote-token"
-            );
-            // SAFETY: as above.
-            unsafe { std::env::remove_var("PATH_TOKEN_VAR") };
-
-            let literal_config = grpc_config(
-                "https://example.com",
-                &format!(
-                    "transport.tls.cert={}\ntransport.tls.key={}\ntransport.token=literal\n",
-                    temp.path().join("client.pem").display(),
-                    temp.path().join("client.key").display()
-                ),
-            );
-            let plan = literal_config
-                .grpc_client_plan(temp.path())
-                .expect("remote with a literal token");
-            assert_eq!(
-                plan.token.as_ref().expect("token").expose().as_str(),
-                "literal"
             );
         }
 
@@ -824,7 +710,10 @@ mod tests {
             let token = write(temp.path(), "token", b" \t token-123 \r\nsecond line\n");
             let config = grpc_config(
                 "https://127.0.0.1:9",
-                &format!("transport.token.file={}\n", token.display()),
+                GrpcAuthKeys {
+                    token_file: Some(token),
+                    ..GrpcAuthKeys::default()
+                },
             );
             let plan = config
                 .grpc_client_plan(temp.path())
@@ -836,67 +725,7 @@ mod tests {
         }
 
         #[test]
-        fn selected_token_source_does_not_fall_through() {
-            let temp = tempfile::tempdir().expect("tempdir");
-            let identity = TlsIdentity::generate();
-            write_identity(temp.path(), &identity);
-            let base = format!(
-                "transport.tls.cert={}\ntransport.tls.key={}\n",
-                temp.path().join("client.pem").display(),
-                temp.path().join("client.key").display()
-            );
-
-            let missing = temp.path().join("missing-token");
-            let config = grpc_config(
-                "https://example.com",
-                &format!(
-                    "{base}transport.token.file={}\ntransport.token.env=TOKEN_FALLTHROUGH\n\
-                     transport.token=literal\n",
-                    missing.display()
-                ),
-            );
-            assert!(matches!(
-                config.grpc_client_plan(temp.path()),
-                Err(ConfigError::UnreadableMaterial { .. })
-            ));
-
-            let empty = write(temp.path(), "empty-token", b"\n");
-            let config = grpc_config(
-                "https://example.com",
-                &format!(
-                    "{base}transport.token.file={}\ntransport.token.env=TOKEN_FALLTHROUGH\n\
-                     transport.token=literal\n",
-                    empty.display()
-                ),
-            );
-            assert!(matches!(
-                config.grpc_client_plan(temp.path()),
-                Err(ConfigError::EmptyTokenFile { .. })
-            ));
-
-            // SAFETY: the SDK tests run with --test-threads=1.
-            unsafe { std::env::remove_var("TOKEN_FALLTHROUGH") };
-            let config = grpc_config(
-                "https://example.com",
-                &format!("{base}transport.token.env=TOKEN_FALLTHROUGH\ntransport.token=literal\n"),
-            );
-            assert!(matches!(
-                config.grpc_client_plan(temp.path()),
-                Err(ConfigError::UnsetTokenEnvironment { .. })
-            ));
-
-            // SAFETY: as above.
-            unsafe { std::env::set_var("TOKEN_FALLTHROUGH", "") };
-            assert!(matches!(
-                config.grpc_client_plan(temp.path()),
-                Err(ConfigError::UnsetTokenEnvironment { .. })
-            ));
-            // SAFETY: as above.
-            unsafe { std::env::remove_var("TOKEN_FALLTHROUGH") };
-        }
-
-        #[test]
-        fn relative_material_paths_resolve_against_the_config_directory() {
+        fn relative_material_paths_resolve_against_the_base_directory() {
             let temp = tempfile::tempdir().expect("tempdir");
             let identity = TlsIdentity::generate();
             write_identity(temp.path(), &identity);
@@ -904,12 +733,16 @@ mod tests {
 
             let config = grpc_config(
                 "https://example.com",
-                "transport.tls.cert=client.pem\ntransport.tls.key=client.key\n\
-                 transport.token.file=token\n",
+                GrpcAuthKeys {
+                    cert: Some(PathBuf::from("client.pem")),
+                    key: Some(PathBuf::from("client.key")),
+                    token_file: Some(PathBuf::from("token")),
+                    ..GrpcAuthKeys::default()
+                },
             );
             let plan = config
                 .grpc_client_plan(temp.path())
-                .expect("relative paths resolve against the config directory");
+                .expect("relative paths resolve against the base directory");
             assert!(plan.cert_pem.is_some());
             assert!(plan.key_pem.is_some());
             assert_eq!(
@@ -927,11 +760,11 @@ mod tests {
 
             let config = grpc_config(
                 "https://example.com",
-                &format!(
-                    "transport.tls.cert={}\ntransport.tls.key={}\n",
-                    bad.display(),
-                    temp.path().join("client.key").display()
-                ),
+                GrpcAuthKeys {
+                    cert: Some(bad),
+                    key: Some(temp.path().join("client.key")),
+                    ..GrpcAuthKeys::default()
+                },
             );
             let error = config
                 .grpc_client_plan(temp.path())
@@ -952,11 +785,11 @@ mod tests {
 
             let config = grpc_config(
                 "https://example.com",
-                &format!(
-                    "transport.tls.cert={}\ntransport.tls.key={}\n",
-                    empty.display(),
-                    temp.path().join("client.key").display()
-                ),
+                GrpcAuthKeys {
+                    cert: Some(empty),
+                    key: Some(temp.path().join("client.key")),
+                    ..GrpcAuthKeys::default()
+                },
             );
             assert!(matches!(
                 config.grpc_client_plan(temp.path()),
@@ -977,11 +810,11 @@ mod tests {
 
             let config = grpc_config(
                 "https://example.com",
-                &format!(
-                    "transport.tls.cert={}\ntransport.tls.key={}\n",
-                    temp.path().join("client.pem").display(),
-                    bad.display()
-                ),
+                GrpcAuthKeys {
+                    cert: Some(temp.path().join("client.pem")),
+                    key: Some(bad),
+                    ..GrpcAuthKeys::default()
+                },
             );
             assert!(matches!(
                 config.grpc_client_plan(temp.path()),
