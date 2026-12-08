@@ -94,9 +94,10 @@ capture/host deviations recorded in `docs/deferred.md`.
   `flex-odbc` → `target\release\flex_odbc.dll` and DSN `flex-odbc-trace`
   (HKLM). The legacy `sql_docker_container` user DSN uses `SQLSRV32.dll` — that
   driver has no `Encrypt`/`TrustServerCertificate` options; do not add them.
-- **Sidecar config:** `%TEMP%\flex-trace\driver.properties` points at
-  `target\debug\rust-sidecar.exe`; direct replay sets
-  `FLEX_ODBC_CONFIG`/`FLEX_ODBC_SAMPLE_DATA` via `SidecarConfig`.
+- **Sidecar config:** the driver key's `SidecarCommand` points at
+  `target\debug\rust-sidecar.exe`; direct replay creates a throwaway HKCU driver
+  key and sets `FLEX_ODBC_ODBCINST_ROOT`/`FLEX_ODBC_SAMPLE_DATA` via
+  `SidecarConfig`. There is no `driver.properties`.
 - **Raw Power BI trace:** `%TEMP%\SQL.LOG` (11.5 MB, local, not committed). The
   final Import sessions are `7250-48a4` (orders) and `18f4-66cc` (customers).
   The checked-in fixture is derived from it.

@@ -4,13 +4,13 @@
 process per ODBC environment and talks to it over length-prefixed protobuf
 frames on stdin/stdout.
 
-`transport.type` selects the transport: `pipe` (the default when absent) or
+`TransportType` selects the transport: `pipe` (the default when absent) or
 `grpc`. A default build compiles the pipe only; a `grpc` configuration
-connects `transport.endpoint` when the `flex-odbc` crate is built with the
+connects `TransportEndpoint` when the `flex-odbc` crate is built with the
 `grpc` feature, and otherwise parses and validates but stores `IM001` at
 environment allocation (ADR 0007). A `pipe` configuration requires
-`implementation.cmd` and `protocol.type`; `ipc.mode` is not a configuration key
-and is ignored if present. `ipc.timeout.ms` (default 30000, `0` =
+`SidecarCommand` and `ProtocolType`; configuration comes only from the
+`ODBCINST.INI` driver key. `IpcTimeoutMs` (default 30000, `0` =
 no deadline) bounds the wait for a response to every request: on expiry the
 pipe kills and reaps the sidecar, while gRPC cancels the in-flight RPC and
 keeps the session alive (ADR 0007 §3).
@@ -59,37 +59,46 @@ intact. The registered setup DLL uses the generic DSN dialog described by the
 staged schema.
 
 The driver resolves its sidecar configuration at `SQLAllocHandle(SQL_HANDLE_ENV)`
-in this order (highest precedence first):
+from the resolved registry driver entry, which is the only source:
 
-1. `FLEX_ODBC_CONFIG` when it is set (a configured but missing file is an
-   error).
-2. The registry driver entry
-   `HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` (64-bit view). The driver name is
-   the fixed constant `flex-odbc`, matching what a setup DLL or installer
-   registers. The values are `SidecarCommand` and `ProtocolType`
-   (`REG_SZ`; `REG_EXPAND_SZ` is expanded). Only `HKLM` is read: `HKCU` is
-   never consulted, because `SidecarCommand` names an executable.
-3. `<dll>\config\driver.properties`, then `<dll>\driver.properties`.
+- `HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` (64-bit view). The driver name is
+  the fixed constant `flex-odbc`, matching what a setup DLL or installer
+  registers. Only `HKLM` is read: `HKCU` is never consulted, because
+  `SidecarCommand` names an executable. A test/deployment override,
+  `FLEX_ODBC_ODBCINST_ROOT`, names a registry path relative to `HKCU` and is
+  used only by the test tiers; production never sets it.
+- There is no `FLEX_ODBC_CONFIG`, no `<dll>\config\driver.properties`, no
+  `<dll>\driver.properties`, and no property-file parser. The process current
+  directory is never searched.
 
-A registry key that is present but omits a value falls through to
-`driver.properties` for that value; if neither source supplies a required
-value, environment allocation fails with the missing-property error on stderr.
-The required keys depend on `transport.type`: `protocol.type` is always
-required; `implementation.cmd` is required for `pipe` and must be absent for
-`grpc`; `transport.endpoint` is required for `grpc` and must be absent for
-`pipe`. `transport.type`, `transport.endpoint`, and `ipc.timeout.ms`
-have no registry value and are read from `driver.properties` only. The process
-current directory is never searched. Relative sidecar commands resolve against the
-directory of the property file that was consulted, or against the DLL directory
-when only the registry supplied configuration.
+Every value is `REG_SZ` and an empty string counts as absent:
+
+| Value | Meaning |
+|---|---|
+| `SidecarCommand` | Pipe only; the sidecar command line. Required for pipe, forbidden for grpc. |
+| `ProtocolType` | Required for both; `protobuf`. |
+| `TransportType` | `pipe` (default when absent) or `grpc`. |
+| `TransportEndpoint` | gRPC only; required, and forbidden for pipe. |
+| `TransportTlsCa`, `TransportTlsCert`, `TransportTlsKey`, `TransportTlsServerName` | gRPC TLS material; paths are absolute or relative to the DLL directory. |
+| `TransportTokenFile` | gRPC bearer token file; the only token source. |
+| `IpcTimeoutMs` | Per-request deadline in milliseconds; absent is 30000, `0` disables it. |
+| `SetupSchema`, `SetupProvider` | Setup-only; never satisfy the connection configuration. |
+
+`SidecarCommand` is required for `TransportType` absent/`pipe` and must be
+absent for `grpc`; `TransportEndpoint` is required for `grpc` and must be absent
+for `pipe`. TLS/token-file values are inapplicable to pipe. A missing driver key
+or a key with no connection values is `IM002`; a present-but-unusable key is
+`IM001`. Relative `SidecarCommand` programs and TLS/token material paths
+resolve against the DLL directory. The process CWD is never used.
 
 The ODBCINST.INI key name follows the driver: `ConfigDSN` uses its
 `lpszDriver` argument, and a connection uses the `DRIVER` keyword or the
 resolved DSN's `Driver=` value, with `flex-odbc` as the fallback. If that value
 is a DLL path, match the ODBCINST.INI entry whose `Driver` value is that path.
-The same key may carry the setup-only values `SetupSchema` (an absolute path to
+The same key carries the setup-only values `SetupSchema` (an absolute path to
 the property JSON) and `SetupProvider` (an absolute command line). Setup reads
-them from `HKLM` only; they are never read from a DSN or `HKCU`.
+them from the resolved driver key; they are never read from a DSN or `HKCU`
+(except through the test override).
 
 An installer registers the driver entry like this (administrator prompt needed
 for `HKLM`):
@@ -123,9 +132,10 @@ cargo build -p flex-odbc-test-harness   # builds the CLI and mock sidecar
 cargo test --workspace -- --test-threads=1
 ```
 
-The SDK conformance tests (`test-harness/tests`) write a temporary
-`driver.properties` pointing at the mock, select it with `FLEX_ODBC_CONFIG`, and
-drive connect/disconnect/diagnostics through the exported functions.
+The SDK conformance tests (`test-harness/tests`) create a throwaway
+`HKCU\SOFTWARE\FlexOdbcTests\...` driver key pointing at the mock, select it
+with `FLEX_ODBC_ODBCINST_ROOT`, and drive connect/disconnect/diagnostics
+through the exported functions.
 `scripts/test.ps1` builds `rust-sidecar.exe` and runs the harness CLI against it;
 the sample crate does not depend on the harness. See
 [DEVELOPMENT.md](./DEVELOPMENT.md#test-strategy) for what each test tier covers.
@@ -297,15 +307,15 @@ response construction), `backend` (the implementer surface and CSV backend),
 `server` (the loop). Each language's entry point only wires these together.
 
 `mvn package` produces an executable `samples\java-sample\target\java-sidecar.jar`.
-Example `implementation.cmd` values:
+Example `SidecarCommand` values (set as a `REG_SZ` under the driver key):
 
-```properties
+```text
 # Rust
-implementation.cmd=..\target\debug\rust-sidecar.exe
+SidecarCommand = ..\target\debug\rust-sidecar.exe
 # C# (CSV-backed backend; --odbc selects OdbcBackend, which needs a real DSN)
-implementation.cmd=dotnet ..\samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll
+SidecarCommand = dotnet ..\samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll
 # Java
-implementation.cmd=java -jar ..\samples\java-sample\target\java-sidecar.jar
+SidecarCommand = java -jar ..\samples\java-sample\target\java-sidecar.jar
 ```
 
 The C# sample defaults to the CSV-backed backend; `--odbc` selects

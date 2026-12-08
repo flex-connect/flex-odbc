@@ -1,8 +1,10 @@
 # ODBCINST.INI configuration — scope (issue #3)
 
-Status: in progress (2026-12-05). Contract: issue #3 and this file. The
+Status: complete (2026-12-08). Contract: issue #3 and this file. The
 `IM002`/`IM001` diagnostic follow-up landed as `6-config-bad-driver-diagnostic`
-(2026-12-06).
+(2026-12-06); the registry-only change `5-config-registry-only` removed the
+property-file fallback and `FLEX_ODBC_CONFIG`, so the driver key is the sole
+source (ADR 0007 decision 1a).
 
 ## Architecture constraint (read first)
 
@@ -29,21 +31,21 @@ connect.
 
 ## Decisions
 
-- **Value names:** `SidecarCommand`, `ProtocolType`, `IpcMode` (PascalCase), read
-  from `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<DriverName>` in the 64-bit view.
+- **Value names:** PascalCase `REG_SZ` values, read from
+  `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<DriverName>` in the 64-bit view. The full
+  set is in ADR 0007 decision 1a: `SidecarCommand`, `ProtocolType`,
+  `TransportType`, `TransportEndpoint`, `TransportTls*`, `TransportTokenFile`,
+  `IpcTimeoutMs`, `SetupSchema`, and `SetupProvider`.
 - **Driver name:** a fixed constant `"flex-odbc"` (`sdk/src/config.rs`), matching
   what a setup DLL/installer registers. Documented in `BUILD.md`.
 - **Scope:** `HKLM` only. No `HKCU`: `SidecarCommand` names an executable, and a
-  user-writable value would be an execution path (issue #3 security note).
-- **Precedence** (highest first):
-  1. `FLEX_ODBC_CONFIG` — dev/test override; strict when set (unchanged).
-  2. `ODBCINST.INI\<DriverName>` registry values.
-  3. `<dll>\config\driver.properties`, then `<dll>\driver.properties`
-     (back-compat, unchanged).
-- **Partial registry entry:** if the driver key exists but is missing a required
-  value, fall through to `driver.properties` for that value rather than failing;
-  if neither source supplies it, allocation fails with the existing missing-
-  property error on stderr.
+  user-writable value would be an execution path (issue #3 security note). The
+  test/deployment override `FLEX_ODBC_ODBCINST_ROOT` (a path relative to
+  `HKCU`) is the exception; production never sets it.
+- **Source:** the driver key is the only source. `FLEX_ODBC_CONFIG` and both
+  `driver.properties` files were removed by `5-config-registry-only`.
+- **Missing value:** a present-but-incomplete key is `IM001`; a key with no
+  connection values is `IM002`. There is no file fallback.
 - **Errors:** discovery failures classify exhaustively as `IM002` (configuration
   absent: `NotFound`, or `Io` with `ErrorKind::NotFound`) or `IM001`
   (configuration present but unusable: every other `ConfigError` and an
@@ -54,12 +56,12 @@ connect.
 ## Testability
 
 The loader takes an injectable registry root so tests are hermetic: production
-uses `HKLM`, tests create a temporary key under
-`HKCU\SOFTWARE\FlexOdbcTests\<unique>` and point the loader at it. Tests must not
-require administrator rights, and must clean up the key. Cover: registry-only
-resolution; precedence over `driver.properties`; `FLEX_ODBC_CONFIG` strictness
-unchanged; a missing value falling through; an invalid `protocol.type`/`ipc.mode`
-still rejected.
+uses `HKLM`; tests set `FLEX_ODBC_ODBCINST_ROOT` to a temporary
+`HKCU\SOFTWARE\FlexOdbcTests\<unique>` base, create the driver key there, and
+delete it on drop. Tests must not require administrator rights. Cover:
+registry-only resolution; the required/inapplicable value rules; the
+`FLEX_ODBC_ODBCINST_ROOT` seam; missing values and keys; an invalid
+`TransportType`; a non-string value; and the token-file-only rule.
 
 ## Files
 
@@ -90,5 +92,4 @@ still rejected.
 ## Out of scope
 
 - A second transport or `ipc.mode` other than `pipe` (ADR 0002).
-- Changing the config file search order or `FLEX_ODBC_CONFIG` semantics.
-- The setup DLL, 32-bit registry views, or `HKCU`.
+- The setup DLL, 32-bit registry views, or production `HKCU`.

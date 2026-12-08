@@ -2,7 +2,10 @@
 
 - **Status:** Accepted (design). The host client is landed and the Rust, C#,
   and Java gRPC server SDKs implement the server side; deployment automation
-  is queued and not implemented. The deployment and operator guide is
+  is queued and not implemented. Amended 2026-12-08 by
+  `5-config-registry-only`: the material is configured as `ODBCINST.INI`
+  driver-key values (ADR 0007 decision 1a), and only the token-file source
+  remains. The deployment and operator guide is
   [docs/grpc-deployment.md](../grpc-deployment.md).
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
@@ -45,31 +48,26 @@ audit shipping stay deferred (decision 9).
 
 ### 1. Property keys and applicability
 
-All authentication keys live in the same dotted namespace as the existing
-transport keys and are **property-file only**, exactly like `transport.type`
-and `transport.endpoint` today. They are accepted only when
-`transport.type=grpc`; any of them present under `transport.type=pipe` is
-`InapplicableTransportProperty` and fails environment allocation as `IM001`,
-the rule already applied to a `pipe` configuration that names
-`transport.endpoint`.
+All authentication values live under the resolved `ODBCINST.INI` driver key
+(ADR 0007 decision 1a), alongside the transport values. They are `REG_SZ`
+strings and are accepted only when `TransportType=grpc`; any of them present
+under `TransportType=pipe` is `InapplicableTransportProperty` and fails
+environment allocation as `IM001`, the rule already applied to a `pipe`
+configuration that names `TransportEndpoint`.
 
-| Key | Required | Shape |
-|---|---|---|
-| `transport.tls.ca` | no (system roots when absent) | PEM file of trust roots |
-| `transport.tls.cert` | conditional | PEM file, client certificate chain |
-| `transport.tls.key` | conditional | PEM file, client private key |
-| `transport.tls.server_name` | no | DNS name (verification target; no SNI for an IP literal) |
-| `transport.token` | no | literal token string |
-| `transport.token.file` | no | file path; first line, ASCII-trimmed, is the token |
-| `transport.token.env` | no | environment variable name |
+| Registry value | Former property key | Required | Shape |
+|---|---|---|---|
+| `TransportTlsCa` | `transport.tls.ca` | no (system roots when absent) | PEM file of trust roots |
+| `TransportTlsCert` | `transport.tls.cert` | conditional | PEM file, client certificate chain |
+| `TransportTlsKey` | `transport.tls.key` | conditional | PEM file, client private key |
+| `TransportTlsServerName` | `transport.tls.server_name` | no | DNS name (verification target; no SNI for an IP literal) |
+| `TransportTokenFile` | `transport.token.file` | no | file path; first line, ASCII-trimmed, is the token |
 
-- As with the existing transport keys, an empty value counts as absent.
-- A file path is absolute, or relative to the same configuration directory the
-  loader uses for `implementation.cmd` (the property file that was consulted,
-  or the DLL directory for a registry-only configuration). The process CWD is
-  never the base. No environment-variable or `~` expansion is performed.
-  (`setup.schema` is deliberately not the model here; the setup engine
-  requires it to be absolute.)
+- As with the other driver-key values, an empty value counts as absent.
+- A file path is absolute, or relative to the DLL directory (ADR 0007
+  decision 1a). The process CWD is never the base. No environment-variable or
+  `~` expansion is performed. (`SetupSchema` is deliberately not the model
+  here; the setup engine requires it to be absolute.)
 - Certificates, keys, and trust roots are **PEM only** in v1. DER, PKCS#12,
   and the Windows certificate store are not read.
 - Every endpoint is `https`, so TLS material applies to loopback and remote
@@ -111,42 +109,33 @@ the rule already applied to a `pipe` configuration that names
   requires a new environment, consistent with ADR 0007 §5's
   no-reconnect rule.
 
-### 3. Bearer token material and precedence
+### 3. Bearer token material: the file source only
 
-A bearer token is an opaque string presented by the client. Three sources are
-defined, in this precedence order **(highest first)**:
+A bearer token is an opaque string presented by the client. Its only
+configuration source is `TransportTokenFile` (formerly `transport.token.file`):
+the value is a path, and the token is the file's first line with leading and
+trailing ASCII whitespace removed.
 
-1. `transport.token.file` — the value is a path; the token is the file's first
-   line with leading and trailing ASCII whitespace removed.
-2. `transport.token.env` — the value is the *name* of an environment variable;
-   the host reads that variable at `SQLAllocHandle(ENV)`.
-3. `transport.token` — the literal value in `driver.properties`.
+If the value is non-empty but the file is unreadable, empty, or yields no
+token, allocation fails with `IM001`; it does not fall through to another
+source. A missing or empty value means no token is configured, which is valid
+only when mutual TLS is configured (decision 2).
 
-Only the highest-precedence key with a non-empty value is resolved.
-Lower-precedence keys are ignored and not validated, including a lower key
-whose value is empty (an empty value counts as not configured, decision 1).
-If the selected source cannot yield a token — an unreadable or empty file, or
-a named variable that is unset or empty — allocation fails with `IM001`; it
-does not fall through. A typo therefore cannot silently select the checked-in
-literal.
-
-Precedence rationale: the file is the operator-provisioned, ACL-manageable
-secret; the environment variable is the deployment override but the weakest
-delivery channel (ADR 0007 decision 4); the literal is the checked-in
-development fallback. The file outranks the environment so that a restricted
-file is not silently overridden by an ambient variable.
+The former `transport.token` (a literal token string) and `transport.token.env`
+(the name of an environment variable) sources are removed. A literal secret
+does not belong in `ODBCINST.INI`, which is machine-readable and usually
+world-readable, and the environment is the weakest delivery channel (ADR 0007
+decision 4). The file source is the one an operator can ACL, and it is the
+only source that satisfies the loopback rule below, so keeping a single source
+removes the precedence question and the ambiguity between a file and an
+ambient override. A driver key that still carries a value named
+`TransportToken` or `TransportTokenEnv` is treated as an unknown value and
+ignored.
 
 **Loopback restriction.** For a loopback endpoint a bearer token may come only
-from `transport.token.file` (a dedicated file with deployment ACLs) or the
-deferred private bootstrap. `transport.token.env` and a literal
-`transport.token` are inapplicable (`IM001`) whenever a loopback endpoint is
-selected, even if a valid higher-precedence file is also configured:
-applicability is checked per key before precedence selection, so the source
-rule above does not silently ignore them. ADR 0007 decision 4 rejects a local
-token delivered through the general environment block, and a literal in a
-shared property file is no more private. For a remote endpoint all three
-sources are allowed; mutual TLS remains the required credential and the token
-is optional (decision 2).
+from `TransportTokenFile` (a dedicated file with deployment ACLs) or the
+deferred private bootstrap. Mutual TLS remains the required credential for a
+remote endpoint; the token is optional there (decision 2).
 
 This decision governs how the **host** obtains the token it presents. How the
 sidecar obtains and stores its expected copy, including private delivery for a
@@ -322,29 +311,26 @@ implement the host client:
 - **Plaintext loopback with a token.** Rejected: a local process can bind the
   endpoint and harvest the token; loopback still uses TLS, and loopback is not
   a trust boundary.
-- **Environment-variable token only, or ranked above the file.** Rejected: an
-  environment value is readable by same-user processes, so the file (with
-  deployment ACLs) outranks it, and a loopback token must come from the file
-  source. A private bootstrap is deferred.
-- **A literal loopback token in `driver.properties`.** Rejected: a shared
-  property file is the same general-readability problem ADR 0007 decision 4
-  rejects for the environment block; loopback uses the dedicated file source.
-- **Auth keys in the registry.** Rejected for v1: the existing transport keys
-  are property-file only and mixing secret material into `ODBCINST.INI` adds a
-  second discovery path without a requirement. A future decision can add
-  registry-sourced trust roots.
+- **Environment-variable and literal token sources.** Rejected: an environment
+  value is readable by same-user processes, and a literal in a machine-readable
+  driver key is no more private; the file (with deployment ACLs) is the one
+  source that satisfies the loopback rule. A private bootstrap is deferred.
+  Keeping only the file also removes the precedence question.
+- **Auth keys in the registry.** Accepted by the registry-only configuration
+  change (ADR 0007 decision 1a). Only paths and non-secret names go in the
+  driver key; the certificate, key, trust-root, and token contents stay in
+  files.
 - **An `ipc.abort.grace.ms` key.** Rejected for v1: one fixed bound keeps the
   surface small; the value is not deployment-sensitive.
 
 ## Consequences and risks
 
-- The keys are additive and grpc-only, so every existing pipe configuration
+- The values are additive and grpc-only, so every existing pipe configuration
   and deployment is unaffected.
 - A remote deployment must provision a trust root and a client certificate.
   A loopback deployment must provision a server certificate or trust root,
   plus either a client certificate or a token; a loopback token must live in
-  an ACL-restricted file, because the environment and literal sources are
-  rejected there.
+  an ACL-restricted file, which is the only token source.
 - File-based material relies on deployment ACLs; the host can check
   readability but cannot enforce who else may read the file.
 - No in-process rotation or reconnect means a revoked credential is recovered

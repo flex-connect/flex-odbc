@@ -72,8 +72,8 @@ future wire probe request.
 ### 3. Declarative property schema
 
 Connection properties are declared in a versioned JSON schema. Its path comes
-from the HKLM driver key value `SetupSchema`; a `driver.properties` key
-`setup.schema` is the development fallback. Each property has:
+from the `ODBCINST.INI` driver key value `SetupSchema`; there is no
+property-file fallback (ADR 0007 decision 1a). Each property has:
 
 `key`, `label`, `type` (`string`, `int`, `bool`, `path`, `password`, `enum`),
 `required`, `default`, `choices`, `secret`, `group`, `help`.
@@ -267,8 +267,8 @@ G9 in `docs/architecture/design-review.md`; `CLAUDE.md` states the exception.
 
 - SDK implementers get a generic setup dialog and prompt with no UI code, or a
   full custom UI in any language, without forking the driver.
-- No wire change and no sidecar-spawn lifecycle change; driver-level keys stay
-  in ODBCINST.INI/driver.properties.
+- No wire change and no sidecar-spawn lifecycle change; driver-level values
+  stay in the `ODBCINST.INI` driver key.
 - `NOPROMPT` with no DSN keeps the existing raw echo, so the captured baselines
   do not move.
 - The setup DLL is a separate artifact; the driver ABI and its export test are

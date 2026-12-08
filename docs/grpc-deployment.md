@@ -1,8 +1,8 @@
 # gRPC transport deployment and operator guide
 
-`transport.type=grpc` runs the sidecar behind a remote, TLS-only gRPC endpoint
+`TransportType=grpc` runs the sidecar behind a remote, TLS-only gRPC endpoint
 instead of the default stdin/stdout pipe. The host is always the client: it
-connects to `transport.endpoint` at `SQLAllocHandle(SQL_HANDLE_ENV)` and drives
+connects to `TransportEndpoint` at `SQLAllocHandle(SQL_HANDLE_ENV)` and drives
 the same version-1 `Request`/`Response` envelope over the unary
 `Sidecar.Call` RPC. This guide is the operator reference for building,
 configuring, provisioning, and troubleshooting that deployment. The design
@@ -37,107 +37,106 @@ query wave. See [BUILD.md](../BUILD.md) for the full command set.
 
 ## Configuration
 
-The transport selector and its keys are **property-file only**, exactly like
-`transport.type` and `transport.endpoint`. They are read through the normal
-discovery order: `FLEX_ODBC_CONFIG` when set, then the resolved
-`HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>` key, then
-`<dll>\config\driver.properties`, then `<dll>\driver.properties`. The process
-CWD is never searched.
+Configuration comes only from the resolved `ODBCINST.INI` driver key
+(`HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>`, 64-bit view). There is no
+`driver.properties` and no `FLEX_ODBC_CONFIG`; the process CWD is never
+searched. The test tiers use `FLEX_ODBC_ODBCINST_ROOT` (a path relative to
+`HKCU`) instead of `HKLM`; production never sets it.
 
 A `grpc` configuration:
 
-- sets `transport.type=grpc` and `transport.endpoint=https://host[:port]`;
-- sets `protocol.type=protobuf`;
-- must **not** set `implementation.cmd` (a pipe setting, rejected as
-  inapplicable, `IM001`); an `ipc.mode` line is ignored;
-- may set `ipc.timeout.ms` (the same per-request deadline as the pipe).
+- sets `TransportType=grpc` and `TransportEndpoint=https://host[:port]`;
+- sets `ProtocolType=protobuf`;
+- must **not** set `SidecarCommand` (a pipe setting, rejected as inapplicable,
+  `IM001`);
+- may set `IpcTimeoutMs` (the same per-request deadline as the pipe).
 
-Any authentication key present under `transport.type=pipe` is also
+Any TLS or token-file value present under `TransportType=pipe` is also
 inapplicable (`IM001`). An empty value counts as absent.
 
-### Keys
+### Values
 
-| Key | Required | Shape |
+All values are `REG_SZ` under the driver key.
+
+| Value | Required | Shape |
 |---|---|---|
-| `transport.endpoint` | yes | `https://host[:port]`, no userinfo/path/query/fragment |
-| `protocol.type` | yes | `protobuf` (case-insensitive) |
-| `ipc.timeout.ms` | no | per-request deadline in ms; default 30000, `0` disables |
-| `transport.tls.ca` | no (system roots when absent) | PEM file of trust roots |
-| `transport.tls.cert` | conditional | PEM file, client certificate chain, leaf first |
-| `transport.tls.key` | conditional | unencrypted PEM private key (PKCS#8, PKCS#1, or SEC1) |
-| `transport.tls.server_name` | no | DNS name used for verification and SNI |
-| `transport.token` | no | literal token string |
-| `transport.token.file` | no | path; first line, ASCII-trimmed, is the token |
-| `transport.token.env` | no | name of an environment variable holding the token |
+| `TransportEndpoint` | yes | `https://host[:port]`, no userinfo/path/query/fragment |
+| `ProtocolType` | yes | `protobuf` (case-insensitive) |
+| `IpcTimeoutMs` | no | per-request deadline in ms; default 30000, `0` disables |
+| `TransportTlsCa` | no (system roots when absent) | PEM file of trust roots |
+| `TransportTlsCert` | conditional | PEM file, client certificate chain, leaf first |
+| `TransportTlsKey` | conditional | unencrypted PEM private key (PKCS#8, PKCS#1, or SEC1) |
+| `TransportTlsServerName` | no | DNS name used for verification and SNI |
+| `TransportTokenFile` | no | path; first line, ASCII-trimmed, is the token |
 
-Paths are absolute, or relative to the directory of the property file that was
-consulted (the DLL directory for a registry-only configuration). The CWD is
-never the base, and there is no `~` or environment-variable expansion.
+Paths are absolute, or relative to the DLL directory. The CWD is never the
+base, and there is no `~` or environment-variable expansion. The former
+`transport.token` (literal) and `transport.token.env` sources are removed; the
+token file is the only source.
 
 ## Deployment shapes
 
 ### Local (loopback) with mutual TLS
 
-```properties
-transport.type=grpc
-transport.endpoint=https://127.0.0.1:8443
-protocol.type=protobuf
-transport.tls.ca=ca.pem
-transport.tls.cert=client.pem
-transport.tls.key=client-key.pem
+```text
+TransportType          = grpc
+TransportEndpoint      = https://127.0.0.1:8443
+ProtocolType           = protobuf
+TransportTlsCa         = ca.pem
+TransportTlsCert       = client.pem
+TransportTlsKey        = client-key.pem
 ```
 
 The server certificate must be valid for `127.0.0.1`. A certificate issued for
 `localhost` is usable with either `https://localhost:8443` or
-`transport.tls.server_name=localhost`; the override changes only the
-verification and SNI name, never the connect target.
+`TransportTlsServerName=localhost`; the override changes only the verification
+and SNI name, never the connect target.
 
 ### Local (loopback) with a bearer token
 
-```properties
-transport.type=grpc
-transport.endpoint=https://127.0.0.1:8443
-protocol.type=protobuf
-transport.tls.ca=ca.pem
-transport.token.file=sidecar.token
+```text
+TransportType          = grpc
+TransportEndpoint      = https://127.0.0.1:8443
+ProtocolType           = protobuf
+TransportTlsCa         = ca.pem
+TransportTokenFile     = sidecar.token
 ```
 
 Loopback still uses TLS; there is no plaintext mode. A loopback token may come
-**only** from `transport.token.file`. `transport.token.env` and a literal
-`transport.token` are inapplicable on a loopback endpoint (`IM001`), even when
-a valid token file is also configured. At least one credential is required, so
-an anonymous loopback channel cannot be configured.
+**only** from `TransportTokenFile`. The former `transport.token.env` and
+literal `transport.token` sources do not exist. At least one credential is
+required, so an anonymous loopback channel cannot be configured.
 
 ### Remote with mutual TLS
 
-```properties
-transport.type=grpc
-transport.endpoint=https://sidecar.example.internal:443
-protocol.type=protobuf
-transport.tls.ca=corp-root.pem
-transport.tls.cert=client.pem
-transport.tls.key=client-key.pem
+```text
+TransportType          = grpc
+TransportEndpoint      = https://sidecar.example.internal:443
+ProtocolType           = protobuf
+TransportTlsCa         = corp-root.pem
+TransportTlsCert       = client.pem
+TransportTlsKey        = client-key.pem
 # Optional; never a substitute for the client certificate:
-transport.token.file=sidecar.token
+TransportTokenFile     = sidecar.token
 ```
 
-Remote (non-loopback) endpoints **require** `transport.tls.cert` plus
-`transport.tls.key`; a bearer token does not replace mutual TLS. When
-`transport.tls.ca` is absent, the Windows system trust store is used. When it
-is set, the server chain is validated against exactly those roots; the key
+Remote (non-loopback) endpoints **require** `TransportTlsCert` plus
+`TransportTlsKey`; a bearer token does not replace mutual TLS. When
+`TransportTlsCa` is absent, the Windows system trust store is used. When it is
+set, the server chain is validated against exactly those roots; the value
 selects the root set and does not add to the system store.
 
 A load balancer alias or an IP-reached endpoint whose certificate names a
-different host sets `transport.tls.server_name`:
+different host sets `TransportTlsServerName`:
 
-```properties
-transport.endpoint=https://203.0.113.10:443
-transport.tls.server_name=sidecar.example.internal
+```text
+TransportEndpoint      = https://203.0.113.10:443
+TransportTlsServerName = sidecar.example.internal
 ```
 
 ### Endpoint grammar and loopback classification
 
-`transport.endpoint` is `scheme://host[:port]`:
+`TransportEndpoint` is `scheme://host[:port]`:
 
 - Scheme is `https` (case-insensitive); `grpc`, `http`, `http+unix`, and a bare
   `host:port` are rejected.
@@ -166,9 +165,8 @@ certificate, trust root, or token requires a new environment.
 - The client certificate file is the chain, leaf first. The key must match the
   leaf. A mismatched pair is detected at the TLS handshake and reported as
   `08001`.
-- The server certificate must chain to `transport.tls.ca` (or the system
-  roots) and be valid for the endpoint host or
-  `transport.tls.server_name`.
+- The server certificate must chain to `TransportTlsCa` (or the system roots)
+  and be valid for the endpoint host or `TransportTlsServerName`.
 - TLS 1.2 or later is required; TLS 1.3 is preferred. There is no skip-verify,
   insecure, cipher, ALPN, or minimum-version key.
 
@@ -190,17 +188,14 @@ openssl x509 -req -in client.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial \
 
 ### Bearer tokens
 
-- `transport.token.file` is the operator-provisioned source: the file's first
-  line with leading and trailing ASCII whitespace removed. Store it with an ACL
-  restricted to the account that runs the driver, for example:
+- `TransportTokenFile` is the only source: the file's first line with leading
+  and trailing ASCII whitespace removed. Store it with an ACL restricted to the
+  account that runs the driver, for example:
   `icacls sidecar.token /inheritance:r /grant:r "%USERNAME%:R"`.
-- `transport.token.env` names an environment variable read at allocation.
-- `transport.token` is a literal in the property file (development fallback).
-- Precedence is file, then environment, then literal. Only the highest-
-  precedence key with a non-empty value is resolved; lower keys are ignored
-  and not validated. A selected source that cannot yield a token (unreadable
-  or empty file, unset or empty variable) is `IM001` and does **not** fall
-  through to a lower source.
+- A non-empty value that cannot yield a token (unreadable or empty file) is
+  `IM001`; it does **not** fall through to another source.
+- The former `transport.token.env` and literal `transport.token` sources are
+  removed; a driver key carrying those names is ignored.
 - The token must be a legal gRPC metadata value: non-empty and every byte
   visible ASCII (`0x20..=0x7E`) or HTAB.
 - The host sends `authorization: Bearer <token>` on every `Call`, including the
