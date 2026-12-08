@@ -103,10 +103,10 @@ mod windows {
     use std::ffi::c_void;
 
     use flex_odbc::odbc::{
-        SQL_ATTR_ODBC_VERSION, SQL_DRIVER_NOPROMPT, SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_ENV,
-        SQL_NTS, SQL_NULL_HANDLE, SQL_OV_ODBC3, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQLCHAR,
-        SQLHANDLE, SQLHSTMT, SQLHWND, SQLINTEGER, SQLLEN, SQLPOINTER, SQLRETURN, SQLSMALLINT,
-        SQLULEN, SQLUSMALLINT, SQLWCHAR,
+        SQL_ATTR_ODBC_VERSION, SQL_DRIVER_NOPROMPT, SQL_DRIVER_ODBC_VER, SQL_ERROR, SQL_HANDLE_DBC,
+        SQL_HANDLE_ENV, SQL_NTS, SQL_NULL_HANDLE, SQL_OV_ODBC3, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO,
+        SQLCHAR, SQLHANDLE, SQLHSTMT, SQLHWND, SQLINTEGER, SQLLEN, SQLPOINTER, SQLRETURN,
+        SQLSMALLINT, SQLULEN, SQLUSMALLINT, SQLWCHAR,
     };
     use flex_odbc::platform::decode_ansi;
     use libloading::Library;
@@ -222,6 +222,13 @@ mod windows {
         *mut SQLLEN,
     ) -> SQLRETURN;
     type CloseCursorFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
+    type GetInfoFn = unsafe extern "system" fn(
+        SQLHANDLE,
+        SQLUSMALLINT,
+        SQLPOINTER,
+        SQLSMALLINT,
+        *mut SQLSMALLINT,
+    ) -> SQLRETURN;
 
     /// Diagnostic message buffer size, matching the capture tool.
     const DIAG_MESSAGE_LENGTH: usize = 1024;
@@ -272,6 +279,7 @@ mod windows {
         fetch: FetchFn,
         get_data: GetDataFn,
         close_cursor: CloseCursorFn,
+        get_info: GetInfoFn,
     }
 
     impl DriverManager {
@@ -304,6 +312,7 @@ mod windows {
             let fetch = symbol::<FetchFn>(&library, b"SQLFetch\0")?;
             let get_data = symbol::<GetDataFn>(&library, b"SQLGetData\0")?;
             let close_cursor = symbol::<CloseCursorFn>(&library, b"SQLCloseCursor\0")?;
+            let get_info = symbol::<GetInfoFn>(&library, b"SQLGetInfo\0")?;
 
             Ok(Self {
                 _library: library,
@@ -329,6 +338,7 @@ mod windows {
                 fetch,
                 get_data,
                 close_cursor,
+                get_info,
             })
         }
 
@@ -977,6 +987,28 @@ mod windows {
             // SAFETY: `stmt` is live.
             unsafe { (self.close_cursor)(stmt) }
         }
+
+        /// `SQLGetInfo` into a writable ANSI buffer.
+        pub fn get_info(
+            &self,
+            dbc: SQLHANDLE,
+            info_type: SQLUSMALLINT,
+            buffer: &mut [u8],
+            length: &mut SQLSMALLINT,
+        ) -> SQLRETURN {
+            let buffer_length = SQLSMALLINT::try_from(buffer.len()).unwrap_or(SQLSMALLINT::MAX);
+            // SAFETY: `dbc` is live, `buffer` is writable for its whole length,
+            // and `length` is writable.
+            unsafe {
+                (self.get_info)(
+                    dbc,
+                    info_type,
+                    buffer.as_mut_ptr().cast(),
+                    buffer_length,
+                    length,
+                )
+            }
+        }
     }
 
     /// The output of one `SQLDescribeCol` or `SQLDescribeColW` call.
@@ -1093,6 +1125,28 @@ mod windows {
         }
         cleanup.connected = true;
         println!("PASS  SQLConnectW");
+
+        let mut version = [0u8; 12];
+        let mut version_length: SQLSMALLINT = 0;
+        let return_code =
+            manager.get_info(dbc, SQL_DRIVER_ODBC_VER, &mut version, &mut version_length);
+        if !passed(return_code) {
+            return report_failure(
+                &manager,
+                SQL_HANDLE_DBC,
+                dbc,
+                "SQLGetInfo(SQL_DRIVER_ODBC_VER)",
+                return_code,
+            );
+        }
+        let value = decode_ansi(nul_terminated(&version));
+        if !value.starts_with("03") {
+            println!(
+                "FAIL  SQLGetInfo(SQL_DRIVER_ODBC_VER): expected an 03 major version, got {value:?}"
+            );
+            return Outcome::Failure;
+        }
+        println!("PASS  SQLGetInfo(SQL_DRIVER_ODBC_VER) = {value}");
 
         let cases = match crate::query_baselines::query_cases() {
             Ok(cases) => cases,
