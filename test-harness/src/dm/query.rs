@@ -100,13 +100,14 @@ pub fn run_coverage(
 }
 
 /// A statement handle freed when the scenario ends, including on failure.
-struct Statement<'a> {
+pub(super) struct Statement<'a> {
     manager: &'a DriverManager,
-    handle: SQLHSTMT,
+    pub(super) handle: SQLHSTMT,
+    live: bool,
 }
 
 impl<'a> Statement<'a> {
-    fn allocate(manager: &'a DriverManager, dbc: SQLHANDLE) -> Result<Self, Failure> {
+    pub(super) fn allocate(manager: &'a DriverManager, dbc: SQLHANDLE) -> Result<Self, Failure> {
         let (return_code, handle) = manager.alloc_handle(SQL_HANDLE_STMT, dbc);
         if !passed(return_code) {
             return Err(failure_from_diagnostic(
@@ -117,13 +118,25 @@ impl<'a> Statement<'a> {
                 return_code,
             ));
         }
-        Ok(Self { manager, handle })
+        Ok(Self {
+            manager,
+            handle,
+            live: true,
+        })
+    }
+
+    /// Free the handle now; the drop becomes a no-op.
+    pub(super) fn free(mut self) -> SQLRETURN {
+        self.live = false;
+        self.manager.free_handle(SQL_HANDLE_STMT, self.handle)
     }
 }
 
 impl Drop for Statement<'_> {
     fn drop(&mut self) {
-        let _ = self.manager.free_handle(SQL_HANDLE_STMT, self.handle);
+        if self.live {
+            let _ = self.manager.free_handle(SQL_HANDLE_STMT, self.handle);
+        }
     }
 }
 

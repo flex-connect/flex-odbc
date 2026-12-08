@@ -83,9 +83,10 @@ function Invoke-Harness {
     return [pscustomobject]@{ ExitCode = $code; Output = $output }
 }
 
-# Apply the exit-code and, under -RequireRun, the skip/no-PASS policy.
+# Apply the exit-code and, under -RequireRun, the skip/no-PASS policy. The
+# healthy run also requires every wide-entrypoint PASS line.
 function Test-HarnessOutput {
-    param($Result, [string]$Label)
+    param($Result, [string]$Label, [switch]$RequireWideEntrypoints)
     if ($Result.ExitCode -ne 0) {
         # Without -RequireRun the caller propagates the exit code; with it a
         # nonzero run is a failure with a clear label.
@@ -95,7 +96,13 @@ function Test-HarnessOutput {
         return $null
     }
     if ($RequireRun) {
+        $wideEntrypoints = @(
+            "PASS  SQLDriverConnectW (echo and truncation)",
+            "PASS  SQLDriverConnectW (argument validation)",
+            "PASS  SQLColAttributeW (byte counts and argument validation)"
+        )
         $sawPass = $false
+        $seenWide = @{}
         foreach ($line in $Result.Output) {
             $text = [string]$line
             if ($text.StartsWith("SKIP:")) {
@@ -104,9 +111,20 @@ function Test-HarnessOutput {
             if ($text.StartsWith("PASS")) {
                 $sawPass = $true
             }
+            foreach ($expected in $wideEntrypoints) {
+                if ($text.StartsWith($expected)) {
+                    $seenWide[$expected] = $true
+                }
+            }
         }
         if (-not $sawPass) {
             return "the harness printed no PASS line ($Label)."
+        }
+        if ($RequireWideEntrypoints) {
+            $missing = @($wideEntrypoints | Where-Object { -not $seenWide.ContainsKey($_) })
+            if ($missing.Count -gt 0) {
+                return "the harness did not print the wide-entrypoint PASS line(s) $($missing -join ', ') ($Label)."
+            }
         }
     }
     return $null
@@ -271,7 +289,7 @@ function Invoke-Lifecycle {
         Remove-Item Env:FLEX_ODBC_ODBCINST_ROOT -ErrorAction SilentlyContinue
         $healthy = Invoke-Harness -HarnessArguments @("--dm", "--dsn", $DsnName)
         $exitCode = $healthy.ExitCode
-        $failure = Test-HarnessOutput -Result $healthy -Label "healthy lifecycle and query coverage"
+        $failure = Test-HarnessOutput -Result $healthy -Label "healthy lifecycle and query coverage" -RequireWideEntrypoints
 
         # Observe the config-failure diagnostic for both scratch shapes, each in
         # its own harness process with FLEX_ODBC_ODBCINST_ROOT set for that run

@@ -963,6 +963,38 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Driver Manager compatibility (DM tier)
 
+### 2026-12-08 — The DM posts no 01004 for a truncated SQLDriverConnectW echo — open
+- Found by: architect, fixing `6-dm-wide-entrypoint-case` after the provisioned
+  tier failed at scenario 1.
+- Observed: through `odbc32.dll`, the Driver Manager completes the connection
+  string before the driver sees it: the provisioned `flex-odbc Test` DSN
+  echoes `DSN=flex-odbc Test;Driver=flex-odbc;` (36 SQLWCHAR units), not the
+  application's 19-unit `DSN=flex-odbc Test;`. With an 8-unit
+  `OutConnectionString` it returns `SQL_SUCCESS_WITH_INFO` and writes the first
+  seven units plus the untruncated 36-unit `StringLength2Ptr`, but posts no
+  diagnostic record; `SQLGetDiagRec` on the connection reports nothing. The
+  driver itself posts `01004` (pinned by the ABI tier); the Driver Manager
+  truncates its own copy of the completed echo.
+- Expected: the reference says the Driver Manager constructs the connection
+  string it passes to the driver, and its `01004` row is not marked (DM), so
+  the enriched, recordless copy is a DM behavior the reference does not
+  describe, not a host defect. The DM tier captures the completed echo with a
+  full buffer and derives its truncation expectations from it.
+- Needed: none for the host. The DM tier accepts `01004` or no record and
+  prints a `NOTE`; revisit only if a future DM build starts posting the record.
+
+### 2026-12-08 — A driver-side SQLDriverConnectW error leaves the DM DBC closed — open
+- Found by: architect, fixing `6-dm-wide-entrypoint-case` scenario 6.
+- Observed: with a negative `BufferLength` the Driver Manager passes the call
+  to the driver; the driver connects and then rejects the output buffer with
+  `SQL_ERROR` and no diagnostic. The Driver Manager then reports `SQL_ERROR`
+  and keeps the application's DBC in the not-connected state, so
+  `SQLDisconnect` returns `SQL_ERROR`/`08003`, while
+  `SQLFreeHandle(SQL_HANDLE_DBC)` tears the driver connection down.
+- Expected: the DM's connection state is its own; the DM tier frees the DBC
+  instead of disconnecting on this path.
+- Needed: none for the host; the tier's teardown follows the DM's state.
+
 ### 2026-12-07 — No CI job runs the DM lifecycle on a provisioned runner — resolved
 - Found by: coder, while implementing `6-dm-harness-mode`
 - Observed: `flex-odbc-test-harness --dm --dsn <name>` and
@@ -1183,7 +1215,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   before re-executing); no driver change. First-run trace:
   `%TEMP%\flex-trace\SQL.LOG.flow-with-24000`.
 
-### 2026-12-02 — The DM uses Unicode entrypoints internally — open
+### 2026-12-02 — The DM uses Unicode entrypoints internally — resolved
 - Found by: architect, while running the first DM-mediated end-to-end demo
 - Observed: the demo calls the ANSI exports, but the DM trace records
   `SQLDriverConnectW` and `SQLGetDiagRecW`; the DM thunked to the driver's ANSI
@@ -1193,6 +1225,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   Phase 5 implements the wide entrypoints.
 - Needed: add at least one wide-entrypoint application case to the DM tier once
   Phase 5 lands; no driver change in this slice.
+- Resolved (task `6-dm-wide-entrypoint-case`): the DM tier now drives
+  `SQLDriverConnectW` and `SQLColAttributeW` through `odbc32.dll` and asserts
+  the SQLWCHAR argument, truncation, and diagnostic semantics; no driver
+  change.
 
 ## SQLBindParameter (Phase 3)
 
