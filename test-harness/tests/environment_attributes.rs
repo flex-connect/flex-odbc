@@ -1,0 +1,201 @@
+//! SDK conformance: host-local `SQLGetEnvAttr`.
+//!
+//! The getter reads the environment's stored ODBC version and the fixed
+//! `SQL_ATTR_OUTPUT_NTS` value; it sends no sidecar frame. The file pins the
+//! defaults, the round trip, the null-output and integer-argument rules, and
+//! the reference's error mapping: `SQL_ATTR_CP_MATCH` is `HYC00`, any other
+//! attribute (including the ODBC 3.8 `SQL_ATTR_CONNECTION_POOLING`) is
+//! `HY092`, and a null, stale, or wrong-type handle is `SQL_INVALID_HANDLE`.
+
+use std::path::Path;
+
+use flex_odbc_test_harness::*;
+use flex_odbc_test_support::DriverConfigFixture;
+
+const OUTPUT_NTS_TRUE: SQLUINTEGER = 1;
+
+fn get_uinteger(
+    env: SQLHENV,
+    attribute: SQLINTEGER,
+    buffer_length: SQLINTEGER,
+    length: *mut SQLINTEGER,
+) -> (SQLRETURN, SQLUINTEGER) {
+    let mut value: SQLUINTEGER = 0xDEAD_BEEF;
+    // SAFETY: the environment handle is live and the output buffer is a
+    // SQLUINTEGER written at the documented 32-bit width.
+    let return_code = unsafe {
+        SQLGetEnvAttr(
+            env,
+            attribute,
+            std::ptr::addr_of_mut!(value).cast(),
+            buffer_length,
+            length,
+        )
+    };
+    (return_code, value)
+}
+
+fn get_version(env: SQLHENV) -> (SQLRETURN, SQLUINTEGER) {
+    get_uinteger(
+        env,
+        SQL_ATTR_ODBC_VERSION,
+        std::mem::size_of::<SQLUINTEGER>() as SQLINTEGER,
+        std::ptr::null_mut(),
+    )
+}
+
+#[test]
+fn environment_attributes() {
+    let _config = SidecarConfig::new(Path::new(env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar")));
+
+    let env = alloc_env();
+
+    // --- A freshly allocated environment reports the ODBC 3 default ---
+    assert_eq!(get_version(env), (SQL_SUCCESS, SQL_OV_ODBC3 as SQLUINTEGER));
+    // --- SQL_ATTR_OUTPUT_NTS is the fixed SQL_TRUE ---
+    assert_eq!(
+        get_uinteger(
+            env,
+            SQL_ATTR_OUTPUT_NTS,
+            std::mem::size_of::<SQLUINTEGER>() as SQLINTEGER,
+            std::ptr::null_mut(),
+        ),
+        (SQL_SUCCESS, OUTPUT_NTS_TRUE)
+    );
+
+    // --- The version round-trips before any connection ---
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC2 as SQLLEN),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_version(env), (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER));
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC3 as SQLLEN),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_version(env), (SQL_SUCCESS, SQL_OV_ODBC3 as SQLUINTEGER));
+
+    // --- BufferLength and StringLengthPtr are unused for an integer ---
+    let mut length: SQLINTEGER = -777;
+    assert_eq!(
+        get_uinteger(env, SQL_ATTR_ODBC_VERSION, 1, &mut length),
+        (SQL_SUCCESS, SQL_OV_ODBC3 as SQLUINTEGER)
+    );
+    assert_eq!(length, -777, "StringLengthPtr is unused");
+
+    // --- A null ValuePtr is guarded and writes nothing ---
+    // SAFETY: a null output pointer is the guarded case under test.
+    unsafe {
+        assert_eq!(
+            SQLGetEnvAttr(
+                env,
+                SQL_ATTR_ODBC_VERSION,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            SQLGetEnvAttr(
+                env,
+                SQL_ATTR_OUTPUT_NTS,
+                std::ptr::null_mut(),
+                4,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+    }
+
+    // --- A rejected set leaves the previous version in place ---
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC2 as SQLLEN),
+        SQL_SUCCESS
+    );
+    assert_eq!(set_env_attr(env, SQL_ATTR_ODBC_VERSION, 99), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_ENV, env, "HY024", "invalid ODBC version");
+    assert_eq!(get_version(env), (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER));
+
+    // --- A connection does not change the stored version ---
+    let dbc = alloc_connect(env);
+    assert_eq!(get_version(env), (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER));
+
+    // --- Error mapping ---
+    assert_eq!(
+        get_uinteger(env, SQL_ATTR_CP_MATCH, 0, std::ptr::null_mut()).0,
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_ENV, env, "HYC00", "CP match");
+    // `SQL_ATTR_CONCURRENCY` is 7 in the statement namespace; the old
+    // environment id 7 must be rejected now that OUTPUT_NTS is 10001.
+    for attribute in [
+        12_345,
+        SQL_ATTR_ACCESS_MODE,
+        SQL_ATTR_CONNECTION_POOLING,
+        SQL_ATTR_CONCURRENCY,
+    ] {
+        assert_eq!(
+            get_uinteger(env, attribute, 0, std::ptr::null_mut()).0,
+            SQL_ERROR,
+            "attribute {attribute}"
+        );
+        expect_sqlstate(
+            SQL_HANDLE_ENV,
+            env,
+            "HY092",
+            "unsupported environment attribute",
+        );
+    }
+
+    // --- Invalid handles ---
+    // SAFETY: the null handle is never dereferenced.
+    assert_eq!(
+        unsafe {
+            SQLGetEnvAttr(
+                std::ptr::null_mut(),
+                SQL_ATTR_ODBC_VERSION,
+                std::ptr::null_mut(),
+                4,
+                std::ptr::null_mut(),
+            )
+        },
+        SQL_INVALID_HANDLE
+    );
+    // A DBC token is not an environment handle.
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_ODBC_VERSION, 4, std::ptr::null_mut()).0,
+        SQL_INVALID_HANDLE
+    );
+    let stale = alloc_env();
+    assert_eq!(free_handle(SQL_HANDLE_ENV, stale), SQL_SUCCESS);
+    assert_eq!(
+        get_uinteger(stale, SQL_ATTR_ODBC_VERSION, 4, std::ptr::null_mut()).0,
+        SQL_INVALID_HANDLE
+    );
+
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+#[test]
+fn get_env_attr_host_only_environment() {
+    let _config = DriverConfigFixture::empty();
+    let env = alloc_env();
+
+    // With no sidecar the getter still answers from host state.
+    assert_eq!(get_version(env), (SQL_SUCCESS, SQL_OV_ODBC3 as SQLUINTEGER));
+    assert_eq!(
+        get_uinteger(env, SQL_ATTR_OUTPUT_NTS, 4, std::ptr::null_mut()),
+        (SQL_SUCCESS, OUTPUT_NTS_TRUE)
+    );
+
+    // The host-only setter records the version locally, and the getter reads it.
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC2 as SQLLEN),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_version(env), (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER));
+
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}

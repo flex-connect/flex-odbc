@@ -33,7 +33,7 @@ pub use connection::{
     SQLGetInfoW, SQLNativeSql, SQLNativeSqlW, SQLSetConnectAttr, SQLSetConnectAttrW,
 };
 pub use diagnostics::{SQLGetDiagField, SQLGetDiagFieldW, SQLGetDiagRec, SQLGetDiagRecW};
-pub use env::{SQLAllocEnv, SQLFreeEnv, SQLSetEnvAttr};
+pub use env::{SQLAllocEnv, SQLFreeEnv, SQLGetEnvAttr, SQLSetEnvAttr};
 pub use statement::{
     SQLBindCol, SQLBindParameter, SQLCloseCursor, SQLColAttribute, SQLColAttributeW,
     SQLColumnPrivileges, SQLColumnPrivilegesW, SQLColumns, SQLColumnsW, SQLCopyDesc,

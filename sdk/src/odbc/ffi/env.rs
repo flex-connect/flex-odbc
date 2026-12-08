@@ -328,6 +328,69 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
     })
 }
 
+/// The fixed `SQL_ATTR_OUTPUT_NTS` value: `SQL_TRUE`, written at 32-bit width.
+const OUTPUT_NTS_TRUE: SQLUINTEGER = 1;
+
+/// Get an environment attribute.
+///
+/// Host-local: reads the stored `SQL_ATTR_ODBC_VERSION` and the fixed
+/// `SQL_ATTR_OUTPUT_NTS` value; no sidecar frame is sent. `BufferLength` and
+/// `StringLengthPtr` are unused for these integer attributes. A null
+/// `ValuePtr` writes nothing and succeeds. `SQL_ATTR_CP_MATCH` is a valid
+/// environment attribute implemented by the Driver Manager, so it is
+/// `HYC00`; any other id (including the ODBC 3.8
+/// `SQL_ATTR_CONNECTION_POOLING`) is `HY092`.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLGetEnvAttr(
+    environment_handle: SQLHENV,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+    _buffer_length: SQLINTEGER,
+    _string_length_pointer: *mut SQLINTEGER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_ENV, environment_handle, || {
+        let Some(env_id) = handles::from_handle(environment_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(env) = handles::get_env(env_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        env.diags.clear();
+
+        let value = match attribute {
+            SQL_ATTR_ODBC_VERSION => *handles::lock(&env.odbc_version) as SQLUINTEGER,
+            SQL_ATTR_OUTPUT_NTS => OUTPUT_NTS_TRUE,
+            SQL_ATTR_CP_MATCH => {
+                env.diags.set(
+                    "HYC00",
+                    0,
+                    "Optional feature not implemented: SQL_ATTR_CP_MATCH is implemented by the Driver Manager",
+                );
+                return SQL_ERROR;
+            }
+            _ => {
+                env.diags.set(
+                    "HY092",
+                    0,
+                    format!("Unsupported environment attribute {attribute}"),
+                );
+                return SQL_ERROR;
+            }
+        };
+
+        if !value_pointer.is_null() {
+            // SAFETY: the caller supplies a writable buffer for an integer
+            // environment attribute, written at the documented 32-bit width;
+            // an unaligned write tolerates a buffer that is not naturally
+            // aligned.
+            unsafe {
+                value_pointer.cast::<SQLUINTEGER>().write_unaligned(value);
+            }
+        }
+        SQL_SUCCESS
+    })
+}
+
 // -------------------------------------------------------------------------
 // ODBC 2.x compatibility wrappers
 // -------------------------------------------------------------------------
@@ -1301,5 +1364,195 @@ mod tests {
         let env = handles::get_env(id).expect("env");
         assert_eq!(*handles::lock(&env.odbc_version), SQL_OV_ODBC2);
         free_environment(handle);
+    }
+
+    fn get_env_attr(handle: SQLHANDLE, attribute: SQLINTEGER) -> (SQLRETURN, SQLUINTEGER) {
+        let mut value: SQLUINTEGER = 0xDEAD_BEEF;
+        let mut length: SQLINTEGER = -777;
+        // SAFETY: the handle is live and the output buffer is a SQLUINTEGER,
+        // the documented width for integer environment attributes.
+        let return_code = unsafe {
+            SQLGetEnvAttr(
+                handle,
+                attribute,
+                std::ptr::addr_of_mut!(value).cast(),
+                std::mem::size_of::<SQLUINTEGER>() as SQLINTEGER,
+                &mut length,
+            )
+        };
+        (return_code, value)
+    }
+
+    #[test]
+    fn get_env_attr_reports_defaults_on_a_fresh_env() {
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env);
+
+        assert_eq!(
+            get_env_attr(handle, SQL_ATTR_ODBC_VERSION),
+            (SQL_SUCCESS, SQL_OV_ODBC3 as SQLUINTEGER)
+        );
+        assert_eq!(get_env_attr(handle, SQL_ATTR_OUTPUT_NTS), (SQL_SUCCESS, 1));
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn get_env_attr_round_trips_the_version_on_a_host_only_env() {
+        let _key = TestDriverKey::empty();
+        let handle = allocate_environment();
+
+        // SAFETY: valid handle and value pointer.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(
+                    handle,
+                    SQL_ATTR_ODBC_VERSION,
+                    SQL_OV_ODBC2 as isize as SQLPOINTER,
+                    0
+                ),
+                SQL_SUCCESS
+            );
+        }
+        assert_eq!(
+            get_env_attr(handle, SQL_ATTR_ODBC_VERSION),
+            (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER)
+        );
+
+        // A rejected set leaves the stored version unchanged.
+        // SAFETY: valid handle; the value is rejected before use.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(handle, SQL_ATTR_ODBC_VERSION, 99isize as SQLPOINTER, 0),
+                SQL_ERROR
+            );
+        }
+        let id = handles::from_handle(handle).expect("handle");
+        let env = handles::get_env(id).expect("env");
+        assert_eq!(env.diags.records()[0].state_str(), "HY024");
+        assert_eq!(
+            get_env_attr(handle, SQL_ATTR_ODBC_VERSION),
+            (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER)
+        );
+
+        free_environment(handle);
+    }
+
+    #[test]
+    fn get_env_attr_ignores_buffer_length_and_string_length() {
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env);
+        let mut value: SQLUINTEGER = 0;
+        let mut length: SQLINTEGER = -777;
+
+        // SAFETY: the handle is live and the output buffer is a SQLUINTEGER.
+        unsafe {
+            assert_eq!(
+                SQLGetEnvAttr(
+                    handle,
+                    SQL_ATTR_ODBC_VERSION,
+                    std::ptr::addr_of_mut!(value).cast(),
+                    1,
+                    &mut length,
+                ),
+                SQL_SUCCESS
+            );
+        }
+        assert_eq!(value, SQL_OV_ODBC3 as SQLUINTEGER);
+        assert_eq!(length, -777, "StringLengthPtr is unused");
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn get_env_attr_null_value_pointer_succeeds() {
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env);
+
+        // SAFETY: a null output pointer is the guarded case under test.
+        unsafe {
+            assert_eq!(
+                SQLGetEnvAttr(
+                    handle,
+                    SQL_ATTR_ODBC_VERSION,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                SQLGetEnvAttr(
+                    handle,
+                    SQL_ATTR_OUTPUT_NTS,
+                    std::ptr::null_mut(),
+                    4,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+        }
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn get_env_attr_rejects_cp_match_and_unknown_attributes() {
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env);
+        let env_object = handles::get_env(env).expect("env");
+
+        assert_eq!(get_env_attr(handle, SQL_ATTR_CP_MATCH).0, SQL_ERROR);
+        assert_eq!(env_object.diags.records()[0].state_str(), "HYC00");
+
+        // `SQL_ATTR_CONCURRENCY` is 7 in the statement namespace, not an
+        // environment attribute.
+        for attribute in [
+            12_345,
+            SQL_ATTR_CONNECTION_POOLING,
+            SQL_ATTR_ACCESS_MODE,
+            SQL_ATTR_CONCURRENCY,
+        ] {
+            assert_eq!(get_env_attr(handle, attribute).0, SQL_ERROR);
+            assert_eq!(
+                env_object.diags.records()[0].state_str(),
+                "HY092",
+                "attribute {attribute}"
+            );
+        }
+
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+    }
+
+    #[test]
+    fn get_env_attr_rejects_invalid_handles() {
+        // SAFETY: a null handle is never dereferenced.
+        assert_eq!(
+            get_env_attr(std::ptr::null_mut(), SQL_ATTR_ODBC_VERSION).0,
+            SQL_INVALID_HANDLE
+        );
+
+        let stale = handles::to_handle(handles::alloc_env());
+        assert_eq!(handles::free(SQL_HANDLE_ENV, stale), SQL_SUCCESS);
+        assert_eq!(
+            get_env_attr(stale, SQL_ATTR_ODBC_VERSION).0,
+            SQL_INVALID_HANDLE
+        );
+
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        assert_eq!(
+            get_env_attr(handles::to_handle(dbc), SQL_ATTR_ODBC_VERSION).0,
+            SQL_INVALID_HANDLE
+        );
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            SQL_SUCCESS
+        );
     }
 }

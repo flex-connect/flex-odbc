@@ -1,7 +1,7 @@
 # ODBC support matrix
 
 flex-odbc targets **ODBC 3.5** conformance (the Microsoft ODBC 3.5
-Programmer's Reference). The host DLL exports 83 entrypoints; a sidecar
+Programmer's Reference). The host DLL exports 84 entrypoints; a sidecar
 supplies the database-specific work over the configured transport. This page
 groups the entrypoints by use case and records what is supported, partial, or
 not supported. The per-function SQLSTATE rules and test of record are in
@@ -28,6 +28,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 | `SQLAllocEnv`, `SQLAllocConnect` | Supported | ODBC 2.x wrappers mapped to `SQLAllocHandle`. |
 | `SQLFreeEnv`, `SQLFreeConnect` | Supported | ODBC 2.x wrappers mapped to `SQLFreeHandle`. |
 | `SQLSetEnvAttr` | Supported | Only `SQL_ATTR_ODBC_VERSION` (`SQL_OV_ODBC2`/`SQL_OV_ODBC3`), set before connections are allocated. |
+| `SQLGetEnvAttr` | Supported | Host-local. Reads `SQL_ATTR_ODBC_VERSION` (default `SQL_OV_ODBC3`) and the fixed `SQL_ATTR_OUTPUT_NTS` = `SQL_TRUE`; `SQL_ATTR_CP_MATCH` is `HYC00`, other attributes `HY092`. Integer output ignores `BufferLength` and `StringLengthPtr`; a null `ValuePtr` succeeds. |
 
 ## Connect and diagnostics
 
@@ -176,7 +177,6 @@ driver.
 | `SQLSpecialColumns` | No unique-row-identifier or row-version query; not exported. |
 | `SQLParamData`, `SQLPutData` | No data-at-execution; binding an output or streamed parameter is `HYC00`. |
 | `SQLBrowseConnect` | Not implemented; use `SQLDriverConnect`. |
-| `SQLGetEnvAttr` | Not exported. |
 | `SQLColAttributes`, `SQLAllocStmt`, `SQLGetStmtOption`, `SQLSetStmtOption`, `SQLGetConnectOption`, `SQLSetConnectOption`, `SQLTransact`, `SQLSetParam` | ODBC 2.x forms; not exported (the Driver Manager maps several to the 3.x entrypoints). |
 
 Also out of scope: asynchronous execution (`SQL_ATTR_ASYNC_ENABLE` accepts only
