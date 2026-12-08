@@ -243,6 +243,7 @@ mod tests {
                 })
                 .collect(),
             has_more: false,
+            ..Default::default()
         }
     }
 

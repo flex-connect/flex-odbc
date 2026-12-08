@@ -25,6 +25,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 
 use crate::odbc::descriptor::Descriptor;
+use crate::odbc::result_set::CursorType;
 use crate::odbc::*;
 
 // The disconnect-behavior values are `SQLUSMALLINT` constants; patterns need
@@ -179,6 +180,10 @@ pub struct StatementAttributes {
     max_rows: AtomicUsize,
     noscan: AtomicIsize,
     retrieve_data: AtomicIsize,
+    /// The requested cursor type. Only forward-only and static are effective;
+    /// a static request is stored only when the connected sidecar advertises
+    /// support (ADR 0010 decision 2).
+    cursor_type: AtomicIsize,
 }
 
 impl StatementAttributes {
@@ -187,6 +192,7 @@ impl StatementAttributes {
             max_rows: AtomicUsize::new(0),
             noscan: AtomicIsize::new(SQL_NOSCAN_OFF),
             retrieve_data: AtomicIsize::new(SQL_RD_ON),
+            cursor_type: AtomicIsize::new(SQL_CURSOR_FORWARD_ONLY),
         }
     }
 
@@ -195,9 +201,33 @@ impl StatementAttributes {
         self.max_rows.load(Ordering::Acquire)
     }
 
+    /// The effective cursor type. A static cursor is stored only when the
+    /// sidecar advertised support; every other type is forward-only.
+    pub fn cursor_type(&self) -> CursorType {
+        if self.cursor_type.load(Ordering::Acquire) == SQL_CURSOR_STATIC {
+            CursorType::Static
+        } else {
+            CursorType::ForwardOnly
+        }
+    }
+
     /// Record one attribute. `value` is the application's `ValuePtr` cast to an
-    /// integer.
+    /// integer. A static cursor request is substituted with forward-only
+    /// because this entry point does not know the sidecar capability.
     pub fn set(&self, attribute: SQLINTEGER, value: isize) -> Result<AttributeSet, AttributeError> {
+        self.set_with_capability(attribute, value, false)
+    }
+
+    /// Record one attribute, with the connected sidecar's static-cursor
+    /// capability. `SQL_ATTR_CURSOR_TYPE = SQL_CURSOR_STATIC` is stored when
+    /// `static_supported`; otherwise it is substituted with forward-only and
+    /// `01S02` (ADR 0010 decision 2).
+    pub fn set_with_capability(
+        &self,
+        attribute: SQLINTEGER,
+        value: isize,
+        static_supported: bool,
+    ) -> Result<AttributeSet, AttributeError> {
         match attribute {
             SQL_ATTR_MAX_ROWS => {
                 if value < 0 {
@@ -252,8 +282,18 @@ impl StatementAttributes {
                 ))),
             },
             SQL_ATTR_CURSOR_TYPE => match value {
-                SQL_CURSOR_FORWARD_ONLY => Ok(AttributeSet::Applied),
+                SQL_CURSOR_FORWARD_ONLY => {
+                    self.cursor_type
+                        .store(SQL_CURSOR_FORWARD_ONLY, Ordering::Release);
+                    Ok(AttributeSet::Applied)
+                }
+                SQL_CURSOR_STATIC if static_supported => {
+                    self.cursor_type.store(SQL_CURSOR_STATIC, Ordering::Release);
+                    Ok(AttributeSet::Applied)
+                }
                 SQL_CURSOR_KEYSET_DRIVEN | SQL_CURSOR_DYNAMIC | SQL_CURSOR_STATIC => {
+                    self.cursor_type
+                        .store(SQL_CURSOR_FORWARD_ONLY, Ordering::Release);
                     Ok(AttributeSet::Substituted(
                         "scrollable cursors are not implemented; the cursor type stays forward-only",
                     ))
@@ -343,7 +383,7 @@ impl StatementAttributes {
             SQL_ATTR_QUERY_TIMEOUT => integer(0),
             SQL_ATTR_USE_BOOKMARKS => integer(SQL_UB_OFF),
             SQL_ATTR_ASYNC_ENABLE => integer(SQL_ASYNC_ENABLE_OFF),
-            SQL_ATTR_CURSOR_TYPE => integer(SQL_CURSOR_FORWARD_ONLY),
+            SQL_ATTR_CURSOR_TYPE => integer(self.cursor_type.load(Ordering::Acquire)),
             SQL_ATTR_CONCURRENCY => integer(SQL_CONCUR_READ_ONLY),
             SQL_ATTR_CURSOR_SCROLLABLE => integer(SQL_NONSCROLLABLE),
             SQL_ATTR_CURSOR_SENSITIVITY => integer(SQL_SENSITIVITY_UNSPECIFIED),
@@ -643,6 +683,42 @@ mod tests {
                 "metadata identifiers are not implemented"
             ))
         );
+    }
+
+    #[test]
+    fn static_cursor_type_is_accepted_only_with_sidecar_support() {
+        let attributes = StatementAttributes::new();
+        assert_eq!(
+            attributes.set_with_capability(SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC, true),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(attributes.cursor_type(), CursorType::Static);
+        assert_eq!(
+            attributes.get(SQL_ATTR_CURSOR_TYPE),
+            Ok(AttributeValue::Integer(SQL_CURSOR_STATIC))
+        );
+
+        // A sidecar that did not advertise the capability substitutes the
+        // request with forward-only and reports the substitution.
+        let unsupported = StatementAttributes::new();
+        assert_eq!(
+            unsupported.set_with_capability(SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC, false),
+            Ok(AttributeSet::Substituted(
+                "scrollable cursors are not implemented; the cursor type stays forward-only"
+            ))
+        );
+        assert_eq!(unsupported.cursor_type(), CursorType::ForwardOnly);
+        assert_eq!(
+            unsupported.get(SQL_ATTR_CURSOR_TYPE),
+            Ok(AttributeValue::Integer(SQL_CURSOR_FORWARD_ONLY))
+        );
+
+        // A later forward-only set restores the effective type.
+        assert_eq!(
+            attributes.set_with_capability(SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_FORWARD_ONLY, true),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(attributes.cursor_type(), CursorType::ForwardOnly);
     }
 
     #[test]

@@ -5,7 +5,7 @@ import java.util.List;
 
 /** One statement's ordered result rows and the index of the next page. */
 public final class RowCursor {
-    private final List<DataRow> rows;
+    private List<DataRow> rows;
     private int next;
 
     public RowCursor(List<DataRow> rows) {
@@ -21,5 +21,46 @@ public final class RowCursor {
         }
         next = end;
         return new DataPage(pageRows, next < rows.size());
+    }
+
+    /**
+     * Take the page starting at a 1-based absolute row (0 = the initial page).
+     * {@code rowCount} is the snapshot's total. An empty page echoes the
+     * requested start, and {@code hasMore} is set only when rows remain after
+     * this page.
+     */
+    public DataPage takeStaticPage(int maxRows, long startRow, long rowCount) {
+        int size = PagePolicy.pageSize(maxRows);
+        int start = startRow == 0 ? next : (int) Math.min(startRow - 1, Integer.MAX_VALUE);
+        int end = Math.min(start + size, rows.size());
+        List<DataRow> pageRows = new ArrayList<>();
+        for (int index = start; index < end; index++) {
+            pageRows.add(rows.get(index));
+        }
+        next = end;
+        long firstRow = startRow > 0 ? startRow : pageRows.isEmpty() ? 0 : start + 1L;
+        boolean hasMore = !pageRows.isEmpty()
+            && firstRow + pageRows.size() - 1 < rowCount;
+        return new DataPage(pageRows, hasMore, firstRow, rowCount);
+    }
+
+    /**
+     * Take a catalog snapshot's initial page, reporting its total and first
+     * row so a static catalog cursor can page by absolute row.
+     */
+    public DataPage takeCatalogPage(int maxRows) {
+        return takeStaticPage(maxRows, 0, rowCount());
+    }
+
+    /** Truncate the retained snapshot to a SQL_ATTR_MAX_ROWS limit. */
+    public void truncate(long rowLimit) {
+        if (rowLimit > 0 && rowLimit < rows.size()) {
+            rows = new ArrayList<>(rows.subList(0, (int) rowLimit));
+        }
+    }
+
+    /** The snapshot's total row count. */
+    public int rowCount() {
+        return rows.size();
     }
 }

@@ -22,7 +22,10 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
             {
                 case Request.BodyOneofCase.Hello:
                     return new RoutingResult(
-                        ResponseFactory.Hello(request.RequestId, "csharp-sidecar"),
+                        ResponseFactory.Hello(
+                            request.RequestId,
+                            "csharp-sidecar",
+                            backend.SupportsStaticCursor),
                         Close: false);
                 case Request.BodyOneofCase.AllocEnv:
                     return Operation(
@@ -216,7 +219,9 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                             request.ExecDirect.StatementId,
                             request.ExecDirect.Query,
                             request.ExecDirect.MaxRows,
-                            request.ExecDirect.Parameters));
+                            request.ExecDirect.Parameters,
+                            request.ExecDirect.StaticCursor,
+                            request.ExecDirect.RowLimit));
                 case Request.BodyOneofCase.Fetch:
                     return Operation(
                         request.RequestId,
@@ -224,7 +229,8 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                             backend,
                             request.Fetch.ConnectionId,
                             request.Fetch.StatementId,
-                            request.Fetch.MaxRows));
+                            request.Fetch.MaxRows,
+                            request.Fetch.StartRow));
                 case Request.BodyOneofCase.Prepare:
                     return Operation(
                         request.RequestId,
@@ -241,7 +247,9 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                             request.Execute.ConnectionId,
                             request.Execute.StatementId,
                             request.Execute.MaxRows,
-                            request.Execute.Parameters));
+                            request.Execute.Parameters,
+                            request.Execute.StaticCursor,
+                            request.Execute.RowLimit));
                 case Request.BodyOneofCase.DescribeParam:
                     return new RoutingResult(
                         ResponseFactory.DescribeParam(

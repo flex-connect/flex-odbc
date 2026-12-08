@@ -55,4 +55,8 @@ impl DataRow {
 pub struct DataPage {
     pub rows: Vec<DataRow>,
     pub has_more: bool,
+    /// 1-based row number of `rows[0]`; 0 for a forward-only cursor.
+    pub first_row: u64,
+    /// Total snapshot rows; 0 for a forward-only cursor.
+    pub row_count: u64,
 }

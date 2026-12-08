@@ -134,6 +134,7 @@ impl SessionHandler for TestSession {
                         supports_cancel: false,
                         supports_auth_material: false,
                         supports_auth_config: false,
+                        supports_static_cursor: false,
                     }),
                 ),
                 close: false,

@@ -11,6 +11,10 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
     /// <summary>Connects to the data source through System.Data.Odbc.</summary>
     public sealed class OdbcBackend : ISidecarBackend, IDisposable
     {
+        // The ODBC backend cannot retain a bounded snapshot or answer
+        // position-addressed pages, so it stays forward-only.
+        public bool SupportsStaticCursor => false;
+
         private const int SqlAttrOdbcVersion = 200;
 
         private readonly Dictionary<ulong, OdbcConnection?> connections = new();
@@ -145,7 +149,9 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             ulong statementId,
             string query,
             uint maxRows,
-            IReadOnlyList<Parameter>? parameters = null)
+            IReadOnlyList<Parameter>? parameters = null,
+            bool staticCursor = false,
+            ulong rowLimit = 0)
         {
             if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
                 || connection is null)
@@ -226,7 +232,9 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             ulong connectionId,
             ulong statementId,
             uint maxRows,
-            IReadOnlyList<Parameter>? parameters = null)
+            IReadOnlyList<Parameter>? parameters = null,
+            bool staticCursor = false,
+            ulong rowLimit = 0)
         {
             if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
                 || connection is null)
@@ -239,10 +247,21 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             }
             // The ODBC backend re-runs the stored SQL through the same path as
             // a direct execution; substitution happens once inside ExecDirect.
-            return ExecDirect(connectionId, statementId, query, maxRows, parameters);
+            return ExecDirect(
+                connectionId,
+                statementId,
+                query,
+                maxRows,
+                parameters,
+                staticCursor,
+                rowLimit);
         }
 
-        public OperationResponse Fetch(ulong connectionId, ulong statementId, uint maxRows)
+        public OperationResponse Fetch(
+            ulong connectionId,
+            ulong statementId,
+            uint maxRows,
+            ulong startRow = 0)
         {
             if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
                 || connection is null)

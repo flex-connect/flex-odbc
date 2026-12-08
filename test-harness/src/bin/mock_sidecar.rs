@@ -82,6 +82,9 @@ const PROTOCOL_VERSION: u32 = 1;
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
 const DEMO_ROW_COUNT: usize = 6;
 
+/// Rows the mock-only `many_rows` query returns, for bounded static pages.
+const MANY_ROW_COUNT: usize = 250;
+
 const SQL_CHAR: i32 = 1;
 const SQL_INTEGER: i32 = 4;
 const SQL_SMALLINT: i32 = 5;
@@ -814,6 +817,17 @@ fn env_var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
+/// Append one diagnostic line to the report file when one is configured.
+fn report_line(line: &str) {
+    if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(report)
+            .and_then(|mut file| writeln!(file, "{line}"));
+    }
+}
+
 /// The operation name of a request body, logged as `request <name>` in the
 /// report file so a host-local test can observe every frame that reached the
 /// sidecar.
@@ -856,6 +870,9 @@ struct Session {
     pending_fetch: HashMap<(u64, u64), Page>,
     /// The remaining catalog rows an initial `get_tables` page did not return.
     catalog_cursors: HashMap<(u64, u64), CatalogCursor>,
+    /// A static cursor's full materialized snapshot, retained for the
+    /// statement's lifetime (ADR 0010 decision 3).
+    static_snapshots: HashMap<(u64, u64), StaticSnapshot>,
     /// The SQL text a successful `prepare` stored, keyed by statement.
     prepared: HashMap<(u64, u64), String>,
     /// The one statement on a connection that currently has results pending.
@@ -867,6 +884,11 @@ struct Session {
     late_reject: Option<(String, String)>,
 }
 
+/// One static cursor's full materialized rows.
+struct StaticSnapshot {
+    rows: Vec<Row>,
+}
+
 /// One statement's filtered catalog rows and the index of the next page.
 struct CatalogCursor {
     rows: Vec<Row>,
@@ -875,19 +897,94 @@ struct CatalogCursor {
 
 impl CatalogCursor {
     fn take_page(&mut self, max_rows: u32) -> Page {
+        self.take_page_at(max_rows, 0)
+    }
+
+    /// Take a page starting at a 1-based absolute row (0 = the next page).
+    /// `row_count` is the retained catalog list's total, so a static cursor's
+    /// host can record the snapshot.
+    fn take_page_at(&mut self, max_rows: u32, start_row: u64) -> Page {
         let size = if max_rows == 0 {
             DEFAULT_PAGE_ROWS as usize
         } else {
             max_rows as usize
         };
-        let end = self.next.saturating_add(size).min(self.rows.len());
-        let rows = self.rows[self.next..end].to_vec();
+        let start = if start_row == 0 {
+            self.next
+        } else {
+            usize::try_from(start_row - 1).unwrap_or(usize::MAX)
+        };
+        let end = start.saturating_add(size).min(self.rows.len());
+        let rows = if start < self.rows.len() {
+            self.rows[start..end].to_vec()
+        } else {
+            Vec::new()
+        };
         self.next = end;
+        let first_row = if start_row > 0 {
+            start_row
+        } else if rows.is_empty() {
+            0
+        } else {
+            (start + 1) as u64
+        };
         Page {
             rows,
-            has_more: self.next < self.rows.len(),
+            has_more: end < self.rows.len(),
+            first_row,
+            row_count: self.rows.len() as u64,
         }
     }
+}
+
+/// One bounded page of a static snapshot, addressed by a 1-based absolute
+/// start row. `start_row` 0 is the initial page. An empty page echoes the
+/// requested start; `row_count` repeats the snapshot's total.
+fn static_page_from_rows(rows: &[Row], start_row: u64, max_rows: u32) -> Page {
+    let size = if max_rows == 0 {
+        DEFAULT_PAGE_ROWS as usize
+    } else {
+        max_rows as usize
+    }
+    .min(DEFAULT_PAGE_ROWS as usize);
+    let total = rows.len();
+    let start = if start_row == 0 {
+        0
+    } else {
+        usize::try_from(start_row - 1).unwrap_or(usize::MAX)
+    };
+    let page_rows = if start < total {
+        let end = start.saturating_add(size).min(total);
+        rows[start..end].to_vec()
+    } else {
+        Vec::new()
+    };
+    let first_row = if start_row > 0 {
+        start_row
+    } else if page_rows.is_empty() {
+        0
+    } else {
+        (start + 1) as u64
+    };
+    let has_more = !page_rows.is_empty() && first_row + page_rows.len() as u64 - 1 < total as u64;
+    Page {
+        rows: page_rows,
+        has_more,
+        first_row,
+        row_count: total as u64,
+    }
+}
+
+/// Materialize a query's rows into a static snapshot, bounded by `row_limit`
+/// when it is nonzero, and take the initial page.
+fn static_snapshot(query: &str, row_limit: u64, max_rows: u32) -> (StaticSnapshot, Page) {
+    let mut rows = demo_page(query).rows;
+    if row_limit > 0 {
+        let limit = usize::try_from(row_limit).unwrap_or(usize::MAX);
+        rows.truncate(limit);
+    }
+    let page = static_page_from_rows(&rows, 0, max_rows);
+    (StaticSnapshot { rows }, page)
 }
 
 impl Session {
@@ -897,6 +994,7 @@ impl Session {
             connections: HashMap::new(),
             pending_fetch: HashMap::new(),
             catalog_cursors: HashMap::new(),
+            static_snapshots: HashMap::new(),
             prepared: HashMap::new(),
             active_statement: HashMap::new(),
             late_reject: None,
@@ -945,6 +1043,12 @@ impl Session {
     fn clear_catalog_cursors_connection(&mut self, connection_id: u64) {
         self.catalog_cursors
             .retain(|(cursor_connection, _), _| *cursor_connection != connection_id);
+    }
+
+    /// Drop every static snapshot on one connection.
+    fn clear_static_snapshots_connection(&mut self, connection_id: u64) {
+        self.static_snapshots
+            .retain(|(snapshot_connection, _), _| *snapshot_connection != connection_id);
     }
 }
 
@@ -1928,7 +2032,9 @@ fn demo_result(query: &str) -> ResultMeta {
     }
 
     let (name, type_code, column_size, nullable) =
-        if query.contains("select cast(null as int) as nullable_value") {
+        if normalize_sql(query) == "select n from many_rows" {
+            ("n", 4, 10, false)
+        } else if query.contains("select cast(null as int) as nullable_value") {
             ("nullable_value", 4, 10, true)
         } else if query.contains("select 'ab😀cd' as pair_text") {
             ("pair_text", -9, 6, false)
@@ -1958,6 +2064,17 @@ fn demo_page(query: &str) -> Page {
     if query.contains("where 1 = 0") {
         return Page::default();
     }
+    if normalize_sql(query) == "select n from many_rows" {
+        return Page {
+            rows: (1..=MANY_ROW_COUNT as i64)
+                .map(|value| Row {
+                    cells: vec![integer_cell(value)],
+                })
+                .collect(),
+            has_more: false,
+            ..Default::default()
+        };
+    }
     if query.contains("select 'ab😀cd' as pair_text") {
         return page_from_typed(&["ab😀cd"], SQL_WVARCHAR, 0);
     }
@@ -1976,6 +2093,7 @@ fn demo_page(query: &str) -> Page {
                 }],
             }],
             has_more: false,
+            ..Default::default()
         };
     }
     if query.contains("select name from customers order by customer_id") {
@@ -2002,6 +2120,7 @@ fn demo_page(query: &str) -> Page {
     Page {
         rows: (0..DEMO_ROW_COUNT).map(|_| Row::default()).collect(),
         has_more: false,
+        ..Default::default()
     }
 }
 
@@ -2014,6 +2133,7 @@ fn page_from_typed(values: &[&str], type_code: i32, decimal_digits: i32) -> Page
             })
             .collect(),
         has_more: false,
+        ..Default::default()
     }
 }
 
@@ -2037,6 +2157,7 @@ fn page_from_rows(rows: &[&[&str]], columns: &[GoldenColumn]) -> Page {
             })
             .collect(),
         has_more: false,
+        ..Default::default()
     }
 }
 
@@ -2247,6 +2368,7 @@ fn modeled_query(query: &str) -> bool {
         || normalized.contains("select name from customers order by customer_id")
         || normalized.contains("select customer_id from customers order by customer_id")
         || normalized.contains("select name from customers where customer_id = ")
+        || normalized == "select n from many_rows"
 }
 
 /// Answer an `exec_direct` request after parameter substitution. Kept beside
@@ -2285,8 +2407,15 @@ fn exec_direct_response(
     } else if normalize_sql(query) == "set nocount on" {
         // A successful non-query has no result set and no page, so the host
         // reports a column count of 0. Its cursor is replaced by no result, so
-        // the statement releases the connection's slot.
+        // the statement releases the connection's slot and any retained
+        // snapshot.
         session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
+        session
+            .pending_fetch
+            .remove(&(exec.connection_id, exec.statement_id));
+        session
+            .static_snapshots
+            .remove(&(exec.connection_id, exec.statement_id));
         session.deactivate(exec.connection_id, exec.statement_id);
         operation(request_id, true, "", "", exec.connection_id, None)
     } else if session.is_busy(exec.connection_id, exec.statement_id) {
@@ -2295,8 +2424,43 @@ fn exec_direct_response(
         busy_operation(request_id, exec.connection_id)
     } else {
         session.activate(exec.connection_id, exec.statement_id);
-        if mode == "exec-malformed-cell" {
-            session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
+        session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
+        session
+            .pending_fetch
+            .remove(&(exec.connection_id, exec.statement_id));
+        session
+            .static_snapshots
+            .remove(&(exec.connection_id, exec.statement_id));
+        report_line(&format!(
+            "exec_direct {} {} static_cursor={} row_limit={}",
+            exec.connection_id,
+            exec.statement_id,
+            u8::from(exec.static_cursor),
+            exec.row_limit
+        ));
+        if exec.static_cursor {
+            let (snapshot, mut page) = static_snapshot(query, exec.row_limit, exec.max_rows);
+            if mode == "static-malformed-row-count" {
+                // A non-empty page that claims a smaller snapshot than the
+                // rows it returned.
+                page.row_count = 1;
+                page.has_more = false;
+            } else if mode == "static-malformed-first-row" {
+                // A non-empty page that does not report its first row.
+                page.first_row = 0;
+            } else {
+                report_line(&format!(
+                    "static_snapshot {} {} row_count={}",
+                    exec.connection_id,
+                    exec.statement_id,
+                    snapshot.rows.len()
+                ));
+                session
+                    .static_snapshots
+                    .insert((exec.connection_id, exec.statement_id), snapshot);
+            }
+            result_operation(request_id, exec.connection_id, demo_result(query), page)
+        } else if mode == "exec-malformed-cell" {
             let mut page = demo_page(query);
             // Replace the first cell with a value from the wrong type family;
             // the fetch succeeds and the host rejects the read.
@@ -2309,7 +2473,6 @@ fn exec_direct_response(
             "fetch-batches" | "fetch-wrong-body" | "fetch-success-no-page"
         ) && !query.contains("where 1 = 0")
         {
-            session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
             let mut full = demo_page(query);
             let first = if full.rows.is_empty() {
                 Page::default()
@@ -2321,11 +2484,11 @@ fn exec_direct_response(
                 Page {
                     rows: vec![first_row],
                     has_more: true,
+                    ..Default::default()
                 }
             };
             result_operation(request_id, exec.connection_id, demo_result(query), first)
         } else {
-            session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
             result_operation(
                 request_id,
                 exec.connection_id,
@@ -2515,12 +2678,16 @@ fn decimal_literal(decimal: &DecimalValue) -> String {
 /// An empty statement and a non-query succeed without a result or page; a
 /// modeled statement returns the same `Result` and first `Page` as
 /// `exec_direct`; anything else returns the deferred error.
+#[allow(clippy::too_many_arguments)]
 fn execute_prepared(
     session: &mut Session,
     request_id: u64,
     connection_id: u64,
     statement_id: u64,
     query: &str,
+    static_cursor: bool,
+    row_limit: u64,
+    max_rows: u32,
 ) -> Response {
     let normalized = normalize_sql(query);
     let non_query = normalized.is_empty() || normalized == "set nocount on";
@@ -2530,6 +2697,14 @@ fn execute_prepared(
         return busy_operation(request_id, connection_id);
     }
     session.clear_catalog_cursor(connection_id, statement_id);
+    session.pending_fetch.remove(&(connection_id, statement_id));
+    session
+        .static_snapshots
+        .remove(&(connection_id, statement_id));
+    report_line(&format!(
+        "execute {connection_id} {statement_id} static_cursor={} row_limit={row_limit}",
+        u8::from(static_cursor)
+    ));
     if non_query {
         // A non-query replaces the statement's cursor with no result, so it
         // releases the connection's slot.
@@ -2538,6 +2713,17 @@ fn execute_prepared(
     }
     if modeled_query(query) {
         session.activate(connection_id, statement_id);
+        if static_cursor {
+            let (snapshot, page) = static_snapshot(query, row_limit, max_rows);
+            report_line(&format!(
+                "static_snapshot {connection_id} {statement_id} row_count={}",
+                snapshot.rows.len()
+            ));
+            session
+                .static_snapshots
+                .insert((connection_id, statement_id), snapshot);
+            return result_operation(request_id, connection_id, demo_result(query), page);
+        }
         return result_operation(
             request_id,
             connection_id,
@@ -3076,6 +3262,9 @@ fn main() {
                         supports_cancel: mode == "cancel-hang",
                         supports_auth_material,
                         supports_auth_config,
+                        // `no-static-cursor` omits the capability so the
+                        // unsupported path is testable.
+                        supports_static_cursor: mode != "no-static-cursor",
                     }),
                 )
             }
@@ -3261,6 +3450,7 @@ fn main() {
                             *connected = false;
                             session.clear_prepared_connection(disconnect.connection_id);
                             session.clear_catalog_cursors_connection(disconnect.connection_id);
+                            session.clear_static_snapshots_connection(disconnect.connection_id);
                             session.clear_active_connection(disconnect.connection_id);
                             operation(request_id, true, "", "", disconnect.connection_id, None)
                         }
@@ -3282,6 +3472,7 @@ fn main() {
                     .retain(|(connection_id, _), _| *connection_id != free.connection_id);
                 session.clear_prepared_connection(free.connection_id);
                 session.clear_catalog_cursors_connection(free.connection_id);
+                session.clear_static_snapshots_connection(free.connection_id);
                 session.clear_active_connection(free.connection_id);
                 operation(request_id, true, "", "", free.connection_id, None)
             }
@@ -3968,6 +4159,9 @@ fn main() {
                         let result = known_result(&prepare.query);
                         session.clear_catalog_cursor(prepare.connection_id, prepare.statement_id);
                         session
+                            .static_snapshots
+                            .remove(&(prepare.connection_id, prepare.statement_id));
+                        session
                             .prepared
                             .insert((prepare.connection_id, prepare.statement_id), prepare.query);
                         if mode == "die-after-prepare" {
@@ -4025,6 +4219,9 @@ fn main() {
                                     execute.connection_id,
                                     execute.statement_id,
                                     &query,
+                                    execute.static_cursor,
+                                    execute.row_limit,
+                                    execute.max_rows,
                                 ),
                             },
                             None => operation(
@@ -4062,9 +4259,16 @@ fn main() {
                 }
                 Some(true) => {
                     let key = (fetch.connection_id, fetch.statement_id);
-                    let page = match session.catalog_cursors.get_mut(&key) {
-                        Some(cursor) => cursor.take_page(fetch.max_rows),
-                        None => session.pending_fetch.remove(&key).unwrap_or_default(),
+                    report_line(&format!(
+                        "fetch {} {} start_row={}",
+                        fetch.connection_id, fetch.statement_id, fetch.start_row
+                    ));
+                    let page = if let Some(cursor) = session.catalog_cursors.get_mut(&key) {
+                        cursor.take_page_at(fetch.max_rows, fetch.start_row)
+                    } else if let Some(snapshot) = session.static_snapshots.get(&key) {
+                        static_page_from_rows(&snapshot.rows, fetch.start_row, fetch.max_rows)
+                    } else {
+                        session.pending_fetch.remove(&key).unwrap_or_default()
                     };
                     operation(request_id, true, "", "", fetch.connection_id, Some(page))
                 }
@@ -4096,6 +4300,9 @@ fn main() {
                     .remove(&(free.connection_id, free.statement_id));
                 session
                     .catalog_cursors
+                    .remove(&(free.connection_id, free.statement_id));
+                session
+                    .static_snapshots
                     .remove(&(free.connection_id, free.statement_id));
                 session
                     .prepared
@@ -4440,9 +4647,11 @@ mod tests {
         let first = cursor.take_page(1);
         assert_eq!(first.rows.len(), 1);
         assert!(first.has_more);
+        assert_eq!((first.first_row, first.row_count), (1, 2));
         let second = cursor.take_page(1);
         assert_eq!(second.rows.len(), 1);
         assert!(!second.has_more);
+        assert_eq!((second.first_row, second.row_count), (2, 2));
         assert!(cursor.take_page(1).rows.is_empty());
     }
 

@@ -358,13 +358,17 @@ pub fn get_type_info(data_type: SQLSMALLINT) -> Result<TypeInfo, TypeInfoError> 
         return Err(TypeInfoError::InvalidType(data_type));
     };
 
+    let row_count = rows.len() as u64;
     Ok(TypeInfo {
         result: ResultMeta { columns: columns() },
         // The catalog result is complete in one page; no fetch round-trip is
-        // needed.
+        // needed. A static cursor records the materialized snapshot's total
+        // and first row.
         page: Page {
             rows,
             has_more: false,
+            first_row: if row_count == 0 { 0 } else { 1 },
+            row_count,
         },
     })
 }

@@ -275,13 +275,16 @@ impl Backend for CsvBackend {
         ResponseFactory::describe_param_metadata(12, 10 * u64::from(parameter_number), 0, 1)
     }
 
-    fn exec_direct(
+    #[allow(clippy::too_many_arguments)]
+    fn exec_direct_with(
         &mut self,
         connection_id: u64,
         statement_id: u64,
         query: &str,
         parameters: &[Parameter],
         max_rows: u32,
+        static_cursor: bool,
+        row_limit: u64,
     ) -> OperationResponse {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::failure("08003", "connection not open");
@@ -309,7 +312,15 @@ impl Backend for CsvBackend {
         self.activate(connection_id, statement_id);
         let selection = self.evaluator.evaluate(&spec);
         let mut cursor = RowCursor::new(selection.rows);
-        let page = cursor.take_page(max_rows);
+        if static_cursor {
+            cursor.truncate(row_limit);
+        }
+        let total = cursor.row_count() as u64;
+        let page = if static_cursor {
+            cursor.take_static_page(max_rows, 0, total)
+        } else {
+            cursor.take_page(max_rows)
+        };
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -318,12 +329,14 @@ impl Backend for CsvBackend {
         )
     }
 
-    fn execute(
+    fn execute_with(
         &mut self,
         connection_id: u64,
         statement_id: u64,
         parameters: &[Parameter],
         max_rows: u32,
+        static_cursor: bool,
+        row_limit: u64,
     ) -> OperationResponse {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::failure("08003", "connection not open");
@@ -357,7 +370,15 @@ impl Backend for CsvBackend {
         // The prepared query is kept, so a closed cursor can execute it again.
         let selection = self.evaluator.evaluate(&spec);
         let mut cursor = RowCursor::new(selection.rows);
-        let page = cursor.take_page(max_rows);
+        if static_cursor {
+            cursor.truncate(row_limit);
+        }
+        let total = cursor.row_count() as u64;
+        let page = if static_cursor {
+            cursor.take_static_page(max_rows, 0, total)
+        } else {
+            cursor.take_page(max_rows)
+        };
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -366,14 +387,27 @@ impl Backend for CsvBackend {
         )
     }
 
-    fn fetch(&mut self, connection_id: u64, statement_id: u64, max_rows: u32) -> OperationResponse {
+    fn fetch_at(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+        start_row: u64,
+    ) -> OperationResponse {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::failure("08003", "connection not open");
         }
         let page = self
             .cursors
             .get_mut(&(connection_id, statement_id))
-            .map(|cursor| cursor.take_page(max_rows))
+            .map(|cursor| {
+                let total = cursor.row_count() as u64;
+                if start_row > 0 {
+                    cursor.take_static_page(max_rows, start_row, total)
+                } else {
+                    cursor.take_page(max_rows)
+                }
+            })
             .unwrap_or_default();
         ResponseFactory::success_with_page(connection_id, ResultProjection::page(&page))
     }
@@ -396,7 +430,7 @@ impl Backend for CsvBackend {
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = TableCatalog::select(filters);
         let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_page(max_rows);
+        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -423,7 +457,7 @@ impl Backend for CsvBackend {
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = ColumnCatalog::select(filters);
         let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_page(max_rows);
+        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -450,7 +484,7 @@ impl Backend for CsvBackend {
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = PrimaryKeyCatalog::select(filters);
         let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_page(max_rows);
+        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -477,7 +511,7 @@ impl Backend for CsvBackend {
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = SpecialColumnsCatalog::select(filters);
         let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_page(max_rows);
+        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -504,7 +538,7 @@ impl Backend for CsvBackend {
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = StatisticsCatalog::select(filters);
         let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_page(max_rows);
+        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -531,7 +565,7 @@ impl Backend for CsvBackend {
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = ProceduresCatalog::select(filters);
         let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_page(max_rows);
+        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -558,7 +592,7 @@ impl Backend for CsvBackend {
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = ProcedureColumnsCatalog::select(filters);
         let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_page(max_rows);
+        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -585,7 +619,7 @@ impl Backend for CsvBackend {
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = TablePrivilegesCatalog::select(filters);
         let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_page(max_rows);
+        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -612,7 +646,7 @@ impl Backend for CsvBackend {
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = ColumnPrivilegesCatalog::select(filters);
         let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_page(max_rows);
+        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -639,7 +673,7 @@ impl Backend for CsvBackend {
         self.prepared.remove(&(connection_id, statement_id));
         let (schema, rows) = ForeignKeyCatalog::select(filters);
         let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_page(max_rows);
+        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -721,6 +755,55 @@ mod tests {
                 }),
             }),
         }
+    }
+
+    #[test]
+    fn static_execute_retains_a_bounded_snapshot_and_pages_by_start_row() {
+        let (mut backend, id) = connected();
+        let response = backend.exec_direct_with(
+            id,
+            1,
+            "select customer_id from customers order by customer_id",
+            &[],
+            0,
+            true,
+            3,
+        );
+        assert!(response.success, "static execute: {}", response.sql_state);
+        let page = response.page.expect("page");
+        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.first_row, 1);
+        assert_eq!(page.row_count, 3);
+        assert!(page.has_more);
+
+        let page = backend.fetch_at(id, 1, 0, 3).page.expect("page");
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.first_row, 3);
+        assert_eq!(page.row_count, 3);
+        assert!(!page.has_more);
+
+        // A request past the end echoes the requested start.
+        let page = backend.fetch_at(id, 1, 0, 4).page.expect("page");
+        assert!(page.rows.is_empty());
+        assert_eq!(page.first_row, 4);
+        assert_eq!(page.row_count, 3);
+    }
+
+    #[test]
+    fn catalog_pages_report_the_snapshot_and_slice_by_start_row() {
+        let (mut backend, id) = connected();
+        let response = backend.get_tables(id, 1, &TableFilters::default(), 1);
+        let first = response.page.expect("page");
+        assert_eq!(first.rows.len(), 1);
+        assert_eq!(first.first_row, 1);
+        assert_eq!(first.row_count, 2);
+        assert!(first.has_more);
+
+        let second = backend.fetch_at(id, 1, 1, 2).page.expect("page");
+        assert_eq!(second.rows.len(), 1);
+        assert_eq!(second.first_row, 2);
+        assert_eq!(second.row_count, 2);
+        assert!(!second.has_more);
     }
 
     #[test]

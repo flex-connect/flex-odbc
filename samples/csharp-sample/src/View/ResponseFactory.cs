@@ -67,7 +67,10 @@ namespace FlexOdbc.Sidecar.CSharp.View
             };
         }
 
-        public static Response Hello(ulong requestId, string implementation)
+        public static Response Hello(
+            ulong requestId,
+            string implementation,
+            bool supportsStaticCursor)
         {
             return new Response
             {
@@ -80,6 +83,7 @@ namespace FlexOdbc.Sidecar.CSharp.View
                     SupportsCancel = false,
                     SupportsAuthMaterial = true,
                     SupportsAuthConfig = true,
+                    SupportsStaticCursor = supportsStaticCursor,
                 },
             };
         }

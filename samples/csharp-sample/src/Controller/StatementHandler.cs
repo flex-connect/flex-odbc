@@ -31,9 +31,18 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
             ulong statementId,
             string query,
             uint maxRows,
-            IReadOnlyList<Parameter>? parameters = null)
+            IReadOnlyList<Parameter>? parameters = null,
+            bool staticCursor = false,
+            ulong rowLimit = 0)
         {
-            return backend.ExecDirect(connectionId, statementId, query, maxRows, parameters);
+            return backend.ExecDirect(
+                connectionId,
+                statementId,
+                query,
+                maxRows,
+                parameters,
+                staticCursor,
+                rowLimit);
         }
 
         public static OperationResponse Execute(
@@ -41,18 +50,27 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
             ulong connectionId,
             ulong statementId,
             uint maxRows,
-            IReadOnlyList<Parameter>? parameters = null)
+            IReadOnlyList<Parameter>? parameters = null,
+            bool staticCursor = false,
+            ulong rowLimit = 0)
         {
-            return backend.Execute(connectionId, statementId, maxRows, parameters);
+            return backend.Execute(
+                connectionId,
+                statementId,
+                maxRows,
+                parameters,
+                staticCursor,
+                rowLimit);
         }
 
         public static OperationResponse Fetch(
             ISidecarBackend backend,
             ulong connectionId,
             ulong statementId,
-            uint maxRows)
+            uint maxRows,
+            ulong startRow = 0)
         {
-            return backend.Fetch(connectionId, statementId, maxRows);
+            return backend.Fetch(connectionId, statementId, maxRows, startRow);
         }
 
         public static OperationResponse GetTables(

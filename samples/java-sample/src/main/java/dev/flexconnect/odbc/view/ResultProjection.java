@@ -94,7 +94,10 @@ public final class ResultProjection {
     }
 
     public static Page toPage(DataPage page) {
-        Page.Builder projected = Page.newBuilder().setHasMore(page.hasMore());
+        Page.Builder projected = Page.newBuilder()
+            .setHasMore(page.hasMore())
+            .setFirstRow(page.firstRow())
+            .setRowCount(page.rowCount());
         for (DataRow row : page.rows()) {
             projected.addRows(toRow(row));
         }

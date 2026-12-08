@@ -263,7 +263,9 @@ public final class RequestRouter {
                         request.getExecDirect().getStatementId(),
                         request.getExecDirect().getQuery(),
                         request.getExecDirect().getParametersList(),
-                        request.getExecDirect().getMaxRows()));
+                        request.getExecDirect().getMaxRows(),
+                        request.getExecDirect().getStaticCursor(),
+                        request.getExecDirect().getRowLimit()));
                 break;
             case FETCH:
                 response = ResponseFactory.response(
@@ -272,7 +274,8 @@ public final class RequestRouter {
                         backend,
                         request.getFetch().getConnectionId(),
                         request.getFetch().getStatementId(),
-                        request.getFetch().getMaxRows()));
+                        request.getFetch().getMaxRows(),
+                        request.getFetch().getStartRow()));
                 break;
             case PREPARE:
                 response = ResponseFactory.response(
@@ -291,7 +294,9 @@ public final class RequestRouter {
                         request.getExecute().getConnectionId(),
                         request.getExecute().getStatementId(),
                         request.getExecute().getParametersList(),
-                        request.getExecute().getMaxRows()));
+                        request.getExecute().getMaxRows(),
+                        request.getExecute().getStaticCursor(),
+                        request.getExecute().getRowLimit()));
                 break;
             case DESCRIBE_PARAM:
                 response = ResponseFactory.describeParam(

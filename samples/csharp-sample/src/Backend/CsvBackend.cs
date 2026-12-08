@@ -10,6 +10,8 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
     /// <summary>A backend that answers the fixture queries from the source CSVs.</summary>
     public sealed class CsvBackend : ISidecarBackend
     {
+        public bool SupportsStaticCursor => true;
+
         private const int SqlAttrOdbcVersion = 200;
 
         private readonly QueryEvaluator evaluator;
@@ -246,7 +248,9 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             ulong statementId,
             string query,
             uint maxRows,
-            IReadOnlyList<Parameter>? parameters = null)
+            IReadOnlyList<Parameter>? parameters = null,
+            bool staticCursor = false,
+            ulong rowLimit = 0)
         {
             if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
             {
@@ -285,7 +289,13 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             Activate(connectionId, statementId);
             QuerySelection selection = evaluator.Evaluate(selected);
             var cursor = new RowCursor(selection.Rows);
-            DataPage page = cursor.TakePage(maxRows);
+            if (staticCursor)
+            {
+                cursor.Truncate(rowLimit);
+            }
+            DataPage page = staticCursor
+                ? cursor.TakeStaticPage(maxRows, 0, (ulong)cursor.RowCount)
+                : cursor.TakePage(maxRows);
             cursors[(connectionId, statementId)] = cursor;
             return ResponseFactory.Success(
                 connectionId,
@@ -297,7 +307,9 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             ulong connectionId,
             ulong statementId,
             uint maxRows,
-            IReadOnlyList<Parameter>? parameters = null)
+            IReadOnlyList<Parameter>? parameters = null,
+            bool staticCursor = false,
+            ulong rowLimit = 0)
         {
             if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
             {
@@ -342,7 +354,13 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
 
             QuerySelection selection = evaluator.Evaluate(spec);
             var cursor = new RowCursor(selection.Rows);
-            DataPage page = cursor.TakePage(maxRows);
+            if (staticCursor)
+            {
+                cursor.Truncate(rowLimit);
+            }
+            DataPage page = staticCursor
+                ? cursor.TakeStaticPage(maxRows, 0, (ulong)cursor.RowCount)
+                : cursor.TakePage(maxRows);
             cursors[(connectionId, statementId)] = cursor;
             return ResponseFactory.Success(
                 connectionId,
@@ -350,15 +368,27 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
                 ResultProjection.ToPage(page));
         }
 
-        public OperationResponse Fetch(ulong connectionId, ulong statementId, uint maxRows)
+        public OperationResponse Fetch(
+            ulong connectionId,
+            ulong statementId,
+            uint maxRows,
+            ulong startRow = 0)
         {
             if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
             {
                 return ResponseFactory.Failure("08003", "connection not open");
             }
-            DataPage page = cursors.TryGetValue((connectionId, statementId), out RowCursor? cursor)
-                ? cursor.TakePage(maxRows)
-                : DataPage.Empty;
+            DataPage page;
+            if (cursors.TryGetValue((connectionId, statementId), out RowCursor? cursor))
+            {
+                page = startRow > 0
+                    ? cursor.TakeStaticPage(maxRows, startRow, (ulong)cursor.RowCount)
+                    : cursor.TakePage(maxRows);
+            }
+            else
+            {
+                page = DataPage.Empty;
+            }
             return ResponseFactory.SuccessWithPage(
                 connectionId,
                 ResultProjection.ToPage(page));
@@ -387,7 +417,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             prepared.Remove((connectionId, statementId));
             var filters = new TableFilters(catalog, schema, table, tableType);
             var cursor = new RowCursor(TableCatalog.Rows(filters));
-            DataPage page = cursor.TakePage(maxRows);
+            DataPage page = cursor.TakeCatalogPage(maxRows);
             cursors[(connectionId, statementId)] = cursor;
             return ResponseFactory.Success(
                 connectionId,
@@ -418,7 +448,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             prepared.Remove((connectionId, statementId));
             var filters = new ColumnFilters(catalog, schema, table, column);
             var cursor = new RowCursor(ColumnCatalog.Rows(filters));
-            DataPage page = cursor.TakePage(maxRows);
+            DataPage page = cursor.TakeCatalogPage(maxRows);
             cursors[(connectionId, statementId)] = cursor;
             return ResponseFactory.Success(
                 connectionId,
@@ -448,7 +478,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             prepared.Remove((connectionId, statementId));
             var filters = new PrimaryKeyFilters(catalog, schema, table);
             var cursor = new RowCursor(PrimaryKeyCatalog.Rows(filters));
-            DataPage page = cursor.TakePage(maxRows);
+            DataPage page = cursor.TakeCatalogPage(maxRows);
             cursors[(connectionId, statementId)] = cursor;
             return ResponseFactory.Success(
                 connectionId,
@@ -480,7 +510,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             prepared.Remove((connectionId, statementId));
             var filters = new StatisticsFilters(catalog, schema, table, unique, reserved);
             var cursor = new RowCursor(StatisticsCatalog.Rows(filters));
-            DataPage page = cursor.TakePage(maxRows);
+            DataPage page = cursor.TakeCatalogPage(maxRows);
             cursors[(connectionId, statementId)] = cursor;
             return ResponseFactory.Success(
                 connectionId,
@@ -514,7 +544,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             var filters = new SpecialColumnFilters(
                 catalog, schema, table, identifierType, scope, nullable);
             var cursor = new RowCursor(SpecialColumnsCatalog.Rows(filters));
-            DataPage page = cursor.TakePage(maxRows);
+            DataPage page = cursor.TakeCatalogPage(maxRows);
             cursors[(connectionId, statementId)] = cursor;
             return ResponseFactory.Success(
                 connectionId,
@@ -544,7 +574,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             prepared.Remove((connectionId, statementId));
             var filters = new ProceduresFilters(catalog, schema, proc);
             var cursor = new RowCursor(ProceduresCatalog.Rows(filters));
-            DataPage page = cursor.TakePage(maxRows);
+            DataPage page = cursor.TakeCatalogPage(maxRows);
             cursors[(connectionId, statementId)] = cursor;
             return ResponseFactory.Success(
                 connectionId,
@@ -575,7 +605,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             prepared.Remove((connectionId, statementId));
             var filters = new ProcedureColumnFilters(catalog, schema, proc, column);
             var cursor = new RowCursor(ProcedureColumnsCatalog.Rows(filters));
-            DataPage page = cursor.TakePage(maxRows);
+            DataPage page = cursor.TakeCatalogPage(maxRows);
             cursors[(connectionId, statementId)] = cursor;
             return ResponseFactory.Success(
                 connectionId,
@@ -605,7 +635,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             prepared.Remove((connectionId, statementId));
             var filters = new TablePrivilegeFilters(catalog, schema, table);
             var cursor = new RowCursor(TablePrivilegesCatalog.Rows(filters));
-            DataPage page = cursor.TakePage(maxRows);
+            DataPage page = cursor.TakeCatalogPage(maxRows);
             cursors[(connectionId, statementId)] = cursor;
             return ResponseFactory.Success(
                 connectionId,
@@ -636,7 +666,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             prepared.Remove((connectionId, statementId));
             var filters = new ColumnPrivilegeFilters(catalog, schema, table, column);
             var cursor = new RowCursor(ColumnPrivilegesCatalog.Rows(filters));
-            DataPage page = cursor.TakePage(maxRows);
+            DataPage page = cursor.TakeCatalogPage(maxRows);
             cursors[(connectionId, statementId)] = cursor;
             return ResponseFactory.Success(
                 connectionId,
@@ -670,7 +700,7 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             var filters = new ForeignKeyFilters(
                 pkCatalog, pkSchema, pkTable, fkCatalog, fkSchema, fkTable);
             var cursor = new RowCursor(ForeignKeyCatalog.Rows(filters));
-            DataPage page = cursor.TakePage(maxRows);
+            DataPage page = cursor.TakeCatalogPage(maxRows);
             cursors[(connectionId, statementId)] = cursor;
             return ResponseFactory.Success(
                 connectionId,

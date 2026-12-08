@@ -29,6 +29,7 @@ impl StatementHandler {
         backend.describe_param(connection_id, statement_id, parameter_number)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn exec_direct<B: Backend>(
         backend: &mut B,
         connection_id: u64,
@@ -36,8 +37,18 @@ impl StatementHandler {
         query: &str,
         parameters: &[Parameter],
         max_rows: u32,
+        static_cursor: bool,
+        row_limit: u64,
     ) -> OperationResponse {
-        backend.exec_direct(connection_id, statement_id, query, parameters, max_rows)
+        backend.exec_direct_with(
+            connection_id,
+            statement_id,
+            query,
+            parameters,
+            max_rows,
+            static_cursor,
+            row_limit,
+        )
     }
 
     pub fn execute<B: Backend>(
@@ -46,8 +57,17 @@ impl StatementHandler {
         statement_id: u64,
         parameters: &[Parameter],
         max_rows: u32,
+        static_cursor: bool,
+        row_limit: u64,
     ) -> OperationResponse {
-        backend.execute(connection_id, statement_id, parameters, max_rows)
+        backend.execute_with(
+            connection_id,
+            statement_id,
+            parameters,
+            max_rows,
+            static_cursor,
+            row_limit,
+        )
     }
 
     pub fn fetch<B: Backend>(
@@ -55,8 +75,9 @@ impl StatementHandler {
         connection_id: u64,
         statement_id: u64,
         max_rows: u32,
+        start_row: u64,
     ) -> OperationResponse {
-        backend.fetch(connection_id, statement_id, max_rows)
+        backend.fetch_at(connection_id, statement_id, max_rows, start_row)
     }
 
     pub fn get_tables<B: Backend>(

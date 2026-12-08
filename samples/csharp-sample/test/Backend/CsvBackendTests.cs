@@ -102,6 +102,58 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public void StaticExecuteRetainsABoundedSnapshotAndPagesByStartRow()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse response = backend.ExecDirect(
+                connectionId,
+                1,
+                "select customer_id from customers order by customer_id",
+                0,
+                null,
+                staticCursor: true,
+                rowLimit: 3);
+
+            Assert.True(response.Success);
+            Assert.Equal(2, response.Page.Rows.Count);
+            Assert.Equal(1UL, response.Page.FirstRow);
+            Assert.Equal(3UL, response.Page.RowCount);
+            Assert.True(response.Page.HasMore);
+
+            OperationResponse second = backend.Fetch(connectionId, 1, 0, 3);
+            Assert.Single(second.Page.Rows);
+            Assert.Equal(3UL, second.Page.FirstRow);
+            Assert.Equal(3UL, second.Page.RowCount);
+            Assert.False(second.Page.HasMore);
+
+            // A request past the end echoes the requested start.
+            OperationResponse past = backend.Fetch(connectionId, 1, 0, 4);
+            Assert.Empty(past.Page.Rows);
+            Assert.Equal(4UL, past.Page.FirstRow);
+            Assert.Equal(3UL, past.Page.RowCount);
+        }
+
+        [Fact]
+        public void CatalogPagesReportTheSnapshotAndSliceByStartRow()
+        {
+            (CsvBackend backend, ulong connectionId) = Connected();
+
+            OperationResponse first = backend.GetTables(
+                connectionId, 1, null, null, null, null, 1);
+            Assert.Single(first.Page.Rows);
+            Assert.Equal(1UL, first.Page.FirstRow);
+            Assert.Equal(2UL, first.Page.RowCount);
+            Assert.True(first.Page.HasMore);
+
+            OperationResponse second = backend.Fetch(connectionId, 1, 1, 2);
+            Assert.Single(second.Page.Rows);
+            Assert.Equal(2UL, second.Page.FirstRow);
+            Assert.Equal(2UL, second.Page.RowCount);
+            Assert.False(second.Page.HasMore);
+        }
+
+        [Fact]
         public void PagesContinueUntilNoRowsRemain()
         {
             (CsvBackend backend, ulong connectionId) = Connected();
