@@ -241,9 +241,11 @@ conformance test pins them:
 
 - **Individual FunctionId.** `SQL_SUCCESS` with `SQL_TRUE` for each exported
   entrypoint the host actually supports; `SQL_SUCCESS` with `SQL_FALSE` for a
-  defined `FunctionId` the host does not implement. Every `SQL_API_*` value
-  defined by the Windows SDK headers is a valid id; only an undefined value is
-  `HY095`. In particular `SQL_API_SQLCANCELHANDLE` (1550) is defined and the
+  defined `FunctionId` the host does not implement. `sdk/src/odbc/functions.rs`
+  is the source of truth for the valid-id set: the SDK-defined `SQL_API_*`
+  values, excluding `SQL_API_LOADBYORDINAL` (199), which is a loader ordinal
+  rather than a function id; an id outside that table is `HY095`. In
+  particular `SQL_API_SQLCANCELHANDLE` (1550) is defined and the
   host implements both `SQLCancel` and `SQLCancelHandle`, so the reference
   requires `SQL_SUCCESS`/`SQL_TRUE`. That differs from the captured SQL Server
   `SQL_FALSE`; the capture's `supported` value is reference-only, and only the
@@ -275,12 +277,12 @@ conformance test pins them:
 
 ## Replay plan
 
-- **`DriverApi` method.** `get_functions(dbc, function_id, output)` in
-  `test-harness/src/function_baseline_replay.rs` calls the entrypoint with a
-  mutable `SQLUSMALLINT` output buffer sized by the selector (1 element for an
+- **`DriverApi` method.** `DriverApi::get_functions(&self, dbc, function_id)`
+  in `test-harness/src/lib.rs` calls the entrypoint with a mutable
+  `SQLUSMALLINT` output buffer sized by the selector (1 element for an
   individual id, `SQL_API_ODBC3_ALL_FUNCTIONS_SIZE` for 999, 100 for 0) and
-  returns the return code plus the buffer. The capture never matches the
-  buffer.
+  returns the return code plus the buffer; `test-harness/src/function_baseline_replay.rs`
+  calls it. The capture never matches the buffer.
 - **Call decoding.** Step args are `handle` (`"dbc"`/`"null"`), `functionId`
   (numeric, authoritative), `functionName` (symbol; mapped to the same number
   for validation/readability), and `array` (`"SQL_API_ODBC3_ALL_FUNCTIONS"` or
@@ -325,9 +327,10 @@ Per-scenario replay outcome:
   therefore uses `SQL_API_SQLCANCELHANDLE` (1550), which the DM accepts and the
   SQL Server driver reports unsupported. This is not a reference conflict: the
   reference marks `HY095` as the DM's invalid-id answer and lists 1550 as a
-  valid ODBC 3.8 id. The host's own valid-id set (every SDK-defined
-  `SQL_API_*`) is pinned by the host-only test, so the direct-FFI answer for 79
-  is a host decision (`SQL_FALSE`), not a capture assertion.
+  valid ODBC 3.8 id. `sdk/src/odbc/functions.rs` is the host's valid-id
+  source of truth, and the host-only test pins the sampled supported and
+  unsupported ids plus the error paths, so the direct-FFI answer for 79 is a
+  host decision (`SQL_FALSE`), not a capture assertion.
 - **Captured function lists are not portable.** The 56-symbol ODBC 2.x array
   and 78-symbol ODBC3 bitmap describe the SQL Server driver; the host's own
   surface differs. The lists are recorded but never matched.
