@@ -3177,7 +3177,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `01S01` record ordering when `SQLExtendedFetch` lands; do not fabricate a
   baseline.
 
-### 2026-12-08 — `supports_static_cursor = false` has no capture — open
+### 2026-12-08 — `supports_static_cursor = false` has no capture — resolved
 - Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
 - Observed: ADR 0010 decisions 1-2 make `SQL_ATTR_CURSOR_TYPE = static`
   substitute forward-only with `01S02` when the connected sidecar does not
@@ -3186,8 +3186,25 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   always supports static cursors, so no capture can produce that environment.
 - Expected: ADR 0010 decisions 1-2 and [SQLSetStmtAttr
   `01S02`](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17).
-- Needed: host-only conformance coverage with a sidecar that omits the
-  capability bit; do not invent a capture.
+- Needed: none. Host-only conformance coverage landed with `SQLFetchScroll`
+  in `test-harness/tests/statement_static_cursor.rs`: the capability-absent
+  `01S02`/`HYC00` gating, the capability-gated `SQLGetInfo` values, and the
+  effective forward-only `HY106` on a non-NEXT orientation. No capture was
+  invented.
+
+### 2026-12-08 — `.claude/rules/odbc-behavior.md` is stale after `SQLFetchScroll` — open
+- Found by: reviewer, while reviewing `9-sql-fetch-scroll` (Phase 9)
+- Observed: the rule file still says the statement attributes substitute a
+  scrollable/sensitive cursor and reject the remaining cursor settings with
+  `HYC00`, and still reports 39 supported ids / 55 exported symbols / sixteen
+  wide entrypoints. After this change `SQLFetchScroll` is exported,
+  `SQL_API_SQLFETCHSCROLL` (1021) is supported (40 ids, 56 supported exported
+  symbols), the cursor attributes and their gating follow ADR 0010 decisions
+  1-2, and `SQLGetInfo` reports the ADR 0010 section 8 cursor values.
+- Expected: `.claude/rules/odbc-behavior.md`'s `SQLSetStmtAttr`/`SQLGetStmtAttr`
+  and `SQLGetInfo`/`SQLGetFunctions` bullets.
+- Needed: a rules-file update. `.claude/` is guarded from agent writes
+  (`CLAUDE.md`), so this is recorded here for a human edit.
 
 ### 2026-12-08 — `SQL_ATTR_CONCURRENCY` substitution order differs from the reference — open
 - Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
