@@ -1,11 +1,127 @@
-# Build the flex-odbc driver DLL.
+# Build the flex-odbc driver DLL; -Register also writes the local ODBC
+# registry entries (prompting for elevation).
 [CmdletBinding()]
 param(
     # Register the built 64-bit driver and setup DLL locally (prompts for
     # elevation). The default build stays unregistered for CI's dm-tier job.
-    [switch]$Register
+    [switch]$Register,
+    # Internal: the elevated registration half of -Register; skips the build.
+    [switch]$RegisterOnly,
+    [string]$DriverName = 'flex-odbc',
+    [string]$DriverDll = '',
+    [string]$SetupDll = '',
+    [string]$SetupSchema = '',
+    [string]$SampleData = '',
+    [string]$DsnName = ''
 )
 $ErrorActionPreference = "Stop"
+
+function Register-Driver {
+    param(
+        [Parameter(Mandatory = $true)][string]$DriverDll,
+        [Parameter(Mandatory = $true)][string]$SetupDll,
+        [Parameter(Mandatory = $true)][string]$SetupSchema,
+        [string]$DriverName = 'flex-odbc',
+        [string]$SampleData = '',
+        [string]$DsnName = ''
+    )
+
+    $DriverDll = (Resolve-Path -LiteralPath $DriverDll).Path
+    $SetupDll = (Resolve-Path -LiteralPath $SetupDll).Path
+    $SetupSchema = (Resolve-Path -LiteralPath $SetupSchema).Path
+    if (-not [IO.Path]::IsPathRooted($SetupSchema)) {
+        throw "the setup schema path must be absolute: $SetupSchema"
+    }
+
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        $arguments = @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath,
+            '-RegisterOnly',
+            '-DriverName', $DriverName,
+            '-DriverDll', $DriverDll,
+            '-SetupDll', $SetupDll,
+            '-SetupSchema', $SetupSchema
+        )
+        if ($SampleData) { $arguments += @('-SampleData', $SampleData) }
+        if ($DsnName) { $arguments += @('-DsnName', $DsnName) }
+        $quoted = $arguments | ForEach-Object {
+            if ($_ -match '\s') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+        }
+        $process = Start-Process -FilePath (Get-Command pwsh).Source -Verb RunAs `
+            -ArgumentList $quoted -Wait -PassThru
+        exit $process.ExitCode
+    }
+
+    $driverKey = "HKLM:\SOFTWARE\ODBC\ODBCINST.INI\$DriverName"
+    if (-not (Test-Path $driverKey)) {
+        New-Item -Path $driverKey -Force | Out-Null
+    }
+    $values = [ordered]@{
+        Driver           = $DriverDll
+        Setup            = $SetupDll
+        APILevel         = '1'
+        ConnectFunctions = 'YYN'
+        DriverODBCVer    = '03.52'
+        FileUsage        = '0'
+        SQLLevel         = '0'
+        SetupSchema      = $SetupSchema
+    }
+    foreach ($name in $values.Keys) {
+        New-ItemProperty -Path $driverKey -Name $name -Value $values[$name] `
+            -PropertyType String -Force | Out-Null
+    }
+    # A provider owns its own UI; the built sample has none, so use the schema dialog.
+    Remove-ItemProperty -Path $driverKey -Name 'SetupProvider' -ErrorAction SilentlyContinue
+
+    $driverListKey = 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\ODBC Drivers'
+    if (-not (Test-Path $driverListKey)) {
+        New-Item -Path $driverListKey -Force | Out-Null
+    }
+    New-ItemProperty -Path $driverListKey -Name $DriverName -Value 'Installed' `
+        -PropertyType String -Force | Out-Null
+
+    if ($SampleData) {
+        $samplePath = (Resolve-Path -LiteralPath $SampleData).Path
+        [Environment]::SetEnvironmentVariable('FLEX_ODBC_SAMPLE_DATA', $samplePath, 'User')
+        $env:FLEX_ODBC_SAMPLE_DATA = $samplePath
+    }
+
+    if ($DsnName) {
+        $dsnKey = "HKCU:\SOFTWARE\ODBC\ODBC.INI\$DsnName"
+        if (-not (Test-Path $dsnKey)) {
+            New-Item -Path $dsnKey -Force | Out-Null
+        }
+        New-ItemProperty -Path $dsnKey -Name 'DSN' -Value $DsnName `
+            -PropertyType String -Force | Out-Null
+        New-ItemProperty -Path $dsnKey -Name 'Driver' -Value $DriverName `
+            -PropertyType String -Force | Out-Null
+        $sourcesKey = 'HKCU:\SOFTWARE\ODBC\ODBC.INI\ODBC Data Sources'
+        if (-not (Test-Path $sourcesKey)) {
+            New-Item -Path $sourcesKey -Force | Out-Null
+        }
+        New-ItemProperty -Path $sourcesKey -Name $DsnName -Value $DriverName `
+            -PropertyType String -Force | Out-Null
+    }
+
+    Write-Host "Registered $DriverName (64-bit)" -ForegroundColor Green
+    Write-Host "  Driver:  $DriverDll"
+    Write-Host "  Setup:   $SetupDll"
+    Write-Host "  Schema:  $SetupSchema"
+    if ($SampleData) {
+        Write-Host "  FLEX_ODBC_SAMPLE_DATA=$SampleData (User)"
+    }
+    if ($DsnName) {
+        Write-Host "  User DSN: $DsnName"
+    }
+}
+
+if ($RegisterOnly) {
+    Register-Driver -DriverDll $DriverDll -SetupDll $SetupDll -SetupSchema $SetupSchema `
+        -DriverName $DriverName -SampleData $SampleData -DsnName $DsnName
+    exit 0
+}
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 
@@ -61,12 +177,12 @@ try {
     $ConfigDirectory = Join-Path (Split-Path -Parent $Dll) "config"
     New-Item -ItemType Directory -Force -Path $ConfigDirectory | Out-Null
     $Sidecar = Join-Path $RepoRoot "target\debug\rust-sidecar.exe"
-    $SetupSchema = Join-Path $RepoRoot "config\setup-schema.json"
-    if (-not (Test-Path $SetupSchema)) {
+    $SetupSchemaSource = Join-Path $RepoRoot "config\setup-schema.json"
+    if (-not (Test-Path $SetupSchemaSource)) {
         throw "config\setup-schema.json was not found."
     }
     $StagedSchema = Join-Path $ConfigDirectory "setup-schema.json"
-    Copy-Item -Path $SetupSchema -Destination $StagedSchema -Force
+    Copy-Item -Path $SetupSchemaSource -Destination $StagedSchema -Force
     $Properties = @(
         "# Generated by scripts/build-sdk.ps1."
         "implementation.cmd=`"$Sidecar`""
@@ -77,19 +193,18 @@ try {
     Set-Content -Path (Join-Path $ConfigDirectory "driver.properties") -Value $Properties -Encoding utf8
 
     Write-Host "Built $Dll"
-
-    if ($Register) {
-        $RegisterScript = Join-Path $PSScriptRoot "register-driver.ps1"
-        $StagedSetup = Join-Path (Split-Path -Parent $Dll) "flex_odbc_setup.dll"
-        & $RegisterScript `
-            -DriverDll $Dll `
-            -SetupDll $StagedSetup `
-            -SetupSchema $StagedSchema `
-            -SampleData (Join-Path $RepoRoot "test-data")
-        if ($LASTEXITCODE -ne 0) {
-            throw "register-driver.ps1 failed with exit code $LASTEXITCODE"
-        }
-    }
 } finally {
     Pop-Location
+}
+
+if ($Register) {
+    $StagedSetup = Join-Path (Split-Path -Parent $Dll) "flex_odbc_setup.dll"
+    $registerSampleData = if ($SampleData) { $SampleData } else { Join-Path $RepoRoot "test-data" }
+    Register-Driver `
+        -DriverDll $Dll `
+        -SetupDll $StagedSetup `
+        -SetupSchema $StagedSchema `
+        -DriverName $DriverName `
+        -SampleData $registerSampleData `
+        -DsnName $DsnName
 }
