@@ -2116,6 +2116,89 @@ internal sealed class ScenarioContext
     }
 
     /// <summary>
+    /// Call SQLSpecialColumns with the three name filters, the identifier type,
+    /// and the scope/nullability requests. Each name is a null pointer, a
+    /// NUL-terminated buffer with <c>SQL_NTS</c>, or an explicit character
+    /// length; the step args record the kind and text so a replay can rebuild
+    /// the exact call. TableName is required, and all three names are literal
+    /// values, not search patterns. On success the helper reads the returned
+    /// eight-column result set with SQLNumResultCols/SQLDescribeCol/SQLFetch/
+    /// SQLGetData -- outside the recorded steps -- and stores a compact,
+    /// deterministic summary. Those values are backend-specific and
+    /// reference-only; no scenario matches <c>result</c>. A scenario that wants
+    /// to exercise the cursor itself passes <paramref name="readResult"/> false
+    /// so the helper leaves it untouched.
+    /// </summary>
+    internal short GetSpecialColumns(
+        IntPtr statement,
+        short identifierType,
+        TableFilter catalog,
+        TableFilter schema,
+        TableFilter table,
+        short scope,
+        short nullable,
+        string[]? match = null,
+        bool readResult = true,
+        string? handleName = null)
+    {
+        IntPtr catalogBuffer = IntPtr.Zero;
+        IntPtr schemaBuffer = IntPtr.Zero;
+        IntPtr tableBuffer = IntPtr.Zero;
+        bool succeeded = false;
+        try
+        {
+            catalogBuffer = MarshalFilter(catalog);
+            schemaBuffer = MarshalFilter(schema);
+            tableBuffer = MarshalFilter(table);
+            Dictionary<string, object?> args = Args(
+                ("handle", handleName ?? NameOf(statement)));
+            args["identifierType"] = IdentifierTypeName(identifierType);
+            AddFilter(args, "catalog", catalog);
+            AddFilter(args, "schema", schema);
+            AddFilter(args, "table", table);
+            args["scope"] = ScopeName(scope);
+            args["nullable"] = NullableName(nullable);
+            return Run(
+                "sql_special_columns",
+                "SQLSpecialColumns",
+                args,
+                "assert",
+                match ?? ["return"],
+                () =>
+                {
+                    short code = Odbc.SQLSpecialColumns(
+                        statement,
+                        identifierType,
+                        catalogBuffer,
+                        catalog.Length,
+                        schemaBuffer,
+                        schema.Length,
+                        tableBuffer,
+                        table.Length,
+                        scope,
+                        nullable);
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                Odbc.SQL_HANDLE_STMT,
+                statement,
+                step =>
+                {
+                    if (readResult && succeeded)
+                    {
+                        step.Result = SpecialColumnsResult(statement);
+                    }
+                });
+        }
+        finally
+        {
+            FreeFilter(catalogBuffer);
+            FreeFilter(schemaBuffer);
+            FreeFilter(tableBuffer);
+        }
+    }
+
+    /// <summary>
     /// Call SQLProcedures with the three filters. Each filter is a null
     /// pointer, a NUL-terminated buffer with <c>SQL_NTS</c>, or an explicit
     /// character length; the step args record the kind and text so a replay can
@@ -2797,6 +2880,73 @@ internal sealed class ScenarioContext
             ["columnName"] = Cell(3),
             ["keySeq"] = Cell(4),
             ["pkName"] = Cell(5),
+        };
+    }
+
+    /// <summary>
+    /// Read the SQLSpecialColumns result set. The eight reference columns are
+    /// recorded in full (name, concise type, size, decimal digits,
+    /// nullability) so a driver that reorders or drops a column is visible.
+    /// Every row is kept and projected onto SCOPE, COLUMN_NAME, DATA_TYPE,
+    /// TYPE_NAME, COLUMN_SIZE, BUFFER_LENGTH, DECIMAL_DIGITS, and
+    /// PSEUDO_COLUMN as ANSI text; the values are reference-only and no
+    /// scenario matches them. A failing read records the return symbol instead.
+    /// </summary>
+    private static Dictionary<string, object?> SpecialColumnsResult(IntPtr statement)
+    {
+        short countRc = Odbc.SQLNumResultCols(statement, out short columnCount);
+        if (!Succeeded(countRc))
+        {
+            return new Dictionary<string, object?>
+            {
+                ["columnCountReturn"] = ReturnSymbol(countRc),
+            };
+        }
+
+        List<Dictionary<string, object?>> columns = new();
+        for (ushort column = 1; column <= (ushort)columnCount; column++)
+        {
+            columns.Add(CatalogColumn(statement, column));
+        }
+
+        int rowCount = 0;
+        List<Dictionary<string, object?>> rows = new();
+        while (true)
+        {
+            short fetchRc = Odbc.SQLFetch(statement);
+            if (fetchRc == Odbc.SQL_NO_DATA)
+            {
+                break;
+            }
+            if (!Succeeded(fetchRc))
+            {
+                break;
+            }
+            rowCount++;
+            string?[] cells = new string?[columnCount];
+            for (ushort column = 1; column <= (ushort)columnCount; column++)
+            {
+                cells[column - 1] = ReadCatalogCell(statement, column);
+            }
+            rows.Add(new Dictionary<string, object?>
+            {
+                ["scope"] = cells.Length > 0 ? cells[0] : null,
+                ["columnName"] = cells.Length > 1 ? cells[1] : null,
+                ["dataType"] = cells.Length > 2 ? cells[2] : null,
+                ["typeName"] = cells.Length > 3 ? cells[3] : null,
+                ["columnSize"] = cells.Length > 4 ? cells[4] : null,
+                ["bufferLength"] = cells.Length > 5 ? cells[5] : null,
+                ["decimalDigits"] = cells.Length > 6 ? cells[6] : null,
+                ["pseudoColumn"] = cells.Length > 7 ? cells[7] : null,
+            });
+        }
+
+        return new Dictionary<string, object?>
+        {
+            ["columnCount"] = (int)columnCount,
+            ["columns"] = columns,
+            ["rowCount"] = rowCount,
+            ["rows"] = rows,
         };
     }
 
@@ -5721,6 +5871,37 @@ internal sealed class ScenarioContext
             Odbc.SQL_QUICK => "SQL_QUICK",
             Odbc.SQL_ENSURE => "SQL_ENSURE",
             _ => $"Reserved({reserved})",
+        };
+    }
+
+    private static string IdentifierTypeName(short identifierType)
+    {
+        return identifierType switch
+        {
+            Odbc.SQL_BEST_ROWID => "SQL_BEST_ROWID",
+            Odbc.SQL_ROWVER => "SQL_ROWVER",
+            _ => $"IdentifierType({identifierType})",
+        };
+    }
+
+    private static string ScopeName(short scope)
+    {
+        return scope switch
+        {
+            Odbc.SQL_SCOPE_CURROW => "SQL_SCOPE_CURROW",
+            Odbc.SQL_SCOPE_TRANSACTION => "SQL_SCOPE_TRANSACTION",
+            Odbc.SQL_SCOPE_SESSION => "SQL_SCOPE_SESSION",
+            _ => $"Scope({scope})",
+        };
+    }
+
+    private static string NullableName(short nullable)
+    {
+        return nullable switch
+        {
+            Odbc.SQL_NO_NULLS => "SQL_NO_NULLS",
+            Odbc.SQL_NULLABLE => "SQL_NULLABLE",
+            _ => $"Nullable({nullable})",
         };
     }
 

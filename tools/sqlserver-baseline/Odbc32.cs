@@ -40,6 +40,22 @@ internal static class Odbc
     internal const ushort SQL_QUICK = 0;
     internal const ushort SQL_ENSURE = 1;
 
+    // SQLSpecialColumns options from um/sql.h and um/sqlext.h in the Windows
+    // SDK. IdentifierType selects BEST_ROWID (1) or ROWVER (2); Scope is
+    // CURROW (0), TRANSACTION (1), or SESSION (2); Nullable is NO_NULLS (0) or
+    // NULLABLE (1); PSEUDO_COLUMN is the result column's UNKNOWN (0),
+    // NOT_PSEUDO (1), or PSEUDO (2) value.
+    internal const short SQL_BEST_ROWID = 1;
+    internal const short SQL_ROWVER = 2;
+    internal const short SQL_SCOPE_CURROW = 0;
+    internal const short SQL_SCOPE_TRANSACTION = 1;
+    internal const short SQL_SCOPE_SESSION = 2;
+    internal const short SQL_NO_NULLS = 0;
+    internal const short SQL_NULLABLE = 1;
+    internal const short SQL_PC_UNKNOWN = 0;
+    internal const short SQL_PC_NOT_PSEUDO = 1;
+    internal const short SQL_PC_PSEUDO = 2;
+
     internal const ushort SQL_CLOSE = 0;
     internal const ushort SQL_DROP = 1;
     internal const ushort SQL_UNBIND = 2;
@@ -853,6 +869,28 @@ internal static class Odbc
         short nameLength3,
         IntPtr columnName,
         short nameLength4);
+
+    /// <summary>
+    /// Return the optimal row-identifying columns (<c>SQL_BEST_ROWID</c>) or the
+    /// automatically updated columns (<c>SQL_ROWVER</c>) of one table as a
+    /// standard result set on <paramref name="statementHandle"/>. Each name
+    /// pointer is marshalled by the caller so a null pointer, a NUL-terminated
+    /// buffer with <c>SQL_NTS</c>, and an explicit length can be passed.
+    /// TableName is required and the names are literal values, not search
+    /// patterns.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLSpecialColumns(
+        IntPtr statementHandle,
+        short identifierType,
+        IntPtr catalogName,
+        short nameLength1,
+        IntPtr schemaName,
+        short nameLength2,
+        IntPtr tableName,
+        short nameLength3,
+        short scope,
+        short nullable);
 
     /// <summary>
     /// The byte size of a C target type on Windows (SQLWCHAR is two bytes and

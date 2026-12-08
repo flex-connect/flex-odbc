@@ -119604,6 +119604,4751 @@
           ]
         }
       ]
+    },
+    {
+      "name": "sql_special_columns_best_rowid_customers",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 8,
+            "columns": [
+              {
+                "column": 1,
+                "name": "SCOPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 3,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 6,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 7,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "PSEUDO_COLUMN",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 1,
+            "rows": [
+              {
+                "scope": "0",
+                "columnName": "customer_id",
+                "dataType": "4",
+                "typeName": "int",
+                "columnSize": "10",
+                "bufferLength": "4",
+                "decimalDigits": "0",
+                "pseudoColumn": "1"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_best_rowid_orders",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "orders",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 8,
+            "columns": [
+              {
+                "column": 1,
+                "name": "SCOPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 3,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 6,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 7,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "PSEUDO_COLUMN",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 1,
+            "rows": [
+              {
+                "scope": "0",
+                "columnName": "order_id",
+                "dataType": "4",
+                "typeName": "int",
+                "columnSize": "10",
+                "bufferLength": "4",
+                "decimalDigits": "0",
+                "pseudoColumn": "1"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_rowver",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_ROWVER",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 8,
+            "columns": [
+              {
+                "column": 1,
+                "name": "SCOPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 3,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 6,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 7,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "PSEUDO_COLUMN",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 0,
+            "rows": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_nullable",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NULLABLE"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 8,
+            "columns": [
+              {
+                "column": 1,
+                "name": "SCOPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 3,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 6,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 7,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "PSEUDO_COLUMN",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 1,
+            "rows": [
+              {
+                "scope": "0",
+                "columnName": "customer_id",
+                "dataType": "4",
+                "typeName": "int",
+                "columnSize": "10",
+                "bufferLength": "4",
+                "decimalDigits": "0",
+                "pseudoColumn": "1"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_scope_transaction",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_TRANSACTION",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 8,
+            "columns": [
+              {
+                "column": 1,
+                "name": "SCOPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 3,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 6,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 7,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "PSEUDO_COLUMN",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 0,
+            "rows": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_scope_session",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_SESSION",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 8,
+            "columns": [
+              {
+                "column": 1,
+                "name": "SCOPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 3,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 6,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 7,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "PSEUDO_COLUMN",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 0,
+            "rows": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_catalog",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "nts",
+            "catalogText": "flex_odbc_test",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 8,
+            "columns": [
+              {
+                "column": 1,
+                "name": "SCOPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 3,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 6,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 7,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "PSEUDO_COLUMN",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 1,
+            "rows": [
+              {
+                "scope": "0",
+                "columnName": "customer_id",
+                "dataType": "4",
+                "typeName": "int",
+                "columnSize": "10",
+                "bufferLength": "4",
+                "decimalDigits": "0",
+                "pseudoColumn": "1"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_catalog_no_match",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "nts",
+            "catalogText": "no_such_catalog_xyz",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 8,
+            "columns": [
+              {
+                "column": 1,
+                "name": "SCOPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 3,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 6,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 7,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "PSEUDO_COLUMN",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 0,
+            "rows": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_schema",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "nts",
+            "schemaText": "dbo",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 8,
+            "columns": [
+              {
+                "column": 1,
+                "name": "SCOPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 3,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 6,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 7,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "PSEUDO_COLUMN",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 1,
+            "rows": [
+              {
+                "scope": "0",
+                "columnName": "customer_id",
+                "dataType": "4",
+                "typeName": "int",
+                "columnSize": "10",
+                "bufferLength": "4",
+                "decimalDigits": "0",
+                "pseudoColumn": "1"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_schema_no_match",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "nts",
+            "schemaText": "no_such_schema_xyz",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 8,
+            "columns": [
+              {
+                "column": 1,
+                "name": "SCOPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 3,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 6,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 7,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "PSEUDO_COLUMN",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 0,
+            "rows": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_null_vs_empty_names",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "nts",
+            "catalogText": "",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 8,
+            "columns": [
+              {
+                "column": 1,
+                "name": "SCOPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 3,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 6,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 7,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "PSEUDO_COLUMN",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 0,
+            "rows": []
+          }
+        },
+        {
+          "id": "close_cursor",
+          "call": "SQLCloseCursor",
+          "role": "assert",
+          "args": {
+            "handle": "stmt"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ]
+        },
+        {
+          "id": "sql_special_columns_2",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "nts",
+            "schemaText": "",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 8,
+            "columns": [
+              {
+                "column": 1,
+                "name": "SCOPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 3,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 6,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 7,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "PSEUDO_COLUMN",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 0,
+            "rows": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_no_match",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "no_such_table_xyz",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 8,
+            "columns": [
+              {
+                "column": 1,
+                "name": "SCOPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 3,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 6,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 7,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "PSEUDO_COLUMN",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 0,
+            "rows": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_table_percent_literal",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "c%",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 8,
+            "columns": [
+              {
+                "column": 1,
+                "name": "SCOPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 3,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 6,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 7,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "PSEUDO_COLUMN",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 0,
+            "rows": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_table_underscore_literal",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "order_",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 8,
+            "columns": [
+              {
+                "column": 1,
+                "name": "SCOPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 2,
+                "name": "COLUMN_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 3,
+                "name": "DATA_TYPE",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 4,
+                "name": "TYPE_NAME",
+                "dataType": "SQL_WVARCHAR",
+                "dataTypeCode": -9,
+                "columnSize": 128,
+                "decimalDigits": 0,
+                "nullable": 0
+              },
+              {
+                "column": 5,
+                "name": "COLUMN_SIZE",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 6,
+                "name": "BUFFER_LENGTH",
+                "dataType": "SQL_INTEGER",
+                "dataTypeCode": 4,
+                "columnSize": 10,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 7,
+                "name": "DECIMAL_DIGITS",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              },
+              {
+                "column": 8,
+                "name": "PSEUDO_COLUMN",
+                "dataType": "SQL_SMALLINT",
+                "dataTypeCode": 5,
+                "columnSize": 5,
+                "decimalDigits": 0,
+                "nullable": 1
+              }
+            ],
+            "rowCount": 0,
+            "rows": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_invalid_identifier_type",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "dm",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "IdentifierType(0)",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS",
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY097",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC Driver Manager] Column type out of range",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY097",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC Driver Manager] Column type out of range"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_invalid_scope",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "dm",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "Scope(99)",
+            "nullable": "SQL_NO_NULLS",
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY098",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC Driver Manager] Scope type out of range",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY098",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC Driver Manager] Scope type out of range"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_invalid_nullable",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "dm",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "Nullable(99)",
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY099",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC Driver Manager] Nullable type out of range",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY099",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC Driver Manager] Nullable type out of range"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_open_cursor",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "exec_direct",
+          "call": "SQLExecDirect",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select customer_id, name from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS",
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "24000",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC SQL Server Driver]Invalid cursor state",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "24000",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC SQL Server Driver]Invalid cursor state"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_after_prepare",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "prepare",
+          "call": "SQLPrepare",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "sql": "select customer_id, name from customers order by customer_id"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "close_cursor",
+          "call": "SQLCloseCursor",
+          "role": "assert",
+          "args": {
+            "handle": "stmt"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "execute",
+          "call": "SQLExecute",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY010",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC Driver Manager] Function sequence error",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY010",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC Driver Manager] Function sequence error"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_then_metadata",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "num_result_cols",
+          "call": "SQLNumResultCols",
+          "role": "assert",
+          "args": {
+            "handle": "stmt"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "columnCount": 8
+          }
+        },
+        {
+          "id": "describe_col",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "SCOPE",
+            "dataType": "SQL_SMALLINT",
+            "dataTypeCode": 5,
+            "columnSize": 5,
+            "decimalDigits": 0,
+            "nullable": 1
+          }
+        },
+        {
+          "id": "describe_col_2",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 2
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "COLUMN_NAME",
+            "dataType": "SQL_WVARCHAR",
+            "dataTypeCode": -9,
+            "columnSize": 128,
+            "decimalDigits": 0,
+            "nullable": 0
+          }
+        },
+        {
+          "id": "describe_col_3",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "DATA_TYPE",
+            "dataType": "SQL_SMALLINT",
+            "dataTypeCode": 5,
+            "columnSize": 5,
+            "decimalDigits": 0,
+            "nullable": 0
+          }
+        },
+        {
+          "id": "describe_col_4",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 4
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "TYPE_NAME",
+            "dataType": "SQL_WVARCHAR",
+            "dataTypeCode": -9,
+            "columnSize": 128,
+            "decimalDigits": 0,
+            "nullable": 0
+          }
+        },
+        {
+          "id": "describe_col_5",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 5
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "COLUMN_SIZE",
+            "dataType": "SQL_INTEGER",
+            "dataTypeCode": 4,
+            "columnSize": 10,
+            "decimalDigits": 0,
+            "nullable": 1
+          }
+        },
+        {
+          "id": "describe_col_6",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 6
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "BUFFER_LENGTH",
+            "dataType": "SQL_INTEGER",
+            "dataTypeCode": 4,
+            "columnSize": 10,
+            "decimalDigits": 0,
+            "nullable": 1
+          }
+        },
+        {
+          "id": "describe_col_7",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 7
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "DECIMAL_DIGITS",
+            "dataType": "SQL_SMALLINT",
+            "dataTypeCode": 5,
+            "columnSize": 5,
+            "decimalDigits": 0,
+            "nullable": 1
+          }
+        },
+        {
+          "id": "describe_col_8",
+          "call": "SQLDescribeCol",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 8
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "name": "PSEUDO_COLUMN",
+            "dataType": "SQL_SMALLINT",
+            "dataTypeCode": 5,
+            "columnSize": 5,
+            "decimalDigits": 0,
+            "nullable": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_then_fetch",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "fetch",
+          "call": "SQLFetch",
+          "role": "assert",
+          "args": {
+            "handle": "stmt"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "get_data",
+          "call": "SQLGetData",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "column": 1,
+            "targetType": "SQL_C_CHAR",
+            "bufferLength": 256
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "result": {
+            "indicator": 1,
+            "text": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_negative_length",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "dm",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "explicit",
+            "tableText": "customers",
+            "tableLength": -5,
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS",
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY090",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC Driver Manager] Invalid string or buffer length",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY090",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC Driver Manager] Invalid string or buffer length"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_null_table",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "dm",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "null",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS",
+            "diagnostic": "first"
+          },
+          "return": "SQL_ERROR",
+          "returnCode": -1,
+          "sqlState": "HY009",
+          "nativeError": 0,
+          "message": "[Microsoft][ODBC Driver Manager] Invalid use of null pointer",
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "HY009",
+              "nativeError": 0,
+              "message": "[Microsoft][ODBC Driver Manager] Invalid use of null pointer"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_null_handle",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "dm",
+      "steps": [
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "null",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_INVALID_HANDLE",
+          "returnCode": -2,
+          "origin": "dm",
+          "match": [
+            "return"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_stale_handle",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "dm",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "free_stmt_stmt",
+          "call": "SQLFreeHandle",
+          "role": "assert",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "handle": "stmt"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_INVALID_HANDLE",
+          "returnCode": -2,
+          "origin": "dm",
+          "match": [
+            "return"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sql_special_columns_after_disconnect",
+      "phase": 5,
+      "replay": "flex",
+      "portability": "portable",
+      "steps": [
+        {
+          "id": "alloc_env",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_ENV"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "set_env_attr",
+          "call": "SQLSetEnvAttr",
+          "role": "setup",
+          "args": {
+            "attribute": 200,
+            "value": 3
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "alloc_dbc",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_DBC",
+            "input": "env"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "connect",
+          "call": "SQLDriverConnect",
+          "role": "setup",
+          "args": {
+            "kind": "driver_connect",
+            "dbc": "dbc",
+            "input": "default",
+            "outputLength": 1024,
+            "diagnostic": "first"
+          },
+          "return": "SQL_SUCCESS_WITH_INFO",
+          "returnCode": 1,
+          "sqlState": "01000",
+          "nativeError": 5701,
+          "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027.",
+          "origin": "driver",
+          "match": [
+            "return"
+          ],
+          "diagnostics": [
+            {
+              "sqlState": "01000",
+              "nativeError": 5701,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed database context to \u0027flex_odbc_test\u0027."
+            },
+            {
+              "sqlState": "01000",
+              "nativeError": 5703,
+              "message": "[Microsoft][ODBC SQL Server Driver][SQL Server]Changed language setting to us_english."
+            }
+          ]
+        },
+        {
+          "id": "alloc_stmt",
+          "call": "SQLAllocHandle",
+          "role": "setup",
+          "args": {
+            "handleType": "SQL_HANDLE_STMT",
+            "input": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return"
+          ]
+        },
+        {
+          "id": "disconnect",
+          "call": "SQLDisconnect",
+          "role": "assert",
+          "args": {
+            "handle": "dbc"
+          },
+          "return": "SQL_SUCCESS",
+          "returnCode": 0,
+          "origin": "driver",
+          "match": [
+            "return",
+            "sql_state"
+          ]
+        },
+        {
+          "id": "sql_special_columns",
+          "call": "SQLSpecialColumns",
+          "role": "assert",
+          "args": {
+            "handle": "stmt",
+            "identifierType": "SQL_BEST_ROWID",
+            "catalog": "null",
+            "schema": "null",
+            "table": "nts",
+            "tableText": "customers",
+            "scope": "SQL_SCOPE_CURROW",
+            "nullable": "SQL_NO_NULLS"
+          },
+          "return": "SQL_INVALID_HANDLE",
+          "returnCode": -2,
+          "origin": "dm",
+          "match": [
+            "return",
+            "sql_state"
+          ]
+        }
+      ]
     }
   ]
 }
