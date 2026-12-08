@@ -24,7 +24,6 @@ use crate::setup::{dsn, schema};
 
 const PADDING: i32 = 8;
 const ROW_HEIGHT: i32 = 28;
-const HELP_HEIGHT: i32 = 18;
 
 /// One rendered field.
 ///
@@ -449,14 +448,8 @@ impl DialogModel {
         let mut y = PADDING;
         if let Some(group) = self.schema.groups.get(self.active_tab) {
             for property in &group.properties {
-                let height = ROW_HEIGHT
-                    + if property.help.is_some() {
-                        HELP_HEIGHT
-                    } else {
-                        0
-                    };
-                rows.push((property.key.clone(), y, height));
-                y += height;
+                rows.push((property.key.clone(), y, ROW_HEIGHT));
+                y += ROW_HEIGHT;
             }
         }
         (rows, y + PADDING)
@@ -518,18 +511,20 @@ mod win32 {
     use std::sync::OnceLock;
 
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{
+        CreateFontIndirectW, DEFAULT_GUI_FONT, DeleteObject, GetStockObject, HFONT,
+    };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Controls::{INITCOMMONCONTROLSEX, InitCommonControlsEx};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
         GetMessageW, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindow, MSG,
-        MessageBoxW, MoveWindow, RegisterClassW, SendMessageW, SetWindowLongPtrW, SetWindowTextW,
-        ShowWindow, TranslateMessage, WNDCLASSW,
+        MessageBoxW, MoveWindow, NONCLIENTMETRICSW, RegisterClassW, SPI_GETNONCLIENTMETRICS,
+        SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, SystemParametersInfoW,
+        TranslateMessage, WM_SETFONT, WNDCLASSW,
     };
 
-    use super::{
-        ControlKind, DialogModel, DialogOutcome, DialogPlan, HELP_HEIGHT, ROW_HEIGHT, control_kind,
-    };
+    use super::{ControlKind, DialogModel, DialogOutcome, DialogPlan, ROW_HEIGHT, control_kind};
     use crate::odbc::ffi::HostConnectionTester;
 
     // Window styles and messages; pinned so the adapter does not depend on the
@@ -546,6 +541,7 @@ mod win32 {
     const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
 
     const WM_ENABLE: u32 = 0x000A;
+    const WM_SETFONT_REDRAW: usize = 1;
 
     const ES_AUTOHSCROLL: u32 = 0x0080;
     const ES_NUMBER: u32 = 0x2000;
@@ -630,7 +626,6 @@ mod win32 {
         kind: ControlKind,
         choices: Vec<String>,
         label: HWND,
-        help: HWND,
         input: HWND,
     }
 
@@ -650,6 +645,8 @@ mod win32 {
         field_top: i32,
         field_page: i32,
         input_width: i32,
+        font: HFONT,
+        font_is_stock: bool,
     }
 
     pub fn run(owner: isize, plan: &DialogPlan) -> DialogOutcome {
@@ -670,6 +667,8 @@ mod win32 {
             field_top: MARGIN,
             field_page: 0,
             input_width: INPUT_WIDTH,
+            font: ptr::null_mut(),
+            font_is_stock: false,
         });
 
         let title = format!("flex-odbc setup: {}", state.model.terminal_label());
@@ -774,7 +773,72 @@ mod win32 {
                 DestroyWindow(hwnd);
             }
         }
+        // The window and every child are gone, so the shared font is no longer
+        // selected into a live control.
+        release_font(&mut state);
         outcome
+    }
+
+    /// The system message font, or `DEFAULT_GUI_FONT` when the system metrics
+    /// are unavailable. The boolean marks the stock fallback, which must not
+    /// be deleted.
+    fn ui_font() -> (HFONT, bool) {
+        // SAFETY: `NONCLIENTMETRICSW` is plain-old data and all-zero is valid.
+        let mut metrics: NONCLIENTMETRICSW = unsafe { std::mem::zeroed() };
+        metrics.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
+        // SAFETY: the size field is set and `metrics` is a writable
+        // out-parameter for `SPI_GETNONCLIENTMETRICS`.
+        let loaded = unsafe {
+            SystemParametersInfoW(
+                SPI_GETNONCLIENTMETRICS,
+                metrics.cbSize,
+                &mut metrics as *mut NONCLIENTMETRICSW as *mut c_void,
+                0,
+            )
+        };
+        if loaded != 0 {
+            // SAFETY: `lfMessageFont` was filled by the successful call and
+            // `CreateFontIndirectW` only reads it.
+            let font = unsafe { CreateFontIndirectW(&metrics.lfMessageFont) };
+            if !font.is_null() {
+                return (font, false);
+            }
+        }
+        // SAFETY: `DEFAULT_GUI_FONT` is a process-owned stock object that
+        // `GetStockObject` does not require the caller to delete.
+        let stock = unsafe { GetStockObject(DEFAULT_GUI_FONT) };
+        (stock, true)
+    }
+
+    /// Select the dialog font into one child control.
+    ///
+    /// SAFETY: `control` is null or a live child window.
+    unsafe fn set_control_font(control: HWND, font: HFONT) {
+        if !control.is_null() && !font.is_null() {
+            // SAFETY: `control` is live and `font` outlives it; wParam carries
+            // the handle and the non-zero lParam asks for a redraw.
+            unsafe {
+                SendMessageW(
+                    control,
+                    WM_SETFONT,
+                    font as usize,
+                    WM_SETFONT_REDRAW as isize,
+                );
+            }
+        }
+    }
+
+    /// Delete the owned font once; the stock fallback is left to the system.
+    fn release_font(state: &mut DialogState) {
+        if !state.font.is_null() && !state.font_is_stock {
+            // SAFETY: the handle came from `CreateFontIndirectW` and is not
+            // selected into any live control at this point.
+            unsafe {
+                DeleteObject(state.font);
+            }
+        }
+        state.font = ptr::null_mut();
+        state.font_is_stock = false;
     }
 
     fn class_name() -> &'static [u16] {
@@ -807,6 +871,10 @@ mod win32 {
     // SAFETY: the caller passes a live window and a `state` that owns the
     // model; every control created here is parented to that window.
     unsafe fn init_ui(hwnd: HWND, state: &mut DialogState) {
+        let (font, font_is_stock) = ui_font();
+        state.font = font;
+        state.font_is_stock = font_is_stock;
+
         let tabs = state.model.tabs();
         // SAFETY: `hwnd` is a live parent and the class/text are NUL-terminated.
         let tab = unsafe { child(hwnd, "SysTabControl32", "", WS_TABSTOP, TERMINAL_ID + 10) };
@@ -831,12 +899,20 @@ mod win32 {
         if state.model.terminal_label() == "Save" {
             // SAFETY: `hwnd` is a live parent and the class/text are terminated.
             state.name_label = unsafe { child(hwnd, "STATIC", "Data source name", 0, NAME_ID - 1) };
+            let read_only = !state.model.name_editable();
             let mut style = WS_BORDER | ES_AUTOHSCROLL;
-            if !state.model.name_editable() {
+            if read_only {
                 style |= ES_READONLY;
             }
             // SAFETY: as above; the text borrows `state.model` for the call.
             state.name_edit = unsafe { child(hwnd, "EDIT", state.model.dsn(), style, NAME_ID) };
+            if read_only {
+                // SAFETY: the name edit is a live child; disabling it grays it
+                // so a read-only name does not look editable.
+                unsafe {
+                    SendMessageW(state.name_edit, WM_ENABLE, 0, 0);
+                }
+            }
         }
 
         let terminal_label = state.model.terminal_label();
@@ -860,6 +936,22 @@ mod win32 {
             )
         };
 
+        // SAFETY: every listed handle is a live child of `hwnd` or null.
+        unsafe {
+            for control in [
+                state.tab,
+                state.scroll,
+                state.name_label,
+                state.name_edit,
+                state.terminal,
+                state.cancel,
+                state.test,
+                state.status,
+            ] {
+                set_control_font(control, state.font);
+            }
+        }
+
         // SAFETY: `hwnd` and `state` are the live pair passed by the caller.
         unsafe {
             rebuild_fields(hwnd, state);
@@ -874,7 +966,6 @@ mod win32 {
             // SAFETY: each handle was created by `child` and is destroyed once.
             unsafe {
                 destroy(control.label);
-                destroy(control.help);
                 destroy(control.input);
             }
         }
@@ -887,11 +978,6 @@ mod win32 {
             let id = FIELD_ID_BASE + index as i32;
             // SAFETY: `hwnd` is a live parent and the class/text are terminated.
             let label = unsafe { child(hwnd, "STATIC", &field.label, 0, id + 1000) };
-            let help = match &field.help {
-                // SAFETY: as above.
-                Some(text) => unsafe { child(hwnd, "STATIC", text, 0, id + 2000) },
-                None => ptr::null_mut(),
-            };
             let kind = control_kind(field);
             let input = match kind {
                 ControlKind::Checkbox => {
@@ -949,14 +1035,17 @@ mod win32 {
                     unsafe { child(hwnd, "EDIT", &field.text, style, id) }
                 }
             };
+            // SAFETY: the label and input are live children of the dialog
+            // window, and the font outlives both.
+            unsafe {
+                set_control_font(label, state.font);
+                set_control_font(input, state.font);
+            }
             if field.disabled {
-                // SAFETY: the label, help, and input are live children of the
-                // dialog window; `WM_ENABLE` only changes their input state.
+                // SAFETY: the label and input are live children of the dialog
+                // window; `WM_ENABLE` only changes their input state.
                 unsafe {
                     SendMessageW(label, WM_ENABLE, 0, 0);
-                    if !help.is_null() {
-                        SendMessageW(help, WM_ENABLE, 0, 0);
-                    }
                     SendMessageW(input, WM_ENABLE, 0, 0);
                 }
             }
@@ -966,7 +1055,6 @@ mod win32 {
                 kind,
                 choices: field.choices.clone(),
                 label,
-                help,
                 input,
             });
         }
@@ -1095,9 +1183,6 @@ mod win32 {
             // SAFETY: each handle is a live control owned by `state`.
             unsafe {
                 ShowWindow(control.label, show);
-                if !control.help.is_null() {
-                    ShowWindow(control.help, show);
-                }
                 ShowWindow(control.input, show);
             }
             if !visible {
@@ -1115,16 +1200,6 @@ mod win32 {
                         row_top,
                         input_width,
                         22,
-                        1,
-                    );
-                }
-                if !control.help.is_null() {
-                    MoveWindow(
-                        control.help,
-                        MARGIN + LABEL_WIDTH,
-                        row_top + ROW_HEIGHT - 2,
-                        INPUT_WIDTH,
-                        HELP_HEIGHT,
                         1,
                     );
                 }
@@ -1878,7 +1953,7 @@ mod tests {
     }
 
     #[test]
-    fn layout_uses_padding_row_help_and_content_heights() {
+    fn layout_uses_padding_row_and_content_heights() {
         let mut model = model_with(Mode::Add, Some("Sales"), &[]);
         let (rows, content) = model.layout();
 
@@ -1914,16 +1989,9 @@ mod tests {
         assert_eq!(rows[0], ("Timeout".to_owned(), PADDING, ROW_HEIGHT));
         assert_eq!(
             rows[1],
-            (
-                "Note".to_owned(),
-                PADDING + ROW_HEIGHT,
-                ROW_HEIGHT + HELP_HEIGHT
-            )
+            ("Note".to_owned(), PADDING + ROW_HEIGHT, ROW_HEIGHT)
         );
-        assert_eq!(
-            content,
-            PADDING + ROW_HEIGHT + ROW_HEIGHT + HELP_HEIGHT + PADDING
-        );
+        assert_eq!(content, PADDING + ROW_HEIGHT + ROW_HEIGHT + PADDING);
     }
 
     #[test]

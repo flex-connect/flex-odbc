@@ -144,6 +144,20 @@ The resolved rule:
   Add whose DSN is present and non-empty. Configure, Remove, and ConnectPrompt
   are unchanged.
 
+### Amendment 2026-12-08 — dialog rendering and the Test connection string
+
+- The Win32 adapter applies the system message font (`SPI_GETNONCLIENTMETRICS`
+  `lfMessageFont`) to every control, with `DEFAULT_GUI_FONT` as the fallback.
+  Normal-weight text replaces the bold class-default `SYSTEM_FONT`.
+- Schema `help` text is not rendered: the adapter creates no help `STATIC` and
+  the layout reserves no help row. `DialogField.help` remains in the headless
+  model.
+- The Test button's connection string starts with `DRIVER=<driver>;` when the
+  plan names a driver, so an Add whose DSN is not yet in the registry still
+  sends the driver.
+- Read-only controls (the name edit in the modes above) are also disabled, so
+  they are grayed rather than looking editable.
+
 ## Slice boundary
 
 In scope:
