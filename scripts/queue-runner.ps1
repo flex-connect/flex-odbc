@@ -14,11 +14,13 @@ Every task record carries an integer `queue` lane (1 or 2; an absent field is
 lane 1). A run claims only pending tasks in its own lane and still evaluates
 `depends_on` against the whole queue. An idle lane may move one runnable
 pending task from the other lane when the task's declared `touches` are
-disjoint from every other unfinished task there. Run two lanes from separate
-worktrees and pass the same absolute `-QueuePath`: each worktree has its own
-`target/`. Every queue read-modify-write the runner performs takes
-`Enter-QueueLock`, so the lanes and the architect's `-Checkpoint` calls cannot
-lose an update. See docs/queue-lanes.md.
+disjoint from every other unfinished task there. Lane N always runs in its own
+linked worktree, `.worktrees\lane<N>`, created detached at `origin/main` when
+missing; the primary checkout is never used for lane work. Both lanes take the
+same absolute `-QueuePath`, because each worktree has its own `target/`. Every
+queue read-modify-write the runner performs takes `Enter-QueueLock`, so the
+lanes and the architect's `-Checkpoint` calls cannot lose an update. See
+docs/queue-lanes.md.
 
 The queue lives under `target/queue/` because the harness guards `.claude/`
 against writes. A task is killed at `task_timeout_minutes`; a stage that makes
@@ -39,6 +41,8 @@ history only; no network or `gh`.
 .NOTES
 `-QueueNumber 1|2` is required for a run and for `-SetLane`; `-Plan`,
 `-Status`, `-Progress`, `-Unblock`, and `-Checkpoint` work without it.
+A run ignores `-RepoRoot`: lane N always resolves `.worktrees\lane<N>` under
+the primary checkout.
 `-Status` lists unfinished tasks (pending, claimed, blocked); add `-All` to
 include finished tasks. `-Status -QueueNumber N` filters to one lane;
 `-Progress -QueueNumber N` filters the report the same way.
@@ -58,7 +62,8 @@ to register, then a fresh budget for it to finish. Each is
 overrides it for one run. The rollup verdict, not the watch exit code, decides
 the merge. `-SelfTestCheckWait` runs the check-wait self-tests (no queue file
 or network) and exits 0 on success, 1 on failure. `-SelfTestRebalance` runs
-the lane-rebalance self-tests the same way.
+the lane-rebalance self-tests the same way, and `-SelfTestLaneWorktree` runs
+the lane-worktree self-tests against a throwaway repo under `%TEMP%`.
 
 A lane runner creates its branch from `origin/main` (`git fetch origin` then
 `git checkout -b <branch> origin/main`) and never checks out local `main`.
@@ -68,7 +73,8 @@ on the feature branch, so two worktrees can deliver safely.
 The per-machine, git-ignored `.claude/settings.local.json` must allow Agent,
 Skill, repo-scoped Write/Edit, and git add/commit/checkout/fetch/pull. The
 runner itself runs in the user's shell, so its git push and gh calls need no
-model permission. `claude -p` denies anything else.
+model permission. `claude -p` denies anything else. A lane worktree is seeded,
+and kept in sync, from the primary checkout's copy.
 
 The progress event contract is docs/queue-progress.md; the runner brief carries
 it to the task architect.
@@ -100,6 +106,7 @@ param(
     [switch]$Plan,
     [switch]$SelfTestCheckWait,
     [switch]$SelfTestRebalance,
+    [switch]$SelfTestLaneWorktree,
     [switch]$Once,
     [switch]$Status,
     [switch]$All,
@@ -142,6 +149,39 @@ function Get-UtcNow { [DateTime]::UtcNow.ToString('o') }
 function Get-Stamp { '[' + (Get-Date).ToString('HH:mm:ss') + ']' }
 
 function Write-Stamped([string]$Text) { Write-Host ("{0} {1}" -f (Get-Stamp), $Text) }
+
+function Sync-LocalSettings([string]$MainRoot, [string]$LaneRoot) {
+    # A linked worktree is its own Claude Code project root, so the git-ignored
+    # .claude/settings.local.json of the primary checkout is absent there, and
+    # `claude -p` denies anything the local allow rules do not cover.
+    $source = Join-Path $MainRoot '.claude\settings.local.json'
+    $target = Join-Path $LaneRoot '.claude\settings.local.json'
+    if (-not (Test-Path -LiteralPath $source)) { return }
+    if ([System.IO.Path]::GetFullPath($source) -eq [System.IO.Path]::GetFullPath($target)) { return }
+    if ((Test-Path -LiteralPath $target) -and
+        (Get-FileHash -LiteralPath $source).Hash -eq (Get-FileHash -LiteralPath $target).Hash) { return }
+    $dir = Split-Path -Parent $target
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    Copy-Item -LiteralPath $source -Destination $target -Force
+    Write-Stamped ("synced .claude/settings.local.json from {0}" -f $MainRoot)
+}
+
+function Use-LaneWorktree([int]$Lane) {
+    # Lane N always runs in .worktrees\lane<N> under the primary checkout,
+    # created detached at origin/main when missing. The primary checkout is
+    # never used for lane work.
+    $common = & git -C $script:RepoRoot rev-parse --path-format=absolute --git-common-dir 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $common) { throw "not a git worktree: $script:RepoRoot" }
+    $primary = Split-Path -Parent ([string]$common).Trim()
+    $lanePath = Join-Path $primary ('.worktrees\lane{0}' -f $Lane)
+    if (-not (Test-Path -LiteralPath $lanePath)) {
+        & git -C $primary worktree add --detach --quiet $lanePath origin/main
+        if ($LASTEXITCODE -ne 0) { throw "could not create the lane $Lane worktree '$lanePath' from origin/main" }
+        Write-Stamped ("created lane {0} worktree {1}" -f $Lane, $lanePath)
+    }
+    $script:RepoRoot = (Resolve-Path -LiteralPath $lanePath).Path
+    Sync-LocalSettings $primary $script:RepoRoot
+}
 
 function Ensure-QueueDirectory {
     $dir = Split-Path -Parent $QueuePath
@@ -685,60 +725,94 @@ function Invoke-Delivery([string]$TaskId) {
 
     Push-Location $script:RepoRoot
     try {
-        $current = (git rev-parse --abbrev-ref HEAD).Trim()
-        if ($current -ne $branch) {
-            git checkout $branch
-            if ($LASTEXITCODE -ne 0) { throw "git checkout $branch failed" }
-        }
-
-        git push -u origin $branch
-        if ($LASTEXITCODE -ne 0) { throw "git push $branch failed" }
-
         $prNumber = ''
         if ($task.pr) { $prNumber = ([string]$task.pr -replace '^.*/', '') }
-        if (-not $prNumber) {
-            $existing = gh pr list --head $branch --state open --json number --jq '.[0].number' 2>$null
-            if ($LASTEXITCODE -eq 0 -and $existing) { $prNumber = ([string]$existing).Trim() }
+        $prState = ''
+        if ($prNumber) {
+            $prState = ([string](& gh pr view $prNumber --json state --jq '.state' 2>$null)).Trim()
         }
-        $opened = $false
-        $prUrl = ''
-        if (-not $prNumber) {
-            $body = @"
+        $alreadyMerged = ($prState -eq 'MERGED')
+
+        if ($prState -eq 'CLOSED') {
+            $message = "PR #$prNumber was closed without merging"
+            $lock = Enter-QueueLock
+            try {
+                $queue = Read-Queue
+                $current = Find-Task $queue $TaskId
+                if ($current) {
+                    $current.status = 'blocked'
+                    $current.last_error = $message
+                    $current.claimed_at = $null
+                    $current.claimed_by_pid = $null
+                    Save-Queue $queue
+                }
+            } finally {
+                $lock.Dispose()
+            }
+            throw $message
+        }
+
+        if (-not $alreadyMerged) {
+            $current = (git rev-parse --abbrev-ref HEAD).Trim()
+            if ($current -ne $branch) {
+                git checkout $branch
+                if ($LASTEXITCODE -ne 0) {
+                    $holders = (@(& git -C $script:RepoRoot worktree list) -join '; ')
+                    throw "git checkout $branch failed in '$script:RepoRoot'; a branch can be checked out in only one worktree. Worktrees: $holders"
+                }
+            }
+
+            git push -u origin $branch
+            if ($LASTEXITCODE -ne 0) { throw "git push $branch failed" }
+
+            if (-not $prNumber) {
+                $existing = gh pr list --head $branch --state open --json number --jq '.[0].number' 2>$null
+                if ($LASTEXITCODE -eq 0 -and $existing) { $prNumber = ([string]$existing).Trim() }
+            }
+            $opened = $false
+            $prUrl = ''
+            if (-not $prNumber) {
+                $body = @"
 $($task.goal)
 
 Generated by the task queue.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 "@
-            $prUrl = ([string](gh pr create --base main --head $branch --title ([string]$task.title) --body $body)).Trim()
-            if ($LASTEXITCODE -ne 0) { throw 'gh pr create failed' }
-            $prNumber = ($prUrl -replace '^.*/', '').Trim()
-            $opened = $true
-        }
-
-        $lock = Enter-QueueLock
-        try {
-            $queue = Read-Queue
-            $current = Find-Task $queue $TaskId
-            if ($current) {
-                if ($prUrl) { $current.pr = $prUrl }
-                $current.stage = 'pr_open'
-                Add-TaskProgressEvent $current 'pr-submitted' ('PR #{0} submitted' -f $prNumber)
-                Save-Queue $queue
+                $prUrl = ([string](gh pr create --base main --head $branch --title ([string]$task.title) --body $body)).Trim()
+                if ($LASTEXITCODE -ne 0) { throw 'gh pr create failed' }
+                $prNumber = ($prUrl -replace '^.*/', '').Trim()
+                $opened = $true
             }
-        } finally {
-            $lock.Dispose()
+
+            $lock = Enter-QueueLock
+            try {
+                $queue = Read-Queue
+                $current = Find-Task $queue $TaskId
+                if ($current) {
+                    if ($prUrl) { $current.pr = $prUrl }
+                    $current.stage = 'pr_open'
+                    Add-TaskProgressEvent $current 'pr-submitted' ('PR #{0} submitted' -f $prNumber)
+                    Save-Queue $queue
+                }
+            } finally {
+                $lock.Dispose()
+            }
+            if ($opened) { Write-RunnerLog ('    PR #{0} opened' -f $prNumber) }
+            Write-RunnerLog ('pr-submitted - PR #{0} submitted' -f $prNumber)
+
+            if (-not (Wait-ForChecks $prNumber $TaskId)) { throw "checks failed for PR #$prNumber" }
+
+            gh pr merge $prNumber --squash --delete-branch
+            if ($LASTEXITCODE -ne 0) { throw "merge failed for PR #$prNumber" }
+        } else {
+            Write-RunnerLog ('    PR #{0} is already merged on GitHub' -f $prNumber)
         }
-        if ($opened) { Write-RunnerLog ('    PR #{0} opened' -f $prNumber) }
-        Write-RunnerLog ('pr-submitted - PR #{0} submitted' -f $prNumber)
 
-        if (-not (Wait-ForChecks $prNumber $TaskId)) { throw "checks failed for PR #$prNumber" }
-
-        gh pr merge $prNumber --squash --delete-branch
-        if ($LASTEXITCODE -ne 0) { throw "merge failed for PR #$prNumber" }
         git fetch origin
         if ($LASTEXITCODE -ne 0) { throw 'git fetch origin failed after merge' }
 
+        $detail = if ($alreadyMerged) { "PR #$prNumber was already merged on GitHub" } else { "PR #$prNumber merged" }
         $lock = Enter-QueueLock
         try {
             $queue = Read-Queue
@@ -749,14 +823,14 @@ Generated by the task queue.
                 $current.last_error = $null
                 $current.claimed_at = $null
                 $current.claimed_by_pid = $null
-                Add-TaskProgressEvent $current 'merged' ('PR #{0} merged' -f $prNumber)
+                Add-TaskProgressEvent $current 'merged' $detail
                 Save-Queue $queue
             }
         } finally {
             $lock.Dispose()
         }
-        Write-RunnerLog ('merged - PR #{0} merged' -f $prNumber)
-        return [pscustomobject]@{ Ok = $true; Message = "PR #$prNumber merged" }
+        Write-RunnerLog ('merged - ' + $detail)
+        return [pscustomobject]@{ Ok = $true; Message = $detail }
     } catch {
         $message = $_.Exception.Message
         $lock = Enter-QueueLock
@@ -1154,6 +1228,65 @@ function Invoke-RebalanceSelfTests {
     Write-Host 'PASS done-source-ignored'
 }
 
+# Deterministic lane-worktree cases: a throwaway repo under %TEMP%, no queue
+# file and no network.
+function Invoke-LaneWorktreeSelfTests {
+    function Assert-LaneTrue {
+        param([bool]$Condition, [string]$Case, [string]$Detail)
+        if (-not $Condition) { throw "FAIL ${Case}: $Detail" }
+    }
+
+    $savedRoot = $script:RepoRoot
+    $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-lane-wt-' + [guid]::NewGuid().ToString('N'))
+    $repo = Join-Path $temp 'repo'
+    $remote = Join-Path $temp 'remote.git'
+    $lane = Join-Path $repo '.worktrees\lane1'
+    New-Item -ItemType Directory -Path $temp | Out-Null
+    try {
+        & git init --bare --quiet $remote
+        Assert-LaneTrue ($LASTEXITCODE -eq 0) 'init-remote' 'git init --bare failed'
+        & git init --quiet $repo
+        Assert-LaneTrue ($LASTEXITCODE -eq 0) 'init' 'git init failed'
+        Set-Content -LiteralPath (Join-Path $repo 'README.md') -Value 'test' -Encoding utf8
+        & git -C $repo add README.md
+        & git -C $repo -c user.name=test -c user.email=test@example.com commit -qm init
+        Assert-LaneTrue ($LASTEXITCODE -eq 0) 'commit' 'git commit failed'
+        & git -C $repo remote add origin $remote
+        & git -C $repo push --quiet -u origin HEAD:main
+        Assert-LaneTrue ($LASTEXITCODE -eq 0) 'push' 'git push failed'
+
+        $script:RepoRoot = $repo
+        Use-LaneWorktree 1
+        Assert-LaneTrue (Test-Path -LiteralPath (Join-Path $lane '.git')) 'worktree-created' 'lane worktree was not created'
+        Assert-LaneTrue (([System.IO.Path]::GetFullPath($script:RepoRoot)) -eq ([System.IO.Path]::GetFullPath($lane))) 'repo-root-switched' 'RepoRoot was not switched to the lane worktree'
+        Write-Host 'PASS worktree-created'
+
+        Use-LaneWorktree 1
+        Assert-LaneTrue (([System.IO.Path]::GetFullPath($script:RepoRoot)) -eq ([System.IO.Path]::GetFullPath($lane))) 'worktree-reused' 'existing lane worktree was not reused'
+        Write-Host 'PASS worktree-reused'
+
+        $settingsDir = Join-Path $repo '.claude'
+        New-Item -ItemType Directory -Force -Path $settingsDir | Out-Null
+        $primarySettings = Join-Path $settingsDir 'settings.local.json'
+        $copiedSettings = Join-Path $lane '.claude\settings.local.json'
+        Set-Content -LiteralPath $primarySettings -Value '{"env":{"A":"1"}}' -Encoding utf8
+        Use-LaneWorktree 1
+        Assert-LaneTrue (Test-Path -LiteralPath $copiedSettings) 'settings-seeded' 'settings.local.json was not copied into the lane worktree'
+        Set-Content -LiteralPath $primarySettings -Value '{"env":{"A":"2"}}' -Encoding utf8
+        Use-LaneWorktree 1
+        Assert-LaneTrue ((Get-Content -LiteralPath $copiedSettings -Raw) -match '"2"') 'settings-refreshed' 'a stale settings.local.json was not refreshed'
+        Write-Host 'PASS settings-sync'
+    } finally {
+        $script:RepoRoot = $savedRoot
+        if (Test-Path -LiteralPath $repo) {
+            & git -C $repo worktree remove --force $lane 2>$null
+        }
+        if (Test-Path -LiteralPath $temp) {
+            Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 $script:RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $script:ClaudePath = $ClaudePath
 
@@ -1172,6 +1305,17 @@ if ($SelfTestRebalance) {
     try {
         Invoke-RebalanceSelfTests
         Write-Host 'all rebalance self-tests passed'
+        exit 0
+    } catch {
+        Write-Host $_.Exception.Message
+        exit 1
+    }
+}
+
+if ($SelfTestLaneWorktree) {
+    try {
+        Invoke-LaneWorktreeSelfTests
+        Write-Host 'all lane-worktree self-tests passed'
         exit 0
     } catch {
         Write-Host $_.Exception.Message
@@ -1339,6 +1483,8 @@ if ($Checkpoint) {
 if (-not $script:QueueNumberSet) {
     throw '-QueueNumber 1 or 2 is required to run a lane. Use -Plan, -Status, -Unblock, -Checkpoint, or -SetLane for the other modes.'
 }
+
+Use-LaneWorktree $QueueNumber
 
 $queue = Read-Queue
 if ((Get-Tasks $queue).Count -eq 0) { throw 'Queue is empty. Run with -Plan or /queue init.' }
