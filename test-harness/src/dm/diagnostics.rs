@@ -79,7 +79,7 @@ pub(super) const CLEANUP_EXPECTATIONS: [CleanupExpectation; 4] = [
         step: "SQLFreeHandle(DBC) while connected",
         return_code: SQL_ERROR,
         sql_state: Some("HY010"),
-        direct_abi: Some("the direct-ABI host frees a connected DBC that has no live children"),
+        direct_abi: None,
     },
     CleanupExpectation {
         step: "second SQLDisconnect",
@@ -960,7 +960,7 @@ mod tests {
             "SQLFreeHandle(DBC) while connected"
         );
         assert_eq!(CLEANUP_EXPECTATIONS[2].sql_state, Some("HY010"));
-        assert!(CLEANUP_EXPECTATIONS[2].direct_abi.is_some());
+        assert!(CLEANUP_EXPECTATIONS[2].direct_abi.is_none());
         assert_eq!(CLEANUP_EXPECTATIONS[3].step, "second SQLDisconnect");
         assert_eq!(CLEANUP_EXPECTATIONS[3].sql_state, Some("08003"));
 
