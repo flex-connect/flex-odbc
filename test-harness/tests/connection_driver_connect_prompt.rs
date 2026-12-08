@@ -13,6 +13,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flex_odbc::config::DriverConfig;
+use flex_odbc::odbc::auth::{
+    ScriptedBrowser, ScriptedTransport, install_scripted_browser, install_scripted_transport,
+    take_scripted_browser, take_scripted_transport,
+};
 use flex_odbc::platform::registry as platform_registry;
 use flex_odbc::setup::dialog::DialogModel;
 use flex_odbc::setup::engine::{
@@ -1711,4 +1715,39 @@ fn connect_w_resolution_unchanged_by_driver_suppression() {
         "the DSN was not merged: {report}"
     );
     free_pair(env, dbc);
+}
+
+#[test]
+fn oauth2_prompt_mode_launches_the_browser_once() {
+    let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
+    fixture.sidecar.set_mode("auth-both");
+    let browser = install_scripted_browser(ScriptedBrowser::new());
+    let _transport = install_scripted_transport(ScriptedTransport::new());
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[("Server", "db")])]);
+    let mut out = [0u8; 4096];
+    let text = "OAuth2ClientId=prompt-client;\
+         OAuth2AuthorizationEndpoint=https://prompt.invalid/authorize;\
+         OAuth2TokenEndpoint=https://prompt.invalid/token;\
+         OAuth2HttpTimeoutMs=2000";
+
+    let (return_code, _) = connect_ansi(dbc, window(1234), text, &mut out, SQL_DRIVER_PROMPT);
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(
+        browser.launched().len(),
+        1,
+        "the prompt mode must launch the browser once"
+    );
+    let _ = take_dialog();
+    free_pair(env, dbc);
+    let _ = take_scripted_browser();
+    let _ = take_scripted_transport();
 }

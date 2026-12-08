@@ -22,10 +22,15 @@ use crate::oauth::{InteractiveConsent, discovery, token};
 use crate::secret::Secret;
 use crate::setup::dsn::{ConnectionString, quote_value};
 
-// The OAuth2 engine stays crate-private; the scripted browser seam is
-// re-exported so the SDK conformance tier can drive interactive consent.
+// The OAuth2 engine stays crate-private; the scripted browser and OIDC
+// transport seams are re-exported so the SDK conformance tier can drive
+// interactive consent and token acquisition without a real network or browser.
 pub use crate::oauth::browser::{
     LaunchRecord, ScriptedBrowser, install_scripted_browser, take_scripted_browser,
+};
+pub use crate::oauth::http::{
+    DiscoveryMode, RecordedHttpRequest, ScriptedTransport, TokenMode, install_scripted_transport,
+    take_scripted_transport,
 };
 
 /// A host auth configuration defect (ADR 0009 decision 8).
@@ -173,7 +178,8 @@ pub enum Selection {
     /// inference; for an explicit family the sidecar's answer never switches it.
     Family(Family),
     /// The sidecar requires OAuth2 and supplied provider metadata. The host
-    /// would acquire a token (the OAuth2 engine slice); this slice cannot.
+    /// merges the provider defaults, acquires one token with the OAuth2 engine,
+    /// and sends it as `Connect.auth`.
     OAuth2Acquire(OAuth2Provider),
 }
 
@@ -655,7 +661,10 @@ fn resolve_endpoints(
     config: &OAuth2Config,
     transport: &dyn HttpTransport,
 ) -> Result<Endpoints, AuthError> {
-    let needs_authorization = config.flow == Flow::AuthorizationCode;
+    // A pre-acquired refresh token runs the refresh grant, which needs only the
+    // token endpoint; the authorization endpoint is not part of that flow.
+    let needs_authorization =
+        config.flow == Flow::AuthorizationCode && config.refresh_token.is_none();
     if let Some(token) = config.token_endpoint.clone()
         && (!needs_authorization || config.authorization_endpoint.is_some())
     {
@@ -685,14 +694,22 @@ fn resolve_endpoints(
     })
 }
 
+/// One acquired OAuth2 token and the cache partition it occupies.
+///
+/// `cache_key` is `None` for a pre-acquired access token, which has no cache
+/// entry to evict when the data source later rejects it.
+pub(crate) struct TokenAcquisition {
+    pub auth: ResolvedAuth,
+    pub cache_key: Option<CacheKey>,
+}
+
 /// Acquire one OAuth2 access token for the host connect slice (ADR 0009
 /// decisions 5-7).
 ///
-/// The engine is not wired into a connect entrypoint yet. `8-oauth-host` calls
-/// this with the resolved configuration, the HTTP transport, and, for the
-/// authorization-code flow, an [`InteractiveConsent`] implementation from
-/// `8-oauth-interactive`.
-#[allow(dead_code)]
+/// The pre-connect auth-config merge resolves the configuration; callers pass
+/// the parsed config, the HTTP transport, the process-global cache, the current
+/// Unix time, the application `UID`, the completion-mode consent policy, and,
+/// for the authorization-code flow, an [`InteractiveConsent`] implementation.
 pub(crate) fn acquire_oauth2(
     config: &OAuth2Config,
     transport: &dyn HttpTransport,
@@ -701,15 +718,18 @@ pub(crate) fn acquire_oauth2(
     uid: Option<&str>,
     allow_interactive: bool,
     interactive: Option<&dyn InteractiveConsent>,
-) -> Result<ResolvedAuth, AuthError> {
+) -> Result<TokenAcquisition, AuthError> {
     // A pre-acquired access token skips discovery and acquisition entirely.
     if let Some(access_token) = &config.access_token {
-        return Ok(ResolvedAuth::OAuth2 {
-            access_token: access_token.clone(),
-            token_type: "Bearer".to_owned(),
-            expires_at_unix_seconds: 0,
-            scope: config.scope.clone().unwrap_or_default(),
-            issuer: config.issuer.clone().unwrap_or_default(),
+        return Ok(TokenAcquisition {
+            auth: ResolvedAuth::OAuth2 {
+                access_token: access_token.clone(),
+                token_type: "Bearer".to_owned(),
+                expires_at_unix_seconds: 0,
+                scope: config.scope.clone().unwrap_or_default(),
+                issuer: config.issuer.clone().unwrap_or_default(),
+            },
+            cache_key: None,
         });
     }
 
@@ -775,17 +795,67 @@ pub(crate) fn acquire_oauth2(
         },
     )?;
 
-    Ok(ResolvedAuth::OAuth2 {
-        access_token: entry.access_token.clone(),
-        token_type: entry.token_type.clone(),
-        expires_at_unix_seconds: entry.expires_at as i64,
-        scope: if entry.scope.is_empty() {
-            config.scope.clone().unwrap_or_default()
-        } else {
-            entry.scope.clone()
+    Ok(TokenAcquisition {
+        auth: ResolvedAuth::OAuth2 {
+            access_token: entry.access_token.clone(),
+            token_type: entry.token_type.clone(),
+            expires_at_unix_seconds: entry.expires_at as i64,
+            scope: if entry.scope.is_empty() {
+                config.scope.clone().unwrap_or_default()
+            } else {
+                entry.scope.clone()
+            },
+            issuer: issuer.unwrap_or_default(),
         },
-        issuer: issuer.unwrap_or_default(),
+        cache_key: Some(key),
     })
+}
+
+/// Resolve the merged OAuth2 configuration and acquire one access token.
+///
+/// Explicit connection-string values win; the sidecar provider fills only an
+/// absent issuer, client id, scope, or endpoint, and never a secret, refresh
+/// token, or access token. The returned material is validated before it can be
+/// placed on the wire.
+pub(crate) fn oauth2_material(
+    explicit: &ConnectionString,
+    provider: Option<&OAuth2Provider>,
+    config_base: Option<&Path>,
+    allow_interactive: bool,
+) -> Result<(AuthMaterial, Option<CacheKey>), AuthError> {
+    let merged = match provider {
+        Some(provider) => merge_provider_defaults(explicit, provider),
+        None => explicit.clone(),
+    };
+    let config = OAuth2Config::parse(&merged, config_base)?;
+    let uid = merged.get("UID").filter(|uid| !uid.is_empty());
+
+    let transport = crate::oauth::http::transport();
+    let launcher = crate::oauth::browser::browser_launcher();
+    let consent = crate::oauth::interactive::LoopbackConsent::new(
+        config.redirect_uri.clone(),
+        config.interactive_timeout,
+        &*launcher,
+    );
+    let acquisition = acquire_oauth2(
+        &config,
+        &*transport,
+        TokenCache::global(),
+        unix_now(),
+        uid,
+        allow_interactive,
+        Some(&consent),
+    )?;
+    let material = acquisition.auth.into_material();
+    validate_material(&material)?;
+    Ok((material, acquisition.cache_key))
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -1634,7 +1704,7 @@ mod tests {
         )
         .expect("token acquired");
 
-        match resolved {
+        match resolved.auth {
             ResolvedAuth::OAuth2 { access_token, .. } => {
                 assert_eq!(access_token.expose().as_str(), "access");
             }

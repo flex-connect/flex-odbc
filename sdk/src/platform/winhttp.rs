@@ -4,9 +4,9 @@
 //! calls. The helper performs one request with the Windows system trust store
 //! and the system proxy. It never prints a request or response body.
 //!
-//! The OAuth2 engine is not wired into a connect entrypoint yet; `8-oauth-host`
-//! calls it, so the module is allowed to be unused by production code until
-//! then.
+//! The OAuth2 connect path uses this helper for discovery, the token exchange,
+//! and refresh; tests substitute the scripted transport. `dead_code` is allowed
+//! so the module still compiles when a test build does not reach every item.
 
 #![allow(dead_code)]
 

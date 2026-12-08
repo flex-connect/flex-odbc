@@ -2,10 +2,9 @@
 //! process-global token cache, and the HTTP and browser seams (ADR 0009
 //! decisions 5-7).
 //!
-//! The engine is not wired into a connect entrypoint yet: `8-oauth-host` adds
-//! the `SQLConnect`/`SQLDriverConnect` integration. The unit tests exercise
-//! every part of it, so the module is allowed to be unused by production code
-//! until then.
+//! `SQLConnect` and `SQLDriverConnect` drive acquisition through
+//! `odbc::auth::oauth2_material`; the completion mode selects the interactive
+//! consent policy. Unit tests exercise every part of the engine directly.
 
 #![allow(dead_code)]
 

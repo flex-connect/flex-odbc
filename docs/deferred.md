@@ -190,6 +190,23 @@ driver behavior to resolve an item silently.
 - Needed: add the keys with a certificate-validation design; do not add an
   insecure or plaintext mode.
 
+### 2026-12-08 — The mock OIDC server is an in-process transport, not a local HTTPS server — open
+- Found by: architect, while planning `8-oauth-host`
+- Observed: the Phase-8 test contract describes a hermetic mock OIDC server
+  that binds `127.0.0.1:0` over HTTPS with a test CA the harness installs and
+  removes. The production `WinHttpTransport` validates against the Windows
+  system trust store, so a real local HTTPS server would require mutating the
+  trust store (and, for the Current User Root store, an interactive consent
+  dialog), which is not viable in the hermetic gate.
+- Expected: `sdk/src/oauth/http.rs` exposes a public `ScriptedTransport`
+  install seam whose discovery and token mode tables cover the frozen
+  `discovery-*` / token modes and record only non-secret request fields; the
+  `test-harness` OAuth2 tests drive it in-process. It satisfies the
+  "no real network" determinism rule without a certificate store change.
+- Needed: if a test ever needs real TLS through `WinHttpTransport`, add a
+  GH-runner-only tier that provisions a test CA explicitly; the default gate
+  stays hermetic.
+
 ### 2026-12-07 — OIDC discovery metadata has no TTL — open
 - Found by: architect, while writing ADR 0009
 - Observed: ADR 0009 decision 6 caches discovery metadata per issuer for the

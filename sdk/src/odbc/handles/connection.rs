@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::oauth::cache::{CacheKey, TokenCache};
 use crate::odbc::diag::DiagSink;
 use crate::odbc::{SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLRETURN, SQLSMALLINT};
 
@@ -27,6 +28,9 @@ pub struct Connection {
     /// statement-id snapshot and any sibling statement lock; see
     /// [`super::Statement::set_cursor_name`].
     pub cursor_name_lock: Mutex<()>,
+    /// The token-cache partition this connection acquired an OAuth2 token for.
+    /// A data call reporting `28000` evicts it so a new connect refreshes.
+    oauth2_cache_key: Mutex<Option<CacheKey>>,
     pub diags: DiagSink,
 }
 
@@ -41,7 +45,37 @@ impl Connection {
             ever_connected: AtomicBool::new(false),
             attributes: crate::odbc::attributes::ConnectionAttributes::new(),
             cursor_name_lock: Mutex::new(()),
+            oauth2_cache_key: Mutex::new(None),
             diags: DiagSink::new(),
+        }
+    }
+
+    /// Remember the cache partition of the token acquired for this connect.
+    pub(crate) fn remember_oauth2_cache_key(&self, key: CacheKey) {
+        *self
+            .oauth2_cache_key
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(key);
+    }
+
+    /// Forget any remembered cache partition (a pre-acquired token has none).
+    pub(crate) fn clear_oauth2_cache_key(&self) {
+        *self
+            .oauth2_cache_key
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    /// Evict this connection's cached OAuth2 token after the data source
+    /// rejected it, so the next connect acquires a fresh one.
+    pub(crate) fn evict_oauth2_token(&self) {
+        let key = self
+            .oauth2_cache_key
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(key) = key {
+            TokenCache::global().evict(&key);
         }
     }
 

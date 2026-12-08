@@ -591,7 +591,7 @@ mod tests {
         let cache = TokenCache::new();
         let resolved = acquire_oauth2(&config, &PanicTransport, &cache, 0, None, false, None)
             .expect("pre-acquired token");
-        match resolved {
+        match resolved.auth {
             crate::odbc::auth::ResolvedAuth::OAuth2 {
                 expires_at_unix_seconds,
                 ..

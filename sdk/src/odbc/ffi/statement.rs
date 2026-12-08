@@ -32,6 +32,23 @@ use super::strings::{
     write_wide_output_string_bytes, write_wide_output_string_bytes_whole_units,
 };
 
+/// Map a statement operation reply onto ODBC state.
+///
+/// A `28000` reply means the data source rejected the connection's credential
+/// after connect; evict the cached OAuth2 token so a new connect refreshes
+/// (ADR 0009 decision 6).
+fn handle_statement_operation(
+    stmt: &handles::Statement,
+    operation: flex_odbc_proto::OperationResponse,
+) -> SQLRETURN {
+    if !operation.success && operation.sql_state == crate::odbc::auth::STATE_AUTHORIZATION {
+        if let Some(connection) = handles::get_dbc(stmt.connection) {
+            connection.evict_oauth2_token();
+        }
+    }
+    handle_operation(&stmt.diags, operation)
+}
+
 /// Best-effort `free_stmt` notification for a statement that is being dropped.
 ///
 /// The reply and any IPC error are ignored; the local handle free decides the
@@ -128,7 +145,7 @@ fn exec_direct(
             stmt.mark_executed(row_count);
             SQL_SUCCESS
         }
-        Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -302,7 +319,7 @@ fn prepare(
             stmt.mark_prepared(query, result.columns);
             SQL_SUCCESS
         }
-        Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -615,7 +632,9 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                 stmt.mark_executed(row_count);
                 SQL_SUCCESS
             }
-            Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+            Ok(response::Body::Operation(operation)) => {
+                handle_statement_operation(&stmt, operation)
+            }
             Ok(_) => {
                 stmt.diags.set(
                     "HY000",
@@ -1185,7 +1204,7 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
                     }
                 }
                 Ok(response::Body::Operation(operation)) => {
-                    return handle_operation(&stmt.diags, operation);
+                    return handle_statement_operation(&stmt, operation);
                 }
                 Ok(_) => {
                     stmt.diags.set(
@@ -2155,7 +2174,7 @@ unsafe fn tables(
             stmt.install_catalog_result(result, page);
             SQL_SUCCESS
         }
-        Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -2358,7 +2377,7 @@ unsafe fn columns(
             stmt.install_catalog_result(result, page);
             SQL_SUCCESS
         }
-        Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -2597,7 +2616,7 @@ unsafe fn primary_keys(
             stmt.install_catalog_result(result, page);
             SQL_SUCCESS
         }
-        Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -2821,7 +2840,7 @@ unsafe fn statistics(
             stmt.install_catalog_result(result, page);
             SQL_SUCCESS
         }
-        Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -3075,7 +3094,7 @@ unsafe fn special_columns(
             stmt.install_catalog_result(result, page);
             SQL_SUCCESS
         }
-        Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -3312,7 +3331,7 @@ unsafe fn foreign_keys(
             stmt.install_catalog_result(result, page);
             SQL_SUCCESS
         }
-        Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -3532,7 +3551,7 @@ unsafe fn procedures(
             stmt.install_catalog_result(result, page);
             SQL_SUCCESS
         }
-        Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -3741,7 +3760,7 @@ unsafe fn table_privileges(
             stmt.install_catalog_result(result, page);
             SQL_SUCCESS
         }
-        Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -3978,7 +3997,7 @@ unsafe fn column_privileges(
             stmt.install_catalog_result(result, page);
             SQL_SUCCESS
         }
-        Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -4199,7 +4218,7 @@ unsafe fn procedure_columns(
             stmt.install_catalog_result(result, page);
             SQL_SUCCESS
         }
-        Ok(response::Body::Operation(operation)) => handle_operation(&stmt.diags, operation),
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
