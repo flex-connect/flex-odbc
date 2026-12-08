@@ -235,11 +235,16 @@ the driver connects to the data source and copies *InConnectionString* to
 *OutConnectionString*.
 ```
 
-So for the provisioned `flex-odbc Test` DSN, the echoed string is exactly
-`DSN=flex-odbc Test;`: 19 SQLWCHAR units, and an exact fit needs 20 units
-(19 + the NUL). The reference specifies the truncation and the untruncated
-count but not whether the Driver Manager's own copy of the echo posts
-`01004`; a missing record is accepted and noted (scenario 1 note below).
+Through `odbc32.dll` the completed string is not the application's input: the
+Driver Manager fills in the DSN's driver, so the provisioned `flex-odbc Test`
+DSN echoes `DSN=flex-odbc Test;Driver=flex-odbc;` (36 SQLWCHAR units, observed
+in the required tier) and an exact fit needs 37 units. The tier therefore
+captures the completed echo with a 1024-unit buffer first and derives every
+truncation expectation (text prefix, `StringLength2Ptr`, exact-fit size) from
+that capture, so `-DsnName` and future DM enrichment still work. The reference
+specifies the truncation and the untruncated count but not whether the Driver
+Manager's own copy of the echo posts `01004`; a missing record is accepted and
+noted (scenario 1 note below).
 
 `SQLColAttribute`,
 https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcolattribute-function?view=sql-server-ver17
@@ -349,7 +354,7 @@ Method names drop the `SQL` prefix. `text`/`units` are SQLWCHAR counts unless
 stated; attribute values are bytes.
 
 - `DriverConnect` echo truncation: `driver_connect_w_units(dbc, Some("DSN=flex-odbc Test;"), SQL_NTS, Some(&mut [0u16; 8]), 8)` with `SQL_DRIVER_NOPROMPT`.
-- `DriverConnect` exact fit: same input, `Some(&mut [0u16; 20])`, `20` (in general `input` units + 1).
+- `DriverConnect` exact fit: same input, `Some(&mut [0u16; 37])`, `37` (completed-echo units + 1; 37 for the default).
 - `DriverConnect` null output: same input, `None`, `0`, with a non-null `StringLength2Ptr`.
 - `DriverConnect` null input: `driver_connect_w_units(dbc, None, 0, Some(&mut [0u16; 64]), 64)`.
 - `DriverConnect` negative input length: input `DSN=flex-odbc Test;`, `input_length = -1`, output 64 units.
@@ -361,23 +366,24 @@ stated; attribute values are bytes.
 - `ColAttribute` numeric ignores character args: `SQL_DESC_COUNT` on column 1 with `BufferLength` -2, then with 7.
 
 The echo text, its untruncated count, and the exact-fit buffer are derived from
-the actual input (`DSN=<dsn>;`), not hardcoded: the truncated echo is the first
-`BufferLength - 1` units of the input, `StringLength2Ptr` is the input's unit
-count, and the exact-fit buffer and `BufferLength` are the input plus its NUL.
-The values above are for the default `flex-odbc Test` DSN, so `-DsnName` still
-works.
+the Driver Manager's completed echo, not hardcoded and not the application
+input: the first step connects with a 1024-unit buffer and captures it, the
+truncated echo is its first `BufferLength - 1` units, `StringLength2Ptr` is its
+unit count, and the exact-fit buffer and `BufferLength` are its unit count plus
+its NUL. The table values above are for the default `flex-odbc Test` DSN's
+36-unit completed echo, so `-DsnName` and registry enrichment still work.
 
 ### Expected outcomes
 
 | # | Scenario | Return | SQLSTATE (first record) | Buffer / indicator | Connection |
 |---|---|---|---|---|---|
-| 1 | Echo truncation, `BufferLength` 8 | `SQL_SUCCESS_WITH_INFO` | `01004` or none (DM copy, noted) | first 7 units of the input (`DSN=flex` for the default); `StringLength2Ptr` = input unit count (19) | established; `SQLAllocHandle(STMT)`, ANSI `select name from customers where 1 = 0`, free, disconnect, free DBC all succeed |
-| 2 | Exact fit, input units + 1 (20) | `SQL_SUCCESS` | none | full input (19 units + NUL for the default); `StringLength2Ptr` = input unit count (19) | established; disconnect and free succeed |
-| 3 | Null output, `BufferLength` 0 | `SQL_SUCCESS` | none | no text buffer; `StringLength2Ptr` = input unit count (19) | established; disconnect and free succeed |
+| 1 | Echo truncation, `BufferLength` 8 | `SQL_SUCCESS_WITH_INFO` | `01004` or none (DM copy, noted) | first 7 units of the completed echo (`DSN=flex` for the default); `StringLength2Ptr` = completed unit count (36) | established; `SQLAllocHandle(STMT)`, ANSI `select name from customers where 1 = 0`, free, disconnect, free DBC all succeed |
+| 2 | Exact fit, completed units + 1 (37) | `SQL_SUCCESS` | none | full completed echo (36 units + NUL for the default); `StringLength2Ptr` = completed unit count (36) | established; disconnect and free succeed |
+| 3 | Null output, `BufferLength` 0 | `SQL_SUCCESS` | none | no text buffer; `StringLength2Ptr` = completed unit count (36) | established; disconnect and free succeed |
 | 4 | Null input | `SQL_ERROR` | `08001` (driver) or `HY009`/`IM002` (DM-screened) | none | not established; free DBC |
 | 5 | Negative input length | `SQL_ERROR` | `HY090` | none | not established; free DBC |
 | 6 | Negative buffer length | `SQL_ERROR` | `HY090` (DM) or no diagnostic (driver) | nothing written | DM-screened: not established; driver-side: the connect already succeeded, so disconnect before free |
-| 7 | Zero buffer length | `SQL_SUCCESS` | none | no text; `StringLength2Ptr` = input unit count (19) | established; disconnect and free succeed |
+| 7 | Zero buffer length | `SQL_SUCCESS` | none | no text; `StringLength2Ptr` = completed unit count (36) | established; disconnect and free succeed |
 | 8 | `SQL_DESC_NAME`, `BufferLength` 6 | `SQL_SUCCESS_WITH_INFO` | `01004` | `na` + NUL (4 bytes); `StringLengthPtr` 8 | lifecycle connection, statement freed |
 | 9 | `SQL_DESC_NAME`, `BufferLength` 7 | `SQL_ERROR` | `HY090` | sentinel buffer unchanged | lifecycle connection, statement freed |
 | 10 | `SQL_DESC_NAME`, `BufferLength` -2 | `SQL_ERROR` | `HY090` | sentinel buffer unchanged | lifecycle connection, statement freed |
@@ -395,8 +401,9 @@ Notes on the table:
   (DM), but the Windows Driver Manager truncates its own copy of the echo and
   can return `SQL_SUCCESS_WITH_INFO` with no diagnostic record. Accept
   `01004` or no record, print a `NOTE` for the recordless path, and record the
-  observed state in `docs/deferred.md`. The driver's own `01004` stays pinned
-  by the ABI tier, so driver coverage is unchanged.
+  observed state in `docs/deferred.md`. The lengths come from the captured
+  completed echo, because the DM appends the DSN's driver keyword. The driver's
+  own `01004` stays pinned by the ABI tier, so driver coverage is unchanged.
 - Scenario 6 (negative `BufferLength`): the reference row is (DM), so accept
   `SQL_ERROR`/`HY090` (DM-screened) or `SQL_ERROR` with no diagnostic and no
   text (driver-side ANSI parity). Print a `NOTE` when the driver-side path is

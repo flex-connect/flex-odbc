@@ -966,14 +966,20 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 ### 2026-12-08 — The DM posts no 01004 for a truncated SQLDriverConnectW echo — open
 - Found by: architect, fixing `6-dm-wide-entrypoint-case` after the provisioned
   tier failed at scenario 1.
-- Observed: through `odbc32.dll`, `SQLDriverConnectW` with an 8-unit
-  `OutConnectionString` returns `SQL_SUCCESS_WITH_INFO` and writes the first
-  seven units plus the untruncated 19-unit `StringLength2Ptr`, but posts no
+- Observed: through `odbc32.dll`, the Driver Manager completes the connection
+  string before the driver sees it: the provisioned `flex-odbc Test` DSN
+  echoes `DSN=flex-odbc Test;Driver=flex-odbc;` (36 SQLWCHAR units), not the
+  application's 19-unit `DSN=flex-odbc Test;`. With an 8-unit
+  `OutConnectionString` it returns `SQL_SUCCESS_WITH_INFO` and writes the first
+  seven units plus the untruncated 36-unit `StringLength2Ptr`, but posts no
   diagnostic record; `SQLGetDiagRec` on the connection reports nothing. The
   driver itself posts `01004` (pinned by the ABI tier); the Driver Manager
-  truncates its own copy of the echo.
-- Expected: the reference's `01004` row is not marked (DM), so the recordless
-  copy is a DM behavior the reference does not describe, not a host defect.
+  truncates its own copy of the completed echo.
+- Expected: the reference says the Driver Manager constructs the connection
+  string it passes to the driver, and its `01004` row is not marked (DM), so
+  the enriched, recordless copy is a DM behavior the reference does not
+  describe, not a host defect. The DM tier captures the completed echo with a
+  full buffer and derives its truncation expectations from it.
 - Needed: none for the host. The DM tier accepts `01004` or no record and
   prints a `NOTE`; revisit only if a future DM build starts posting the record.
 

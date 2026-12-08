@@ -20,6 +20,8 @@ use super::windows::{DiagnosticRecord, DriverManager, nul_terminated_units, pass
 const NAME_BYTE_COUNT: SQLSMALLINT = 8;
 /// The full output buffer for a non-truncating call.
 const FULL_BUFFER_UNITS: usize = 64;
+/// The buffer that captures the Driver Manager's completed echo.
+const ECHO_PROBE_UNITS: usize = 1024;
 /// The truncated output buffer for the echo.
 const ECHO_BUFFER_UNITS: usize = 8;
 /// The zero-`BufferLength` output buffer.
@@ -48,29 +50,76 @@ pub fn run_coverage(
 /// The seven `SQLDriverConnectW` probes, in scenario order.
 fn connect_checks(manager: &DriverManager, env: SQLHANDLE, dsn: &str) -> Result<(), Failure> {
     let input = format!("DSN={dsn};");
+    let completed = completed_echo(manager, env, &input)?;
 
-    scenario_echo_truncation(manager, env, &input)?;
-    scenario_exact_fit(manager, env, &input)?;
-    scenario_null_output(manager, env, &input)?;
+    scenario_echo_truncation(manager, env, &input, &completed)?;
+    scenario_exact_fit(manager, env, &input, &completed)?;
+    scenario_null_output(manager, env, &input, &completed)?;
     scenario_null_input(manager, env)?;
     scenario_negative_input_length(manager, env, &input)?;
     scenario_negative_buffer_length(manager, env, &input)?;
-    scenario_zero_buffer_length(manager, env, &input)
+    scenario_zero_buffer_length(manager, env, &input, &completed)
 }
 
-/// Scenario 1: `BufferLength` 8 truncates the echo. The driver warns `01004`;
-/// the Windows Driver Manager truncates its own copy of the echo and may post
-/// no diagnostic, which is noted rather than failed.
+/// The Driver Manager's completed connection string, captured with a full
+/// buffer. For a DSN the Driver Manager fills in the DSN's driver, so the
+/// completed echo is not the application's input alone.
+fn completed_echo(manager: &DriverManager, env: SQLHANDLE, input: &str) -> Result<String, Failure> {
+    let step = "SQLDriverConnectW (full echo)";
+    let mut output = vec![0u16; ECHO_PROBE_UNITS];
+    let mut probe = Probe::allocate(manager, env)?;
+    let (return_code, text, length) = manager.driver_connect_w_units(
+        probe.dbc,
+        Some(input),
+        SQL_NTS,
+        Some(&mut output),
+        SQLSMALLINT::try_from(ECHO_PROBE_UNITS).unwrap_or(SQLSMALLINT::MAX),
+    );
+    let record = first_record(manager, SQL_HANDLE_DBC, probe.dbc);
+    probe.connected = passed(return_code);
+    if return_code != SQL_SUCCESS {
+        return Err(return_problem(
+            step,
+            record.as_ref(),
+            "SQL_SUCCESS",
+            return_code,
+        ));
+    }
+    let Some(text) = text else {
+        return Err(mismatch(
+            step,
+            "expected the completed connection string".to_owned(),
+        ));
+    };
+    if usize::try_from(length).ok() != Some(text.encode_utf16().count()) {
+        return Err(mismatch(
+            step,
+            format!(
+                "expected StringLength2Ptr {}, got {length}",
+                text.encode_utf16().count()
+            ),
+        ));
+    }
+
+    probe.disconnect(step)?;
+    probe.free(step)?;
+    Ok(text)
+}
+
+/// Scenario 1: `BufferLength` 8 truncates the completed echo. The driver
+/// warns `01004`; the Windows Driver Manager may post no diagnostic, which is
+/// noted rather than failed.
 fn scenario_echo_truncation(
     manager: &DriverManager,
     env: SQLHANDLE,
     input: &str,
+    completed: &str,
 ) -> Result<(), Failure> {
     let step = "SQLDriverConnectW (echo truncation)";
     let mut output = [0u16; ECHO_BUFFER_UNITS];
-    let full_units = input.encode_utf16().count();
+    let full_units = completed.encode_utf16().count();
     let expected_text = String::from_utf16_lossy(
-        &input
+        &completed
             .encode_utf16()
             .take(ECHO_BUFFER_UNITS - 1)
             .collect::<Vec<u16>>(),
@@ -139,10 +188,16 @@ fn scenario_echo_truncation(
     probe.free(step)
 }
 
-/// Scenario 2: an exact-fit buffer returns the full echo with `SQL_SUCCESS`.
-fn scenario_exact_fit(manager: &DriverManager, env: SQLHANDLE, input: &str) -> Result<(), Failure> {
+/// Scenario 2: an exact-fit buffer returns the full completed echo with
+/// `SQL_SUCCESS`.
+fn scenario_exact_fit(
+    manager: &DriverManager,
+    env: SQLHANDLE,
+    input: &str,
+    completed: &str,
+) -> Result<(), Failure> {
     let step = "SQLDriverConnectW (exact fit)";
-    let full_units = input.encode_utf16().count();
+    let full_units = completed.encode_utf16().count();
     let buffer_units = full_units + 1;
     let mut output = vec![0u16; buffer_units];
     let mut probe = Probe::allocate(manager, env)?;
@@ -172,8 +227,11 @@ fn scenario_exact_fit(manager: &DriverManager, env: SQLHANDLE, input: &str) -> R
             ),
         ));
     }
-    if text.as_deref() != Some(input) {
-        return Err(mismatch(step, format!("expected {input:?}, got {text:?}")));
+    if text.as_deref() != Some(completed) {
+        return Err(mismatch(
+            step,
+            format!("expected {completed:?}, got {text:?}"),
+        ));
     }
     if usize::try_from(length).ok() != Some(full_units) {
         return Err(mismatch(
@@ -191,9 +249,10 @@ fn scenario_null_output(
     manager: &DriverManager,
     env: SQLHANDLE,
     input: &str,
+    completed: &str,
 ) -> Result<(), Failure> {
     let step = "SQLDriverConnectW (null output)";
-    let full_units = input.encode_utf16().count();
+    let full_units = completed.encode_utf16().count();
     let mut probe = Probe::allocate(manager, env)?;
     let (return_code, text, length) =
         manager.driver_connect_w_units(probe.dbc, Some(input), SQL_NTS, None, 0);
@@ -373,9 +432,10 @@ fn scenario_zero_buffer_length(
     manager: &DriverManager,
     env: SQLHANDLE,
     input: &str,
+    completed: &str,
 ) -> Result<(), Failure> {
     let step = "SQLDriverConnectW (zero buffer length)";
-    let full_units = input.encode_utf16().count();
+    let full_units = completed.encode_utf16().count();
     let mut output = [0u16; ZERO_BUFFER_UNITS];
     let probe = Probe::allocate(manager, env)?;
     let (return_code, text, length) =
