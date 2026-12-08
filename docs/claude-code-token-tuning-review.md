@@ -20,7 +20,8 @@ Nothing here has been applied.
 - **Several counts are slightly off** (deferred open/resolved, number of
   references to update, remaining W variants). Details below.
 - **`analyze_openrouter_log.py` is not in the repo**, so Part C cannot be
-  re-run from a checkout.
+  re-run from a checkout. (Checked in on 2026-12-08 as
+  `tools/analyze-openrouter-log.py`.)
 
 ## Verified facts
 
@@ -37,7 +38,7 @@ Nothing here has been applied.
 | No `effort` / `maxTurns` on any agent | Confirmed on all seven agents |
 | `.claude/settings.json` has no `env` block | Confirmed |
 | Models are split (tester haiku, coder sonnet, reviewer opus) | **Frontmatter only.** See the settings mapping below |
-| `analyze_openrouter_log.py` | Not present anywhere in the repo |
+| `analyze_openrouter_log.py` | Not present at review time; checked in 2026-12-08 as `tools/analyze-openrouter-log.py` |
 
 ### What `.claude/settings.local.json` actually sets
 
@@ -222,4 +223,5 @@ fixture/PR discipline for no remaining work.
 - Whether `effort` or a reasoning parameter is honored by the
   `@preset/deepseek-sweet-spot` route.
 - Whether custom `ANTHROPIC_CUSTOM_HEADERS` survive into the OpenRouter export.
-- `analyze_openrouter_log.py` (not in the repository).
+- `analyze_openrouter_log.py` (not in the repository at review time; checked
+  in 2026-12-08 as `tools/analyze-openrouter-log.py`).

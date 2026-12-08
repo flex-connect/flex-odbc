@@ -338,7 +338,8 @@ Format for each: Evidence, File, Saving (estimate), Risk.
 
 ## Part C. Log analysis
 
-Done above. Script: `analyze_openrouter_log.py`. Re-run it on a new export to check savings.
+Done above. Script: `tools/analyze-openrouter-log.py` (requires pandas; pass
+the CSV export path). Re-run it on a new export to check savings.
 
 ## Order I would do it
 1. Read the log (Part C). One hour.
