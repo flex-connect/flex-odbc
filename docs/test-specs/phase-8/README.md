@@ -1,0 +1,317 @@
+# Data-source authentication (Phase 8)
+
+Task: `8-auth-test-spec`. Branch: `feat/data-source-auth-test-spec`.
+Frozen test contract for the coder; the architect owns this file.
+
+There is no ODBC entrypoint and no SQL Server capture. `odbc-tester` is not
+applicable: no baseline scenario, `REQUIRED_SCENARIOS` change, or replay
+assertion exists. The oracle is the host tests named in the two specs. ADR 0009
+is the frozen design and is normative over any capture; there are no captures
+for this phase. The Microsoft ODBC reference is normative for the connection
+entrypoints and for the SQLSTATE meanings; RFC 6749 §2.3.1, RFC 7636,
+RFC 8252, and OpenID Connect Discovery 1.0 are normative where ADR 0009 cites
+them.
+
+No `function-baselines.json` / `query-baselines.json` change, no
+`REQUIRED_SCENARIOS` change, and no export-table change in this task. The proto
+additions (`ConnectRequest.auth`, `auth_config`, hello bits) belong to the
+coder's `8-auth-wire-static` slice; this task only freezes their tests.
+
+## Scope and task split
+
+| Task | Spec | Slice |
+|---|---|---|
+| `8-auth-wire-static` | `auth-wire.md` | Proto messages and hello bits, inference, secret sources, Basic/UID-only/anonymous, bearer/API-key, auth-config exchange, redaction, mock and sample routing defaults |
+| `8-oauth-engine` | `oauth-flows.md` | OAuth2 config and presets, discovery, PKCE, token requests, cache, refresh, `HttpTransport` |
+| `8-oauth-interactive` | `oauth-flows.md` | Browser launch, loopback callback, NOPROMPT and completion-mode policy |
+| `8-oauth-host` | `oauth-flows.md` (the queue record's spec pointer is this README; the substantive contract is `oauth-flows.md` §6-§7; do not hand-edit the queue file) | `SQLConnect`/`SQLDriverConnect` wiring, auth-config merge, SQLSTATE mapping |
+| `8-auth-docs-status` | — | Status, guides, deferred log; no tests |
+
+## Normative sources and Reference digest
+
+- ADR 0009: `docs/adr/0009-data-source-auth.md` (all ten decisions).
+- `SQLDriverConnect`: https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldriverconnect-function?view=sql-server-ver17
+- `SQLConnect`: https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlconnect-function?view=sql-server-ver17
+- Appendix A, ODBC error codes: https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/appendix-a-odbc-error-codes?view=sql-server-ver17
+- RFC 6749 §2.3.1 (client password), RFC 7636 (PKCE), RFC 8252 (native apps
+  and loopback redirects), OpenID Connect Discovery 1.0
+  (`/.well-known/openid-configuration`).
+
+Verbatim from the pages above. Do not paraphrase.
+
+### Returns
+
+`SQLDriverConnect`:
+> SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_NO_DATA, SQL_ERROR, SQL_INVALID_HANDLE, or SQL_STILL_EXECUTING.
+
+`SQLConnect`:
+> SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, SQL_INVALID_HANDLE, or SQL_STILL_EXECUTING.
+
+### Completion modes (`SQLDriverConnect`, Driver Guidelines)
+
+> - SQL_DRIVER_PROMPT: The driver displays a dialog box, using the values from the connection string and system information (if any) as initial values. When the user exits the dialog box, the driver connects to the data source. It also constructs a connection string from the value of the **DSN** or **DRIVER** keyword in \***InConnectionString* and the information returned from the dialog box. It places this connection string in the \***OutConnectionString* buffer.
+> - SQL_DRIVER_COMPLETE or SQL_DRIVER_COMPLETE_REQUIRED: If the connection string contains enough information, and that information is correct, the driver connects to the data source and copies \***InConnectionString* to \***OutConnectionString*. If any information is missing or incorrect, the driver takes the same actions as it does when *DriverCompletion* is SQL_DRIVER_PROMPT, except that if *DriverCompletion* is SQL_DRIVER_COMPLETE_REQUIRED, the driver disables the controls for any information not required to connect to the data source.
+> - SQL_DRIVER_NOPROMPT: If the connection string contains enough information, the driver connects to the data source and copies \***InConnectionString* to \***OutConnectionString*. Otherwise, the driver returns SQL_ERROR for **SQLDriverConnect**.
+
+### UID/PWD argument rules
+
+`SQLDriverConnect` connection-string attribute table:
+
+> | **UID** | A user ID. |
+> | **PWD** | The password corresponding to the user ID, or an empty string if there is no password for the user ID (PWD=;). |
+
+`SQLConnect` arguments:
+
+> *UserName* [Input] User identifier.
+> *Authentication* [Input] Authentication string (typically the password).
+
+### SQLSTATE definitions
+
+Appendix A names:
+
+> | 08001 | Client unable to establish connection |
+> | 28000 | Invalid authorization specification |
+> | HY000 | General error |
+> | HY008 | Operation canceled |
+> | IM001 | Driver does not support this function |
+
+`SQLDriverConnect` diagnostics, in context:
+
+> | 08001 | Client unable to establish connection | The driver was unable to establish a connection with the data source. |
+> | 28000 | Invalid authorization specification | Either the user identifier or the authorization string, or both, as specified in the connection string (*InConnectionString*), violated restrictions defined by the data source. |
+> | HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the \***szMessageText* buffer describes the error and its cause. |
+> | HY008 | Operation canceled | Asynchronous processing was enabled for the *ConnectionHandle*. The function was called, and before it completed execution, **SQLCancelHandle** was called on the *ConnectionHandle*, and then the **SQLDriverConnect** function was called again on the *ConnectionHandle*. Or, the **SQLDriverConnect** function was called, and before it completed execution, **SQLCancelHandle** was called on the *ConnectionHandle* from a different thread in a multithread application. |
+> | IM001 | Driver does not support this function | (DM) The driver corresponding to the specified data source name does not support the function. |
+
+`SQLConnect` diagnostics, in context:
+
+> | 28000 | Invalid authorization specification | The value specified for the argument *UserName* or the value specified for the argument *Authentication* violated restrictions defined by the data source. |
+
+Reference-gap notes (not conflicts; ADR 0009 decides explicitly):
+
+- The reference defines `IM001` as a Driver Manager state and `HY008` as an
+  asynchronous-cancellation state. ADR 0009 §8 reuses `IM001` for a host-side
+  configuration defect (the same convention as ADR 0008 §5) and §7 uses
+  `HY008` for an interactive-consent timeout. The specs follow ADR 0009.
+- The reference returns `SQL_NO_DATA` when the user cancels a completion
+  dialog: "If the user cancels a dialog box presented by the Driver Manager or
+  the driver, **SQLDriverConnect** returns SQL_NO_DATA." ADR 0009 §7 maps a
+  local cancellation to `HY008`; the specs follow ADR 0009.
+- The reference defines `28000` as the data source rejecting the user
+  identifier or authorization string. ADR 0009 §8 uses it for any credential
+  the data source or sidecar rejects, including OAuth2 `access_denied`, a
+  state/PKCE mismatch, and an `invalid_grant` with no permitted fallback.
+
+## Credential-family precedence (ADR 0009 §1, verbatim)
+
+There is **no `Authentication`, `AuthType`, `AuthMethod`, or `AuthMode`
+selector**. The family is inferred from the family-specific keys present in the
+completed connection string. Keys are ASCII case-insensitive and first
+occurrence wins.
+
+| Precedence | Family | Defining condition | Material |
+|---|---|---|---|
+| 1 | OAuth2 | any `OAuth2*` key | `OAuth2Auth` access token |
+| 2 | API key | any of `ApiKey`, `ApiKeyFile`, `ApiKeyEnv`, `ApiKeyName`, `ApiKeyLocation` | `ApiKeyAuth` |
+| 3 | Bearer | any of `BearerToken`, `BearerTokenFile`, `BearerTokenEnv` | `BearerAuth` |
+| 4 | Basic | `UID` and `PWD` both present | `BasicAuth` |
+| 5 | UID-only | `UID` present and `PWD` absent | `UidOnlyAuth` |
+| 6 | Anonymous | no credential key | `AnonymousAuth` |
+
+- The highest-precedence family whose defining condition is met is selected;
+  lower-family keys are ignored and are not an error.
+- A selected family with a missing or invalid required key is `IM001`; the host
+  does **not** fall through to a lower family.
+- `PWD` without `UID` is `IM001`. A `UID` with an empty `PWD` value is Basic
+  with an empty password; an absent `PWD` key selects UID-only.
+- An empty value counts as absent for the token-source keys in decision 2; it
+  does not count as absent for `UID`/`PWD`.
+- An unknown key, including a vendor `Authentication=...` key, is forwarded and
+  does not select a family.
+
+## Consolidated SQLSTATE matrix (ADR 0009 §8, verbatim)
+
+| Condition | SQLSTATE |
+|---|---|
+| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch | `IM001` |
+| Sidecar lacks `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family | `IM001` |
+| Sidecar rejects the material at connect (family not accepted) | `28000` |
+| Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |
+| Malformed `AuthConfigResponse` or `AuthMaterial` | `HY000` |
+| Auth-config exchange transport failure | `08001` |
+| Data source rejects Basic, UID-only, anonymous, bearer, API key, or OAuth2 material | `28000` |
+| OAuth2 `access_denied`, state/PKCE mismatch, `invalid_grant` with no permitted fallback | `28000` |
+| OAuth2 token/discovery endpoint network or TLS failure | `08001` |
+| Malformed OAuth2 HTTP or JSON response, or a missing/non-Bearer token type | `HY000` |
+| Interactive consent timeout or local cancellation | `HY008` |
+| Browser launch failure | `HY000` |
+| Token rejected by the data source after connect | `28000` on that call |
+
+`08001` is a connection-establishment failure; `08S01` stays reserved for the
+transport layer (ADR 0002) and is not used for data-source authorization.
+
+## Shared test infrastructure contract
+
+Both specs reference this section. The mock and sample changes belong to the
+coder; the names below are frozen so the tests and the implementation agree.
+
+### Mock sidecar auth modes (`test-harness/src/bin/mock_sidecar.rs`)
+
+The default `MOCK_SIDECAR_MODE=ok` advertises neither auth bit, preserving every
+existing test. Auth modes add hello bits, an `auth_config` reply, and connect
+validation; they follow the existing single-mode fault-injection pattern.
+
+| `MOCK_SIDECAR_MODE` | Hello bits | `auth_config` reply | `connect` |
+|---|---|---|---|
+| `auth-none` | neither | not sent | legacy connection-string path |
+| `auth-material-only` | `supports_auth_material` | not sent | validates `auth` |
+| `auth-config-only` | `supports_auth_config` | available; the host sends none | legacy path |
+| `auth-both` | both | methods from `MOCK_SIDECAR_AUTH_METHODS` (default all six), `required` from `MOCK_SIDECAR_AUTH_REQUIRED` (default unspecified), provider from the `MOCK_SIDECAR_AUTH_OAUTH2_*` keys | validates `auth` |
+| `auth-config-empty` | both | `methods` empty, `required` unspecified | validates `auth` |
+| `auth-config-fail` | both | `success=false` with `MOCK_SIDECAR_SQLSTATE`/`MOCK_SIDECAR_MESSAGE` | not reached |
+| `auth-config-malformed` | both | a well-formed envelope carrying an unrelated body | not reached |
+| `auth-config-hang` | both | reads `auth_config`, never replies (host deadline → `08001`) | not reached |
+| `auth-reject` | both | methods list is advisory | returns `28000` |
+| `auth-record` | both | accepts all | records the received material |
+
+The material bit alone permits `ConnectRequest.auth` (no `auth_config`); the
+config bit alone is ignored; both bits enable the full path (`auth_config`,
+then `auth`).
+
+- `MOCK_SIDECAR_AUTH_METHODS` is a comma list of `anonymous`, `basic`,
+  `uid_only`, `bearer`, `api_key`, `oauth2`.
+- `MOCK_SIDECAR_AUTH_REQUIRED` is one family name or empty.
+- `MOCK_SIDECAR_AUTH_OAUTH2_ISSUER`, `_AUTHORIZATION_ENDPOINT`,
+  `_TOKEN_ENDPOINT`, `_SCOPE`, `_CLIENT_ID` populate `OAuth2Provider`; empty
+  means unset.
+- `MOCK_SIDECAR_AUTH_REJECT_FAMILY` names one family or `*` to reject at
+  `connect` with `28000`.
+- `MOCK_SIDECAR_AUTH_LATE_REJECT_SQLSTATE` (with `MOCK_SIDECAR_MESSAGE`):
+  after an auth mode accepts `connect`, the next data operation fails with that
+  SQLSTATE. Used to model a token rejected after the connection is established
+  (`28000`).
+- `MOCK_SIDECAR_REPORT` keeps the existing `request <name>` lines (including
+  `request connect`) and adds `request auth_config` and `auth <kind>` (plus
+  `auth api_key <name> <location>`). It records request names and non-secret
+  material fields only; it never records a password, token, API-key value,
+  client secret, refresh token, or `code_verifier`.
+- The mock validates a received `AuthMaterial`: exactly one kind, required
+  fields non-empty, `token_type` equal to `Bearer` case-insensitively; a
+  violation is `HY000`. This catches a host wire-shape regression.
+
+### Mock OIDC server modes
+
+A hermetic test-only server (unit tests may use the injected transport
+instead):
+
+- Binds `127.0.0.1:0` over HTTPS; the harness installs a test CA and removes it
+  after the test. No external network.
+- Serves `/.well-known/openid-configuration` and a token endpoint; records
+  `grant_type`, `client_id`, `scope`, `state`, and the presence of
+  `code_verifier` without recording token values.
+- Discovery modes: `success`, `issuer-mismatch`, `missing-token-endpoint`,
+  `non-https-endpoint`, `malformed-discovery`, `discovery-http-error`,
+  `untrusted-certificate`.
+- Token modes: `success` (`access_token`, `token_type=Bearer`, optional
+  `expires_in` and `refresh_token`), `invalid_grant`, `access_denied`,
+  `non-bearer-type`, `malformed-token`, `timeout` (beyond
+  `OAuth2HttpTimeoutMs`), `rotated-refresh` (the first refresh returns a new
+  `refresh_token`).
+
+### `HttpTransport` and `BrowserLauncher` seams
+
+- `HttpTransport` exposes `get_json(url, timeout)` and
+  `post_form(url, fields, timeout)` returning status, headers, and body.
+  Production uses HTTPS, the Windows system trust store, and the system proxy
+  (ADR 0009 §10 defers a custom CA or proxy key). Tests inject a scripted
+  transport or point at the mock OIDC server.
+- `BrowserLauncher` exposes `launch(url)`. Production opens the system browser.
+  The test launcher records the URL, extracts `state`/`code_challenge`/
+  `redirect_uri`, and drives exactly one loopback callback; a failing launcher
+  returns an error. No real browser is opened.
+- Both are test-only constructor parameters.
+- Time is a parameter to the cache/refresh API (a `now` argument or test
+  clock), so expiry and refresh tests never sleep.
+
+### Redaction assertions
+
+- `Secret<T>` `Debug` is `Secret(***)`; there is no `Display`.
+- A diagnostic names the key, source, or path that failed and never the value.
+- A unique sentinel secret must not appear in `MOCK_SIDECAR_REPORT`, the mock
+  sidecar's stderr, any `SQLGetDiagRec` text, or `DriverConfig`'s `Debug`.
+- The OAuth2 HTTP client logs only the endpoint host, HTTP status, and OAuth
+  `error` code; it never logs `Authorization`, bodies, `code`,
+  `code_verifier`, `state`, tokens, `id_token`, `client_secret`, an API key, or
+  a password.
+
+### Determinism rules
+
+- No real network; the mock OIDC server binds an ephemeral port and the test CA
+  is installed and removed by the harness.
+- No real browser; only the `BrowserLauncher` seam.
+- Ephemeral ports only; a test that fixes a redirect port does so explicitly
+  through `OAuth2RedirectUri`.
+- Bounded waits: hang and timeout cases use short settings
+  (`ipc.timeout.ms`, `OAuth2HttpTimeoutMs`, `OAuth2InteractiveTimeoutMs`) so
+  the 2 s test bound is achievable; no wall-clock sleeps for token expiry.
+- Tests that mutate `FLEX_ODBC_CONFIG`, `MOCK_SIDECAR_*`, or process-global
+  caches run with `--test-threads=1`.
+
+## Secret and redaction rules
+
+From ADR 0009 §9:
+
+- All secret material is held behind `Secret<T>`; `AuthMaterial` construction
+  uses it. The proto message cannot zeroize, so the host drops it promptly
+  after send and the sidecar drops it after use (best effort).
+- Diagnostics name the key or source and never the value. A rejected credential
+  is reported by category ("authentication failed"), with the OAuth `error`
+  code when the authorization server supplied one, never the raw body.
+- The connection string is forwarded unchanged; neither the host nor the
+  sidecar logs it, and no wire trace may print it. A future trace facility must
+  redact `PWD`, `OAuth2ClientSecret`, `OAuth2AccessToken*`,
+  `OAuth2RefreshToken*`, `BearerToken*`, and `ApiKey*`.
+- `OutConnectionString` echoes a secret only when the application supplied it
+  and never adds one the application did not supply. The echo is never logged.
+- Token cache entries and the `code_verifier` are zeroized when dropped.
+
+## Deferred items (ADR 0009 §10, one line each)
+
+- Vendor OAuth2 presets in the host; v1 metadata comes from auth-config or
+  explicit keys.
+- Persistent token cache and save-password / protected storage.
+- Mid-session token refresh and a wire message to push a refreshed token.
+- Device authorization grant, JWT bearer grant, token exchange, DPoP/token
+  binding, and OAuth2 over mutual TLS to the data source.
+- Windows integrated authentication (`Trusted_Connection` / SSPI) and
+  certificate-based data-source authentication.
+- Encrypted client secrets, Windows Credential Manager, and certificate-store
+  selection.
+- A custom CA or proxy configuration for the OAuth2 HTTP client; v1 uses the
+  system trust store and system proxy.
+- A discovery-metadata TTL; v1 caches per issuer for the process lifetime.
+- Cancel-during-connect for the interactive consent wait; v1 uses
+  `OAuth2InteractiveTimeoutMs`.
+- Authorization policy (which principal may use which DSN) and audit logging;
+  sidecar-owned.
+- Custom-scheme redirect URIs and app-registered protocol handlers.
+
+## Definition of done for the coder
+
+- Unit tests in `sdk/src/**` for inference, secret resolution, wire
+  construction, capability negotiation, config validation, PKCE, discovery,
+  cache, refresh, and the interactive listener.
+- ABI tests in `sdk/abi-tests/tests/` that load the DLL and assert return codes
+  and SQLSTATEs through `SQLConnect`/`SQLDriverConnect` and `SQLGetDiagRec`.
+- SDK conformance tests in `test-harness/tests/` against the mock sidecar and
+  the mock OIDC server, including the connect-wiring cases.
+- Mock sidecar auth modes and the three samples' routing defaults implemented
+  as frozen above.
+- Every test named in `auth-wire.md` and `oauth-flows.md` exists and passes.
+- Gate (PowerShell): `cargo fmt --all -- --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings`,
+  `.\scripts\test.ps1`, plus `--test-threads=1` for config/environment tests.
+  If the coder feature-gates the OAuth2 engine, also run that feature's tests
+  and clippy; the default build must still compile and stay green.
+- No `test-data/expected/*` edit, baseline change, or `REQUIRED_SCENARIOS`
+  change.
