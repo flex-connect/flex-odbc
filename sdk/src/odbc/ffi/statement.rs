@@ -4902,8 +4902,9 @@ unsafe fn set_stmt_attr(
 
     // The reference forbids changing these cursor-shaping attributes while
     // a cursor is open (`24000`) or a statement is prepared (`HY011`). The
-    // host only accepts their default values, but the sequencing rule holds
-    // for a set to the current value too.
+    // host accepts only the values it supports (the defaults, plus static
+    // when the sidecar advertises it), but the sequencing rule holds for a
+    // set to the current value too.
     if matches!(
         attribute,
         SQL_ATTR_CONCURRENCY

@@ -295,7 +295,7 @@ impl StatementAttributes {
                     self.cursor_type
                         .store(SQL_CURSOR_FORWARD_ONLY, Ordering::Release);
                     Ok(AttributeSet::Substituted(
-                        "scrollable cursors are not implemented; the cursor type stays forward-only",
+                        "the requested scrollable cursor is not implemented; the cursor type stays forward-only",
                     ))
                 }
                 _ => Err(AttributeError::InvalidValue(format!(
@@ -704,7 +704,7 @@ mod tests {
         assert_eq!(
             unsupported.set_with_capability(SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC, false),
             Ok(AttributeSet::Substituted(
-                "scrollable cursors are not implemented; the cursor type stays forward-only"
+                "the requested scrollable cursor is not implemented; the cursor type stays forward-only"
             ))
         );
         assert_eq!(unsupported.cursor_type(), CursorType::ForwardOnly);
@@ -732,7 +732,7 @@ mod tests {
             assert_eq!(
                 attributes.set(SQL_ATTR_CURSOR_TYPE, cursor_type),
                 Ok(AttributeSet::Substituted(
-                    "scrollable cursors are not implemented; the cursor type stays forward-only"
+                    "the requested scrollable cursor is not implemented; the cursor type stays forward-only"
                 ))
             );
         }
