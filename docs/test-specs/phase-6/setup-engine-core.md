@@ -473,7 +473,10 @@ invalid returned name does not consume the value retry.
 `dialog_plan(mode, dsn, scope, values)` returns `None` when the policy has no
 dialog (remove). Otherwise it returns the mode, its policy, the driver, the
 DSN name, the provider scope, a clone of the parsed schema, the prefilled
-values, and `secret_keys()`.
+values, and `secret_keys()`. The policy is `Mode::policy()` narrowed for
+`Add`: when `dsn` is present and non-empty the name field is `ReadOnly`, per
+the ConfigDSN reference (see `setup-configdsn-dialog.md`, Amendment
+2026-12-08).
 
 `SetupDialog::run` is the only UI seam. The generic Win32 dialog (phase 2b)
 implements it; the engine keeps all logic outside the window procedure.
@@ -490,9 +493,10 @@ window.
 schema does not declare; `prefill` drops them.
 
 1. **Name.** `name = options.dsn.as_deref().unwrap_or("")`. `Add`,
-   `Configure`, and `Remove` require a valid name. `ConnectPrompt` validates a
-   present non-empty name. Any failure is `Outcome::InvalidDsn { name,
-   source }` from `dsn::validate_dsn_name`.
+   `Configure`, and `Remove` require a valid name, except that an `Add` with
+   the generic dialog may start without one (phase 2b). `ConnectPrompt`
+   validates a present non-empty name. Any failure is `Outcome::InvalidDsn {
+   name, source }` from `dsn::validate_dsn_name`.
 2. **Remove.** `ini.remove_dsn(scope, name)?` -> `Outcome::Removed { dsn,
    existed }`. No provider, no dialog, no value validation.
 3. **Registry prefill.**
@@ -507,11 +511,13 @@ schema does not declare; `prefill` drops them.
    build `dialog_plan(..)` and call it:
    - `Cancel` -> `Outcome::Cancelled`;
    - `Submit { dsn, values }` -> candidate `values`; in `Add`, a `Some` name
-     replaces the requested name, in every other mode it is ignored.
+     replaces the requested name only when the request supplied none
+     (otherwise the supplied name is pinned), in every other mode it is
+     ignored.
    Else (headless) the prefilled values are the candidate.
-6. **Final name.** In `Add`, validate the final name again (provider or dialog
-   may have changed it); failure is `Outcome::InvalidDsn`. Other modes keep
-   the name validated in step 1.
+6. **Final name.** In `Add`, validate the final name again (the dialog may
+   supply it when the request had none); failure is `Outcome::InvalidDsn`.
+   Other modes keep the name validated in step 1.
 7. **Complete and validate.** Complete the candidate, then validate it. Any
    problem is `Outcome::Invalid { problems }`; nothing is written.
 8. **Terminal action.**
