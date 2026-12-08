@@ -312,6 +312,10 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "known capture/host deviation: SQLSRV32 accepts an inconsistent IPD record's SQL_DESC_DATA_PTR with SQL_SUCCESS; the host follows the ODBC 3.5 reference and returns HY021 (docs/deferred.md)",
     ),
     (
+        "copy_desc_apd_to_ipd_data_ptr_inconsistent",
+        "known capture/host deviation: SQLSRV32 accepts an APD SQL_C_SLONG (-16) record copied into an IPD with SQL_SUCCESS; the host follows the ODBC 3.5 reference's target SQL_DESC_DATA_PTR consistency check and returns HY021 (docs/deferred.md)",
+    ),
+    (
         "set_desc_field_w_ipd_name_bmp_accent",
         "known capture/host deviation: SQLSRV32 rejects wide IPD SQL_DESC_NAME with HY092; the host follows the ODBC 3.5 reference and stores the UTF-16LE BMP text (docs/deferred.md)",
     ),
@@ -3498,7 +3502,6 @@ mod tests {
                 "connect_reconnect",
                 "connect_truncated_output",
                 "copy_desc_apd_to_ipd_data_ptr_consistent",
-                "copy_desc_apd_to_ipd_data_ptr_inconsistent",
                 "copy_desc_ard_to_apd",
                 "copy_desc_ard_to_explicit_descriptor",
                 "copy_desc_explicit_to_explicit_round_trip",

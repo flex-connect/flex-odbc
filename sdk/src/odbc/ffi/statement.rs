@@ -6556,7 +6556,12 @@ fn copy_desc(source_desc_handle: SQLHDESC, target_desc_handle: SQLHDESC) -> SQLR
         }
     }
     if source_id != target_id {
-        target.copy_from(&source);
+        // Copying `SQL_DESC_DATA_PTR` runs the target descriptor's consistency
+        // check; the first inconsistent record aborts the call.
+        if let Err(error) = target.copy_from(&source) {
+            target.diags.set(error.sql_state(), 0, error.message());
+            return SQL_ERROR;
+        }
     }
     SQL_SUCCESS
 }

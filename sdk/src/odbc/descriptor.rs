@@ -827,9 +827,20 @@ impl Descriptor {
     /// its own role is (an ARD binding copied to an APD reads as the APD's
     /// fields, matching `SQLSetDescField`'s override rule). The target keeps
     /// its own kind, parent, and allocation type.
-    pub fn copy_from(&self, source: &Descriptor) {
+    ///
+    /// A record whose source presents `SQL_DESC_DATA_PTR` is checked against
+    /// this (the target) descriptor's consistency rule after the copy, so an
+    /// application descriptor accepts only a valid C type and an IPD only a
+    /// valid SQL type, each with a matching fixed length. The first
+    /// inconsistent record aborts with its `DescriptorSetError`; the target
+    /// contents are undefined after the failure, as the reference allows. The
+    /// source's pointer decides which records are checked: an IPD's or IRD's
+    /// record never presents one, and the target read path hides a copied
+    /// pointer on an IPD.
+    pub fn copy_from(&self, source: &Descriptor) -> Result<(), DescriptorSetError> {
         let header = *lock(&source.header);
         let source_kind = source.kind();
+        let mut copied_data_ptr = Vec::new();
         let records: Vec<DescriptorRecord> = source
             .records()
             .into_iter()
@@ -844,7 +855,9 @@ impl Descriptor {
                 if let Some(value) = record.descriptor_numeric(source_kind, SQL_DESC_OCTET_LENGTH) {
                     copied.overrides.octet_length = Some(value);
                 }
-                if let Some(value) = record.descriptor_pointer(source_kind, SQL_DESC_DATA_PTR) {
+                let data_ptr = record.descriptor_pointer(source_kind, SQL_DESC_DATA_PTR);
+                copied_data_ptr.push(data_ptr.is_some());
+                if let Some(value) = data_ptr {
                     copied.overrides.data_ptr = Some(value);
                 }
                 if let Some(value) = record.descriptor_pointer(source_kind, SQL_DESC_INDICATOR_PTR)
@@ -861,6 +874,12 @@ impl Descriptor {
             .collect();
         *lock(&self.header) = header;
         *lock(&self.records) = records;
+        for (index, has_data_ptr) in copied_data_ptr.into_iter().enumerate() {
+            if has_data_ptr {
+                self.check_data_ptr_record((index + 1) as i32)?;
+            }
+        }
+        Ok(())
     }
 
     /// The `SQL_DESC_COUNT` header field: the number of records.
@@ -1575,8 +1594,8 @@ mod tests {
         MAX_IDENTIFIER_LEN,
     };
     use crate::odbc::convert::types::{
-        SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_SLONG, SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP,
-        SQL_DATETIME, SQL_INTEGER,
+        SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_SLONG, SQL_CODE_DATE, SQL_CODE_TIME,
+        SQL_CODE_TIMESTAMP, SQL_DATETIME, SQL_INTEGER,
     };
     use crate::odbc::*;
 
@@ -2580,7 +2599,7 @@ mod tests {
             .set_field(1, SQL_DESC_CONCISE_TYPE, DescriptorFieldValue::Integer(-16))
             .expect("target concise type");
 
-        target.copy_from(&source);
+        target.copy_from(&source).expect("copy");
 
         assert_eq!(target.alloc_type(), SQL_DESC_ALLOC_USER);
         assert_eq!(target.record_count(), 2);
@@ -2618,7 +2637,7 @@ mod tests {
         );
         let apd = Descriptor::implicit(DescriptorKind::Apd, 8);
 
-        apd.copy_from(&ard);
+        apd.copy_from(&ard).expect("copy");
 
         assert_eq!(apd.kind(), Some(DescriptorKind::Apd));
         assert_eq!(apd.record_count(), 1);
@@ -2644,6 +2663,101 @@ mod tests {
         assert_eq!(
             record.descriptor_pointer(kind, SQL_DESC_OCTET_LENGTH_PTR),
             Some(0x2000)
+        );
+    }
+
+    #[test]
+    fn copying_an_apd_data_ptr_record_into_an_ipd_is_inconsistent() {
+        // `SQL_C_SLONG` (-16) is a valid C type but not an SQL type, so the
+        // copy into an IPD fails the target consistency check.
+        let apd = Descriptor::implicit(DescriptorKind::Apd, 7);
+        apd.set_field(
+            1,
+            SQL_DESC_CONCISE_TYPE,
+            DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_SLONG)),
+        )
+        .expect("type");
+        apd.set_field(1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(4))
+            .expect("length");
+        apd.set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
+            .expect("data pointer");
+
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 8);
+        assert_eq!(
+            ipd.copy_from(&apd),
+            Err(DescriptorSetError::InconsistentData)
+        );
+    }
+
+    #[test]
+    fn copying_a_consistent_cross_kind_data_ptr_record_succeeds() {
+        // `SQL_C_BIT` (-7) is also `SQL_BIT`, with a one-byte fixed size in
+        // both roles, so the APD-to-IPD copy passes the target check.
+        let apd = Descriptor::implicit(DescriptorKind::Apd, 7);
+        apd.set_field(
+            1,
+            SQL_DESC_CONCISE_TYPE,
+            DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_BIT)),
+        )
+        .expect("type");
+        apd.set_field(1, SQL_DESC_OCTET_LENGTH, DescriptorFieldValue::Integer(1))
+            .expect("length");
+        apd.set_field(1, SQL_DESC_DATA_PTR, DescriptorFieldValue::Pointer(0x1000))
+            .expect("data pointer");
+
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 8);
+        assert_eq!(ipd.copy_from(&apd), Ok(()));
+        let record = ipd.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Ipd), SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_C_BIT))
+        );
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Ipd), SQL_DESC_OCTET_LENGTH),
+            Some(1)
+        );
+        assert_eq!(ipd.alloc_type(), SQL_DESC_ALLOC_AUTO);
+    }
+
+    #[test]
+    fn copying_a_record_without_a_data_ptr_runs_no_check() {
+        // No source `SQL_DESC_DATA_PTR` means no target consistency check, so
+        // the invalid-as-SQL-type record is copied unvalidated into the IPD.
+        let apd = Descriptor::implicit(DescriptorKind::Apd, 7);
+        apd.set_field(
+            1,
+            SQL_DESC_CONCISE_TYPE,
+            DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_SLONG)),
+        )
+        .expect("type");
+
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 8);
+        assert_eq!(ipd.copy_from(&apd), Ok(()));
+        let record = ipd.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(Some(DescriptorKind::Ipd), SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_C_SLONG))
+        );
+    }
+
+    #[test]
+    fn copying_a_data_ptr_record_with_a_mismatched_length_is_inconsistent() {
+        // A fixed-size C target ignores `BufferLength` at bind time; the copied
+        // `SQL_DESC_OCTET_LENGTH` still disagrees with the target's fixed size.
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 3);
+        ard.bind_column(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_SLONG,
+                target_value: 0x1000,
+                buffer_length: 8,
+                indicator: 0,
+            },
+        );
+        let target = Descriptor::explicit(4);
+        assert_eq!(
+            target.copy_from(&ard),
+            Err(DescriptorSetError::InconsistentData)
         );
     }
 
