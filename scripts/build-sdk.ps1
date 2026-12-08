@@ -3,7 +3,8 @@
 [CmdletBinding()]
 param(
     # Register the built 64-bit driver and setup DLL locally (prompts for
-    # elevation). The default build stays unregistered for CI's dm-tier job.
+    # elevation). The default build stays unregistered for the Driver Manager
+    # tier step at the end of CI's build-test job.
     [switch]$Register,
     # Internal: the elevated registration half of -Register; skips the build.
     [switch]$RegisterOnly,

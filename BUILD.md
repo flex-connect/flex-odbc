@@ -54,9 +54,11 @@ driver and setup DLL in `HKLM\SOFTWARE\ODBC\ODBCINST.INI`, stages
 `config\setup-schema.json` beside the driver, and sets the user
 `FLEX_ODBC_SAMPLE_DATA` to `test-data`. Registration requires elevation; run the
 script from an elevated shell to avoid the prompt. The default build does not
-register, which keeps the CI `dm-tier` job's own provisioning precondition
-intact. The registered setup DLL uses the generic DSN dialog described by the
-staged schema.
+register; the Driver Manager steps at the end of CI's `build-test` job run
+`.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup`, which provisions
+the driver itself. The required `dm-tier` check name is a gate that depends on
+`build-test` and only preserves the check name. The registered setup DLL uses the
+generic DSN dialog described by the staged schema.
 
 The driver resolves its sidecar configuration at `SQLAllocHandle(SQL_HANDLE_ENV)`
 from the resolved registry driver entry, which is the only source:
