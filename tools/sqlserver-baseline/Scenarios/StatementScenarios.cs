@@ -785,6 +785,47 @@ internal static partial class Scenarios
             context.FreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
             context.SetCursorNameW(stmt, "w_after_free", match: ["return"]);
         }),
+        new("set_cursor_name_quoted_case_variant", 5, "flex", "portable", context =>
+        {
+            // A quoted identifier is case-sensitive (reference): capture whether
+            // two quoted names differing only in case collide.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr stmt2 = context.AllocExtraStmt(dbc);
+            context.SetCursorName(stmt, "\"Foo\"");
+            context.SetCursorName(stmt2, "\"foo\"", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_quoted_vs_bare", 5, "flex", "portable", context =>
+        {
+            // A quoted name and the same text as a bare identifier: capture
+            // whether the quoted form shares the bare identifier's namespace.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr stmt2 = context.AllocExtraStmt(dbc);
+            context.SetCursorName(stmt, "\"Foo\"");
+            context.SetCursorName(stmt2, "Foo", match: ["return"]);
+        }),
+        new("set_cursor_name_quoted_duplicate", 5, "flex", "portable", context =>
+        {
+            // Identical quoted names are still the same name (duplicate).
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr stmt2 = context.AllocExtraStmt(dbc);
+            context.SetCursorName(stmt, "\"Foo\"");
+            context.SetCursorName(stmt2, "\"Foo\"", match: ["return", "sql_state"]);
+        }),
+        new("set_cursor_name_quoted_space", 5, "flex", "portable", context =>
+        {
+            // A quoted name may contain a character a bare identifier cannot
+            // (a blank).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetCursorName(stmt, "\"cursor name\"");
+        }),
+        new("set_cursor_name_w_quoted_case_variant", 5, "flex", "portable", context =>
+        {
+            // The wide entrypoint mirrors the quoted case-sensitivity rule.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr stmt2 = context.AllocExtraStmt(dbc);
+            context.SetCursorNameW(stmt, "\"Foo\"");
+            context.SetCursorNameW(stmt2, "\"foo\"", match: ["return", "sql_state"]);
+        }),
         new("get_cursor_name_w_after_set", 5, "flex", "portable", context =>
         {
             // A wide name set with SQLSetCursorNameW (SQL_NTS) reads back
