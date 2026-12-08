@@ -5,7 +5,7 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|execute-fail|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|stall-after-alloc-connect|slow|cancel-hang|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|stall-after-alloc-connect|slow|cancel-hang|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record`
 //!
 //! `hang` serves the handshake and `alloc_env`, then reads each later request
 //! and never replies; `stall-after-alloc-connect` serves the handshake,
@@ -22,7 +22,9 @@
 //!   `success = false`, `exec-success-with-info` answers it with status
 //!   `SUCCESS_WITH_INFO`, `success = true`, `01S02`, and a modeled
 //!   `Result`/`Page`, `execute-fail`
-//!   rejects every `execute`, `prepare-fail` rejects every `prepare`,
+//!   rejects every `execute`, `execute-no-data` answers an `execute` with
+//!   status `NO_DATA` and `success = false`, `prepare-fail` rejects every
+//!   `prepare`,
 //!   `tables-fail` rejects every `get_tables`, `columns-fail` rejects every
 //!   `get_columns`, `primary-keys-fail` rejects every `get_primary_keys`,
 //!   `statistics-fail` rejects every `get_statistics`,
@@ -4260,6 +4262,15 @@ fn main() {
                             None,
                         )
                     }
+                    Some(true) if mode == "execute-no-data" => operation_with_status(
+                        request_id,
+                        OperationStatus::NoData,
+                        "",
+                        "",
+                        execute.connection_id,
+                        None,
+                        None,
+                    ),
                     Some(true) => {
                         let query = session
                             .prepared

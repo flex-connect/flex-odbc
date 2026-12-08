@@ -1645,7 +1645,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLExecDirect (Phase 0)
 
-### 2026-12-01 — OperationResponse cannot represent SQL_NO_DATA or success-with-info — open
+### 2026-12-01 — OperationResponse cannot represent SQL_NO_DATA or success-with-info — resolved (wire shape)
 - Found by: coder, while implementing `SQLExecDirect` (Phase 0)
 - Observed: `OperationResponse` carries `success`, one SQLSTATE, and optional
   `Result`/`Page` payloads. A zero-row searched DML (reference `SQL_NO_DATA`) or
@@ -1658,6 +1658,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: extend the response shape (a status enum or an explicit return code)
   before `SQLExecute`, `SQLRowCount`, or searched-DML scenarios replay; settle
   the mapping with the architect.
+- Resolution (task `0-sql-exec-direct-status`): `OperationResponse` carries
+  `OperationStatus status = 8` (`UNSPECIFIED`/`SUCCESS`/`SUCCESS_WITH_INFO`/
+  `NO_DATA`/`ERROR`), with `success` retained as the protocol-v1 fallback. The
+  host maps the status in `handle_operation`, installs a `SUCCESS_WITH_INFO`
+  payload like `SUCCESS`, and returns `SQL_NO_DATA` without a diagnostic for
+  `NO_DATA`. The spec is `docs/test-specs/phase-0/sql-exec-direct.md`. The
+  searched-DML affected-row counts and their `SQLRowCount` behavior remain with
+  task `1-sql-row-count-searched-dml`.
 
 ### 2026-12-01 — C# OdbcBackend consumes a lookahead row to set has_more — open
 - Found by: reviewer, while reviewing `SQLExecDirect` (Phase 0)

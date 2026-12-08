@@ -14,7 +14,9 @@ use crate::odbc::*;
 use crate::platform::CommandSpec;
 use crate::sidecar::Sidecar;
 
-use super::common::{guard, guard_with_handle, handle_operation};
+use super::common::{
+    guard, guard_with_handle, handle_operation, handle_operation_ref, operation_succeeded,
+};
 
 /// Spawn or connect the sidecar for an environment and run the handshake and
 /// `alloc_env`.
@@ -215,7 +217,7 @@ fn run_handshake(sidecar: &Sidecar) -> Result<(), EstablishFailure> {
 
     let opened = sidecar.request(1, request::Body::AllocEnv(AllocEnvRequest {}));
     match opened {
-        Ok(response::Body::Operation(operation)) if operation.success => Ok(()),
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => Ok(()),
         Ok(response::Body::Operation(operation)) => Err(EstablishFailure::Rejected(
             if operation.error_message.is_empty() {
                 "the sidecar rejected alloc_env".to_owned()
@@ -285,9 +287,9 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                     attribute,
                     value: i64::from(version),
                 })) {
-                    Ok(response::Body::Operation(operation)) if operation.success => {
+                    Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
                         *handles::lock(&env.odbc_version) = version;
-                        SQL_SUCCESS
+                        handle_operation_ref(&env.diags, &operation)
                     }
                     Ok(response::Body::Operation(operation)) => {
                         handle_operation(&env.diags, operation)

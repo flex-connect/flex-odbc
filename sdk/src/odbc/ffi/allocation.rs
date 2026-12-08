@@ -7,7 +7,9 @@ use flex_odbc_proto::{AllocConnectRequest, FreeEnvRequest, request, response};
 use crate::odbc::handles;
 use crate::odbc::*;
 
-use super::common::{guard_with_handle, handle_operation};
+use super::common::{
+    guard_with_handle, handle_operation, handle_operation_ref, operation_succeeded,
+};
 use super::connection::release_connection;
 use super::env::alloc_env;
 use super::statement::notify_free_stmt;
@@ -70,7 +72,7 @@ pub unsafe extern "system" fn SQLAllocHandle(
                     };
                 }
                 match env.request(request::Body::AllocConnect(AllocConnectRequest {})) {
-                    Ok(response::Body::Operation(operation)) if operation.success => {
+                    Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
                         if operation.connection_id == 0 {
                             env.diags.set(
                                 "08001",
@@ -83,7 +85,7 @@ pub unsafe extern "system" fn SQLAllocHandle(
                             Some(id) => {
                                 // SAFETY: checked non-null above.
                                 unsafe { *output_handle = handles::to_handle(id) };
-                                SQL_SUCCESS
+                                handle_operation_ref(&env.diags, &operation)
                             }
                             None => SQL_INVALID_HANDLE,
                         }
