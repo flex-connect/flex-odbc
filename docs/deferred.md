@@ -745,6 +745,23 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLGetInfo (Phase 4)
 
+### 2026-12-08 — `SQL_DRIVER_ODBC_VER` capture is "03.52"; the host reports "03.50" — documented deviation
+- Found by: tester, task `6-driver-odbc-3-5` (Phase 6)
+- Observed: the checked-in `get_info_driver_odbc_ver` scenario (SQLSRV32)
+  records the text `"03.52"` and length 5. That is SQL Server's driver value.
+- Expected: the [SQLGetInfo
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
+  makes the driver choose `SQL_DRIVER_ODBC_VER` and requires 3.8 (or higher)
+  only for a driver that supports C data type extensibility. flex-odbc targets
+  ODBC 3.5, so its host-owned answer is `"03.50"`.
+- Decision (architect): the host returns `"03.50"`; the capture stays as SQL
+  Server's value and is never the host expectation. `get_info_driver_odbc_ver`
+  matches only `["return"]`, and the client-simulator does not compare
+  `SQLGetInfo` text, so the flex/portable scenario stays green with a `"03.50"`
+  host and no `PENDING_REPLAY` entry is added.
+- Needed: no baseline change; `scripts/build-sdk.ps1` registers
+  `DriverODBCVer "03.50"` so the installed driver key mirrors the host value.
+
 ### 2026-12-08 — InfoType 999 (ODBC-reserved, undefined) returns HYC00 in the capture; the host returns HY096 — open
 - Found by: tester, capturing `get_info_reserved_undefined_info_type` (Phase 4)
 - Observed: SQLSRV32 returns SQL_ERROR/HYC00 for InfoType 999. In the Windows
@@ -752,7 +769,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `SQL_INFO_FIRST` is 0, `SQL_INFO_LAST` is 114, and
   `SQL_INFO_DRIVER_START` is 1000; the ODBC-reserved low block therefore runs
   0-999, and 999 is a literal probe inside it, not `SQL_INFO_LAST`. The
-  supported version (the driver reports "03.52") defines no InfoType 999. The
+  supported version (the driver targets ODBC 3.5 and reports "03.50") defines no InfoType 999. The
   reference page gives no numeric boundary; the header values are the source.
 - Expected: the [SQLGetInfo
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)

@@ -86,7 +86,7 @@ fn connection_get_info() {
     // SQL_DRIVER_ODBC_VER is the ODBC 3.5 conformance target.
     let (code, bytes, length) = get_info(dbc, SQL_DRIVER_ODBC_VER, 256, false);
     assert_eq!((code, length), (SQL_SUCCESS, 5));
-    assert_eq!(text_bytes(&bytes), b"03.52");
+    assert_eq!(text_bytes(&bytes), b"03.50");
 
     // SQL_GETDATA_EXTENSIONS is an SQLUINTEGER bitmask; BufferLength is
     // ignored and the reported length is the C width.

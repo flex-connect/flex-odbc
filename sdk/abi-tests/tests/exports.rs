@@ -5938,7 +5938,7 @@ fn get_info_w_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!(length, 10);
-        assert_eq!(&buf[..6], wide("03.52").as_slice());
+        assert_eq!(&buf[..6], wide("03.50").as_slice());
 
         // 4. SQL_DBMS_NAME/VER are forwarded to the sidecar.
         assert_eq!(

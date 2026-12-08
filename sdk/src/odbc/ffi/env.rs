@@ -239,7 +239,8 @@ fn run_handshake(sidecar: &Sidecar) -> Result<(), EstablishFailure> {
 /// Only `SQL_ATTR_ODBC_VERSION` is implemented; it must be set before any
 /// connection handle is allocated under the environment. Both `SQL_OV_ODBC2`
 /// and `SQL_OV_ODBC3` are accepted so the ODBC 2.x allocation wrappers remain
-/// usable.
+/// usable. `SQL_OV_ODBC3_80` is above this driver's ODBC 3.5 conformance target
+/// and is rejected with `HY024`.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLSetEnvAttr(
     environment_handle: SQLHENV,
@@ -1440,6 +1441,69 @@ mod tests {
         assert_eq!(
             get_env_attr(handle, SQL_ATTR_ODBC_VERSION),
             (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER)
+        );
+
+        free_environment(handle);
+    }
+
+    #[test]
+    fn set_env_attr_odbc3_80_is_rejected_and_keeps_the_previous_version() {
+        let _key = TestDriverKey::empty();
+        let handle = allocate_environment();
+
+        // SAFETY: valid handle and value pointer.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(
+                    handle,
+                    SQL_ATTR_ODBC_VERSION,
+                    SQL_OV_ODBC2 as isize as SQLPOINTER,
+                    0
+                ),
+                SQL_SUCCESS
+            );
+        }
+        assert_eq!(
+            get_env_attr(handle, SQL_ATTR_ODBC_VERSION),
+            (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER)
+        );
+
+        // SAFETY: valid handle; the 3.8 value is rejected before use.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(
+                    handle,
+                    SQL_ATTR_ODBC_VERSION,
+                    SQL_OV_ODBC3_80 as isize as SQLPOINTER,
+                    0
+                ),
+                SQL_ERROR
+            );
+        }
+        let id = handles::from_handle(handle).expect("handle");
+        let env = handles::get_env(id).expect("env");
+        assert_eq!(env.diags.records()[0].state_str(), "HY024");
+        assert_eq!(
+            get_env_attr(handle, SQL_ATTR_ODBC_VERSION),
+            (SQL_SUCCESS, SQL_OV_ODBC2 as SQLUINTEGER)
+        );
+
+        // The 3.x path keeps reporting 3, never 380.
+        // SAFETY: valid handle and value pointer.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(
+                    handle,
+                    SQL_ATTR_ODBC_VERSION,
+                    SQL_OV_ODBC3 as isize as SQLPOINTER,
+                    0
+                ),
+                SQL_SUCCESS
+            );
+        }
+        assert_eq!(
+            get_env_attr(handle, SQL_ATTR_ODBC_VERSION),
+            (SQL_SUCCESS, SQL_OV_ODBC3 as SQLUINTEGER)
         );
 
         free_environment(handle);

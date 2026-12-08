@@ -3,7 +3,7 @@
 ## Reference
 
 - [SQLGetInfo function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
-  (fetched 2026-12-04; source of the digest, including the W-form
+  (refetched 2026-12-08; source of the digest, including the W-form
   `BufferLength`/`StringLengthPtr` sentences, the Returns line, the complete
   SQLSTATE table, and the Information Type descriptions)
 - [Unicode Function Arguments](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/unicode-function-arguments?view=sql-server-ver17)
@@ -142,7 +142,7 @@ default at its named width, an ODBC-reserved value ODBC 3.5 does not define is
 | `SQL_DRIVER_VER` | 7 | "A character string with the version of the driver and optionally, a description of the driver. At a minimum, the version is of the form ##.##.####, where the first two digits are the major version, the next two digits are the minor version, and the last four digits are the release version." | character string |
 | `SQL_DBMS_NAME` | 17 | "A character string with the name of the DBMS product accessed by the driver." | character string (sidecar) |
 | `SQL_DBMS_VER` | 18 | "A character string that indicates the version of the DBMS product accessed by the driver. The version is of the form ##.##.#### ... The driver must render the DBMS product version in this form but can also append the DBMS product-specific version." | character string (sidecar) |
-| `SQL_DRIVER_ODBC_VER` | 77 | "A character string with the version of ODBC that the driver supports. The version is of the form ##.## ... For the version of ODBC described in this manual, these are 3 and 0, and the driver should return "03.00"." | character string |
+| `SQL_DRIVER_ODBC_VER` | 77 | "A character string with the version of ODBC that the driver supports. The version is of the form ##.##, where the first two digits are the major version and the next two digits are the minor version. SQL\_SPEC\_MAJOR and SQL\_SPEC\_MINOR define the major and minor version numbers. For the version of ODBC described in this manual, these are 3 and 0, and the driver should return "03.00".The ODBC Driver Manager will not modify the return value of SQLGetInfo(SQL\_DRIVER\_ODBC\_VER) to maintain backward compatibility for existing applications. The driver specifies which value will be returned. However, a driver that supports C data type extensibility must return 3.8 (or higher) when an application calls **SQLSetEnvAttr** to set SQL\_ATTR\_ODBC\_VERSION to 3.8. For more information, see C Data Types in ODBC." | character string |
 | `SQL_MAX_CONCURRENT_ACTIVITIES` | 1 | "An SQLUSMALLINT value that specifies the maximum number of active statements that the driver can support for a connection. ... This *InfoType* has been renamed for ODBC 3.0 from the ODBC 2.0 *InfoType* SQL\_ACTIVE\_STATEMENTS." | `SQLUSMALLINT` |
 | `SQL_ACTIVE_STATEMENTS` | 1 | The "Information Types Renamed for ODBC 3.x" table: "SQL\_ACTIVE\_STATEMENTS \| SQL\_MAX\_CONCURRENT\_ACTIVITIES". | `SQLUSMALLINT` (same ABI value) |
 | `SQL_GETDATA_EXTENSIONS` | 81 | "An SQLUINTEGER bitmask enumerating extensions to **SQLGetData**. ... SQL\_GD\_ANY\_COLUMN ... SQL\_GD\_ANY\_ORDER ..." | `SQLUINTEGER` bitmask |
@@ -236,7 +236,8 @@ The host's implemented InfoTypes and their categories (from
 
 The host's value table returns `SQL_DRIVER_NAME` `"flex_odbc.dll"`,
 `SQL_DRIVER_VER` `"00.01.0000"` (the crate version in `##.##.####` form),
-`SQL_DRIVER_ODBC_VER` `"03.52"`, `SQL_MAX_CONCURRENT_ACTIVITIES` /
+`SQL_DRIVER_ODBC_VER` `"03.50"` (the ODBC 3.5 conformance target),
+`SQL_MAX_CONCURRENT_ACTIVITIES` /
 `SQL_ACTIVE_STATEMENTS` `1`, and `SQL_GETDATA_EXTENSIONS`
 `SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER` = 3. `SQL_DBMS_NAME` and `SQL_DBMS_VER`
 come from the sidecar (the mock answers `"Microsoft SQL Server"` and
@@ -452,7 +453,7 @@ connects with `DSN=mock`; the mock's DBMS values are `"Microsoft SQL Server"`
 | `SQLGetInfoW` | allocated but unconnected DBC, `SQL_DBMS_NAME` | `SQL_ERROR` | `08003` | nothing written |
 | `SQLGetInfoW` | `SQL_DRIVER_NAME` 6, `BufferLength` 64 | `SQL_SUCCESS` | — | `flex_odbc.dll` + NUL (13 units); length **26** |
 | `SQLGetInfoW` | `SQL_DRIVER_VER` 7 | `SQL_SUCCESS` | — | `00.01.0000` + NUL (10 units); length **20** |
-| `SQLGetInfoW` | `SQL_DRIVER_ODBC_VER` 77 | `SQL_SUCCESS` | — | `03.52` + NUL (5 units); length **10** |
+| `SQLGetInfoW` | `SQL_DRIVER_ODBC_VER` 77 | `SQL_SUCCESS` | — | `03.50` + NUL (5 units); length **10** |
 | `SQLGetInfoW` | `SQL_DBMS_NAME` 17 | `SQL_SUCCESS` | — | `Microsoft SQL Server` + NUL (20 units); length **40** |
 | `SQLGetInfoW` | `SQL_DBMS_VER` 18 | `SQL_SUCCESS` | — | `16.00.4245` + NUL (10 units); length **20** |
 | `SQLGetInfoW` | InfoType 1, `BufferLength` 0/-1/3 | `SQL_SUCCESS` | — | `SQLUSMALLINT` 1; length 2; `BufferLength` ignored |
@@ -510,8 +511,9 @@ leave it unconnected for step 1. Connect with `DSN=mock;` (`SQL_NTS` -3,
    `SQL_SUCCESS`; the first 14 cells equal `wide("flex_odbc.dll")` (13 units +
    NUL); `length == 26` (not 13); the cell after the NUL is still `0xABCD`.
 3. **Host strings.** InfoType 7 -> `SQL_SUCCESS`, `wide("00.01.0000")`,
-   `length == 20`; InfoType 77 -> `SQL_SUCCESS`, `wide("03.52")`,
-   `length == 10`.
+   `length == 20`; InfoType 77 -> `SQL_SUCCESS`, `wide("03.50")`,
+   `length == 10` (the capture's `"03.52"` is SQL Server's value and is never
+   an expectation here).
 4. **Sidecar strings.** InfoType 17 -> `SQL_SUCCESS`,
    `wide("Microsoft SQL Server")`, `length == 40`; InfoType 18 ->
    `SQL_SUCCESS`, `wide("16.00.4245")`, `length == 20`.
@@ -605,7 +607,9 @@ None required. The byte-counted writer is already covered by
   (`test-harness/tests/function_baselines.rs`, flex/portable set). The
   `replayable_scenarios_are_the_expected_set` list is unchanged.
 - Every existing `get_info_*` scenario keeps its outcome: the flex/portable ones
-  replay green, `get_info_before_connect`, `get_info_after_disconnect`,
+  replay green (including `get_info_driver_odbc_ver`, whose host answer changes
+  to `"03.50"` while the captured `"03.52"` is not matched),
+  `get_info_before_connect`, `get_info_after_disconnect`,
   `get_info_negative_buffer_length`, and `get_info_invalid_handle` stay
   `dm`/never replayed, and `get_info_invalid_info_type` keeps
   `SQL_ERROR`/`HYC00`. `SQLGetInfoW` does not touch the capture or the ANSI
@@ -672,6 +676,12 @@ None required. The byte-counted writer is already covered by
 - **No SQL Server capture exists** for `SQLGetInfoW`; the ANSI `get_info_*`
   captures and the direct-FFI ABI test are the only oracle. The capture-based
   replay set is unchanged.
+- **`SQL_DRIVER_ODBC_VER` is the host's `"03.50"`, not the capture's `"03.52"`.**
+  The reference lets the driver choose the value and requires 3.8 (or higher)
+  only for drivers with C data type extensibility; this driver targets ODBC 3.5.
+  The ANSI `get_info_driver_odbc_ver` scenario matches only its return code, so
+  the `"03.52"` capture (SQL Server's value) stays green and no
+  `PENDING_REPLAY` entry is needed. The wide form returns the same host value.
 - **The Unicode page's general count-of-characters rule vs this function's
   explicit count-of-bytes rule.** The function page mandates an even
   `BufferLength` and byte lengths, and the Unicode page itself names

@@ -222,7 +222,7 @@ fn host_value(info_type: SQLUSMALLINT) -> Option<InfoValue> {
         SQL_MAX_CONCURRENT_ACTIVITIES => InfoValue::SmallInt(1),
         SQL_DRIVER_NAME => InfoValue::Text("flex_odbc.dll".to_owned()),
         SQL_DRIVER_VER => InfoValue::Text(driver_version()),
-        SQL_DRIVER_ODBC_VER => InfoValue::Text("03.52".to_owned()),
+        SQL_DRIVER_ODBC_VER => InfoValue::Text("03.50".to_owned()),
         // `SQLGetData` may read any column in any order.
         SQL_GETDATA_EXTENSIONS => InfoValue::Integer(SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER),
         _ => return None,
@@ -287,7 +287,7 @@ mod tests {
         );
         assert_eq!(
             host_value(SQL_DRIVER_ODBC_VER),
-            Some(InfoValue::Text("03.52".to_owned()))
+            Some(InfoValue::Text("03.50".to_owned()))
         );
         assert_eq!(
             host_value(SQL_MAX_CONCURRENT_ACTIVITIES),

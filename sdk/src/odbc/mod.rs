@@ -61,6 +61,9 @@ pub const SQL_HANDLE_DESC: SQLSMALLINT = 4;
 
 pub const SQL_OV_ODBC2: SQLINTEGER = 2;
 pub const SQL_OV_ODBC3: SQLINTEGER = 3;
+/// ODBC 3.8, above this driver's ODBC 3.5 conformance target; `SQLSetEnvAttr`
+/// rejects it with `HY024` and `SQLGetEnvAttr` never reports it.
+pub const SQL_OV_ODBC3_80: SQLINTEGER = 380;
 
 /// `SQLSetEnvAttr`/`SQLGetEnvAttr` identifiers.
 pub const SQL_ATTR_OUTPUT_NTS: SQLINTEGER = 10001;
