@@ -26,8 +26,8 @@ ledger/docs updates, the first DM compatibility findings (#57), the
 `client-simulator` tool and Power BI Import fixture (#58), and the rename to
 `client-simulator` (#59).
 
-**Implemented surface:** 83 exports — lifecycle, connect/disconnect (including
-the wide `SQLDriverConnectW` and `SQLConnectW`), `SQLSetEnvAttr`, `SQLPrepare`, `SQLPrepareW`, `SQLExecDirect`, `SQLExecDirectW`, `SQLExecute`, `SQLFetch`,
+**Implemented surface:** 84 exports — lifecycle, connect/disconnect (including
+the wide `SQLDriverConnectW` and `SQLConnectW`), `SQLSetEnvAttr`, `SQLGetEnvAttr`, `SQLPrepare`, `SQLPrepareW`, `SQLExecDirect`, `SQLExecDirectW`, `SQLExecute`, `SQLFetch`,
 `SQLBindCol`, `SQLBindParameter`, `SQLGetData`, `SQLNumResultCols`,
 `SQLDescribeCol`, `SQLDescribeColW`, `SQLColAttribute`, `SQLColAttributeW`, `SQLRowCount`, `SQLNumParams`,
 `SQLGetDescField`, `SQLGetDescFieldW`, `SQLGetDescRec`, `SQLSetDescField`, `SQLSetDescFieldW`, `SQLSetDescRec`, `SQLCopyDesc`, `SQLGetTypeInfoW`, `SQLTables`, `SQLTablesW`, `SQLColumns`, `SQLColumnsW`, `SQLColumnPrivileges`, `SQLColumnPrivilegesW`, `SQLPrimaryKeys`, `SQLPrimaryKeysW`, `SQLForeignKeys`, `SQLForeignKeysW`, `SQLStatistics`, `SQLStatisticsW`, `SQLProcedures`, `SQLProcedureColumns`, `SQLProcedureColumnsW`, `SQLProceduresW`, `SQLTablePrivileges`, `SQLTablePrivilegesW`, `SQLCloseCursor`, `SQLSetCursorName`, `SQLSetCursorNameW`, `SQLGetCursorName`, `SQLGetCursorNameW`, `SQLNativeSql`, `SQLNativeSqlW`, `SQLFreeStmt`,

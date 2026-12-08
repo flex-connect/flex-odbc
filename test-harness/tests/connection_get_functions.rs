@@ -91,6 +91,7 @@ fn connection_get_functions() {
         SQL_API_SQLGETDESCREC,
         SQL_API_SQLCOPYDESC,
         SQL_API_SQLSETENVATTR,
+        SQL_API_SQLGETENVATTR,
         SQL_API_SQLGETCONNECTATTR,
         SQL_API_SQLSETCONNECTATTR,
         SQL_API_SQLGETSTMTATTR,
@@ -110,7 +111,6 @@ fn connection_get_functions() {
         SQL_API_SQLMORERESULTS,
         SQL_API_SQLALLOCHANDLESTD,
         SQL_API_SQLPRIVATEDRIVERS,
-        SQL_API_SQLGETENVATTR,
     ] {
         expect_individual(dbc, unsupported, SQL_FALSE);
     }
@@ -130,6 +130,7 @@ fn connection_get_functions() {
         SQL_API_SQLDRIVERS,
         SQL_API_SQLALLOCHANDLE,
         SQL_API_SQLSETENVATTR,
+        SQL_API_SQLGETENVATTR,
         SQL_API_SQLGETCONNECTATTR,
         SQL_API_SQLSETSTMTATTR,
         SQL_API_SQLCANCEL,
@@ -148,19 +149,17 @@ fn connection_get_functions() {
             "SQL_FUNC_EXISTS failed for {supported}"
         );
     }
-    for unsupported in [SQL_API_SQLMORERESULTS, SQL_API_SQLGETENVATTR] {
-        assert!(
-            !sql_func_exists(&bitmap, unsupported),
-            "SQL_FUNC_EXISTS unexpectedly set for {unsupported}"
-        );
-    }
-    // The whole bitmap pins the host surface: 83 exported symbols over 54
+    assert!(
+        !sql_func_exists(&bitmap, SQL_API_SQLMORERESULTS),
+        "SQL_FUNC_EXISTS unexpectedly set for SQL_API_SQLMORERESULTS"
+    );
+    // The whole bitmap pins the host surface: 84 exported symbols over 55
     // supported ids (the twenty-nine W symbols share ids 6, 7, 8, 11, 17, 19,
     // 21, 40, 41, 45, 47, 53, 54, 56, 60, 62, 65, 66, 67, 70, 1007, 1008, 1009,
     // 1010, 1011, 1014, 1016, 1017, and 1020), plus the two Driver Manager
     // functions SQLDataSources and SQLDrivers.
     let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
-    assert_eq!(set_bits, 56, "the supported-function surface drifted");
+    assert_eq!(set_bits, 57, "the supported-function surface drifted");
     // SQL_API_SQLCANCELHANDLE (1550) is word 96, bit 14, which must be set.
     assert_eq!(bitmap[96] & (1 << 14), 1 << 14);
 

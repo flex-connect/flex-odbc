@@ -61,7 +61,12 @@ pub const SQL_HANDLE_DESC: SQLSMALLINT = 4;
 
 pub const SQL_OV_ODBC2: SQLINTEGER = 2;
 pub const SQL_OV_ODBC3: SQLINTEGER = 3;
+
+/// `SQLSetEnvAttr`/`SQLGetEnvAttr` identifiers.
+pub const SQL_ATTR_OUTPUT_NTS: SQLINTEGER = 10001;
 pub const SQL_ATTR_ODBC_VERSION: SQLINTEGER = 200;
+pub const SQL_ATTR_CONNECTION_POOLING: SQLINTEGER = 201;
+pub const SQL_ATTR_CP_MATCH: SQLINTEGER = 202;
 
 /// `SQLSetStmtAttr`/`SQLGetStmtAttr` identifiers.
 pub const SQL_ATTR_QUERY_TIMEOUT: SQLINTEGER = 0;

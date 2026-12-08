@@ -264,7 +264,7 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 102 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 97 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
 
-`docs/conformance-matrix.md` maps each of the 83 exports to the SQLSTATEs and
+`docs/conformance-matrix.md` maps each of the 84 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
 The gRPC end-to-end tier is feature-gated because it needs the server SDK,

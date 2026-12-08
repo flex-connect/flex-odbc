@@ -352,6 +352,9 @@ const SQL_HANDLE_DBC: i16 = 2;
 const SQL_HANDLE_STMT: i16 = 3;
 const SQL_HANDLE_DESC: i16 = 4;
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
+const SQL_ATTR_OUTPUT_NTS: i32 = 10001;
+const SQL_ATTR_CONNECTION_POOLING: i32 = 201;
+const SQL_ATTR_CP_MATCH: i32 = 202;
 const SQL_ATTR_MAX_ROWS: i32 = 1;
 const SQL_ATTR_ROW_NUMBER: i32 = 14;
 const SQL_ATTR_ACCESS_MODE: i32 = 101;
@@ -746,6 +749,29 @@ fn get_stmt_uinteger(get: GetAttrFn, stmt: SqlHandle, attribute: i32) -> (SqlRet
     (return_code, value)
 }
 
+/// Read a `SQLUINTEGER`-width environment attribute through the real DLL.
+fn get_env_uinteger(
+    get: GetAttrFn,
+    env: SqlHandle,
+    attribute: i32,
+    buffer_length: i32,
+    length: *mut i32,
+) -> (SqlReturn, u32) {
+    let mut value: u32 = 0xDEAD_BEEF;
+    // SAFETY: the caller passes a live environment handle and the output
+    // buffer is a SQLUINTEGER.
+    let return_code = unsafe {
+        get(
+            env,
+            attribute,
+            std::ptr::addr_of_mut!(value).cast(),
+            buffer_length,
+            length,
+        )
+    };
+    (return_code, value)
+}
+
 /// Read a `SQLPOINTER`-width statement attribute through the real DLL.
 fn get_stmt_pointer(get: GetAttrFn, stmt: SqlHandle, attribute: i32) -> (SqlReturn, SqlHandle) {
     let mut value: SqlHandle = std::ptr::null_mut();
@@ -1104,6 +1130,293 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
         assert_eq!(free_stmt(stmt, SQL_DROP), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_INVALID_HANDLE);
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+/// `SQLGetEnvAttr` through the real DLL: the default and round-tripped ODBC
+/// version, the fixed `SQL_ATTR_OUTPUT_NTS`, unused integer arguments, the
+/// guarded null output, the `HYC00`/`HY092` mapping, and invalid handles.
+#[test]
+fn environment_attributes_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_env_attr: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetEnvAttr\0") }.expect("SQLGetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: live handles from the driver; buffers are valid.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+
+        // A freshly allocated environment reports the ODBC 3 default.
+        assert_eq!(
+            get_env_uinteger(
+                *get_env_attr,
+                env,
+                SQL_ATTR_ODBC_VERSION,
+                4,
+                std::ptr::null_mut()
+            ),
+            (SQL_SUCCESS, 3)
+        );
+        assert_eq!(
+            get_env_uinteger(
+                *get_env_attr,
+                env,
+                SQL_ATTR_OUTPUT_NTS,
+                4,
+                std::ptr::null_mut()
+            ),
+            (SQL_SUCCESS, u32::from(SQL_TRUE))
+        );
+
+        // The version round-trips.
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 2usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_env_uinteger(
+                *get_env_attr,
+                env,
+                SQL_ATTR_ODBC_VERSION,
+                4,
+                std::ptr::null_mut()
+            ),
+            (SQL_SUCCESS, 2)
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+
+        // BufferLength and StringLengthPtr are unused for an integer.
+        let mut length: i32 = -777;
+        assert_eq!(
+            get_env_uinteger(*get_env_attr, env, SQL_ATTR_ODBC_VERSION, 1, &mut length),
+            (SQL_SUCCESS, 3)
+        );
+        assert_eq!(length, -777, "StringLengthPtr is unused");
+
+        // A null ValuePtr is guarded and writes nothing.
+        assert_eq!(
+            get_env_attr(
+                env,
+                SQL_ATTR_ODBC_VERSION,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_env_attr(
+                env,
+                SQL_ATTR_OUTPUT_NTS,
+                std::ptr::null_mut(),
+                4,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+
+        // A rejected set keeps the previous version.
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 2usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 99usize as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_ENV, env),
+            b"HY024"
+        );
+        assert_eq!(
+            get_env_uinteger(
+                *get_env_attr,
+                env,
+                SQL_ATTR_ODBC_VERSION,
+                4,
+                std::ptr::null_mut()
+            ),
+            (SQL_SUCCESS, 2)
+        );
+
+        // A connection allocation does not change the stored version.
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        assert_eq!(
+            get_env_uinteger(
+                *get_env_attr,
+                env,
+                SQL_ATTR_ODBC_VERSION,
+                4,
+                std::ptr::null_mut()
+            ),
+            (SQL_SUCCESS, 2)
+        );
+
+        // SQL_ATTR_CP_MATCH is valid but implemented by the Driver Manager.
+        assert_eq!(
+            get_env_uinteger(
+                *get_env_attr,
+                env,
+                SQL_ATTR_CP_MATCH,
+                0,
+                std::ptr::null_mut()
+            )
+            .0,
+            SQL_ERROR
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_ENV, env),
+            b"HYC00"
+        );
+        for attribute in [
+            12_345,
+            SQL_ATTR_ACCESS_MODE,
+            SQL_ATTR_CONNECTION_POOLING,
+            // Statement attribute id 7 is not an environment attribute.
+            SQL_ATTR_CONCURRENCY,
+        ] {
+            assert_eq!(
+                get_env_uinteger(*get_env_attr, env, attribute, 0, std::ptr::null_mut()).0,
+                SQL_ERROR,
+                "attribute {attribute}"
+            );
+            assert_eq!(
+                &diagnostic_state(*get_diag_rec, SQL_HANDLE_ENV, env),
+                b"HY092"
+            );
+        }
+
+        // Invalid handles: null, wrong type, and a freed token.
+        assert_eq!(
+            get_env_attr(
+                std::ptr::null_mut(),
+                SQL_ATTR_ODBC_VERSION,
+                std::ptr::null_mut(),
+                4,
+                std::ptr::null_mut(),
+            ),
+            SQL_INVALID_HANDLE
+        );
+        assert_eq!(
+            get_env_uinteger(
+                *get_env_attr,
+                dbc,
+                SQL_ATTR_ODBC_VERSION,
+                4,
+                std::ptr::null_mut()
+            )
+            .0,
+            SQL_INVALID_HANDLE
+        );
+        let mut stale: SqlHandle = std::ptr::null_mut();
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut stale),
+            SQL_SUCCESS
+        );
+        assert_eq!(free(SQL_HANDLE_ENV, stale), SQL_SUCCESS);
+        assert_eq!(
+            get_env_uinteger(
+                *get_env_attr,
+                stale,
+                SQL_ATTR_ODBC_VERSION,
+                4,
+                std::ptr::null_mut()
+            )
+            .0,
+            SQL_INVALID_HANDLE
+        );
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+/// `SQLGetEnvAttr` on a config-failed environment through the real DLL: the
+/// getter answers from host state with no sidecar frame.
+#[test]
+fn environment_attributes_through_a_host_only_dll() {
+    let _config = DriverConfigFixture::empty();
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_env_attr: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetEnvAttr\0") }.expect("SQLGetEnvAttr");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    // SAFETY: live handles from the driver; buffers are valid.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_env_uinteger(
+                *get_env_attr,
+                env,
+                SQL_ATTR_ODBC_VERSION,
+                4,
+                std::ptr::null_mut()
+            ),
+            (SQL_SUCCESS, 3)
+        );
+        assert_eq!(
+            get_env_uinteger(
+                *get_env_attr,
+                env,
+                SQL_ATTR_OUTPUT_NTS,
+                4,
+                std::ptr::null_mut()
+            ),
+            (SQL_SUCCESS, u32::from(SQL_TRUE))
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 2usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_env_uinteger(
+                *get_env_attr,
+                env,
+                SQL_ATTR_ODBC_VERSION,
+                4,
+                std::ptr::null_mut()
+            ),
+            (SQL_SUCCESS, 2)
+        );
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 }
@@ -2826,7 +3139,7 @@ fn end_tran_through_the_dll() {
         );
         assert!(sql_func_exists(&bitmap, SQL_API_SQLENDTRAN));
         let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
-        assert_eq!(set_bits, 56, "the supported-function surface drifted");
+        assert_eq!(set_bits, 57, "the supported-function surface drifted");
 
         let mut array = vec![0u16; SQL_API_ALL_FUNCTIONS_SIZE];
         assert_eq!(
