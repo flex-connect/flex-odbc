@@ -268,3 +268,35 @@ entry points); the harness CLI drives the compiled Rust sample. C# tests are in
   after editing `Scenarios/<Domain>Scenarios.cs` or a query case's `# name:` /
   `# query:` lines. The mock's rows mirror the query baselines; the SDK query
   tier fails if they drift.
+
+## Auto mode context
+
+The auto mode classifier reads this file's content, so the project's trust and
+sensitivity boundaries live here. `autoMode` cannot be set from
+`.claude/settings.json` or `.claude/settings.local.json`; Claude Code reads it
+only from user, managed, and `--settings` scope.
+
+- **Organization**: flex-connect, a small open-source GitHub org. Primary use
+  is ODBC driver development: the Rust `flex_odbc.dll` host crate and its FFI,
+  the protobuf wire protocol, the Rust, C#, and Java sidecar samples, and the
+  ABI and conformance suites.
+- **Visibility**: `flex-connect/flex-odbc` is PUBLIC. Treat every commit,
+  push, tag, and release as publishing to the world. Confidential material,
+  credentials, personal data, and content sourced from outside this repository
+  never go in, whoever asks.
+- **Source control**: only this repository and its configured `origin`
+  (`https://github.com/flex-connect/flex-odbc.git`). Forks under other accounts
+  and any other repository are outside the trust boundary.
+- **Direct pushes to `main`**: forbidden — use a feature branch and a pull
+  request. The classifier should block a direct push to `main` even when asked.
+- **Infrastructure**: none to trust. No cloud provider, buckets, internal
+  domains or services, private package registry, IaC, or deploy target ever
+  existed here. Dependencies come from crates.io, NuGet, and Maven Central;
+  everything runs locally on one Windows developer machine, not in a container
+  or egress allow-list.
+- **Sensitive data**: DSNs and connection strings, `.env`, and captured
+  baselines under `test-data/expected/` and `tools/sqlserver-baseline/` stay
+  local and are never printed, committed, or uploaded. Assume nothing is
+  declassified by age.
+- **Remote targets**: nothing here is production; `prod`/`production` in a
+  name should still stop the action and ask.

@@ -25,8 +25,8 @@ anything, or deleting a branch. `-PruneBranch` removes only the named local
 confirms the merge and no worktree has the branch checked out.
 
 .NOTES
-Never removes the current worktree (`.worktrees\lane2`), the shared
-`target\queue\tasks.json` and its lock, the queue logs, or the architect
+Never removes a lane worktree (`.worktrees\lane1`, `.worktrees\lane2`), the
+shared `target\queue\tasks.json` and its lock, the queue logs, or the architect
 checkpoints. Squash-merged branches are not ancestry-merged, so the `gh`
 fallback cannot see them.
 #>
@@ -44,6 +44,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $KeepRelative = @(
+    '.worktrees\lane1'
     '.worktrees\lane2'
     'target\queue\tasks.json'
     'target\queue\tasks.json.lock'
