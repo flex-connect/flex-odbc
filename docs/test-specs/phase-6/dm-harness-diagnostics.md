@@ -249,8 +249,10 @@ check a freed handle.
     reference marks it `(DM)`), while the direct host frees a connected DBC
     that has no live children. The childless step (step 2) now isolates this
     rule: the DBC is connected with no statement allocated when the free is
-    attempted. The live-statement step (step 3) then repeats the rule with a
-    child present. Both print a `NOTE`. This is the DM's per-handle sequence
+    attempted, so it prints the `NOTE`. The live-statement step (step 3)
+    repeats the `HY010` expectation with a live child; the direct host also
+    returns `HY010` for a parent with live children, so that step is not a
+    DM-only gap and prints no `NOTE`. This is the DM's per-handle sequence
     rule; the host is unchanged.
   - A DM-added or reordered record on the driver-error handle (if observed).
   - The config-failure diagnostic path stays open: the standard provisioned run
