@@ -408,9 +408,11 @@ Remove with confirmation.
 referenced by `scripts/test.ps1`, which stays the hermetic local gate. By
 default it checks the staged DLLs/config and the HKLM driver / HKCU DSN keys,
 skips cleanly (exit 0, with the provisioning command) when anything is missing,
-and otherwise runs the harness DM lifecycle and query coverage (`--dm --dsn
-<DsnName>`) and propagates its exit code. `-RequireRun` turns every skip, and a
-harness `SKIP:` or a run with no `PASS` line, into a failure. `-Provision`
+and otherwise runs the harness DM lifecycle, query coverage, and wide-entrypoint
+application case (`--dm --dsn <DsnName>`) and propagates its exit code.
+`-RequireRun` turns every skip, a harness `SKIP:` or a run with no `PASS` line,
+and a run missing any of the three wide-entrypoint `PASS` lines into a
+failure. `-Provision`
 requires an elevated shell: it creates only the absent system-scope driver key
 (Driver/Setup, unquoted full DLL paths) and `ODBC Drivers` entry under
 `HKLM\SOFTWARE\ODBC\ODBCINST.INI`, creates the user-scope `ODBC Data Sources`
@@ -704,7 +706,12 @@ their rows are read with `SQLGetData(SQL_C_CHAR)` and compared with
 and `SQLRowCount` are checked; one case also runs `SQLExecDirectW`,
 `SQLDescribeColW`, and `SQLColAttributeW`; and `SQLBindCol`/`SQLFetch` are
 covered through a mixed integer/bit/double binding, a NULL cell, and
-character/wide truncation. It then covers diagnostics: a statement error is
+character/wide truncation. It then drives the wide entrypoint application case:
+`SQLDriverConnectW` with a short, exact-fit, null, and zero-length output buffer
+and with null or negative arguments, each on its own DBC freed inside the case,
+and `SQLColAttributeW` with byte-counted `SQL_DESC_NAME` and a numeric
+`SQL_DESC_COUNT` that ignores the character arguments. It then covers
+diagnostics: a statement error is
 triggered and its records are walked with `SQLGetDiagRec`/`SQLGetDiagField`
 (header and record fields, ANSI and wide, and ANSI/wide truncation). Finally it
 checks the disconnect/cleanup sequence: freeing the ENV with a live DBC is

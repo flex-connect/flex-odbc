@@ -78,6 +78,8 @@ mod config_failure;
 mod diagnostics;
 #[cfg(windows)]
 mod query;
+#[cfg(windows)]
+mod wide_entrypoint;
 
 /// Run the Driver Manager config-failure observation for one shape.
 #[cfg(not(windows))]
@@ -393,6 +395,55 @@ mod windows {
                     SQL_DRIVER_NOPROMPT,
                 )
             }
+        }
+
+        /// `SQLDriverConnectW` with `SQL_DRIVER_NOPROMPT` and explicit
+        /// arguments.
+        ///
+        /// `input` is passed as a NUL-terminated UTF-16 string or a null
+        /// pointer; `input_length` and `buffer_length` are passed through
+        /// unchanged, so a negative length outside `SQL_NTS` reaches the
+        /// driver. Returns the return code, the decoded output text (or `None`
+        /// for a null output buffer) and `StringLength2Ptr`.
+        pub fn driver_connect_w_units(
+            &self,
+            dbc: SQLHANDLE,
+            input: Option<&str>,
+            input_length: SQLSMALLINT,
+            mut output_units: Option<&mut [u16]>,
+            buffer_length: SQLSMALLINT,
+        ) -> (SQLRETURN, Option<String>, SQLSMALLINT) {
+            let mut input_buffer = input.map(wide);
+            let input_pointer = match input_buffer.as_mut() {
+                Some(buffer) => buffer.as_mut_ptr(),
+                None => std::ptr::null_mut(),
+            };
+            let mut output_length: SQLSMALLINT = 0;
+            let output_pointer = match output_units.as_deref_mut() {
+                Some(buffer) => buffer.as_mut_ptr(),
+                None => std::ptr::null_mut(),
+            };
+            // SAFETY: `dbc` is live; the input pointer is null or a
+            // NUL-terminated UTF-16 buffer; the output pointer is null or
+            // writable for `buffer_length` units when it is non-negative; and
+            // prompting is disabled.
+            let return_code = unsafe {
+                (self.driver_connect_w)(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input_pointer,
+                    input_length,
+                    output_pointer,
+                    buffer_length,
+                    &mut output_length,
+                    SQL_DRIVER_NOPROMPT,
+                )
+            };
+            let text = match output_units {
+                Some(buffer) if passed(return_code) => Some(wide_text(buffer)),
+                _ => None,
+            };
+            (return_code, text, output_length)
         }
 
         /// `SQLDisconnect`.
@@ -743,6 +794,35 @@ mod windows {
             (return_code, value)
         }
 
+        /// `SQLColAttributeW` for a numeric field, with a raw `BufferLength`.
+        ///
+        /// The character pointer and string length are null, and the numeric
+        /// output cell is writable; `buffer_length` is passed through so a
+        /// numeric field can prove it ignores the character arguments.
+        pub fn col_attribute_numeric_w(
+            &self,
+            stmt: SQLHSTMT,
+            column: SQLUSMALLINT,
+            field: SQLUSMALLINT,
+            buffer_length: SQLSMALLINT,
+        ) -> (SQLRETURN, SQLLEN) {
+            let mut value: SQLLEN = 0;
+            // SAFETY: `stmt` is live and the numeric output cell is writable;
+            // the character pointer and string length are null.
+            let return_code = unsafe {
+                (self.col_attribute_w)(
+                    stmt,
+                    column,
+                    field,
+                    std::ptr::null_mut(),
+                    buffer_length,
+                    std::ptr::null_mut(),
+                    &mut value,
+                )
+            };
+            (return_code, value)
+        }
+
         /// `SQLColAttribute` for a character field, in ANSI bytes.
         pub fn col_attribute_character(
             &self,
@@ -989,6 +1069,11 @@ mod windows {
             }
         };
         if let Err(failure) = super::query::run_coverage(&manager, dbc, &cases) {
+            println!("FAIL {}: {}", failure.step, failure.detail);
+            return Outcome::Failure;
+        }
+
+        if let Err(failure) = super::wide_entrypoint::run_coverage(&manager, env, dbc, dsn) {
             println!("FAIL {}: {}", failure.step, failure.detail);
             return Outcome::Failure;
         }
