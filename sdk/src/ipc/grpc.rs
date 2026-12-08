@@ -973,6 +973,7 @@ mod tests {
             supports_cancel: true,
             supports_auth_material: true,
             supports_auth_config: true,
+            supports_static_cursor: true,
         })
     }
 

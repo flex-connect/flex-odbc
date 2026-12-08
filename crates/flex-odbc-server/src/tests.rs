@@ -217,6 +217,7 @@ fn hello(request_id: u64) -> Request {
             supports_cancel: true,
             supports_auth_material: false,
             supports_auth_config: false,
+            supports_static_cursor: false,
         }),
     )
 }
