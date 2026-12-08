@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{
     Column, DescribeParamRequest, ExecDirectRequest, ExecuteRequest, FetchRequest, FreeStmtRequest,
-    Page, PrepareRequest, Row, request, response,
+    OperationStatus, Page, PrepareRequest, Row, request, response,
 };
 
 use crate::odbc::attributes::{self, AttributeSet, AttributeValue};
@@ -24,7 +24,8 @@ use crate::odbc::*;
 use crate::platform::encode_ansi;
 
 use super::common::{
-    guard_with_handle, handle_operation, set_attribute_error, write_attribute_output,
+    guard_with_handle, handle_operation, handle_operation_ref, operation_status,
+    operation_succeeded, set_attribute_error, write_attribute_output,
 };
 use super::strings::{
     read_string, read_wide_string, write_desc_rec_name, write_desc_rec_name_wide,
@@ -155,7 +156,10 @@ fn exec_direct(
         row_limit: row_limit as u64,
     });
     match env.request(request) {
-        Ok(response::Body::Operation(operation)) if operation.success => {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs its payload exactly like
+            // SUCCESS and then returns the warning code with its diagnostic.
+            let return_code = handle_operation_ref(&stmt.diags, &operation);
             let result = operation.result.unwrap_or_default();
             // The row count is fixed when the result is installed: an empty
             // initial page is a zero-row result set, and every other
@@ -185,9 +189,19 @@ fn exec_direct(
             // The statement is now in the executed state even when it
             // produced no result set.
             stmt.mark_executed(row_count);
-            SQL_SUCCESS
+            return_code
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, operation),
+        Ok(response::Body::Operation(operation)) => {
+            if operation_status(&operation) == OperationStatus::NoData {
+                // SQL_NO_DATA posts no diagnostic. The execution state and
+                // result/IRD were already reset before the request, so the
+                // statement is executed with no result set and the direct
+                // non-query row count.
+                stmt.mark_executed(handles::UNKNOWN_ROW_COUNT);
+                return SQL_NO_DATA;
+            }
+            handle_statement_operation(stmt, operation)
+        }
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -649,7 +663,10 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
             row_limit: row_limit as u64,
         });
         match env.request(request) {
-            Ok(response::Body::Operation(operation)) if operation.success => {
+            Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+                // A SUCCESS_WITH_INFO reply installs the prepared result
+                // exactly like SUCCESS and then returns the warning code.
+                let return_code = handle_operation_ref(&stmt.diags, &operation);
                 let result = operation.result.unwrap_or_default();
                 // The row count is fixed when the result is installed: an empty
                 // initial page is a zero-row result set, a prepared non-query
@@ -679,7 +696,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                 // The prepared state is retained so the statement can be
                 // executed again after its cursor is closed.
                 stmt.mark_executed(row_count);
-                SQL_SUCCESS
+                return_code
             }
             Ok(response::Body::Operation(operation)) => {
                 handle_statement_operation(&stmt, operation)

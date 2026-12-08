@@ -167,3 +167,66 @@ fn statement_exec_direct() {
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC after 08S01");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV after 08S01");
 }
+
+/// Connect a fresh environment to the mock, returning `(env, dbc, stmt)`.
+fn connect_mock() -> (SQLHENV, SQLHDBC, SQLHSTMT) {
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(connected, SQL_SUCCESS);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    (env, dbc, stmt)
+}
+
+fn free_mock(env: SQLHENV, dbc: SQLHDBC, stmt: SQLHSTMT) {
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+#[test]
+fn exec_direct_status_no_data() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    config.set_mode("exec-no-data");
+    let (env, dbc, stmt) = connect_mock();
+
+    let mut text = b"update customers set name = 'x' where 1 = 0\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(text.as_mut_slice()), NTS),
+        SQL_NO_DATA
+    );
+    // SQL_NO_DATA posts no diagnostic record.
+    assert_eq!(get_diag_rec(SQL_HANDLE_STMT, stmt, 1), (SQL_NO_DATA, None));
+    // The statement is executed with no result set.
+    assert_eq!(num_result_cols(stmt), (SQL_SUCCESS, 0));
+
+    free_mock(env, dbc, stmt);
+}
+
+#[test]
+fn exec_direct_status_success_with_info() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    config.set_mode("exec-success-with-info");
+    let (env, dbc, stmt) = connect_mock();
+
+    let mut text = b"select 1\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(text.as_mut_slice()), NTS),
+        SQL_SUCCESS_WITH_INFO
+    );
+    assert_eq!(
+        get_diag_rec(SQL_HANDLE_STMT, stmt, 1),
+        (SQL_SUCCESS, Some("01S02".to_owned()))
+    );
+    // The SUCCESS_WITH_INFO payload was installed exactly like SUCCESS.
+    assert_eq!(num_result_cols(stmt), (SQL_SUCCESS, 1));
+
+    free_mock(env, dbc, stmt);
+}

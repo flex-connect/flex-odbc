@@ -2,8 +2,8 @@
 
 use flex_odbc_proto::{
     CancelRequest, Cell, Column, ConnectRequest, DecimalValue, ExecDirectRequest, ExecuteRequest,
-    FreeStmtRequest, OperationResponse, Page, Parameter, Request, Result, Row, SetEnvAttrRequest,
-    TimestampValue, Value, request, value,
+    FreeStmtRequest, OperationResponse, OperationStatus, Page, Parameter, Request, Result, Row,
+    SetEnvAttrRequest, TimestampValue, Value, request, value,
 };
 use prost::Message;
 
@@ -330,6 +330,7 @@ fn operation_response_result_and_page_bytes_are_pinned() {
         connection_id: 42,
         result: Some(pinned_result()),
         page: Some(pinned_page()),
+        status: OperationStatus::Unspecified as i32,
     };
     assert_eq!(
         operation.encode_to_vec(),
@@ -341,6 +342,50 @@ fn operation_response_result_and_page_bytes_are_pinned() {
             0x3A, 0x0A, 0x0A, 0x06, 0x0A, 0x04, 0x22, 0x02, 0x08, 0x02, 0x10, 0x01,
         ]
     );
+}
+
+#[test]
+fn operation_response_status_round_trips() {
+    // A NO_DATA reply sets only field 8: tag 0x40 (field 8, varint), value 3.
+    // `success = false` is a proto3 default and is omitted.
+    let no_data = OperationResponse {
+        status: OperationStatus::NoData as i32,
+        ..Default::default()
+    };
+    assert_eq!(no_data.encode_to_vec(), [0x40, 0x03]);
+
+    for status in [
+        OperationStatus::Unspecified,
+        OperationStatus::Success,
+        OperationStatus::SuccessWithInfo,
+        OperationStatus::NoData,
+        OperationStatus::Error,
+    ] {
+        let operation = OperationResponse {
+            success: status != OperationStatus::NoData && status != OperationStatus::Error,
+            status: status as i32,
+            ..Default::default()
+        };
+        let encoded = operation.encode_to_vec();
+        let decoded = OperationResponse::decode(encoded.as_slice()).expect("decode");
+        assert_eq!(decoded, operation);
+        assert_eq!(decoded.status, status as i32);
+    }
+
+    // An old-shape reply carries fields 1-3 only and decodes as UNSPECIFIED.
+    let old_shape = OperationResponse {
+        success: true,
+        sql_state: "01000".to_owned(),
+        error_message: "old".to_owned(),
+        ..Default::default()
+    };
+    let encoded = old_shape.encode_to_vec();
+    assert!(
+        !encoded.contains(&0x40),
+        "field 8 is absent from an old-shape reply"
+    );
+    let decoded = OperationResponse::decode(encoded.as_slice()).expect("decode");
+    assert_eq!(decoded.status, OperationStatus::Unspecified as i32);
 }
 
 /// The `Result` used by the pinned-bytes tests: one column.
@@ -409,6 +454,7 @@ fn operation_response_carries_result_and_page() {
         connection_id: 42,
         result: Some(result),
         page: Some(page),
+        status: OperationStatus::Unspecified as i32,
     };
     let encoded = operation.encode_to_vec();
     let decoded = OperationResponse::decode(encoded.as_slice()).expect("decode");

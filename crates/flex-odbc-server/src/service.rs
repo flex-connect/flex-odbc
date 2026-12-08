@@ -7,8 +7,8 @@ use flex_odbc_proto::tonic::codegen::async_trait;
 use flex_odbc_proto::tonic::metadata::MetadataMap;
 use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse, Status};
 use flex_odbc_proto::{
-    CancelResponse, DescribeParamResponse, GetInfoResponse, OperationResponse, Request, Response,
-    request, response,
+    CancelResponse, DescribeParamResponse, GetInfoResponse, OperationResponse, OperationStatus,
+    Request, Response, request, response,
 };
 
 use crate::AuthToken;
@@ -170,6 +170,7 @@ fn cancelled_response(request_id: u64, shape: ReplyShape) -> Response {
             success: false,
             sql_state: "HY008".to_owned(),
             error_message: "the operation was cancelled".to_owned(),
+            status: OperationStatus::Error as i32,
             ..OperationResponse::default()
         }),
     };

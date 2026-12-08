@@ -1,7 +1,7 @@
 use flex_odbc_proto::{
     AuthConfigResponse, AuthMethod, CancelResponse, DescribeParamResponse, GetInfoResponse,
-    HelloResponse, OperationResponse, Page, ParameterMetadata, Response, Result as ResultMeta,
-    get_info_response, response,
+    HelloResponse, OperationResponse, OperationStatus, Page, ParameterMetadata, Response,
+    Result as ResultMeta, get_info_response, response,
 };
 
 use crate::PROTOCOL_VERSION;
@@ -42,6 +42,7 @@ impl ResponseFactory {
             connection_id,
             result,
             page,
+            status: OperationStatus::Success as i32,
         }
     }
 
@@ -53,6 +54,7 @@ impl ResponseFactory {
             connection_id: 0,
             result: None,
             page: None,
+            status: OperationStatus::Error as i32,
         }
     }
 
@@ -167,5 +169,37 @@ impl ResponseFactory {
                 error_message: "the sidecar does not support cancellation".to_owned(),
             }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operation_replies_carry_an_explicit_status() {
+        assert_eq!(
+            ResponseFactory::success(7).status,
+            OperationStatus::Success as i32
+        );
+        assert_eq!(
+            ResponseFactory::success_with_page(7, Page::default()).status,
+            OperationStatus::Success as i32
+        );
+        assert_eq!(
+            ResponseFactory::success_with_result(
+                7,
+                ResultMeta {
+                    columns: Vec::new()
+                },
+                Page::default()
+            )
+            .status,
+            OperationStatus::Success as i32
+        );
+        assert_eq!(
+            ResponseFactory::failure("HY000", "boom").status,
+            OperationStatus::Error as i32
+        );
     }
 }
