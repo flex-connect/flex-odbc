@@ -22,6 +22,12 @@ use crate::oauth::{InteractiveConsent, discovery, token};
 use crate::secret::Secret;
 use crate::setup::dsn::{ConnectionString, quote_value};
 
+// The OAuth2 engine stays crate-private; the scripted browser seam is
+// re-exported so the SDK conformance tier can drive interactive consent.
+pub use crate::oauth::browser::{
+    LaunchRecord, ScriptedBrowser, install_scripted_browser, take_scripted_browser,
+};
+
 /// A host auth configuration defect (ADR 0009 decision 8).
 pub const STATE_CONFIG: &str = "IM001";
 /// A malformed auth-config reply or auth material (ADR 0009 decision 8).
@@ -30,6 +36,8 @@ pub const STATE_PROTOCOL: &str = "HY000";
 pub const STATE_CONNECTION: &str = "08001";
 /// An invalid authorization specification (ADR 0009 decision 8).
 pub const STATE_AUTHORIZATION: &str = "28000";
+/// The interactive consent wait expired or was cancelled (ADR 0009 decision 7).
+pub const STATE_TIMEOUT: &str = "HY008";
 
 /// A host-side auth failure with the SQLSTATE the connect entrypoint posts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +88,15 @@ impl AuthError {
             sql_state: STATE_AUTHORIZATION,
             message: message.into(),
             invalid_grant: true,
+        }
+    }
+
+    /// The interactive consent wait expired or was cancelled.
+    pub fn timeout(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: STATE_TIMEOUT,
+            message: message.into(),
+            invalid_grant: false,
         }
     }
 
@@ -739,11 +756,13 @@ pub(crate) fn acquire_oauth2(
                     let mut endpoint_config = config.clone();
                     endpoint_config.authorization_endpoint = endpoints.authorization.clone();
                     let url = pkce::authorization_url(&endpoint_config, &verifier, &state)?;
-                    let code = interactive.authorize(&url, &verifier)?;
+                    let grant = interactive.authorize(&url, &state, &verifier)?;
+                    let mut exchange_config = config.clone();
+                    exchange_config.redirect_uri = grant.redirect_uri;
                     let request = token::authorization_code_request(
-                        config,
+                        &exchange_config,
                         &token_endpoint,
-                        &code,
+                        &grant.code,
                         verifier.expose(),
                     )?;
                     token::exchange(transport, &request, config.http_timeout)
@@ -773,6 +792,13 @@ pub(crate) fn acquire_oauth2(
 mod tests {
     use super::*;
     use flex_odbc_proto::{ApiKeyAuth, OAuth2Auth};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use crate::oauth::ConsentGrant;
+    use crate::oauth::config::{ClientAuth, Flow, OAuth2Config};
+    use crate::oauth::http::{FormRequest, HttpError, HttpResponse};
+    use crate::oauth::pkce::CodeVerifier;
 
     struct EnvGuard {
         name: &'static str,
@@ -1493,5 +1519,151 @@ mod tests {
         assert!(echo.contains("PWD=app-password"));
         assert!(!echo.contains("acquired-sentinel"));
         assert_eq!(material_kind(&material), "bearer");
+    }
+
+    struct CapturingTransport {
+        response: HttpResponse,
+        request: Mutex<Option<FormRequest>>,
+    }
+
+    impl CapturingTransport {
+        fn token_response() -> Self {
+            Self {
+                response: HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: br#"{"access_token":"access","token_type":"Bearer"}"#.to_vec(),
+                },
+                request: Mutex::new(None),
+            }
+        }
+
+        fn sent(&self) -> FormRequest {
+            self.request
+                .lock()
+                .expect("request")
+                .clone()
+                .expect("a token request was sent")
+        }
+    }
+
+    impl HttpTransport for CapturingTransport {
+        fn get_json(&self, _: &str, _: Duration) -> Result<HttpResponse, HttpError> {
+            panic!("an authorization-code exchange must not GET");
+        }
+
+        fn post_form(&self, request: &FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
+            *self.request.lock().expect("request") = Some(FormRequest {
+                url: request.url.clone(),
+                fields: request.fields.clone(),
+                basic_authorization: request.basic_authorization.clone(),
+            });
+            Ok(self.response.clone())
+        }
+    }
+
+    struct FakeConsent {
+        code: String,
+        redirect_uri: String,
+        observed: Mutex<Option<(String, String, String)>>,
+    }
+
+    impl FakeConsent {
+        fn new(code: &str, redirect_uri: &str) -> Self {
+            Self {
+                code: code.to_owned(),
+                redirect_uri: redirect_uri.to_owned(),
+                observed: Mutex::new(None),
+            }
+        }
+    }
+
+    impl InteractiveConsent for FakeConsent {
+        fn authorize(
+            &self,
+            authorization_url: &str,
+            state: &str,
+            verifier: &CodeVerifier,
+        ) -> Result<ConsentGrant, AuthError> {
+            *self.observed.lock().expect("observed") = Some((
+                authorization_url.to_owned(),
+                state.to_owned(),
+                verifier.expose().to_owned(),
+            ));
+            Ok(ConsentGrant {
+                code: self.code.clone(),
+                redirect_uri: self.redirect_uri.clone(),
+            })
+        }
+    }
+
+    fn authorization_config(redirect_uri: &str) -> OAuth2Config {
+        OAuth2Config {
+            flow: Flow::AuthorizationCode,
+            client_id: Some("client".to_owned()),
+            client_secret: None,
+            client_auth: ClientAuth::Basic,
+            issuer: None,
+            authorization_endpoint: Some("https://issuer.example/authorize".to_owned()),
+            token_endpoint: Some("https://issuer.example/token".to_owned()),
+            scope: None,
+            redirect_uri: redirect_uri.to_owned(),
+            access_token: None,
+            refresh_token: None,
+            http_timeout: Duration::from_secs(5),
+            interactive_timeout: Duration::from_secs(5),
+        }
+    }
+
+    #[test]
+    fn authorization_code_exchange_uses_the_consent_redirect_uri() {
+        let configured_redirect = "http://127.0.0.1:0/callback";
+        let bound_redirect = "http://127.0.0.1:45123/callback";
+        let config = authorization_config(configured_redirect);
+        let transport = CapturingTransport::token_response();
+        let consent = FakeConsent::new("grant-code", bound_redirect);
+
+        let resolved = acquire_oauth2(
+            &config,
+            &transport,
+            &TokenCache::new(),
+            0,
+            None,
+            true,
+            Some(&consent),
+        )
+        .expect("token acquired");
+
+        match resolved {
+            ResolvedAuth::OAuth2 { access_token, .. } => {
+                assert_eq!(access_token.expose().as_str(), "access");
+            }
+            other => panic!("expected OAuth2, got {other:?}"),
+        }
+
+        let (authorization_url, state, verifier) = consent
+            .observed
+            .lock()
+            .expect("observed")
+            .clone()
+            .expect("consent observed");
+        assert!(
+            authorization_url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A0%2Fcallback"),
+            "{authorization_url}"
+        );
+        assert!(!state.is_empty());
+
+        let sent = transport.sent();
+        let field = |name: &str| {
+            sent.fields
+                .iter()
+                .find(|(field, _)| field == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(field("grant_type"), Some("authorization_code"));
+        assert_eq!(field("code"), Some("grant-code"));
+        assert_eq!(field("redirect_uri"), Some(bound_redirect));
+        assert_eq!(field("code_verifier"), Some(verifier.as_str()));
+        assert_eq!(field("client_id"), Some("client"));
     }
 }

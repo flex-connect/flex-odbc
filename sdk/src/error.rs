@@ -140,6 +140,9 @@ pub enum PlatformError {
 
     #[error("could not keep the sidecar alive with the host: {0}")]
     JobObject(String),
+
+    #[error("could not open the system browser: {0}")]
+    OpenBrowser(String),
 }
 
 #[derive(Debug, thiserror::Error)]
