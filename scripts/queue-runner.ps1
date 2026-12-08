@@ -37,8 +37,9 @@ history only; no network or `gh`.
 .NOTES
 `-QueueNumber 1|2` is required for a run and for `-SetLane`; `-Plan`,
 `-Status`, `-Progress`, `-Unblock`, and `-Checkpoint` work without it.
-`-Status` prints each task's lane and `-Status -QueueNumber N` filters to one
-lane; `-Progress -QueueNumber N` filters the report the same way.
+`-Status` lists pending tasks; add `-All` to include finished tasks.
+`-Status -QueueNumber N` filters to one lane; `-Progress -QueueNumber N`
+filters the report the same way.
 
 Use `-Checkpoint <task-id> [-Event <slug>] [-Detail <text>] [-Stage <stage>]`
 for every queue write outside a run: it takes the shared lock, re-reads the
@@ -74,6 +75,7 @@ it to the task architect.
 .\scripts\queue-runner.ps1 -QueueNumber 1
 .\scripts\queue-runner.ps1 -QueueNumber 2 -Once
 .\scripts\queue-runner.ps1 -Status
+.\scripts\queue-runner.ps1 -Status -All
 .\scripts\queue-runner.ps1 -Status -QueueNumber 2
 .\scripts\queue-runner.ps1 -Progress
 .\scripts\queue-runner.ps1 -Progress -QueueNumber 1
@@ -96,6 +98,7 @@ param(
     [switch]$SelfTestCheckWait,
     [switch]$Once,
     [switch]$Status,
+    [switch]$All,
     [switch]$Progress,
     [string]$Unblock,
     [string]$SetLane,
@@ -1051,9 +1054,12 @@ if ($Status) {
     $queue = Read-Queue
     $tasks = Get-Tasks $queue
     if ($tasks.Count -eq 0) { Write-Host '(queue is empty)'; return }
+    $printed = $false
     foreach ($task in $tasks) {
         $lane = Get-TaskLane $task
         if ($laneFilter -and $lane -ne $laneFilter) { continue }
+        if (-not $All -and $task.status -ne 'pending') { continue }
+        $printed = $true
         $laneText = if ($task.PSObject.Properties['queue'] -and $null -ne $task.queue) { [string]$lane } else { "$lane (absent)" }
         $pr = if ($task.pr) { $task.pr } else { 'none' }
         $line = ('{0} - {1}/{2} - lane {3} - attempts {4} - pr {5} - {6}' -f $task.id, $task.status, $task.stage, $laneText, $task.attempts, $pr, $task.last_error).TrimEnd(' -')
@@ -1065,6 +1071,9 @@ if ($Status) {
             }
         }
         if ($color) { Write-Host $line -ForegroundColor $color } else { Write-Host $line }
+    }
+    if (-not $printed) {
+        if ($All) { Write-Host '(no tasks in the selected lane)' } else { Write-Host '(no pending tasks)' }
     }
     return
 }
