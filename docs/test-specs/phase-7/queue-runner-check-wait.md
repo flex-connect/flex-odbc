@@ -84,18 +84,18 @@ verdict.
 
 Add `[switch]$SelfTestCheckWait` to `scripts/queue-runner.ps1`. Handle it
 before the queue is read and before the `-QueueNumber` requirement, so it needs
-no `-QueuePath`, queue file, or network. It invokes
-`scripts/queue-runner.check-wait.tests.ps1` with `&` in the runner script's
-scope (the case file calls the runner's functions), prints
-`all check-wait self-tests passed` and exits `0` on success, and exits `1` on
-failure (printing the thrown failure message). The case file prints
-`PASS <case>` as each case passes and throws on the first failure.
+no `-QueuePath`, queue file, or network. It runs the in-script
+`Invoke-CheckWaitSelfTests` cases (they call the runner's functions directly),
+prints `all check-wait self-tests passed` and exits `0` on success, and exits
+`1` on failure (printing the thrown failure message). The cases print
+`PASS <case>` as each case passes and throw on the first failure.
 
 ## Self-test case table
 
-`scripts/queue-runner.check-wait.tests.ps1`, no Pester, deterministic fake
-`Probe` / `Sleep` / `UtcNow`, no real sleep, `gh`, queue file, or network.
-Shared fake-clock state lives in a hashtable captured with `GetNewClosure()`.
+The in-script `Invoke-CheckWaitSelfTests` cases in `scripts/queue-runner.ps1`,
+no Pester, deterministic fake `Probe` / `Sleep` / `UtcNow`, no real sleep, `gh`,
+queue file, or network. Shared fake-clock state lives in a hashtable captured
+with `GetNewClosure()`.
 
 | Case | Setup | Expected |
 | --- | --- | --- |
@@ -127,7 +127,8 @@ Expected after implementation: six `PASS` lines, then
 
 ## Files
 
-- `scripts/queue-runner.check-wait.tests.ps1` - the case file (this fixture).
+- `scripts/queue-runner.ps1` - the runner and its in-script
+  `Invoke-CheckWaitSelfTests` cases.
 - `docs/test-specs/phase-7/queue-runner-check-wait.md` - this contract.
 
 ## Docs that must change with the implementation (coder/architect)
