@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex};
 
 use flex_odbc_proto::{
     Column, GetColumnPrivilegesRequest, GetColumnsRequest, GetForeignKeysRequest,
-    GetPrimaryKeysRequest, GetProcedureColumnsRequest, GetProceduresRequest, GetStatisticsRequest,
-    GetTablePrivilegesRequest, GetTablesRequest, Page, Result as ResultMeta,
+    GetPrimaryKeysRequest, GetProcedureColumnsRequest, GetProceduresRequest,
+    GetSpecialColumnsRequest, GetStatisticsRequest, GetTablePrivilegesRequest, GetTablesRequest,
+    Page, Result as ResultMeta,
 };
 
 use super::connection::Connection;
@@ -161,6 +162,47 @@ impl StatisticsFilters {
             table: self.table.clone(),
             unique: u32::from(self.unique),
             reserved_option: u32::from(self.reserved),
+            max_rows,
+        }
+    }
+}
+
+/// The three `SQLSpecialColumns` name filters plus its `IdentifierType`,
+/// `Scope`, and `Nullable` options as forwarded to the sidecar.
+///
+/// `None` is the application's null pointer (unconstrained) for catalog and
+/// schema. `table` is required, so it always carries the application's text
+/// (including a valid zero-length string). All three are literal values; the
+/// backend does not interpret `%` or `_` as wildcards. `identifier_type`,
+/// `scope`, and `nullable` carry the `SQL_BEST_ROWID`/`SQL_ROWVER`,
+/// `SQL_SCOPE_*`, and `SQL_NO_NULLS`/`SQL_NULLABLE` values verbatim.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpecialColumnFilters {
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    pub table: String,
+    pub identifier_type: u16,
+    pub scope: u16,
+    pub nullable: u16,
+}
+
+impl SpecialColumnFilters {
+    /// Build the wire request for one catalog call.
+    pub fn request(
+        &self,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+    ) -> GetSpecialColumnsRequest {
+        GetSpecialColumnsRequest {
+            connection_id,
+            statement_id,
+            identifier_type: u32::from(self.identifier_type),
+            catalog: self.catalog.clone(),
+            schema: self.schema.clone(),
+            table: self.table.clone(),
+            scope: u32::from(self.scope),
+            nullable: u32::from(self.nullable),
             max_rows,
         }
     }

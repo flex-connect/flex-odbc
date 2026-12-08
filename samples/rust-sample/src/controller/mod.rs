@@ -12,8 +12,8 @@ use crate::PROTOCOL_VERSION;
 use crate::backend::Backend;
 use crate::model::{
     ColumnFilters, ColumnPrivilegeFilters, ForeignKeyFilters, PrimaryKeyFilters,
-    ProcedureColumnFilters, ProceduresFilters, StatisticsFilters, TableFilters,
-    TablePrivilegeFilters,
+    ProcedureColumnFilters, ProceduresFilters, SpecialColumnFilters, StatisticsFilters,
+    TableFilters, TablePrivilegeFilters,
 };
 use crate::view::ResponseFactory;
 
@@ -189,6 +189,20 @@ impl RequestRouter {
                     reserved: u16::try_from(statistics.reserved_option).unwrap_or(u16::MAX),
                 },
                 statistics.max_rows,
+            ),
+            request::Body::GetSpecialColumns(columns) => StatementHandler::get_special_columns(
+                backend,
+                columns.connection_id,
+                columns.statement_id,
+                &SpecialColumnFilters {
+                    catalog: columns.catalog,
+                    schema: columns.schema,
+                    table: columns.table,
+                    identifier_type: u16::try_from(columns.identifier_type).unwrap_or(u16::MAX),
+                    scope: u16::try_from(columns.scope).unwrap_or(u16::MAX),
+                    nullable: u16::try_from(columns.nullable).unwrap_or(u16::MAX),
+                },
+                columns.max_rows,
             ),
             request::Body::GetProcedures(procedures) => StatementHandler::get_procedures(
                 backend,

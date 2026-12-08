@@ -71,6 +71,7 @@ SQLPrimaryKeys
 SQLPrimaryKeysW
 SQLForeignKeys
 SQLForeignKeysW
+SQLSpecialColumns
 SQLStatistics
 SQLStatisticsW
 SQLProcedureColumns

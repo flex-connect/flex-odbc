@@ -96,6 +96,17 @@ public interface SidecarBackend {
             int reserved,
             int maxRows);
 
+    OperationResponse getSpecialColumns(
+            long connectionId,
+            long statementId,
+            String catalog,
+            String schema,
+            String table,
+            int identifierType,
+            int scope,
+            int nullable,
+            int maxRows);
+
     OperationResponse getProcedures(
             long connectionId,
             long statementId,

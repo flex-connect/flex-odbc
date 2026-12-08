@@ -173,6 +173,10 @@ pub const SQL_DROP: SQLUSMALLINT = 1;
 pub const SQL_UNBIND: SQLUSMALLINT = 2;
 pub const SQL_RESET_PARAMS: SQLUSMALLINT = 3;
 
+/// `SQLSpecialColumns` identifier types.
+pub const SQL_BEST_ROWID: SQLSMALLINT = 1;
+pub const SQL_ROWVER: SQLSMALLINT = 2;
+
 /// `SQLDescribeCol`/`SQLDescribeParam` nullability (`SQL_DESC_NULLABLE`).
 pub const SQL_NO_NULLS: SQLSMALLINT = 0;
 pub const SQL_NULLABLE: SQLSMALLINT = 1;

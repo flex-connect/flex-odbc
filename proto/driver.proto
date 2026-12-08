@@ -47,6 +47,7 @@ message Request {
         GetProcedureColumnsRequest get_procedure_columns = 32;
         GetTablePrivilegesRequest get_table_privileges = 33;
         GetColumnPrivilegesRequest get_column_privileges = 34;
+        GetSpecialColumnsRequest get_special_columns = 36;
         // Pre-connect auth configuration exchange (ADR 0009 decision 4).
         AuthConfigRequest auth_config = 35;
         // Out-of-band cancellation control (ADR 0002). Sent only when the

@@ -3,8 +3,8 @@ use flex_odbc_proto::{DescribeParamResponse, OperationResponse, Parameter};
 use crate::backend::Backend;
 use crate::model::{
     ColumnFilters, ColumnPrivilegeFilters, ForeignKeyFilters, PrimaryKeyFilters,
-    ProcedureColumnFilters, ProceduresFilters, StatisticsFilters, TableFilters,
-    TablePrivilegeFilters,
+    ProcedureColumnFilters, ProceduresFilters, SpecialColumnFilters, StatisticsFilters,
+    TableFilters, TablePrivilegeFilters,
 };
 
 /// Statement-level operations.
@@ -97,6 +97,16 @@ impl StatementHandler {
         max_rows: u32,
     ) -> OperationResponse {
         backend.get_statistics(connection_id, statement_id, filters, max_rows)
+    }
+
+    pub fn get_special_columns<B: Backend>(
+        backend: &mut B,
+        connection_id: u64,
+        statement_id: u64,
+        filters: &SpecialColumnFilters,
+        max_rows: u32,
+    ) -> OperationResponse {
+        backend.get_special_columns(connection_id, statement_id, filters, max_rows)
     }
 
     pub fn get_procedures<B: Backend>(

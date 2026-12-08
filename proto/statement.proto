@@ -134,6 +134,25 @@ message GetStatisticsRequest {
     uint32 max_rows = 8; // page size; 0 asks the sidecar for its default
 }
 
+// SQLSpecialColumns arguments. Field presence is the ODBC null-pointer
+// distinction for catalog/schema; `table` is required (a null TableName is
+// HY009), so it is a plain string and an empty string is the valid empty table
+// name. All three names are literal value arguments, not search patterns.
+// `identifier_type` carries SQL_BEST_ROWID/SQL_ROWVER, and `scope`/`nullable`
+// carry the SQL_SCOPE_* and SQL_NO_NULLS/SQL_NULLABLE values, forwarded
+// verbatim.
+message GetSpecialColumnsRequest {
+    uint64 connection_id = 1;
+    uint64 statement_id = 2;
+    uint32 identifier_type = 3;
+    optional string catalog = 4;
+    optional string schema = 5;
+    string table = 6;
+    uint32 scope = 7;
+    uint32 nullable = 8;
+    uint32 max_rows = 9; // page size; 0 asks the sidecar for its default
+}
+
 // SQLProcedures filters. Field presence is the ODBC null-pointer distinction:
 // an unset field is a null pointer (unconstrained) while a set field is the
 // application's text, including a valid zero-length filter. `catalog` is a

@@ -146,6 +146,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLPrimaryKeys",
     "SQLForeignKeys",
     "SQLStatistics",
+    "SQLSpecialColumns",
     "SQLProcedures",
     "SQLProcedureColumns",
     "SQLTablePrivileges",
@@ -1775,6 +1776,25 @@ fn execute_step(
             let return_code = driver.statistics(handle, catalog, schema, table, unique, reserved);
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
+        "SQLSpecialColumns" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let identifier_type = identifier_type_code(arg_str(step, "identifierType")?)?;
+            let catalog = filter_arg(step, "catalog")?;
+            let schema = filter_arg(step, "schema")?;
+            let table = filter_arg(step, "table")?;
+            let scope = scope_code(arg_str(step, "scope")?)?;
+            let nullable = nullability_code(arg_str(step, "nullable")?)?;
+            let return_code = driver.special_columns(
+                handle,
+                identifier_type,
+                catalog,
+                schema,
+                table,
+                scope,
+                nullable,
+            );
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
         "SQLProcedures" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
             let catalog = filter_arg(step, "catalog")?;
@@ -2219,6 +2239,37 @@ fn reserved_option_code(name: &str) -> Result<SQLUSMALLINT, String> {
         "SQL_QUICK" => Ok(0),
         "SQL_ENSURE" => Ok(1),
         other => Err(format!("unknown SQLStatistics Reserved option '{other}'")),
+    }
+}
+
+/// Map a captured `SQLSpecialColumns.IdentifierType` symbol onto its ODBC
+/// value.
+fn identifier_type_code(name: &str) -> Result<SQLSMALLINT, String> {
+    match name {
+        "SQL_BEST_ROWID" => Ok(1),
+        "SQL_ROWVER" => Ok(2),
+        other => Err(format!(
+            "unknown SQLSpecialColumns IdentifierType '{other}'"
+        )),
+    }
+}
+
+/// Map a captured `SQLSpecialColumns.Scope` symbol onto its ODBC value.
+fn scope_code(name: &str) -> Result<SQLSMALLINT, String> {
+    match name {
+        "SQL_SCOPE_CURROW" => Ok(0),
+        "SQL_SCOPE_TRANSACTION" => Ok(1),
+        "SQL_SCOPE_SESSION" => Ok(2),
+        other => Err(format!("unknown SQLSpecialColumns Scope '{other}'")),
+    }
+}
+
+/// Map a captured `SQLSpecialColumns.Nullable` symbol onto its ODBC value.
+fn nullability_code(name: &str) -> Result<SQLSMALLINT, String> {
+    match name {
+        "SQL_NO_NULLS" => Ok(0),
+        "SQL_NULLABLE" => Ok(1),
+        other => Err(format!("unknown SQLSpecialColumns Nullable '{other}'")),
     }
 }
 
@@ -3515,6 +3566,25 @@ mod tests {
                 "sql_procedures_schema_pattern_percent",
                 "sql_procedures_then_fetch",
                 "sql_procedures_then_metadata",
+                "sql_special_columns_after_disconnect",
+                "sql_special_columns_after_prepare",
+                "sql_special_columns_best_rowid_customers",
+                "sql_special_columns_best_rowid_orders",
+                "sql_special_columns_catalog",
+                "sql_special_columns_catalog_no_match",
+                "sql_special_columns_no_match",
+                "sql_special_columns_null_vs_empty_names",
+                "sql_special_columns_nullable",
+                "sql_special_columns_open_cursor",
+                "sql_special_columns_rowver",
+                "sql_special_columns_schema",
+                "sql_special_columns_schema_no_match",
+                "sql_special_columns_scope_session",
+                "sql_special_columns_scope_transaction",
+                "sql_special_columns_table_percent_literal",
+                "sql_special_columns_table_underscore_literal",
+                "sql_special_columns_then_fetch",
+                "sql_special_columns_then_metadata",
                 "sql_statistics_after_disconnect",
                 "sql_statistics_after_prepare",
                 "sql_statistics_catalog",

@@ -84,6 +84,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 | `SQLPrimaryKeys`, `SQLPrimaryKeysW` | Supported | Sidecar-backed; literal names; `TableName` required; six reference columns. |
 | `SQLForeignKeys`, `SQLForeignKeysW` | Supported | Sidecar-backed; literal names; at least one table name required; fourteen reference columns. |
 | `SQLStatistics`, `SQLStatisticsW` | Supported | Sidecar-backed; `TableName` required; `Unique`/`Reserved` forwarded; thirteen reference columns. |
+| `SQLSpecialColumns` | Supported | Sidecar-backed; literal names and required `TableName`; `IdentifierType` validated; `Scope`/`Nullable` forwarded; eight reference columns. |
 | `SQLProcedures`, `SQLProceduresW` | Supported | Sidecar-backed; literal catalog and pattern schema/procedure; eight reference columns. |
 | `SQLProcedureColumns`, `SQLProcedureColumnsW` | Supported | Sidecar-backed; literal catalog and pattern schema/procedure/column; nineteen reference columns. |
 | `SQLTablePrivileges`, `SQLTablePrivilegesW` | Supported | Sidecar-backed; literal catalog and pattern schema/table; seven reference columns. |
@@ -174,7 +175,6 @@ driver.
 | `SQLBulkOperations`, `SQLSetPos` | No positioned update/delete or bulk operations. Scrollable static cursors are designed in ADR 0010; positioned updates remain out of scope. |
 | `SQLFetchScroll`, `SQLExtendedFetch` | Designed in ADR 0010 (forward-only and static/insensitive cursors) and queued; not exported yet. |
 | `SQLMoreResults` | One result set per execute. |
-| `SQLSpecialColumns` | No unique-row-identifier or row-version query; not exported. |
 | `SQLParamData`, `SQLPutData` | No data-at-execution; binding an output or streamed parameter is `HYC00`. |
 | `SQLBrowseConnect` | Not implemented; use `SQLDriverConnect`. |
 | `SQLColAttributes`, `SQLAllocStmt`, `SQLGetStmtOption`, `SQLSetStmtOption`, `SQLGetConnectOption`, `SQLSetConnectOption`, `SQLTransact`, `SQLSetParam` | ODBC 2.x forms; not exported (the Driver Manager maps several to the 3.x entrypoints). |

@@ -9,8 +9,8 @@ use flex_odbc_proto::{
 
 use crate::model::{
     ColumnFilters, ColumnPrivilegeFilters, ForeignKeyFilters, PrimaryKeyFilters,
-    ProcedureColumnFilters, ProceduresFilters, StatisticsFilters, TableFilters,
-    TablePrivilegeFilters,
+    ProcedureColumnFilters, ProceduresFilters, SpecialColumnFilters, StatisticsFilters,
+    TableFilters, TablePrivilegeFilters,
 };
 use crate::view::ResponseFactory;
 
@@ -121,6 +121,16 @@ pub trait Backend {
         connection_id: u64,
         statement_id: u64,
         filters: &StatisticsFilters,
+        max_rows: u32,
+    ) -> OperationResponse;
+
+    /// Return the special columns of one table, replacing the statement's
+    /// query state with the catalog cursor.
+    fn get_special_columns(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        filters: &SpecialColumnFilters,
         max_rows: u32,
     ) -> OperationResponse;
 
