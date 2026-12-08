@@ -4,6 +4,7 @@
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetenvattr-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetenvattr-function?view=sql-server-ver17
   (the attribute list and defaults the getter page points to)
+- Both pages fetched 2026-12-08 for this digest.
 
 ## Reference digest
 Verbatim from the pages above. Do not paraphrase.
@@ -95,22 +96,44 @@ standards-compliant applications. When **SQLGetEnvAttr** is called, the ODBC
 SQL_ATTR_OUTPUT_NTS can be set to SQL_TRUE only by a call to **SQLSetEnvAttr**.
 
 ### Attribute values (from the SQLSetEnvAttr attribute table)
-- `SQL_ATTR_ODBC_VERSION` (ODBC 3.0): a 32-bit integer that determines whether
-  functionality exhibits ODBC 2.x or ODBC 3.x behavior. The values used to set
-  it are `SQL_OV_ODBC3` (ODBC 3.x behavior and codes) and `SQL_OV_ODBC2`
-  (ODBC 2.x behavior and codes).
-- `SQL_ATTR_OUTPUT_NTS` (ODBC 3.0): "A 32-bit integer that determines how the
-  driver returns string data. If SQL_TRUE, the driver returns string data
-  null-terminated. If SQL_FALSE, the driver does not return string data
-  null-terminated. This attribute defaults to SQL_TRUE. A call to
-  **SQLSetEnvAttr** to set it to SQL_TRUE returns SQL_SUCCESS. A call to
-  **SQLSetEnvAttr** to set it to SQL_FALSE returns SQL_ERROR and SQLSTATE
-  HYC00 (Optional feature not implemented)."
-- `SQL_ATTR_CONNECTION_POOLING` and `SQL_ATTR_CP_MATCH`: connection-pool
-  attributes; "SQL_ATTR_CONNECTION_POOLING is implemented inside the Driver
-  Manager. A driver does not need to implement SQL_ATTR_CONNECTION_POOLING."
-- "Connection attributes cannot be set by a call to **SQLSetEnvAttr**. Trying to
-  do this will return SQLSTATE HY092 (Invalid attribute/option identifier)."
+
+The `SQL_ATTR_ODBC_VERSION` and `SQL_ATTR_OUTPUT_NTS` rows are verbatim
+(2026-12-08); the pooling rows are abbreviated because the driver does not
+implement them.
+
+| *Attribute* | *ValuePtr*contents |
+| --- | --- |
+| SQL\_ATTR\_ODBC\_VERSION (ODBC 3.0) | A 32-bit integer that determines whether certain functionality exhibits ODBC *2.x* behavior or ODBC *3.x* behavior. The following values are used to set the value of this attribute: SQL\_OV\_ODBC3\_80 = The Driver Manager and driver exhibit the following ODBC 3.8 behavior: - The driver returns and expects ODBC *3.x* codes for date, time, and timestamp.- The driver returns ODBC *3.x* SQLSTATE codes when **SQLError**, **SQLGetDiagField**, or **SQLGetDiagRec** is called.- The *CatalogName* argument in a call to **SQLTables** accepts a search pattern.- The Driver Manager supports C data type extensibility. For more information about C data type extensibility, see [C Data Types in ODBC](../develop-app/c-data-types-in-odbc). For more information, see [What's New in ODBC 3.8](../what-s-new-in-odbc-3-8). SQL\_OV\_ODBC3 = The Driver Manager and driver exhibit the following ODBC *3.x* behavior: - The driver returns and expects ODBC *3.x* codes for date, time, and timestamp.- The driver returns ODBC *3.x* SQLSTATE codes when **SQLError**, **SQLGetDiagField**, or **SQLGetDiagRec** is called.- The *CatalogName* argument in a call to **SQLTables** accepts a search pattern.- The Driver Manager does not support C data type extensibility. SQL\_OV\_ODBC2 = The Driver Manager and driver exhibit the following ODBC *2.x* behavior. This is especially useful for an ODBC *2.x* application working with an ODBC *3.x* driver. - The driver returns and expects ODBC *2.x* codes for date, time, and timestamp.- The driver returns ODBC *2.x* SQLSTATE codes when **SQLError**, **SQLGetDiagField**, or **SQLGetDiagRec** is called.- The *CatalogName* argument in a call to **SQLTables** does not accept a search pattern.- The Driver Manager does not support C data type extensibility. An application must set this environment attribute before it calls any function that has an SQLHENV argument, or the call will return SQLSTATE HY010 (Function sequence error). It is driver-specific whether additional behavior exists for these environmental flags. - For more information, see [Declaring the Application's ODBC Version](../develop-app/declaring-the-application-s-odbc-version) and [Behavioral Changes](../develop-app/behavioral-changes). |
+| SQL\_ATTR\_OUTPUT\_NTS (ODBC 3.0) | A 32-bit integer that determines how the driver returns string data. If SQL_TRUE, the driver returns string data null-terminated. If SQL_FALSE, the driver does not return string data null-terminated. This attribute defaults to SQL_TRUE. A call to **SQLSetEnvAttr** to set it to SQL_TRUE returns SQL_SUCCESS. A call to **SQLSetEnvAttr** to set it to SQL_FALSE returns SQL_ERROR and SQLSTATE HYC00 (Optional feature not implemented). |
+| SQL\_ATTR\_CONNECTION\_POOLING (ODBC 3.8) | A 32-bit SQLUINTEGER value that enables or disables connection pooling at the environment level. ... SQL_ATTR_CONNECTION_POOLING is implemented inside the Driver Manager. A driver does not need to implement SQL_ATTR_CONNECTION_POOLING. |
+| SQL\_ATTR\_CP\_MATCH (ODBC 3.0) | A 32-bit SQLUINTEGER value that determines how a connection is chosen from a connection pool. ... |
+
+From the Comments section: "Connection attributes cannot be set by a call to
+**SQLSetEnvAttr**. Trying to do this will return SQLSTATE HY092 (Invalid
+attribute/option identifier)."
+
+### `SQL_OV_ODBC3_80` on an ODBC 3.5 driver (decided)
+
+The setter page lists `SQL_OV_ODBC3_80` because the page covers ODBC 3.8. This
+driver's conformance target is ODBC 3.5 and its `SQL_DRIVER_ODBC_VER` answer is
+`"03.50"`, so `SQL_OV_ODBC3_80` (380) is not a value for the supported version.
+The outcome is pinned by two verbatim rows:
+
+- `HY024` (SQLSTATE): "Given the specified *Attribute* value, an invalid value
+  was specified in *ValuePtr*."
+- `SQL_DRIVER_ODBC_VER` (SQLGetInfo): "However, a driver that supports C data
+  type extensibility must return 3.8 (or higher) when an application calls
+  **SQLSetEnvAttr** to set SQL_ATTR_ODBC_VERSION to 3.8."
+
+This driver does not implement C data type extensibility, so the ODBC 3.8
+requirement does not apply. **Decision: `SQLSetEnvAttr(SQL_ATTR_ODBC_VERSION,
+SQL_OV_ODBC3_80)` returns `SQL_ERROR`/`HY024` and never stores or reports 380.**
+The `01S02` substitute-value row is for a supported attribute value the driver
+cannot honor, not for a value from a later ODBC version; substituting 3.8 with
+3.x would misreport the requested behavior, so it is not the reference-mandated
+outcome here. A rejected 380 leaves the stored version unchanged, and
+`SQLGetEnvAttr` keeps reporting the previous `SQL_OV_ODBC2`/`SQL_OV_ODBC3`
+value; the host never reports `SQL_OV_ODBC3_80` (380).
 
 ## Scope
 
@@ -133,7 +156,10 @@ it.
   `Env.odbc_version` to it). The reference's `HY010` "has not yet been set" is
   marked "(DM)" and is not produced by the driver; the reference also exempts
   `SQLAllocHandleStd` users, and the host's `SQLAllocHandle` establishes the
-  ODBC 3 default. `BufferLength` and `StringLengthPtr` are unused.
+  ODBC 3 default. `BufferLength` and `StringLengthPtr` are unused. The getter
+  reports 3 on the 3.x path (fresh or after a 3.x set) and 2 after an explicit
+  `SQL_OV_ODBC2` set; a `SQL_OV_ODBC3_80` (380) set is rejected (see above) and
+  is never stored or reported.
 - `SQL_ATTR_OUTPUT_NTS` is supported and reports `SQL_TRUE` (`1`) at 32-bit
   width. Basis: the getter page says standards-compliant applications use it
   and the ODBC 3.x Driver Manager always returns `SQL_TRUE`; the
@@ -145,10 +171,10 @@ it.
   driver's version but is implemented by the Driver Manager, not the driver;
   the getter reports the reference's `HYC00` (valid attribute, not supported).
 - `SQL_ATTR_CONNECTION_POOLING` (201) is an ODBC 3.8 attribute, above the
-  `03.52` the driver reports, so it is not valid for the supported version:
-  `SQL_ERROR`/`HY092` (and the Driver Manager intercepts it in practice; the
-  client-simulator's captured `SQL_ATTR_CONNECTION_POOLING` calls stay
-  pending).
+  ODBC 3.5 version the driver reports (`"03.50"`), so it is not valid for the
+  supported version: `SQL_ERROR`/`HY092` (and the Driver Manager intercepts it
+  in practice; the client-simulator's captured `SQL_ATTR_CONNECTION_POOLING`
+  calls stay pending).
 - Any other attribute (an undeclared id, or a connection attribute, which the
   `SQLSetEnvAttr` reference excludes from the environment surface with
   `HY092`) is `SQL_ERROR`/`HY092`. The getter page does not mark `HY092`
@@ -168,7 +194,8 @@ it.
 - `get_env_attr_null_value_ptr_guarded` - a null `ValuePtr` for `SQL_ATTR_ODBC_VERSION` and `SQL_ATTR_OUTPUT_NTS` is `SQL_SUCCESS` and writes nothing (no `HY009` in the table).
 - `get_env_attr_integer_arguments_ignored` - `BufferLength` and a null or non-null `StringLengthPtr` are ignored for an integer attribute; the value is written at 32-bit width and the call is `SQL_SUCCESS`.
 - `get_env_attr_host_only_environment` - an environment whose configuration failed (no sidecar, as in the existing host-only unit tests) still answers the version and output-NTS gets with `SQL_SUCCESS`, proving no sidecar frame.
-- `get_env_attr_after_failed_set_keeps_previous` - a rejected `SQLSetEnvAttr` (bad version, `HY024`) leaves the stored value unchanged, so a subsequent get returns the prior version.
+- `get_env_attr_after_failed_set_keeps_previous` - a rejected `SQLSetEnvAttr` (bad version 99 or `SQL_OV_ODBC3_80`, `HY024`) leaves the stored value unchanged, so a subsequent get returns the prior version.
+- `set_env_attr_odbc_version_80_is_hy024` - `SQLSetEnvAttr(SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC3_80 = 380)` is `SQL_ERROR`/`HY024` on a 3.5 driver and is never stored; a following get still reports the prior `SQL_OV_ODBC2`/`SQL_OV_ODBC3` value and never 380.
 - `get_env_attr_valid_unsupported_attribute_is_hyc00` - `SQL_ATTR_CP_MATCH` (202, ODBC 3.0) is a valid environment attribute the driver does not support: `SQL_ERROR`/`HYC00`.
 - `get_env_attr_unknown_attribute_is_hy092` - an undeclared id, a connection-attribute id, and the ODBC 3.8 `SQL_ATTR_CONNECTION_POOLING` (201) are `SQL_ERROR`/`HY092`.
 - `get_env_attr_invalid_handle` - a null handle, a freed (stale) environment token, and a DBC token passed as the environment handle are all `SQL_INVALID_HANDLE`.
@@ -184,6 +211,7 @@ it.
 | `get_env_attr_integer_arguments_ignored` | arbitrary `BufferLength`, null/non-null length ptr | `SQL_SUCCESS` | — | value at 32-bit width |
 | `get_env_attr_host_only_environment` | config-failed env, no sidecar | `SQL_SUCCESS` | — | 3 / 1 |
 | `get_env_attr_after_failed_set_keeps_previous` | prior set, rejected set | `SQL_SUCCESS` | — | the prior version |
+| `set_env_attr_odbc_version_80_is_hy024` | set `SQL_OV_ODBC3_80` (380) | `SQL_ERROR` | `HY024` | 380 never stored; getter reports the prior 2/3 |
 | `get_env_attr_valid_unsupported_attribute_is_hyc00` | CP-match id 202 | `SQL_ERROR` | `HYC00` | not asserted |
 | `get_env_attr_unknown_attribute_is_hy092` | 12345 / connection-attr id / pooling id 201 | `SQL_ERROR` | `HY092` | not asserted |
 | `get_env_attr_invalid_handle` | null / stale / DBC handle | `SQL_INVALID_HANDLE` | — | not asserted |
@@ -199,7 +227,7 @@ version set to the sidecar; the getter never does.
   behavior is host-defined.
 - Replay test location and scenario filter: a new
   `test-harness/tests/environment_attributes.rs` (SDK conformance, direct FFI)
-  covers all eleven scenarios, using the harness FFI the way
+  covers all twelve scenarios, using the harness FFI the way
   `connection_attributes.rs` and `statement_attributes.rs` do. The same states
   run through the real DLL and C ABI in `sdk/abi-tests/tests/exports.rs`
   (extend `allocates_sets_env_attr_and_frees_through_the_dll` or add an
@@ -216,10 +244,12 @@ version set to the sidecar; the getter never does.
   `step_matches`. Read `SQL_ATTR_ODBC_VERSION` and `SQL_ATTR_OUTPUT_NTS` into a
   32-bit `SQLINTEGER`/`SQLUINTEGER`, with `BufferLength` set to its size and
   `StringLengthPtr` exercised as both null and non-null.
-- Scenario outcomes: all eleven are `replay: none` / `portability: portable`
+- Scenario outcomes: all twelve are `replay: none` / `portability: portable`
   (host-local, no `ScenarioDefinition`); none is replayed by `--replay` and
   none is pending. The invalid-handle scenario is a direct-FFI conformance
-  assertion, not a DM-screened capture.
+  assertion, not a DM-screened capture. Unit tests in
+  `sdk/src/odbc/info.rs` and `sdk/src/odbc/ffi/env.rs` follow the same
+  expectations, including the `SQL_OV_ODBC3_80` rejection.
 
 ## Conflicts / pending
 - No reference/capture conflict: no capture exists for a host-defined value.

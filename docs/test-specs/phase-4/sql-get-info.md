@@ -3,9 +3,9 @@
 ## Reference
 
 - [SQLGetInfo function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
-  - syntax, arguments, return codes, diagnostics, the character-vs-numeric
-  buffer rules, the "Information Types" table, and the default values for
-  unsupported or inapplicable information types.
+  - refetched 2026-12-08; syntax, arguments, return codes, diagnostics, the
+  character-vs-numeric buffer rules, the "Information Types" table, and the
+  default values for unsupported or inapplicable information types.
 - [SQLGetData function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17)
   - `SQL_GETDATA_EXTENSIONS` bits (`SQL_GD_ANY_COLUMN` 0x1,
   `SQL_GD_ANY_ORDER` 0x2, `SQL_GD_BLOCK` 0x4, `SQL_GD_BOUND` 0x8).
@@ -31,32 +31,36 @@ Verbatim from the page above. Do not paraphrase.
 
 ### Returns
 
-| Return code | Description |
-|---|---|
-| `SQL_SUCCESS` | Function completed successfully. |
-| `SQL_SUCCESS_WITH_INFO` | Function completed successfully, but additional diagnostic information is available. |
-| `SQL_ERROR` | Function failed. |
-| `SQL_INVALID_HANDLE` | The handle was invalid. |
+> SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, or SQL\_INVALID\_HANDLE.
 
 ### SQLSTATE
 
+> When **SQLGetInfo** returns either SQL\_ERROR or SQL\_SUCCESS\_WITH\_INFO, an
+> associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a
+> *HandleType* of SQL\_HANDLE\_DBC and a *Handle* of *ConnectionHandle*. The
+> following table lists the SQLSTATE values typically returned by **SQLGetInfo**
+> and explains each one in the context of this function; the notation "(DM)"
+> precedes the descriptions of SQLSTATEs returned by the Driver Manager. The
+> return code associated with each SQLSTATE value is SQL\_ERROR, unless noted
+> otherwise.
+
 | SQLSTATE | Error | Description |
-|---|---|---|
-| `01000` | General warning | Driver-specific informational message. (Function returns `SQL_SUCCESS_WITH_INFO`.) |
-| `01004` | String data, right truncated | Buffer not large enough for the information; the untruncated length of the string is returned in `*StringLengthPtr`. |
-| `08003` | Connection not open | The connection was not open. A connection is open for the duration of the `SQLConnect`, `SQLDriverConnect`, and `SQLBrowseConnect` functions. Only `SQL_ODBC_VER` can be returned without an open connection. |
-| `08S01` | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
-| `HY000` | General error | An error occurred for which there was no specific SQLSTATE. The error message returned by `SQLGetDiagRec` in the `*MessageText` argument describes the error and its cause. |
-| `HY001` | Memory allocation error | The driver was unable to allocate memory that is required to support execution or completion of the function. |
-| `HY010` | Function sequence error | (DM) The function was called while `SQLExecute`, `SQLExecDirect`, or `SQLMoreResults` returned `SQL_PARAM_DATA_AVAILABLE` and not all streamed parameters were retrieved. |
-| `HY013` | Memory management error | The function could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
-| `HY024` | Invalid attribute value | (DM) The `SQL_DRIVER_HSTMT` or `SQL_DRIVER_HDESC` value specified for `InfoValuePtr` was not a valid handle. |
-| `HY090` | Invalid string or buffer length | (DM) The value specified for `BufferLength` was less than 0, or the value specified for `BufferLength` was an odd number when `*InfoValuePtr` was a Unicode string. |
-| `HY096` | Information type out of range | The information type specified in the `InfoType` argument was not valid for the version of ODBC supported by the driver. |
-| `HY117` | Connection is suspended due to unknown transaction state | (DM) Only disconnect and read-only functions are allowed. |
-| `HYC00` | Optional field not implemented | The information type specified in `InfoType` is in the range of information types reserved for driver-specific use, but was not supported by the driver. |
-| `HYT01` | Connection timeout expired | The connection timed out. |
-| `IM001` | Driver does not support this function | (DM) The driver does not support this function. |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 01004 | String data, right truncated | The buffer \*\*InfoValuePtr* was not large enough to return all the requested information. Therefore, the information was truncated. The length of the requested information in its untruncated form is returned in \*\*StringLengthPtr*. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 08003 | Connection not open | (DM) The type of information requested in *InfoType* requires an open connection. Of the information types reserved by ODBC, only SQL\_ODBC\_VER can be returned without an open connection. |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory that is required to support execution or completion of the function. |
+| HY010 | Function sequence error | (DM) **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** was called for the *StatementHandle* and returned SQL\_PARAM\_DATA\_AVAILABLE. This function was called before data was retrieved for all streamed parameters. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY024 | Invalid attribute value | (DM) The *InfoType* argument was SQL\_DRIVER\_HSTMT, and the value pointed to by *InfoValuePtr* was not a valid statement handle. (DM) The *InfoType* argument was SQL\_DRIVER\_HDESC, and the value pointed to by *InfoValuePtr* was not a valid descriptor handle. |
+| HY090 | Invalid string or buffer length | (DM) The value specified for argument *BufferLength* was less than 0. (DM) The value specified for *BufferLength* was an odd number, and *\*InfoValuePtr* was of a Unicode data type. |
+| HY096 | Information type out of range | The value specified for the argument *InfoType* was not valid for the version of ODBC supported by the driver. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see [SQLEndTran Function](sqlendtran-function). |
+| HYC00 | Optional field not implemented | The value specified for the argument *InfoType* was a driver-specific value that is not supported by the driver. |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL\_ATTR\_CONNECTION\_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver that corresponds to the *ConnectionHandle* does not support the function. |
 
 The page is internally inconsistent about `HYC00`: the SQLSTATE table says
 "Optional field not implemented", while the Comments paragraph says "Optional
@@ -65,20 +69,47 @@ SQLSTATE is `HYC00` either way; only the state is asserted.
 
 ### Argument rules
 
-- `ConnectionHandle` - connection handle. An open connection is required,
-  except that `SQL_ODBC_VER` can be returned without one (see `08003`).
-- `InfoType` - type of information.
-- `InfoValuePtr` - pointer to the buffer in which to return the information.
-- `BufferLength` - length of `*InfoValuePtr`. For a character string it must be
-  large enough to hold the null-termination character. If `*InfoValuePtr` is a
-  null pointer, `BufferLength` is ignored. If the information type is not a
-  character string, `BufferLength` is ignored and the driver assumes that
-  `*InfoValuePtr` is the size of the data type indicated by the information
-  type.
-- `StringLengthPtr` - pointer to a buffer in which to return the total number
-  of bytes (excluding the null-termination character) available to return in
-  `*InfoValuePtr`. If `*InfoValuePtr` is a null pointer, `StringLengthPtr`
-  still returns the length. If this is a null pointer, no length is returned.
+- *ConnectionHandle* [Input] Connection handle.
+- *InfoType* [Input] Type of information.
+- *InfoValuePtr* [Output] Pointer to a buffer in which to return the
+  information. Depending on the *InfoType* requested, the information returned
+  will be one of the following: a null-terminated character string, an
+  SQLUSMALLINT value, an SQLUINTEGER bitmask, an SQLUINTEGER flag, an SQLUINTEGER
+  binary value, or a SQLULEN value.
+- If the *InfoType* argument is SQL\_DRIVER\_HDESC or SQL\_DRIVER\_HSTMT, the
+  *InfoValuePtr* argument is both input and output. (See the SQL\_DRIVER\_HDESC
+  or SQL\_DRIVER\_HSTMT descriptors later in this function description for more
+  information.)
+- If *InfoValuePtr* is NULL, *StringLengthPtr* will still return the total
+  number of bytes (excluding the null-termination character for character data)
+  available to return in the buffer pointed to by *InfoValuePtr*.
+- *BufferLength* [Input] Length of the \*\*InfoValuePtr* buffer. If the value in
+  *\*InfoValuePtr* is not a character string or if *InfoValuePtr* is a null
+  pointer, the *BufferLength* argument is ignored. The driver assumes that the
+  size of *\*InfoValuePtr* is SQLUSMALLINT or SQLUINTEGER, based on the
+  *InfoType*. If *\*InfoValuePtr* is a Unicode string (when calling
+  **SQLGetInfoW**), the *BufferLength* argument must be an even number; if not,
+  SQLSTATE HY090 (Invalid string or buffer length) is returned.
+- *StringLengthPtr* [Output] Pointer to a buffer in which to return the total
+  number of bytes (excluding the null-termination character for character data)
+  available to return in \*\*InfoValuePtr*.
+- For character data, if the number of bytes available to return is greater than
+  or equal to *BufferLength*, the information in \*\*InfoValuePtr* is truncated
+  to *BufferLength* bytes minus the length of a null-termination character and
+  is null-terminated by the driver.
+- For all other types of data, the value of *BufferLength* is ignored and the
+  driver assumes the size of \*\*InfoValuePtr* is SQLUSMALLINT or SQLUINTEGER,
+  depending on the *InfoType*.
+
+### SQL_DRIVER_ODBC_VER (verbatim)
+
+| SQL\_DRIVER\_ODBC\_VER | 2.0 | A character string with the version of ODBC that the driver supports. The version is of the form ##.##, where the first two digits are the major version and the next two digits are the minor version. SQL\_SPEC\_MAJOR and SQL\_SPEC\_MINOR define the major and minor version numbers. For the version of ODBC described in this manual, these are 3 and 0, and the driver should return "03.00".The ODBC Driver Manager will not modify the return value of SQLGetInfo(SQL\_DRIVER\_ODBC\_VER) to maintain backward compatibility for existing applications. The driver specifies which value will be returned. However, a driver that supports C data type extensibility must return 3.8 (or higher) when an application calls **SQLSetEnvAttr** to set SQL\_ATTR\_ODBC\_VERSION to 3.8. For more information, see [C Data Types in ODBC](../develop-app/c-data-types-in-odbc). |
+
+The reference leaves the value to the driver and requires 3.8 (or higher) only
+for a driver that supports C data type extensibility. This driver targets ODBC
+3.5, so its host-owned answer is `"03.50"`. The SQL Server capture (`SQLSRV32`)
+records its own `"03.52"`; that is the captured driver's value, not the host
+expectation.
 
 ### Output formats
 
@@ -350,7 +381,7 @@ values. This slice adds the reference's three-way classification for every
 other `InfoType`:
 
 1. **Defined by the supported ODBC version (3.5; the driver reports
-   `"03.52"`) but inapplicable** - `SQL_SUCCESS` with the reference default at
+   `"03.50"`) but inapplicable** - `SQL_SUCCESS` with the reference default at
    the InfoType's output width.
 2. **ODBC-reserved range, not defined by ODBC 3.5** - `SQL_ERROR`/`HY096`.
 3. **Driver-specific range, unsupported by the driver** - `SQL_ERROR`/`HYC00`.
@@ -375,7 +406,7 @@ and are appended to `Catalog.All` after `Bind`.
 
 - `get_info_driver_name` - connected, `SQL_DRIVER_NAME`, 256-byte buffer; success returns a character string.
 - `get_info_driver_ver` - `SQL_DRIVER_VER`; character string.
-- `get_info_driver_odbc_ver` - `SQL_DRIVER_ODBC_VER`; character string the driver controls (the DM does not rewrite it).
+- `get_info_driver_odbc_ver` - `SQL_DRIVER_ODBC_VER`; character string the driver controls (the DM does not rewrite it). The host answer is `"03.50"` (ODBC 3.5); the capture records SQL Server's `"03.52"` and matches only the return code.
 - `get_info_dbms_name` - `SQL_DBMS_NAME`; character string from the sidecar.
 - `get_info_dbms_ver` - `SQL_DBMS_VER`; character string from the sidecar.
 - `get_info_getdata_extensions` - `SQL_GETDATA_EXTENSIONS`; `SQLUINTEGER` bitmask, `BufferLength` 4.
@@ -437,7 +468,7 @@ Values recorded for reference only (never matched):
 |---|---|
 | `get_info_driver_name` | `"SQLSRV32.DLL"`, length 12 |
 | `get_info_driver_ver` | `"10.00.26100"`, length 11 |
-| `get_info_driver_odbc_ver` | `"03.52"`, length 5 |
+| `get_info_driver_odbc_ver` | `"03.52"`, length 5 (SQL Server's value; host answer is `"03.50"`) |
 | `get_info_dbms_name` | `"Microsoft SQL Server"`, length 20 |
 | `get_info_dbms_ver` | `"16.00.4245"`, length 10 |
 | `get_info_getdata_extensions` | 4 (`SQL_GD_BLOCK`), `stringLength` 4 |
@@ -535,6 +566,10 @@ Values recorded for reference only (never matched):
   `get_info_default_async_mode`. Each reason names the reference default the
   host must return. Remove each entry when the defaults slice lands and the
   scenario replays green.
+- **`get_info_driver_odbc_ver` stays golden, no entry changes.** Its `match`
+  is `["return"]` only, so the host's new `"03.50"` answer does not disturb the
+  captured `"03.52"` (SQL Server's value); the client-simulator also does not
+  compare `SQLGetInfo` text. No `PENDING_REPLAY` entry is added.
 - **No PENDING_REPLAY entries removed.** `get_info_invalid_info_type` and
   `get_info_driver_specific_info_type` are already golden.
 - **Mock/sidecar.** `SQL_DBMS_NAME`/`SQL_DBMS_VER` are forwarded; the mock
@@ -543,6 +578,15 @@ Values recorded for reference only (never matched):
 - **Assertions.** `step_matches`; `match` is `["return"]` for success and
   `["return", "sql_state"]` for the truncation, invalid-type, and range-error
   scenarios. No `result` field is matched.
+- **Host tests added by this fixture (not replay).**
+  `test-harness/tests/connection_get_info.rs` pins the exact ANSI `"03.50"`
+  bytes and `StringLengthPtr` 5; `sdk/abi-tests/tests/exports.rs` pins the exact
+  wide `"03.50"` (10 bytes); `sdk/src/odbc/info.rs` and
+  `sdk/src/odbc/ffi/env.rs` unit tests follow; `test-harness/src/dm.rs` asserts
+  the exact `"03.50"` through `odbc32.dll`.
+  `test-harness/tests/environment_attributes.rs` pins the default/round-trip
+  `SQL_OV_ODBC3` and the `SQL_OV_ODBC3_80` rejection (see
+  `docs/test-specs/phase-5/sql-get-env-attr.md`).
 
 Per-scenario replay outcome:
 
@@ -550,7 +594,7 @@ Per-scenario replay outcome:
 |---|---|---|
 | `get_info_driver_name` | green | green; value unchanged |
 | `get_info_driver_ver` | green | green; value unchanged |
-| `get_info_driver_odbc_ver` | green | green; value unchanged |
+| `get_info_driver_odbc_ver` | green | green; the host answers `"03.50"`, the captured `"03.52"` is not matched |
 | `get_info_dbms_name` | green | green; value unchanged |
 | `get_info_dbms_ver` | green | green; value unchanged |
 | `get_info_getdata_extensions` | green | green; value unchanged |
@@ -579,12 +623,20 @@ The coder extends the direct-FFI conformance test (for example
 `test-harness/tests/connection_get_info.rs`) to pin behavior the SQL Server
 capture cannot portably assert:
 
-- The eight existing values are unchanged:
+- The eight existing values keep their slots; `SQL_DRIVER_ODBC_VER` changes
+  from `"03.52"` to the exact bytes `"03.50"` (length 5):
   `SQL_DRIVER_NAME` -> `"flex_odbc.dll"`; `SQL_DRIVER_VER` -> the crate
-  version in `##.##.####` form; `SQL_DRIVER_ODBC_VER` -> `"03.52"`;
+  version in `##.##.####` form; `SQL_DRIVER_ODBC_VER` -> exact `"03.50"`;
   `SQL_GETDATA_EXTENSIONS` -> `SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER == 3`;
   `SQL_MAX_CONCURRENT_ACTIVITIES`/`SQL_ACTIVE_STATEMENTS` -> `SQLUSMALLINT` 1;
   the sidecar-backed names -> forwarded values.
+- The DM-required pre-connect answer and the exact value are pinned in
+  `test-harness/tests/connection_get_info.rs` (exact `"03.50"` bytes and
+  `StringLengthPtr` 5), `test-harness/src/dm.rs` (exact `"03.50"` through
+  `odbc32.dll`), and `sdk/abi-tests/tests/exports.rs` (exact wide `"03.50"`).
+  `sdk/src/odbc/info.rs` and `sdk/src/odbc/ffi/env.rs` unit tests follow.
+- The coder also registers `DriverODBCVer "03.50"` in `scripts/build-sdk.ps1`
+  so the installed driver key mirrors the host value.
 - Defaults per category: `SQL_ROW_UPDATES` -> `"N"` with `StringLengthPtr` 1;
   `SQL_SEARCH_PATTERN_ESCAPE` -> empty string with length 0;
   `SQL_MAX_DRIVER_CONNECTIONS` -> `SQLUSMALLINT` 0 with length 2;
@@ -614,6 +666,14 @@ capture cannot portably assert:
 
 ## Conflicts / pending
 
+- **`SQL_DRIVER_ODBC_VER`: capture is `"03.52"`, host is `"03.50"`.** The
+  reference makes the driver choose the value and requires 3.8 (or higher) only
+  for a driver that supports C data type extensibility; this driver targets ODBC
+  3.5, so the host-owned value is `"03.50"`. The SQL Server capture (SQLSRV32)
+  recorded its own `"03.52"`. `get_info` matches only `["return"]`, and the
+  client-simulator never compares `SQLGetInfo` text, so the scenario stays green
+  with a `"03.50"` host; no `PENDING_REPLAY` entry is needed. Recorded in
+  `docs/deferred.md`.
 - **InfoType 999: capture deviates from the reference.** SQLSRV32 returns
   `SQL_ERROR`/`HYC00`; the reference requires `HY096` because 999 is a literal
   value in the ODBC-reserved low block 0-999 (`SQL_INFO_LAST` is 114 and

@@ -7,8 +7,9 @@ SQLExecDirect before the driver is entered" (`docs/deferred.md`) on the
 current, 3.x-classified connection that the opt-in
 `flex-odbc-test-harness --dm --dsn <name>` run opens through `odbc32.dll`.
 PR #194 landed the host-owned pre-connect `SQLGetInfo(SQL_DRIVER_ODBC_VER)`
-answer (`"03.52"`) and the provisioned DM tier, so every provisioned run since
-then is classified 3.x. This fixture pins that classification, proves
+answer; task `6-driver-odbc-3-5` makes that host value `"03.50"` (the ODBC 3.5
+conformance target), so every provisioned run is classified 3.x. This fixture
+pins that classification, proves
 the 3.x C-type path reaches the driver, and makes a pre-driver `SQLExecDirect`
 fault a hard run failure instead of an unrecorded regression.
 
@@ -136,14 +137,14 @@ SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
 | SQL_DRIVER_ODBC_VER | 2.0 | A character string with the version of ODBC that the driver supports. The version is of the form ##.##, where the first two digits are the major version and the next two digits are the minor version. SQL_SPEC_MAJOR and SQL_SPEC_MINOR define the major and minor version numbers. For the version of ODBC described in this manual, these are 3 and 0, and the driver should return "03.00". The ODBC Driver Manager will not modify the return value of SQLGetInfo(SQL_DRIVER_ODBC_VER) to maintain backward compatibility for existing applications. The driver specifies which value will be returned. However, a driver that supports C data type extensibility must return 3.8 (or higher) when an application calls **SQLSetEnvAttr** to set SQL_ATTR_ODBC_VERSION to 3.8. For more information, see C Data Types in ODBC. |
 
 ## Scenarios
-- `get_info_classification` - after the run's connect succeeds, `SQLGetInfo(dbc, SQL_DRIVER_ODBC_VER = 77)` through `odbc32.dll` returns character text whose major version is `03` (the observed value is `"03.52"`); proves the DM classified flex-odbc as ODBC 3.x and is answering from its cached classification, not calling the driver.
+- `get_info_classification` - after the run's connect succeeds, `SQLGetInfo(dbc, SQL_DRIVER_ODBC_VER = 77)` through `odbc32.dll` returns the exact character text `"03.50"`; proves the DM classified flex-odbc as ODBC 3.x and is answering from its cached classification, not calling the driver. (The SQL Server capture's `"03.52"` is that driver's value and is never the host expectation.)
 - `bind_col_timestamp` - `SQLBindCol(stmt, 4, SQL_C_TYPE_TIMESTAMP = 93, 16-byte buffer, indicator)` on the `customer_types` query returns `SQL_SUCCESS`, and `SQLFetch` fills an `SQL_TIMESTAMP_STRUCT` matching the baseline `created_at` of the first row; under 2.x the DM rewrote 93 to 11 and the driver returned `HY003` (`"Invalid application buffer type: C type 11"`), so success proves the DM passed 93 through.
 - `exec_direct_retest` - the existing ANSI `SQLExecDirect` and `SQLExecDirectW` query cases run on the same connection after `get_info_classification`; if `SQLExecDirect` faulted before the driver as it did on 2026-12-02, the process would die inside `odbc32.dll` and the run would fail.
 
 ## Expected outcomes
 | Call | Return | SQLSTATE | Match |
 | --- | --- | --- | --- |
-| `SQLGetInfo(dbc, SQL_DRIVER_ODBC_VER = 77, BufferLength 12)` | SQL_SUCCESS | none | ANSI text starts with `03`; print a `PASS` line carrying the observed value |
+| `SQLGetInfo(dbc, SQL_DRIVER_ODBC_VER = 77, BufferLength 12)` | SQL_SUCCESS | none | ANSI text equals `"03.50"` exactly; print a `PASS` line carrying the observed value |
 | `SQLBindCol(stmt, 4, SQL_C_TYPE_TIMESTAMP = 93, 16, &indicator)` | SQL_SUCCESS | none | `SQL_SUCCESS`; any `HY003` is a `FAIL` (the 2.x rewrite) |
 | `SQLFetch(stmt)` | SQL_SUCCESS | none | `year = 2023`, `month = 1`, `day = 15`, `hour = 10`, `minute = 30`, `second = 0`, `fraction = 0`; indicator `16` |
 | ANSI `SQLExecDirect(case)` | SQL_SUCCESS | none | rows equal the case's baseline rows |
@@ -165,7 +166,7 @@ The `customer_types` first row baseline is
   and unchanged.
 - `PENDING_REPLAY` entries this spec adds or removes (with reasons): none.
 - Assertions: `step_matches` is not involved. The DM run must print
-  `PASS  SQLGetInfo(SQL_DRIVER_ODBC_VER)` with the observed value,
+  `PASS  SQLGetInfo(SQL_DRIVER_ODBC_VER) = 03.50` (the exact value),
   `PASS  query (timestamp binding)`, and the existing
   `PASS  query ...` lines. A `FAIL` or a process death inside `odbc32.dll`
   fails the run; `scripts/test-dm.ps1 -RequireRun` also fails a `SKIP` or a run
@@ -186,8 +187,8 @@ The `customer_types` first row baseline is
 - In `run`, after `PASS  SQLConnectW` and before `query::run_coverage`, call
   `SQLGetInfo(dbc, SQL_DRIVER_ODBC_VER, 12-byte buffer, &mut length)`. Require
   `SQL_SUCCESS`; decode the ANSI text (`flex_odbc::platform::decode_ansi`),
-  trim at the NUL, require `starts_with("03")`, and print
-  `PASS  SQLGetInfo(SQL_DRIVER_ODBC_VER) = <value>`. A non-3 value or a
+  trim at the NUL, require the exact value `"03.50"`, and print
+  `PASS  SQLGetInfo(SQL_DRIVER_ODBC_VER) = 03.50`. Any other value or a
   non-success return is `FAIL ...` with the DBC diagnostic. Use the existing
   `SQL_DRIVER_ODBC_VER` constant (`flex_odbc::odbc::SQL_DRIVER_ODBC_VER`).
 - The run opens with `SQLConnectW` today. The deferred evidence names
@@ -215,6 +216,10 @@ The `customer_types` first row baseline is
 No new CLI flag, no `test-harness/src/main.rs` change, no provisioning or
 `scripts/test-dm.ps1` change, and no scenario, `REQUIRED_SCENARIOS`,
 `PENDING_REPLAY`, baseline, mock-sidecar, or `test-data` change.
+
+`scripts/build-sdk.ps1` (coder change, not this fixture): register
+`DriverODBCVer "03.50"` on the staged driver key so the installed registration
+mirrors the host's `SQL_DRIVER_ODBC_VER` answer.
 
 ## Local blocker and confirming run
 
@@ -252,7 +257,9 @@ only place checks 1-3 execute end to end. The coder's local gate is
   change outside this fixture.
 - The reference is silent on the DM's classification and thunking. No
   reference claim is made for them; the evidence is the deferred item, PR #194,
-  and the `dm-tier` observations.
+  and the `dm-tier` observations. The classification value itself is host-owned:
+  the SQL Server capture's `"03.52"` is never the host expectation, and the
+  host's ODBC 3.5 answer is `"03.50"`.
 - This spec does not assert a cause for the old fault unless a native stack is
   available. The accepted outcomes are: (a) no fault reproduces, the
   classification and the 93 passthrough are pinned by checks 1-2 and
@@ -273,7 +280,8 @@ substituting the PR number, date, and observed result:
 - Resolved (2026-12-<dd>): retested on a 3.x-classified connection in the
   provisioned `dm-tier` run (PR #<n>), the confirming run per
   `docs/test-specs/phase-6/dm-ci.md`. `SQLGetInfo(SQL_DRIVER_ODBC_VER)` through
-  `odbc32.dll` reports `"03.52"`, `SQLBindCol(SQL_C_TYPE_TIMESTAMP = 93)`
+  `odbc32.dll` reports the exact value `"03.50"`,
+  `SQLBindCol(SQL_C_TYPE_TIMESTAMP = 93)`
   reaches the driver unchanged (the 2.x rewrite to 11 and `HY003` no longer
   occur), and the ANSI `SQLExecDirect` and `SQLExecDirectW` query cases complete
   without the pre-driver access violation. The classification is pinned by
