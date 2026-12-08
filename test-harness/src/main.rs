@@ -69,6 +69,10 @@ fn run() -> Result<bool, String> {
         }
     }
 
+    if dm_config_failure.is_some() && !do_dm {
+        return Err(format!("--dm-config-failure requires --dm\n\n{}", usage()));
+    }
+
     if do_grpc {
         #[cfg(not(feature = "grpc"))]
         {
@@ -106,10 +110,6 @@ fn run() -> Result<bool, String> {
             println!("mode: {mode:?}");
             return grpc_conformance::run_cli(&mode, do_replay, do_queries);
         }
-    }
-
-    if dm_config_failure.is_some() && !do_dm {
-        return Err(format!("--dm-config-failure requires --dm\n\n{}", usage()));
     }
 
     if do_dm {

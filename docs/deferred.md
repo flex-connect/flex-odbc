@@ -627,10 +627,30 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `odbc32.dll` passes that record through or substitutes its own `IM004` (it
   allocates the ENV itself) is untested because the DM tier is not provisioned
   yet.
+- Updated (2026-12-08, task `6-dm-config-failure-diagnostic`): the DM tier
+  now observes both shapes through `odbc32.dll` in
+  `scripts/test-dm.ps1` (harness `--dm --dsn <name> --dm-config-failure
+  missing|unusable`). A unique HKCU scratch tree is pointed at with
+  `FLEX_ODBC_ODBCINST_ROOT`: `missing` has no `flex-odbc` driver subkey (host
+  `IM002`) and `unusable` has one with `ProtocolType=carrier-pigeon` (host
+  `IM001`). The healthy HKLM driver key and HKCU DSN are untouched, and the
+  script removes exactly the scratch keys it creates. The harness requires
+  `SQLConnectW`/`SQLDriverConnectW` to return `SQL_ERROR`, a non-empty DBC
+  diagnostic chain, and successful teardown; it prints every record's state,
+  native error, and message plus a `SUMMARY ... classification=
+  pass-through|dm-substituted` line, so a DM substitution is recorded rather
+  than frozen as a host expectation.
 - Expected: the opt-in DM tier (`6-dm-harness-*`) records the observed DM
   behavior; the direct-FFI contract is the oracle until then.
-- Needed: capture the DM behavior in the DM tier and record it here; do not
-  change the direct-FFI states to match an unverified DM substitution.
+- Needed: run `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on
+  a provisioned runner (the required CI `dm-tier` job does this on every PR)
+  and copy the four observed chains — shape, entrypoint, each record's
+  state/native/message, classification, and teardown — into this entry, then
+  close it if the DM either passes the host record through or substitutes a
+  state consistently. Do not change the direct-FFI states to match an
+  unverified DM substitution. The local session that added the case could not
+  run the DM script (script/registry execution requires approval), so the
+  first `dm-tier` CI run is the observation.
 
 ### 2026-12-06 — `.claude/rules/odbc-behavior.md` is stale after the config-failure change — open
 - Found by: architect, while implementing `6-config-bad-driver-diagnostic`

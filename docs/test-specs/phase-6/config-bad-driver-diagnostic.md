@@ -671,3 +671,14 @@ above are required so `scripts/test-dm.ps1` can apply its `-RequireRun`
   succeeds), record the deviation in `docs/deferred.md`; do not change the
   direct-FFI `IM002`/`IM001` states to match an unverified substitution. The
   architect decides any follow-up.
+
+### Observation status (2026-12-08)
+
+The harness mode and the script provisioning landed in `2606dca`. The local
+session that added them could not execute `scripts/test-dm.ps1` (script and
+registry execution require approval), so no chain is recorded here yet. The
+required CI `dm-tier` job runs
+`.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on every PR and
+prints the four chains; copy them into the 2026-12-06 `docs/deferred.md` entry
+when the job log is available. The chain and its pass-through vs
+dm-substituted classification are recorded output, not a frozen expectation.
