@@ -1,235 +1,234 @@
-namespace FlexOdbc.Sidecar.CSharp.Model
+namespace FlexOdbc.Sidecar.CSharp.Model;
+
+/// <summary>The fixture queries the sample answers, keyed by normalized SQL.</summary>
+public enum QueryKind
 {
-    /// <summary>The fixture queries the sample answers, keyed by normalized SQL.</summary>
-    public enum QueryKind
+    Empty,
+    NonQuery,
+    /// <summary>A searched DML that affected a known number of rows.</summary>
+    AffectedRows,
+    /// <summary>A searched DML that matched no rows (SQL_NO_DATA).</summary>
+    NoRowsAffected,
+    CustomerIds,
+    CustomerNames,
+    CustomerNameById,
+    CustomerIdAndName,
+    NullableValue,
+    NullableValues,
+    NoRows,
+    CustomerTypes,
+    OrderTypes,
+    OrderRevenues,
+    CountryRevenue,
+    CreditLimits,
+    Ratings,
+    ActiveFlags,
+    CreatedAtValues,
+    Countries,
+    CustomerMetadata,
+}
+
+/// <summary>A matched query's kind and result descriptor.</summary>
+public sealed record QuerySpec(
+    QueryKind Kind,
+    ResultSchema Schema,
+    long? CustomerId = null,
+    ulong? AffectedRows = null);
+
+/// <summary>Maps a normalized SQL string to its query kind and result descriptor.</summary>
+public static class QueryCatalog
+{
+    /// <summary>A searched DML reports an affected-row outcome and no result set.</summary>
+    public static bool IsSearchedDml(QueryKind kind)
     {
-        Empty,
-        NonQuery,
-        /// <summary>A searched DML that affected a known number of rows.</summary>
-        AffectedRows,
-        /// <summary>A searched DML that matched no rows (SQL_NO_DATA).</summary>
-        NoRowsAffected,
-        CustomerIds,
-        CustomerNames,
-        CustomerNameById,
-        CustomerIdAndName,
-        NullableValue,
-        NullableValues,
-        NoRows,
-        CustomerTypes,
-        OrderTypes,
-        OrderRevenues,
-        CountryRevenue,
-        CreditLimits,
-        Ratings,
-        ActiveFlags,
-        CreatedAtValues,
-        Countries,
-        CustomerMetadata,
+        return kind == QueryKind.AffectedRows || kind == QueryKind.NoRowsAffected;
     }
 
-    /// <summary>A matched query's kind and result descriptor.</summary>
-    public sealed record QuerySpec(
-        QueryKind Kind,
-        ResultSchema Schema,
-        long? CustomerId = null,
-        ulong? AffectedRows = null);
-
-    /// <summary>Maps a normalized SQL string to its query kind and result descriptor.</summary>
-    public static class QueryCatalog
+    public static QuerySpec? Lookup(string query)
     {
-        /// <summary>A searched DML reports an affected-row outcome and no result set.</summary>
-        public static bool IsSearchedDml(QueryKind kind)
+        // The parameterized lookup shape after `?` substitution (ADR 0004).
+        // A NULL or non-integer literal selects no row.
+        const string byIdPrefix = "select name from customers where customer_id = ";
+        if (query.StartsWith(byIdPrefix, System.StringComparison.Ordinal))
         {
-            return kind == QueryKind.AffectedRows || kind == QueryKind.NoRowsAffected;
+            string literal = query.Substring(byIdPrefix.Length);
+            long? customerId = long.TryParse(
+                literal,
+                System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out long parsed)
+                ? parsed
+                : null;
+            return new QuerySpec(QueryKind.CustomerNameById, NameResult(), customerId);
         }
 
-        public static QuerySpec? Lookup(string query)
+        switch (query)
         {
-            // The parameterized lookup shape after `?` substitution (ADR 0004).
-            // A NULL or non-integer literal selects no row.
-            const string byIdPrefix = "select name from customers where customer_id = ";
-            if (query.StartsWith(byIdPrefix, System.StringComparison.Ordinal))
-            {
-                string literal = query.Substring(byIdPrefix.Length);
-                long? customerId = long.TryParse(
-                    literal,
-                    System.Globalization.NumberStyles.Integer,
-                    System.Globalization.CultureInfo.InvariantCulture,
-                    out long parsed)
-                    ? parsed
-                    : null;
-                return new QuerySpec(QueryKind.CustomerNameById, NameResult(), customerId);
-            }
-
-            switch (query)
-            {
-                case "":
-                case "select 1":
-                    return new QuerySpec(QueryKind.Empty, ResultSchema.Empty);
-                case "set nocount on":
-                    return new QuerySpec(QueryKind.NonQuery, ResultSchema.Empty);
-                case "create table #row_count_temp (id int not null, name varchar(20) null)":
-                    return new QuerySpec(QueryKind.NonQuery, ResultSchema.Empty);
-                case "update customers set name = name where customer_id <= 2":
-                    return new QuerySpec(QueryKind.AffectedRows, ResultSchema.Empty, null, 2);
-                case "insert into #row_count_temp (id, name) values (1, 'a')":
-                    return new QuerySpec(QueryKind.AffectedRows, ResultSchema.Empty, null, 1);
-                case "insert into #row_count_temp (id, name) values (1, 'a'), (2, 'b')":
-                    return new QuerySpec(QueryKind.AffectedRows, ResultSchema.Empty, null, 2);
-                case "delete from #row_count_temp where id <= 2":
-                    return new QuerySpec(QueryKind.AffectedRows, ResultSchema.Empty, null, 2);
-                case "update #row_count_temp set name = name where id = 99":
-                    return new QuerySpec(QueryKind.NoRowsAffected, ResultSchema.Empty);
-                case "delete from #row_count_temp where id = 99":
-                    return new QuerySpec(QueryKind.NoRowsAffected, ResultSchema.Empty);
-                case "select customer_id from customers order by customer_id":
-                    return new QuerySpec(QueryKind.CustomerIds, CustomerIdResult());
-                case "select name from customers order by customer_id":
-                    return new QuerySpec(QueryKind.CustomerNames, NameResult());
-                case "select customer_id, name from customers order by customer_id":
-                    return new QuerySpec(QueryKind.CustomerIdAndName, CustomerIdNameResult());
-                case "select cast(null as int) as nullable_value":
-                    return new QuerySpec(QueryKind.NullableValue, NullableResult());
-                case "select cast(null as int) as nullable_value from customers order by customer_id":
-                    return new QuerySpec(QueryKind.NullableValues, NullableResult());
-                case "select customer_id from customers where 1 = 0":
-                    return new QuerySpec(QueryKind.NoRows, CustomerIdResult());
-                // The descriptor-field probes read record 1 only; the empty
-                // `where 1 = 0` page keeps the metadata work to that record.
-                case "select name from customers where 1 = 0":
-                    return new QuerySpec(QueryKind.NoRows, NameResult());
-                // The wide descriptor-field alias reads: the IRD reports the
-                // alias text and the fixture `name` column's type, with no rows.
-                case "select name as [café😀] from customers where 1 = 0":
-                    return new QuerySpec(
-                        QueryKind.NoRows,
-                        ResultWith(new ColumnSpec("café😀", -9, 64, 0, false)));
-                case "select name as [😀ab] from customers where 1 = 0":
-                    return new QuerySpec(
-                        QueryKind.NoRows,
-                        ResultWith(new ColumnSpec("😀ab", -9, 64, 0, false)));
-                case "select customer_id, name, country, credit_limit, active, created_at, rating from customers where 1 = 0":
-                    return new QuerySpec(QueryKind.NoRows, CustomerIdResult());
-                case "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id":
-                    return new QuerySpec(QueryKind.CustomerTypes, CustomerTypesResult());
-                case "select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id":
-                    return new QuerySpec(QueryKind.OrderTypes, OrderTypesResult());
-                case "select revenue from orders order by order_id":
-                    return new QuerySpec(QueryKind.OrderRevenues, RevenueResult());
-                case "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country":
-                    return new QuerySpec(QueryKind.CountryRevenue, CountryRevenueResult());
-                case "select credit_limit from customers order by customer_id":
-                    return new QuerySpec(QueryKind.CreditLimits, CreditLimitResult());
-                case "select rating from customers order by customer_id":
-                    return new QuerySpec(QueryKind.Ratings, RatingResult());
-                case "select active from customers order by customer_id":
-                    return new QuerySpec(QueryKind.ActiveFlags, ActiveResult());
-                case "select created_at from customers order by customer_id":
-                    return new QuerySpec(QueryKind.CreatedAtValues, CreatedAtResult());
-                case "select country from customers order by customer_id":
-                    return new QuerySpec(QueryKind.Countries, CountryResult());
-                case "select created_at, active, rating from customers order by customer_id":
-                    return new QuerySpec(QueryKind.CustomerMetadata, CustomerMetadataResult());
-                default:
-                    return null;
-            }
+            case "":
+            case "select 1":
+                return new QuerySpec(QueryKind.Empty, ResultSchema.Empty);
+            case "set nocount on":
+                return new QuerySpec(QueryKind.NonQuery, ResultSchema.Empty);
+            case "create table #row_count_temp (id int not null, name varchar(20) null)":
+                return new QuerySpec(QueryKind.NonQuery, ResultSchema.Empty);
+            case "update customers set name = name where customer_id <= 2":
+                return new QuerySpec(QueryKind.AffectedRows, ResultSchema.Empty, null, 2);
+            case "insert into #row_count_temp (id, name) values (1, 'a')":
+                return new QuerySpec(QueryKind.AffectedRows, ResultSchema.Empty, null, 1);
+            case "insert into #row_count_temp (id, name) values (1, 'a'), (2, 'b')":
+                return new QuerySpec(QueryKind.AffectedRows, ResultSchema.Empty, null, 2);
+            case "delete from #row_count_temp where id <= 2":
+                return new QuerySpec(QueryKind.AffectedRows, ResultSchema.Empty, null, 2);
+            case "update #row_count_temp set name = name where id = 99":
+                return new QuerySpec(QueryKind.NoRowsAffected, ResultSchema.Empty);
+            case "delete from #row_count_temp where id = 99":
+                return new QuerySpec(QueryKind.NoRowsAffected, ResultSchema.Empty);
+            case "select customer_id from customers order by customer_id":
+                return new QuerySpec(QueryKind.CustomerIds, CustomerIdResult());
+            case "select name from customers order by customer_id":
+                return new QuerySpec(QueryKind.CustomerNames, NameResult());
+            case "select customer_id, name from customers order by customer_id":
+                return new QuerySpec(QueryKind.CustomerIdAndName, CustomerIdNameResult());
+            case "select cast(null as int) as nullable_value":
+                return new QuerySpec(QueryKind.NullableValue, NullableResult());
+            case "select cast(null as int) as nullable_value from customers order by customer_id":
+                return new QuerySpec(QueryKind.NullableValues, NullableResult());
+            case "select customer_id from customers where 1 = 0":
+                return new QuerySpec(QueryKind.NoRows, CustomerIdResult());
+            // The descriptor-field probes read record 1 only; the empty
+            // `where 1 = 0` page keeps the metadata work to that record.
+            case "select name from customers where 1 = 0":
+                return new QuerySpec(QueryKind.NoRows, NameResult());
+            // The wide descriptor-field alias reads: the IRD reports the
+            // alias text and the fixture `name` column's type, with no rows.
+            case "select name as [café😀] from customers where 1 = 0":
+                return new QuerySpec(
+                    QueryKind.NoRows,
+                    ResultWith(new ColumnSpec("café😀", -9, 64, 0, false)));
+            case "select name as [😀ab] from customers where 1 = 0":
+                return new QuerySpec(
+                    QueryKind.NoRows,
+                    ResultWith(new ColumnSpec("😀ab", -9, 64, 0, false)));
+            case "select customer_id, name, country, credit_limit, active, created_at, rating from customers where 1 = 0":
+                return new QuerySpec(QueryKind.NoRows, CustomerIdResult());
+            case "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id":
+                return new QuerySpec(QueryKind.CustomerTypes, CustomerTypesResult());
+            case "select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id":
+                return new QuerySpec(QueryKind.OrderTypes, OrderTypesResult());
+            case "select revenue from orders order by order_id":
+                return new QuerySpec(QueryKind.OrderRevenues, RevenueResult());
+            case "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country":
+                return new QuerySpec(QueryKind.CountryRevenue, CountryRevenueResult());
+            case "select credit_limit from customers order by customer_id":
+                return new QuerySpec(QueryKind.CreditLimits, CreditLimitResult());
+            case "select rating from customers order by customer_id":
+                return new QuerySpec(QueryKind.Ratings, RatingResult());
+            case "select active from customers order by customer_id":
+                return new QuerySpec(QueryKind.ActiveFlags, ActiveResult());
+            case "select created_at from customers order by customer_id":
+                return new QuerySpec(QueryKind.CreatedAtValues, CreatedAtResult());
+            case "select country from customers order by customer_id":
+                return new QuerySpec(QueryKind.Countries, CountryResult());
+            case "select created_at, active, rating from customers order by customer_id":
+                return new QuerySpec(QueryKind.CustomerMetadata, CustomerMetadataResult());
+            default:
+                return null;
         }
+    }
 
-        private static ResultSchema ResultWith(params ColumnSpec[] columns)
-        {
-            return new ResultSchema(columns);
-        }
+    private static ResultSchema ResultWith(params ColumnSpec[] columns)
+    {
+        return new ResultSchema(columns);
+    }
 
-        private static ResultSchema CustomerIdResult()
-        {
-            return ResultWith(new ColumnSpec("customer_id", 4, 10, 0, false));
-        }
+    private static ResultSchema CustomerIdResult()
+    {
+        return ResultWith(new ColumnSpec("customer_id", 4, 10, 0, false));
+    }
 
-        private static ResultSchema NameResult()
-        {
-            return ResultWith(new ColumnSpec("name", -9, 64, 0, false));
-        }
+    private static ResultSchema NameResult()
+    {
+        return ResultWith(new ColumnSpec("name", -9, 64, 0, false));
+    }
 
-        private static ResultSchema CustomerIdNameResult()
-        {
-            return ResultWith(
-                new ColumnSpec("customer_id", 4, 10, 0, false),
-                new ColumnSpec("name", -9, 64, 0, false));
-        }
+    private static ResultSchema CustomerIdNameResult()
+    {
+        return ResultWith(
+            new ColumnSpec("customer_id", 4, 10, 0, false),
+            new ColumnSpec("name", -9, 64, 0, false));
+    }
 
-        private static ResultSchema NullableResult()
-        {
-            return ResultWith(new ColumnSpec("nullable_value", 4, 10, 0, true));
-        }
+    private static ResultSchema NullableResult()
+    {
+        return ResultWith(new ColumnSpec("nullable_value", 4, 10, 0, true));
+    }
 
-        private static ResultSchema CustomerTypesResult()
-        {
-            return ResultWith(
-                new ColumnSpec("customer_id", 4, 10, 0, false),
-                new ColumnSpec("name", -9, 64, 0, false),
-                new ColumnSpec("country", 12, 2, 0, false),
-                new ColumnSpec("created_at", 93, 23, 3, false),
-                new ColumnSpec("credit_limit", 3, 10, 2, false),
-                new ColumnSpec("active", -7, 1, 0, false),
-                new ColumnSpec("rating", 8, 53, 0, false));
-        }
+    private static ResultSchema CustomerTypesResult()
+    {
+        return ResultWith(
+            new ColumnSpec("customer_id", 4, 10, 0, false),
+            new ColumnSpec("name", -9, 64, 0, false),
+            new ColumnSpec("country", 12, 2, 0, false),
+            new ColumnSpec("created_at", 93, 23, 3, false),
+            new ColumnSpec("credit_limit", 3, 10, 2, false),
+            new ColumnSpec("active", -7, 1, 0, false),
+            new ColumnSpec("rating", 8, 53, 0, false));
+    }
 
-        private static ResultSchema OrderTypesResult()
-        {
-            return ResultWith(
-                new ColumnSpec("order_id", 4, 10, 0, false),
-                new ColumnSpec("customer_id", 4, 10, 0, false),
-                new ColumnSpec("revenue", 3, 10, 2, false),
-                new ColumnSpec("order_ts", 93, 23, 3, false),
-                new ColumnSpec("discount_rate", 8, 53, 0, false),
-                new ColumnSpec("quantity", 4, 10, 0, false),
-                new ColumnSpec("paid", -7, 1, 0, false));
-        }
+    private static ResultSchema OrderTypesResult()
+    {
+        return ResultWith(
+            new ColumnSpec("order_id", 4, 10, 0, false),
+            new ColumnSpec("customer_id", 4, 10, 0, false),
+            new ColumnSpec("revenue", 3, 10, 2, false),
+            new ColumnSpec("order_ts", 93, 23, 3, false),
+            new ColumnSpec("discount_rate", 8, 53, 0, false),
+            new ColumnSpec("quantity", 4, 10, 0, false),
+            new ColumnSpec("paid", -7, 1, 0, false));
+    }
 
-        private static ResultSchema CountryRevenueResult()
-        {
-            return ResultWith(
-                new ColumnSpec("country", 12, 2, 0, false),
-                new ColumnSpec("revenue", 3, 10, 2, false));
-        }
+    private static ResultSchema CountryRevenueResult()
+    {
+        return ResultWith(
+            new ColumnSpec("country", 12, 2, 0, false),
+            new ColumnSpec("revenue", 3, 10, 2, false));
+    }
 
-        private static ResultSchema CreditLimitResult()
-        {
-            return ResultWith(new ColumnSpec("credit_limit", 3, 10, 2, false));
-        }
+    private static ResultSchema CreditLimitResult()
+    {
+        return ResultWith(new ColumnSpec("credit_limit", 3, 10, 2, false));
+    }
 
-        private static ResultSchema RevenueResult()
-        {
-            return ResultWith(new ColumnSpec("revenue", 3, 10, 2, false));
-        }
+    private static ResultSchema RevenueResult()
+    {
+        return ResultWith(new ColumnSpec("revenue", 3, 10, 2, false));
+    }
 
-        private static ResultSchema RatingResult()
-        {
-            return ResultWith(new ColumnSpec("rating", 6, 53, 0, false));
-        }
+    private static ResultSchema RatingResult()
+    {
+        return ResultWith(new ColumnSpec("rating", 6, 53, 0, false));
+    }
 
-        private static ResultSchema ActiveResult()
-        {
-            return ResultWith(new ColumnSpec("active", -7, 1, 0, false));
-        }
+    private static ResultSchema ActiveResult()
+    {
+        return ResultWith(new ColumnSpec("active", -7, 1, 0, false));
+    }
 
-        private static ResultSchema CreatedAtResult()
-        {
-            return ResultWith(new ColumnSpec("created_at", 93, 23, 3, false));
-        }
+    private static ResultSchema CreatedAtResult()
+    {
+        return ResultWith(new ColumnSpec("created_at", 93, 23, 3, false));
+    }
 
-        private static ResultSchema CountryResult()
-        {
-            return ResultWith(new ColumnSpec("country", 12, 2, 0, false));
-        }
+    private static ResultSchema CountryResult()
+    {
+        return ResultWith(new ColumnSpec("country", 12, 2, 0, false));
+    }
 
-        private static ResultSchema CustomerMetadataResult()
-        {
-            return ResultWith(
-                new ColumnSpec("created_at", 93, 23, 3, false),
-                new ColumnSpec("active", -7, 1, 0, false),
-                new ColumnSpec("rating", 6, 53, 0, false));
-        }
+    private static ResultSchema CustomerMetadataResult()
+    {
+        return ResultWith(
+            new ColumnSpec("created_at", 93, 23, 3, false),
+            new ColumnSpec("active", -7, 1, 0, false),
+            new ColumnSpec("rating", 6, 53, 0, false));
     }
 }

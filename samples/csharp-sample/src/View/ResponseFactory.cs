@@ -1,239 +1,238 @@
 using FlexConnect.Odbc.Proto;
 
-namespace FlexOdbc.Sidecar.CSharp.View
+namespace FlexOdbc.Sidecar.CSharp.View;
+
+/// <summary>Builds operation responses and response envelopes.</summary>
+public static class ResponseFactory
 {
-    /// <summary>Builds operation responses and response envelopes.</summary>
-    public static class ResponseFactory
+    public const uint ProtocolVersion = 1;
+
+    public static OperationResponse Success(ulong connectionId = 0)
     {
-        public const uint ProtocolVersion = 1;
-
-        public static OperationResponse Success(ulong connectionId = 0)
+        return new OperationResponse
         {
-            return new OperationResponse
-            {
-                Success = true,
-                ConnectionId = connectionId,
-                Status = OperationStatus.Success,
-            };
-        }
+            Success = true,
+            ConnectionId = connectionId,
+            Status = OperationStatus.Success,
+        };
+    }
 
-        public static OperationResponse Success(ulong connectionId, Result result, Page page)
+    public static OperationResponse Success(ulong connectionId, Result result, Page page)
+    {
+        return new OperationResponse
         {
-            return new OperationResponse
-            {
-                Success = true,
-                ConnectionId = connectionId,
-                Result = result,
-                Page = page,
-                Status = OperationStatus.Success,
-            };
-        }
+            Success = true,
+            ConnectionId = connectionId,
+            Result = result,
+            Page = page,
+            Status = OperationStatus.Success,
+        };
+    }
 
-        public static OperationResponse SuccessWithResult(ulong connectionId, Result result)
+    public static OperationResponse SuccessWithResult(ulong connectionId, Result result)
+    {
+        return new OperationResponse
         {
-            return new OperationResponse
-            {
-                Success = true,
-                ConnectionId = connectionId,
-                Result = result,
-                Status = OperationStatus.Success,
-            };
-        }
+            Success = true,
+            ConnectionId = connectionId,
+            Result = result,
+            Status = OperationStatus.Success,
+        };
+    }
 
-        public static OperationResponse SuccessWithPage(ulong connectionId, Page page)
+    public static OperationResponse SuccessWithPage(ulong connectionId, Page page)
+    {
+        return new OperationResponse
         {
-            return new OperationResponse
-            {
-                Success = true,
-                ConnectionId = connectionId,
-                Page = page,
-                Status = OperationStatus.Success,
-            };
-        }
+            Success = true,
+            ConnectionId = connectionId,
+            Page = page,
+            Status = OperationStatus.Success,
+        };
+    }
 
-        /// <summary>A searched DML success that reports its affected-row count.</summary>
-        public static OperationResponse SuccessWithAffectedRows(ulong connectionId, ulong affectedRows)
+    /// <summary>A searched DML success that reports its affected-row count.</summary>
+    public static OperationResponse SuccessWithAffectedRows(ulong connectionId, ulong affectedRows)
+    {
+        return new OperationResponse
         {
-            return new OperationResponse
-            {
-                Success = true,
-                ConnectionId = connectionId,
-                Status = OperationStatus.Success,
-                AffectedRows = affectedRows,
-            };
-        }
+            Success = true,
+            ConnectionId = connectionId,
+            Status = OperationStatus.Success,
+            AffectedRows = affectedRows,
+        };
+    }
 
-        /// <summary>A searched DML that matched no rows: no diagnostic, no payload.</summary>
-        public static OperationResponse NoData(ulong connectionId)
+    /// <summary>A searched DML that matched no rows: no diagnostic, no payload.</summary>
+    public static OperationResponse NoData(ulong connectionId)
+    {
+        return new OperationResponse
         {
-            return new OperationResponse
+            Success = false,
+            ConnectionId = connectionId,
+            Status = OperationStatus.NoData,
+        };
+    }
+
+    public static OperationResponse Failure(string sqlState, string message)
+    {
+        return new OperationResponse
+        {
+            Success = false,
+            SqlState = sqlState,
+            ErrorMessage = message,
+            Status = OperationStatus.Error,
+        };
+    }
+
+    public static Response Operation(ulong requestId, OperationResponse operation)
+    {
+        return new Response
+        {
+            ProtocolVersion = ProtocolVersion,
+            RequestId = requestId,
+            Operation = operation,
+        };
+    }
+
+    public static Response Hello(
+        ulong requestId,
+        string implementation,
+        bool supportsStaticCursor)
+    {
+        return new Response
+        {
+            ProtocolVersion = ProtocolVersion,
+            RequestId = requestId,
+            Hello = new HelloResponse
             {
+                Version = ProtocolVersion,
+                Implementation = implementation,
+                SupportsCancel = false,
+                SupportsAuthMaterial = true,
+                SupportsAuthConfig = true,
+                SupportsStaticCursor = supportsStaticCursor,
+            },
+        };
+    }
+
+    /// <summary>The sample's auth configuration: anonymous and Basic only.</summary>
+    public static AuthConfigResponse AuthConfig()
+    {
+        return new AuthConfigResponse
+        {
+            Success = true,
+            Required = AuthMethod.Unspecified,
+            Methods =
+            {
+                AuthMethod.Anonymous,
+                AuthMethod.Basic,
+            },
+        };
+    }
+
+    public static Response AuthConfig(ulong requestId)
+    {
+        return new Response
+        {
+            ProtocolVersion = ProtocolVersion,
+            RequestId = requestId,
+            AuthConfig = AuthConfig(),
+        };
+    }
+
+    public static GetInfoResponse InfoText(string text)
+    {
+        return new GetInfoResponse
+        {
+            Success = true,
+            Text = text,
+        };
+    }
+
+    public static GetInfoResponse InfoFailure(string sqlState, string message)
+    {
+        return new GetInfoResponse
+        {
+            Success = false,
+            SqlState = sqlState,
+            ErrorMessage = message,
+        };
+    }
+
+    public static Response GetInfo(ulong requestId, GetInfoResponse info)
+    {
+        return new Response
+        {
+            ProtocolVersion = ProtocolVersion,
+            RequestId = requestId,
+            GetInfo = info,
+        };
+    }
+
+    /// <summary>
+    /// A failed <c>describe_param</c> reply: no prepared statement (HY010),
+    /// an out-of-range parameter (07009), or a backend that cannot describe
+    /// parameters (HYC00).
+    /// </summary>
+    public static DescribeParamResponse DescribeParamFailure(string sqlState, string message)
+    {
+        return new DescribeParamResponse
+        {
+            Success = false,
+            SqlState = sqlState,
+            ErrorMessage = message,
+        };
+    }
+
+    /// <summary>A successful <c>describe_param</c> reply for one marker.</summary>
+    public static DescribeParamResponse DescribeParamMetadata(
+        int dataType,
+        ulong columnSize,
+        int decimalDigits,
+        int nullable)
+    {
+        return new DescribeParamResponse
+        {
+            Success = true,
+            Parameter = new ParameterMetadata
+            {
+                DataType = dataType,
+                ColumnSize = columnSize,
+                DecimalDigits = decimalDigits,
+                Nullable = nullable,
+            },
+        };
+    }
+
+    public static Response DescribeParam(ulong requestId, DescribeParamResponse parameter)
+    {
+        return new Response
+        {
+            ProtocolVersion = ProtocolVersion,
+            RequestId = requestId,
+            DescribeParam = parameter,
+        };
+    }
+
+    /// <summary>
+    /// A refusal for a <c>CancelRequest</c> that arrived despite the
+    /// handshake advertising no support (no worker exists in this sample).
+    /// </summary>
+    public static Response CancelRefusal(ulong requestId, ulong targetRequestId)
+    {
+        return new Response
+        {
+            ProtocolVersion = ProtocolVersion,
+            RequestId = requestId,
+            Cancel = new CancelResponse
+            {
+                TargetRequestId = targetRequestId,
+                Accepted = false,
                 Success = false,
-                ConnectionId = connectionId,
-                Status = OperationStatus.NoData,
-            };
-        }
-
-        public static OperationResponse Failure(string sqlState, string message)
-        {
-            return new OperationResponse
-            {
-                Success = false,
-                SqlState = sqlState,
-                ErrorMessage = message,
-                Status = OperationStatus.Error,
-            };
-        }
-
-        public static Response Operation(ulong requestId, OperationResponse operation)
-        {
-            return new Response
-            {
-                ProtocolVersion = ProtocolVersion,
-                RequestId = requestId,
-                Operation = operation,
-            };
-        }
-
-        public static Response Hello(
-            ulong requestId,
-            string implementation,
-            bool supportsStaticCursor)
-        {
-            return new Response
-            {
-                ProtocolVersion = ProtocolVersion,
-                RequestId = requestId,
-                Hello = new HelloResponse
-                {
-                    Version = ProtocolVersion,
-                    Implementation = implementation,
-                    SupportsCancel = false,
-                    SupportsAuthMaterial = true,
-                    SupportsAuthConfig = true,
-                    SupportsStaticCursor = supportsStaticCursor,
-                },
-            };
-        }
-
-        /// <summary>The sample's auth configuration: anonymous and Basic only.</summary>
-        public static AuthConfigResponse AuthConfig()
-        {
-            return new AuthConfigResponse
-            {
-                Success = true,
-                Required = AuthMethod.Unspecified,
-                Methods =
-                {
-                    AuthMethod.Anonymous,
-                    AuthMethod.Basic,
-                },
-            };
-        }
-
-        public static Response AuthConfig(ulong requestId)
-        {
-            return new Response
-            {
-                ProtocolVersion = ProtocolVersion,
-                RequestId = requestId,
-                AuthConfig = AuthConfig(),
-            };
-        }
-
-        public static GetInfoResponse InfoText(string text)
-        {
-            return new GetInfoResponse
-            {
-                Success = true,
-                Text = text,
-            };
-        }
-
-        public static GetInfoResponse InfoFailure(string sqlState, string message)
-        {
-            return new GetInfoResponse
-            {
-                Success = false,
-                SqlState = sqlState,
-                ErrorMessage = message,
-            };
-        }
-
-        public static Response GetInfo(ulong requestId, GetInfoResponse info)
-        {
-            return new Response
-            {
-                ProtocolVersion = ProtocolVersion,
-                RequestId = requestId,
-                GetInfo = info,
-            };
-        }
-
-        /// <summary>
-        /// A failed <c>describe_param</c> reply: no prepared statement (HY010),
-        /// an out-of-range parameter (07009), or a backend that cannot describe
-        /// parameters (HYC00).
-        /// </summary>
-        public static DescribeParamResponse DescribeParamFailure(string sqlState, string message)
-        {
-            return new DescribeParamResponse
-            {
-                Success = false,
-                SqlState = sqlState,
-                ErrorMessage = message,
-            };
-        }
-
-        /// <summary>A successful <c>describe_param</c> reply for one marker.</summary>
-        public static DescribeParamResponse DescribeParamMetadata(
-            int dataType,
-            ulong columnSize,
-            int decimalDigits,
-            int nullable)
-        {
-            return new DescribeParamResponse
-            {
-                Success = true,
-                Parameter = new ParameterMetadata
-                {
-                    DataType = dataType,
-                    ColumnSize = columnSize,
-                    DecimalDigits = decimalDigits,
-                    Nullable = nullable,
-                },
-            };
-        }
-
-        public static Response DescribeParam(ulong requestId, DescribeParamResponse parameter)
-        {
-            return new Response
-            {
-                ProtocolVersion = ProtocolVersion,
-                RequestId = requestId,
-                DescribeParam = parameter,
-            };
-        }
-
-        /// <summary>
-        /// A refusal for a <c>CancelRequest</c> that arrived despite the
-        /// handshake advertising no support (no worker exists in this sample).
-        /// </summary>
-        public static Response CancelRefusal(ulong requestId, ulong targetRequestId)
-        {
-            return new Response
-            {
-                ProtocolVersion = ProtocolVersion,
-                RequestId = requestId,
-                Cancel = new CancelResponse
-                {
-                    TargetRequestId = targetRequestId,
-                    Accepted = false,
-                    Success = false,
-                    SqlState = "HYC00",
-                    ErrorMessage = "the sidecar does not support cancellation",
-                },
-            };
-        }
+                SqlState = "HYC00",
+                ErrorMessage = "the sidecar does not support cancellation",
+            },
+        };
     }
 }

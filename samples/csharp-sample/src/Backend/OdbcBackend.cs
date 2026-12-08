@@ -6,557 +6,556 @@ using FlexConnect.Odbc.Proto;
 using FlexOdbc.Sidecar.CSharp.Model;
 using FlexOdbc.Sidecar.CSharp.View;
 
-namespace FlexOdbc.Sidecar.CSharp.Backend
+namespace FlexOdbc.Sidecar.CSharp.Backend;
+
+/// <summary>Connects to the data source through System.Data.Odbc.</summary>
+public sealed class OdbcBackend : ISidecarBackend, IDisposable
 {
-    /// <summary>Connects to the data source through System.Data.Odbc.</summary>
-    public sealed class OdbcBackend : ISidecarBackend, IDisposable
+    // The ODBC backend cannot retain a bounded snapshot or answer
+    // position-addressed pages, so it stays forward-only.
+    public bool SupportsStaticCursor => false;
+
+    private const int SqlAttrOdbcVersion = 200;
+
+    private readonly Dictionary<ulong, OdbcConnection?> connections = new();
+    private readonly Dictionary<(ulong Connection, ulong Statement), string> prepared = new();
+    private ulong nextConnectionId = 1;
+
+    public OperationResponse AllocEnv()
     {
-        // The ODBC backend cannot retain a bounded snapshot or answer
-        // position-addressed pages, so it stays forward-only.
-        public bool SupportsStaticCursor => false;
+        return ResponseFactory.Success();
+    }
 
-        private const int SqlAttrOdbcVersion = 200;
+    public OperationResponse FreeEnv()
+    {
+        DisposeConnections();
+        prepared.Clear();
+        return ResponseFactory.Success();
+    }
 
-        private readonly Dictionary<ulong, OdbcConnection?> connections = new();
-        private readonly Dictionary<(ulong Connection, ulong Statement), string> prepared = new();
-        private ulong nextConnectionId = 1;
-
-        public OperationResponse AllocEnv()
+    public OperationResponse SetEnvAttr(int attribute, long value)
+    {
+        if (attribute != SqlAttrOdbcVersion)
         {
-            return ResponseFactory.Success();
+            return ResponseFactory.Failure("HY092", "unsupported environment attribute");
+        }
+        if (value != 2 && value != 3)
+        {
+            return ResponseFactory.Failure("HY024", "invalid SQL_ATTR_ODBC_VERSION value");
+        }
+        return ResponseFactory.Success();
+    }
+
+    public OperationResponse AllocConnect()
+    {
+        ulong connectionId = nextConnectionId++;
+        connections[connectionId] = null;
+        return ResponseFactory.Success(connectionId);
+    }
+
+    public OperationResponse Connect(
+        ulong connectionId,
+        string connectionString,
+        AuthMaterial? auth = null)
+    {
+        if (!connections.ContainsKey(connectionId))
+        {
+            return ResponseFactory.Failure("HY000", "unknown connection id");
+        }
+        if (string.IsNullOrWhiteSpace(connectionString))
+        {
+            return ResponseFactory.Failure("08001", "the connection string is empty");
         }
 
-        public OperationResponse FreeEnv()
+        try
         {
-            DisposeConnections();
-            prepared.Clear();
-            return ResponseFactory.Success();
-        }
-
-        public OperationResponse SetEnvAttr(int attribute, long value)
-        {
-            if (attribute != SqlAttrOdbcVersion)
-            {
-                return ResponseFactory.Failure("HY092", "unsupported environment attribute");
-            }
-            if (value != 2 && value != 3)
-            {
-                return ResponseFactory.Failure("HY024", "invalid SQL_ATTR_ODBC_VERSION value");
-            }
-            return ResponseFactory.Success();
-        }
-
-        public OperationResponse AllocConnect()
-        {
-            ulong connectionId = nextConnectionId++;
-            connections[connectionId] = null;
+            var connection = new OdbcConnection(connectionString);
+            connection.Open();
+            connections[connectionId]?.Dispose();
+            connections[connectionId] = connection;
             return ResponseFactory.Success(connectionId);
         }
-
-        public OperationResponse Connect(
-            ulong connectionId,
-            string connectionString,
-            AuthMaterial? auth = null)
+        catch (OdbcException ex)
         {
-            if (!connections.ContainsKey(connectionId))
-            {
-                return ResponseFactory.Failure("HY000", "unknown connection id");
-            }
-            if (string.IsNullOrWhiteSpace(connectionString))
-            {
-                return ResponseFactory.Failure("08001", "the connection string is empty");
-            }
-
-            try
-            {
-                var connection = new OdbcConnection(connectionString);
-                connection.Open();
-                connections[connectionId]?.Dispose();
-                connections[connectionId] = connection;
-                return ResponseFactory.Success(connectionId);
-            }
-            catch (OdbcException ex)
-            {
-                string sqlState = ex.Errors.Count > 0 ? ex.Errors[0].SQLState : "HY000";
-                return ResponseFactory.Failure(sqlState, ex.Message);
-            }
-            catch (Exception ex)
-            {
-                return ResponseFactory.Failure("HY000", ex.Message);
-            }
+            string sqlState = ex.Errors.Count > 0 ? ex.Errors[0].SQLState : "HY000";
+            return ResponseFactory.Failure(sqlState, ex.Message);
         }
-
-        public OperationResponse Disconnect(ulong connectionId)
+        catch (Exception ex)
         {
-            if (connections.TryGetValue(connectionId, out OdbcConnection? connection)
-                && connection is not null)
-            {
-                connection.Dispose();
-                connections[connectionId] = null;
-                DropPrepared(connectionId);
-                return ResponseFactory.Success(connectionId);
-            }
-            return ResponseFactory.Failure("08003", "connection not open");
+            return ResponseFactory.Failure("HY000", ex.Message);
         }
+    }
 
-        public OperationResponse FreeConnect(ulong connectionId)
+    public OperationResponse Disconnect(ulong connectionId)
+    {
+        if (connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            && connection is not null)
         {
-            if (connections.Remove(connectionId, out OdbcConnection? connection))
-            {
-                connection?.Dispose();
-            }
+            connection.Dispose();
+            connections[connectionId] = null;
             DropPrepared(connectionId);
             return ResponseFactory.Success(connectionId);
         }
+        return ResponseFactory.Failure("08003", "connection not open");
+    }
 
-        public OperationResponse FreeStmt(ulong connectionId, ulong statementId)
+    public OperationResponse FreeConnect(ulong connectionId)
+    {
+        if (connections.Remove(connectionId, out OdbcConnection? connection))
         {
-            prepared.Remove((connectionId, statementId));
-            return ResponseFactory.Success(connectionId);
+            connection?.Dispose();
+        }
+        DropPrepared(connectionId);
+        return ResponseFactory.Success(connectionId);
+    }
+
+    public OperationResponse FreeStmt(ulong connectionId, ulong statementId)
+    {
+        prepared.Remove((connectionId, statementId));
+        return ResponseFactory.Success(connectionId);
+    }
+
+    public OperationResponse Prepare(ulong connectionId, ulong statementId, string query)
+    {
+        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            || connection is null)
+        {
+            return ResponseFactory.Failure("08003", "connection not open");
+        }
+        // System.Data.Odbc has no prepare-only schema probe, so statement
+        // metadata is deferred to execute.
+        prepared[(connectionId, statementId)] = query;
+        return ResponseFactory.Success(connectionId);
+    }
+
+    public DescribeParamResponse DescribeParam(
+        ulong connectionId,
+        ulong statementId,
+        uint parameterNumber)
+    {
+        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            || connection is null)
+        {
+            return ResponseFactory.DescribeParamFailure("08003", "connection not open");
+        }
+        // System.Data.Odbc exposes no parameter metadata before execution.
+        return ResponseFactory.DescribeParamFailure(
+            "HYC00",
+            "parameter metadata is not available from the ODBC backend");
+    }
+
+    public OperationResponse ExecDirect(
+        ulong connectionId,
+        ulong statementId,
+        string query,
+        uint maxRows,
+        IReadOnlyList<Parameter>? parameters = null,
+        bool staticCursor = false,
+        ulong rowLimit = 0)
+    {
+        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            || connection is null)
+        {
+            return ResponseFactory.Failure("08003", "connection not open");
         }
 
-        public OperationResponse Prepare(ulong connectionId, ulong statementId, string query)
+        string substituted;
+        try
         {
-            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
-                || connection is null)
-            {
-                return ResponseFactory.Failure("08003", "connection not open");
-            }
-            // System.Data.Odbc has no prepare-only schema probe, so statement
-            // metadata is deferred to execute.
-            prepared[(connectionId, statementId)] = query;
-            return ResponseFactory.Success(connectionId);
+            substituted = ParameterSubstitution.Substitute(query, parameters);
         }
-
-        public DescribeParamResponse DescribeParam(
-            ulong connectionId,
-            ulong statementId,
-            uint parameterNumber)
+        catch (ParameterSubstitutionException error)
         {
-            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
-                || connection is null)
-            {
-                return ResponseFactory.DescribeParamFailure("08003", "connection not open");
-            }
-            // System.Data.Odbc exposes no parameter metadata before execution.
-            return ResponseFactory.DescribeParamFailure(
-                "HYC00",
-                "parameter metadata is not available from the ODBC backend");
+            return ResponseFactory.Failure(error.SqlState, error.Message);
         }
-
-        public OperationResponse ExecDirect(
-            ulong connectionId,
-            ulong statementId,
-            string query,
-            uint maxRows,
-            IReadOnlyList<Parameter>? parameters = null,
-            bool staticCursor = false,
-            ulong rowLimit = 0)
+        if (string.IsNullOrEmpty(substituted))
         {
-            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
-                || connection is null)
-            {
-                return ResponseFactory.Failure("08003", "connection not open");
-            }
-
-            string substituted;
-            try
-            {
-                substituted = ParameterSubstitution.Substitute(query, parameters);
-            }
-            catch (ParameterSubstitutionException error)
-            {
-                return ResponseFactory.Failure(error.SqlState, error.Message);
-            }
-            if (string.IsNullOrEmpty(substituted))
-            {
-                return ResponseFactory.Success(
-                    connectionId,
-                    ResultProjection.ToResult(ResultSchema.Empty),
-                    ResultProjection.ToPage(DataPage.Empty));
-            }
-
-            try
-            {
-                using OdbcCommand command = connection.CreateCommand();
-                command.CommandText = substituted;
-                using OdbcDataReader reader = command.ExecuteReader();
-
-                var columns = new List<ColumnSpec>();
-                for (int i = 0; i < reader.FieldCount; i++)
-                {
-                    // Placeholder metadata: report every column as VARCHAR so
-                    // the host's SQL_C_CHAR path accepts the text cells until
-                    // the reader schema is mapped.
-                    columns.Add(new ColumnSpec(reader.GetName(i), 12, 0, 0, true));
-                }
-                var schema = new ResultSchema(columns);
-
-                var rows = new List<DataRow>();
-                bool hasMore = false;
-                if (maxRows == 0)
-                {
-                    while (reader.Read())
-                    {
-                        rows.Add(ReadRow(reader));
-                    }
-                }
-                else
-                {
-                    while ((uint)rows.Count < maxRows && reader.Read())
-                    {
-                        rows.Add(ReadRow(reader));
-                    }
-                    if ((uint)rows.Count >= maxRows && reader.Read())
-                    {
-                        hasMore = true;
-                    }
-                }
-                return ResponseFactory.Success(
-                    connectionId,
-                    ResultProjection.ToResult(schema),
-                    ResultProjection.ToPage(new DataPage(rows, hasMore)));
-            }
-            catch (OdbcException ex)
-            {
-                string sqlState = ex.Errors.Count > 0 ? ex.Errors[0].SQLState : "HY000";
-                return ResponseFactory.Failure(sqlState, ex.Message);
-            }
-            catch (Exception ex)
-            {
-                return ResponseFactory.Failure("HY000", ex.Message);
-            }
-        }
-
-        public OperationResponse Execute(
-            ulong connectionId,
-            ulong statementId,
-            uint maxRows,
-            IReadOnlyList<Parameter>? parameters = null,
-            bool staticCursor = false,
-            ulong rowLimit = 0)
-        {
-            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
-                || connection is null)
-            {
-                return ResponseFactory.Failure("08003", "connection not open");
-            }
-            if (!prepared.TryGetValue((connectionId, statementId), out string? query))
-            {
-                return ResponseFactory.Failure("HY010", "statement is not prepared");
-            }
-            // The ODBC backend re-runs the stored SQL through the same path as
-            // a direct execution; substitution happens once inside ExecDirect.
-            return ExecDirect(
-                connectionId,
-                statementId,
-                query,
-                maxRows,
-                parameters,
-                staticCursor,
-                rowLimit);
-        }
-
-        public OperationResponse Fetch(
-            ulong connectionId,
-            ulong statementId,
-            uint maxRows,
-            ulong startRow = 0)
-        {
-            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
-                || connection is null)
-            {
-                return ResponseFactory.Failure("08003", "connection not open");
-            }
-            // The ODBC backend has no cursor state yet; ExecDirect has already
-            // delivered the result page.
-            return ResponseFactory.SuccessWithPage(
-                connectionId,
-                ResultProjection.ToPage(DataPage.Empty));
-        }
-
-        public OperationResponse GetTables(
-            ulong connectionId,
-            ulong statementId,
-            string? catalog,
-            string? schema,
-            string? table,
-            string? tableType,
-            uint maxRows)
-        {
-            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
-                || connection is null)
-            {
-                return ResponseFactory.Failure("08003", "connection not open");
-            }
-            // The live ODBC catalog is not mapped yet; report the reference's
-            // five columns with no rows rather than claim the sample catalog.
-            prepared.Remove((connectionId, statementId));
             return ResponseFactory.Success(
                 connectionId,
-                ResultProjection.ToResult(TableCatalog.Schema()),
+                ResultProjection.ToResult(ResultSchema.Empty),
                 ResultProjection.ToPage(DataPage.Empty));
         }
 
-        public OperationResponse GetColumns(
-            ulong connectionId,
-            ulong statementId,
-            string? catalog,
-            string? schema,
-            string? table,
-            string? column,
-            uint maxRows)
+        try
         {
-            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
-                || connection is null)
-            {
-                return ResponseFactory.Failure("08003", "connection not open");
-            }
-            // The live ODBC catalog is not mapped yet; report the reference's
-            // eighteen columns with no rows rather than claim the sample catalog.
-            prepared.Remove((connectionId, statementId));
-            return ResponseFactory.Success(
-                connectionId,
-                ResultProjection.ToResult(ColumnCatalog.Schema()),
-                ResultProjection.ToPage(DataPage.Empty));
-        }
+            using OdbcCommand command = connection.CreateCommand();
+            command.CommandText = substituted;
+            using OdbcDataReader reader = command.ExecuteReader();
 
-        public OperationResponse GetPrimaryKeys(
-            ulong connectionId,
-            ulong statementId,
-            string? catalog,
-            string? schema,
-            string table,
-            uint maxRows)
-        {
-            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
-                || connection is null)
-            {
-                return ResponseFactory.Failure("08003", "connection not open");
-            }
-            // The live ODBC catalog is not mapped yet; report the reference's
-            // six columns with no rows rather than claim the sample catalog.
-            prepared.Remove((connectionId, statementId));
-            return ResponseFactory.Success(
-                connectionId,
-                ResultProjection.ToResult(PrimaryKeyCatalog.Schema()),
-                ResultProjection.ToPage(DataPage.Empty));
-        }
-
-        public OperationResponse GetStatistics(
-            ulong connectionId,
-            ulong statementId,
-            string? catalog,
-            string? schema,
-            string table,
-            ushort unique,
-            ushort reserved,
-            uint maxRows)
-        {
-            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
-                || connection is null)
-            {
-                return ResponseFactory.Failure("08003", "connection not open");
-            }
-            // The live ODBC catalog is not mapped yet; report the reference's
-            // thirteen columns with no rows rather than claim the sample catalog.
-            prepared.Remove((connectionId, statementId));
-            return ResponseFactory.Success(
-                connectionId,
-                ResultProjection.ToResult(StatisticsCatalog.Schema()),
-                ResultProjection.ToPage(DataPage.Empty));
-        }
-
-        public OperationResponse GetSpecialColumns(
-            ulong connectionId,
-            ulong statementId,
-            string? catalog,
-            string? schema,
-            string table,
-            ushort identifierType,
-            ushort scope,
-            ushort nullable,
-            uint maxRows)
-        {
-            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
-                || connection is null)
-            {
-                return ResponseFactory.Failure("08003", "connection not open");
-            }
-            // The live ODBC catalog is not mapped yet; report the reference's
-            // eight columns with no rows rather than claim the sample catalog.
-            prepared.Remove((connectionId, statementId));
-            return ResponseFactory.Success(
-                connectionId,
-                ResultProjection.ToResult(SpecialColumnsCatalog.Schema()),
-                ResultProjection.ToPage(DataPage.Empty));
-        }
-
-        public OperationResponse GetProcedures(
-            ulong connectionId,
-            ulong statementId,
-            string? catalog,
-            string? schema,
-            string? proc,
-            uint maxRows)
-        {
-            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
-                || connection is null)
-            {
-                return ResponseFactory.Failure("08003", "connection not open");
-            }
-            // The live ODBC catalog is not mapped yet; report the reference's
-            // eight columns with no rows rather than claim the sample catalog.
-            prepared.Remove((connectionId, statementId));
-            return ResponseFactory.Success(
-                connectionId,
-                ResultProjection.ToResult(ProceduresCatalog.Schema()),
-                ResultProjection.ToPage(DataPage.Empty));
-        }
-
-        public OperationResponse GetProcedureColumns(
-            ulong connectionId,
-            ulong statementId,
-            string? catalog,
-            string? schema,
-            string? proc,
-            string? column,
-            uint maxRows)
-        {
-            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
-                || connection is null)
-            {
-                return ResponseFactory.Failure("08003", "connection not open");
-            }
-            // The live ODBC catalog is not mapped yet; report the reference's
-            // nineteen columns with no rows rather than claim the sample catalog.
-            prepared.Remove((connectionId, statementId));
-            return ResponseFactory.Success(
-                connectionId,
-                ResultProjection.ToResult(ProcedureColumnsCatalog.Schema()),
-                ResultProjection.ToPage(DataPage.Empty));
-        }
-
-        public OperationResponse GetTablePrivileges(
-            ulong connectionId,
-            ulong statementId,
-            string? catalog,
-            string? schema,
-            string? table,
-            uint maxRows)
-        {
-            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
-                || connection is null)
-            {
-                return ResponseFactory.Failure("08003", "connection not open");
-            }
-            // The live ODBC catalog is not mapped yet; report the reference's
-            // seven columns with no rows rather than claim the sample catalog.
-            prepared.Remove((connectionId, statementId));
-            return ResponseFactory.Success(
-                connectionId,
-                ResultProjection.ToResult(TablePrivilegesCatalog.Schema()),
-                ResultProjection.ToPage(DataPage.Empty));
-        }
-
-        public OperationResponse GetColumnPrivileges(
-            ulong connectionId,
-            ulong statementId,
-            string? catalog,
-            string? schema,
-            string table,
-            string? column,
-            uint maxRows)
-        {
-            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
-                || connection is null)
-            {
-                return ResponseFactory.Failure("08003", "connection not open");
-            }
-            // The live ODBC catalog is not mapped yet; report the reference's
-            // eight columns with no rows rather than claim the sample catalog.
-            prepared.Remove((connectionId, statementId));
-            return ResponseFactory.Success(
-                connectionId,
-                ResultProjection.ToResult(ColumnPrivilegesCatalog.Schema()),
-                ResultProjection.ToPage(DataPage.Empty));
-        }
-
-        public OperationResponse GetForeignKeys(
-            ulong connectionId,
-            ulong statementId,
-            string? pkCatalog,
-            string? pkSchema,
-            string? pkTable,
-            string? fkCatalog,
-            string? fkSchema,
-            string? fkTable,
-            uint maxRows)
-        {
-            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
-                || connection is null)
-            {
-                return ResponseFactory.Failure("08003", "connection not open");
-            }
-            // The live ODBC catalog is not mapped yet; report the reference's
-            // fourteen columns with no rows rather than claim the sample catalog.
-            prepared.Remove((connectionId, statementId));
-            return ResponseFactory.Success(
-                connectionId,
-                ResultProjection.ToResult(ForeignKeyCatalog.Schema()),
-                ResultProjection.ToPage(DataPage.Empty));
-        }
-
-        public GetInfoResponse GetInfo(ulong connectionId, uint infoType)
-        {
-            if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
-                || connection is null)
-            {
-                return ResponseFactory.InfoFailure("08003", "connection not open");
-            }
-            return infoType switch
-            {
-                // System.Data.Odbc exposes the driver name, not the DBMS product
-                // name, so the sample reports the generic ODBC data source.
-                17 => ResponseFactory.InfoText("ODBC"),
-                18 => ResponseFactory.InfoText(connection.ServerVersion),
-                _ => ResponseFactory.InfoFailure("HYC00", "unsupported information type"),
-            };
-        }
-
-        private static DataRow ReadRow(OdbcDataReader reader)
-        {
-            var cells = new List<DataCell>();
+            var columns = new List<ColumnSpec>();
             for (int i = 0; i < reader.FieldCount; i++)
             {
-                object value = reader.GetValue(i);
-                cells.Add(value is DBNull
-                    ? DataCell.Null
-                    : DataCell.FromText(value.ToString() ?? string.Empty));
+                // Placeholder metadata: report every column as VARCHAR so
+                // the host's SQL_C_CHAR path accepts the text cells until
+                // the reader schema is mapped.
+                columns.Add(new ColumnSpec(reader.GetName(i), 12, 0, 0, true));
             }
-            return new DataRow(cells);
-        }
+            var schema = new ResultSchema(columns);
 
-        public void Dispose()
-        {
-            DisposeConnections();
-        }
-
-        private void DisposeConnections()
-        {
-            foreach (OdbcConnection? connection in connections.Values)
+            var rows = new List<DataRow>();
+            bool hasMore = false;
+            if (maxRows == 0)
             {
-                connection?.Dispose();
+                while (reader.Read())
+                {
+                    rows.Add(ReadRow(reader));
+                }
             }
-            connections.Clear();
-        }
-
-        private void DropPrepared(ulong connectionId)
-        {
-            foreach (var key in prepared.Keys.Where(key => key.Connection == connectionId).ToList())
+            else
             {
-                prepared.Remove(key);
+                while ((uint)rows.Count < maxRows && reader.Read())
+                {
+                    rows.Add(ReadRow(reader));
+                }
+                if ((uint)rows.Count >= maxRows && reader.Read())
+                {
+                    hasMore = true;
+                }
             }
+            return ResponseFactory.Success(
+                connectionId,
+                ResultProjection.ToResult(schema),
+                ResultProjection.ToPage(new DataPage(rows, hasMore)));
+        }
+        catch (OdbcException ex)
+        {
+            string sqlState = ex.Errors.Count > 0 ? ex.Errors[0].SQLState : "HY000";
+            return ResponseFactory.Failure(sqlState, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            return ResponseFactory.Failure("HY000", ex.Message);
+        }
+    }
+
+    public OperationResponse Execute(
+        ulong connectionId,
+        ulong statementId,
+        uint maxRows,
+        IReadOnlyList<Parameter>? parameters = null,
+        bool staticCursor = false,
+        ulong rowLimit = 0)
+    {
+        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            || connection is null)
+        {
+            return ResponseFactory.Failure("08003", "connection not open");
+        }
+        if (!prepared.TryGetValue((connectionId, statementId), out string? query))
+        {
+            return ResponseFactory.Failure("HY010", "statement is not prepared");
+        }
+        // The ODBC backend re-runs the stored SQL through the same path as
+        // a direct execution; substitution happens once inside ExecDirect.
+        return ExecDirect(
+            connectionId,
+            statementId,
+            query,
+            maxRows,
+            parameters,
+            staticCursor,
+            rowLimit);
+    }
+
+    public OperationResponse Fetch(
+        ulong connectionId,
+        ulong statementId,
+        uint maxRows,
+        ulong startRow = 0)
+    {
+        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            || connection is null)
+        {
+            return ResponseFactory.Failure("08003", "connection not open");
+        }
+        // The ODBC backend has no cursor state yet; ExecDirect has already
+        // delivered the result page.
+        return ResponseFactory.SuccessWithPage(
+            connectionId,
+            ResultProjection.ToPage(DataPage.Empty));
+    }
+
+    public OperationResponse GetTables(
+        ulong connectionId,
+        ulong statementId,
+        string? catalog,
+        string? schema,
+        string? table,
+        string? tableType,
+        uint maxRows)
+    {
+        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            || connection is null)
+        {
+            return ResponseFactory.Failure("08003", "connection not open");
+        }
+        // The live ODBC catalog is not mapped yet; report the reference's
+        // five columns with no rows rather than claim the sample catalog.
+        prepared.Remove((connectionId, statementId));
+        return ResponseFactory.Success(
+            connectionId,
+            ResultProjection.ToResult(TableCatalog.Schema()),
+            ResultProjection.ToPage(DataPage.Empty));
+    }
+
+    public OperationResponse GetColumns(
+        ulong connectionId,
+        ulong statementId,
+        string? catalog,
+        string? schema,
+        string? table,
+        string? column,
+        uint maxRows)
+    {
+        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            || connection is null)
+        {
+            return ResponseFactory.Failure("08003", "connection not open");
+        }
+        // The live ODBC catalog is not mapped yet; report the reference's
+        // eighteen columns with no rows rather than claim the sample catalog.
+        prepared.Remove((connectionId, statementId));
+        return ResponseFactory.Success(
+            connectionId,
+            ResultProjection.ToResult(ColumnCatalog.Schema()),
+            ResultProjection.ToPage(DataPage.Empty));
+    }
+
+    public OperationResponse GetPrimaryKeys(
+        ulong connectionId,
+        ulong statementId,
+        string? catalog,
+        string? schema,
+        string table,
+        uint maxRows)
+    {
+        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            || connection is null)
+        {
+            return ResponseFactory.Failure("08003", "connection not open");
+        }
+        // The live ODBC catalog is not mapped yet; report the reference's
+        // six columns with no rows rather than claim the sample catalog.
+        prepared.Remove((connectionId, statementId));
+        return ResponseFactory.Success(
+            connectionId,
+            ResultProjection.ToResult(PrimaryKeyCatalog.Schema()),
+            ResultProjection.ToPage(DataPage.Empty));
+    }
+
+    public OperationResponse GetStatistics(
+        ulong connectionId,
+        ulong statementId,
+        string? catalog,
+        string? schema,
+        string table,
+        ushort unique,
+        ushort reserved,
+        uint maxRows)
+    {
+        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            || connection is null)
+        {
+            return ResponseFactory.Failure("08003", "connection not open");
+        }
+        // The live ODBC catalog is not mapped yet; report the reference's
+        // thirteen columns with no rows rather than claim the sample catalog.
+        prepared.Remove((connectionId, statementId));
+        return ResponseFactory.Success(
+            connectionId,
+            ResultProjection.ToResult(StatisticsCatalog.Schema()),
+            ResultProjection.ToPage(DataPage.Empty));
+    }
+
+    public OperationResponse GetSpecialColumns(
+        ulong connectionId,
+        ulong statementId,
+        string? catalog,
+        string? schema,
+        string table,
+        ushort identifierType,
+        ushort scope,
+        ushort nullable,
+        uint maxRows)
+    {
+        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            || connection is null)
+        {
+            return ResponseFactory.Failure("08003", "connection not open");
+        }
+        // The live ODBC catalog is not mapped yet; report the reference's
+        // eight columns with no rows rather than claim the sample catalog.
+        prepared.Remove((connectionId, statementId));
+        return ResponseFactory.Success(
+            connectionId,
+            ResultProjection.ToResult(SpecialColumnsCatalog.Schema()),
+            ResultProjection.ToPage(DataPage.Empty));
+    }
+
+    public OperationResponse GetProcedures(
+        ulong connectionId,
+        ulong statementId,
+        string? catalog,
+        string? schema,
+        string? proc,
+        uint maxRows)
+    {
+        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            || connection is null)
+        {
+            return ResponseFactory.Failure("08003", "connection not open");
+        }
+        // The live ODBC catalog is not mapped yet; report the reference's
+        // eight columns with no rows rather than claim the sample catalog.
+        prepared.Remove((connectionId, statementId));
+        return ResponseFactory.Success(
+            connectionId,
+            ResultProjection.ToResult(ProceduresCatalog.Schema()),
+            ResultProjection.ToPage(DataPage.Empty));
+    }
+
+    public OperationResponse GetProcedureColumns(
+        ulong connectionId,
+        ulong statementId,
+        string? catalog,
+        string? schema,
+        string? proc,
+        string? column,
+        uint maxRows)
+    {
+        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            || connection is null)
+        {
+            return ResponseFactory.Failure("08003", "connection not open");
+        }
+        // The live ODBC catalog is not mapped yet; report the reference's
+        // nineteen columns with no rows rather than claim the sample catalog.
+        prepared.Remove((connectionId, statementId));
+        return ResponseFactory.Success(
+            connectionId,
+            ResultProjection.ToResult(ProcedureColumnsCatalog.Schema()),
+            ResultProjection.ToPage(DataPage.Empty));
+    }
+
+    public OperationResponse GetTablePrivileges(
+        ulong connectionId,
+        ulong statementId,
+        string? catalog,
+        string? schema,
+        string? table,
+        uint maxRows)
+    {
+        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            || connection is null)
+        {
+            return ResponseFactory.Failure("08003", "connection not open");
+        }
+        // The live ODBC catalog is not mapped yet; report the reference's
+        // seven columns with no rows rather than claim the sample catalog.
+        prepared.Remove((connectionId, statementId));
+        return ResponseFactory.Success(
+            connectionId,
+            ResultProjection.ToResult(TablePrivilegesCatalog.Schema()),
+            ResultProjection.ToPage(DataPage.Empty));
+    }
+
+    public OperationResponse GetColumnPrivileges(
+        ulong connectionId,
+        ulong statementId,
+        string? catalog,
+        string? schema,
+        string table,
+        string? column,
+        uint maxRows)
+    {
+        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            || connection is null)
+        {
+            return ResponseFactory.Failure("08003", "connection not open");
+        }
+        // The live ODBC catalog is not mapped yet; report the reference's
+        // eight columns with no rows rather than claim the sample catalog.
+        prepared.Remove((connectionId, statementId));
+        return ResponseFactory.Success(
+            connectionId,
+            ResultProjection.ToResult(ColumnPrivilegesCatalog.Schema()),
+            ResultProjection.ToPage(DataPage.Empty));
+    }
+
+    public OperationResponse GetForeignKeys(
+        ulong connectionId,
+        ulong statementId,
+        string? pkCatalog,
+        string? pkSchema,
+        string? pkTable,
+        string? fkCatalog,
+        string? fkSchema,
+        string? fkTable,
+        uint maxRows)
+    {
+        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            || connection is null)
+        {
+            return ResponseFactory.Failure("08003", "connection not open");
+        }
+        // The live ODBC catalog is not mapped yet; report the reference's
+        // fourteen columns with no rows rather than claim the sample catalog.
+        prepared.Remove((connectionId, statementId));
+        return ResponseFactory.Success(
+            connectionId,
+            ResultProjection.ToResult(ForeignKeyCatalog.Schema()),
+            ResultProjection.ToPage(DataPage.Empty));
+    }
+
+    public GetInfoResponse GetInfo(ulong connectionId, uint infoType)
+    {
+        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            || connection is null)
+        {
+            return ResponseFactory.InfoFailure("08003", "connection not open");
+        }
+        return infoType switch
+        {
+            // System.Data.Odbc exposes the driver name, not the DBMS product
+            // name, so the sample reports the generic ODBC data source.
+            17 => ResponseFactory.InfoText("ODBC"),
+            18 => ResponseFactory.InfoText(connection.ServerVersion),
+            _ => ResponseFactory.InfoFailure("HYC00", "unsupported information type"),
+        };
+    }
+
+    private static DataRow ReadRow(OdbcDataReader reader)
+    {
+        var cells = new List<DataCell>();
+        for (int i = 0; i < reader.FieldCount; i++)
+        {
+            object value = reader.GetValue(i);
+            cells.Add(value is DBNull
+                ? DataCell.Null
+                : DataCell.FromText(value.ToString() ?? string.Empty));
+        }
+        return new DataRow(cells);
+    }
+
+    public void Dispose()
+    {
+        DisposeConnections();
+    }
+
+    private void DisposeConnections()
+    {
+        foreach (OdbcConnection? connection in connections.Values)
+        {
+            connection?.Dispose();
+        }
+        connections.Clear();
+    }
+
+    private void DropPrepared(ulong connectionId)
+    {
+        foreach (var key in prepared.Keys.Where(key => key.Connection == connectionId).ToList())
+        {
+            prepared.Remove(key);
         }
     }
 }
