@@ -1,6 +1,8 @@
 # gRPC end-to-end conformance (Phase 7)
 
 Task: `7-grpc-conformance`. Branch: `feat/grpc-conformance`.
+The `7-grpc-mtls-conformance` follow-up appends its frozen contract in
+"Mutual-TLS cross-language matrix" below.
 Frozen contract for `odbc-coder`; the architect owns this file.
 
 There is no ODBC entrypoint and no SQL Server capture. `odbc-tester` is not
@@ -568,3 +570,158 @@ None open. The four earlier questions are settled by the architect:
   no restructuring.
 - The CLI usage assertion is split into an ungated `cli_usage.rs` half and a
   feature-gated half, each with its own function under the scenario name.
+
+## Mutual-TLS cross-language matrix (7-grpc-mtls-conformance)
+
+Task: `7-grpc-mtls-conformance`. Branch: `feat/grpc-mtls-conformance`. This
+section is the frozen contract for that task; the sections above are the landed
+`7-grpc-conformance` contract and stay unchanged.
+
+There is no ODBC entrypoint and no SQL Server capture. The oracle is the
+cross-language tests below. No `function-baselines.json` /
+`query-baselines.json` change, no `REQUIRED_SCENARIOS` change, no export-table
+change, no `proto/*.proto` or `PROTOCOL_VERSION` change, and no change to the
+pipe frame bytes.
+
+### Normative sources
+
+- ADR 0008 §5 (reproduced above): a configured client certificate is presented
+  during the TLS handshake, which completes before the first `Request`; a
+  rejected client certificate is an establish-time failure and, on the host,
+  reports `08001` with no session and no `hello`/`alloc_env` dispatched.
+- ADR 0007 §5 (reproduced above): one environment is one channel; a failed
+  handshake creates no session and leaves nothing to reap.
+- `docs/deferred.md` (Phase 7 gRPC bullet): the C# and Java SDK runs prove the
+  minimal handshake/token/cancel/cleanup/bounds path but do not exercise the
+  mTLS handshake or a rejected client certificate.
+
+Mutual TLS here means the server is configured with a client CA and no bearer
+token, so it requires a client certificate for the handshake. The matrix is the
+same three observable cases in each language's conformance run:
+
+| Case | Server | Client | Observable |
+|---|---|---|---|
+| no certificate | client CA configured | no client certificate | handshake rejected; no session created; no request dispatched |
+| untrusted certificate | trusts client identity A | presents client identity B | handshake rejected; no session created; no request dispatched |
+| trusted certificate | trusts client identity A | presents client identity A | handshake succeeds; each language's session path succeeds; exactly one session created and closed |
+
+In the Rust host run the two rejected cases are `SQLDriverConnect`
+`SQL_ERROR`/`08001` with `live_connections() == 0` and a second connect that is
+`08001` within `WAIT` without a new channel; the accepted case is
+`SQL_SUCCESS` with `live_connections() == 1`. In C# and Java there is no ODBC
+SQLSTATE: the rejected cases assert the gRPC call fails (`RpcException` /
+`StatusRuntimeException`) within a 2 s deadline and the session factory created
+zero sessions; the accepted case asserts the `hello`, `alloc_env`, and
+`free_env` replies and one created session. A TLS stack may surface the
+handshake rejection as any gRPC status; the contract is the rejection plus the
+zero-session count, not a specific status code.
+
+### Rust harness
+
+`test-harness/tests/grpc_conformance.rs`:
+
+- Keep and extend `mutual_tls_requires_a_client_certificate`: server
+  `start_csv_server(&pki, None, Some(&pki.client_cert))`; a client configured
+  with a token but no client certificate is `SQL_ERROR`/`08001`,
+  `live_connections() == 0`, and a retry is `08001` within `WAIT`; a client
+  configured with `&pki.client_cert`/`&pki.client_key` connects `SQL_SUCCESS`,
+  `live_connections() == 1`, and frees to zero.
+- Add `mutual_tls_rejects_an_untrusted_client_certificate`: mint a second
+  `Pki` (`untrusted`); the server trusts only the first `pki.client_cert`; a
+  client presenting `untrusted.client_cert`/`key` is `SQL_ERROR`/`08001`,
+  `live_connections() == 0`, and a retry is `08001` within `WAIT`.
+- No change to `test-harness/src/grpc_conformance.rs` is required: a second
+  `Pki::generate()` supplies the untrusted identity, and `GrpcConfig` already
+  writes `TransportTlsCert`/`TransportTlsKey`. A minimal helper change is
+  allowed only if the test cannot express the case otherwise.
+
+### C# server SDK
+
+`samples/csharp-sample/test/Server/GrpcTestSupport.cs`:
+
+- Extend `Connect(bound, pki, bool withClientCertificate = false,
+  X509Certificate2? clientCertificate = null)`: when `clientCertificate` is
+  non-null, present it; otherwise present `pki.ClientCertificate` when
+  `withClientCertificate` is true. Existing call sites stay valid.
+- `TestPki` already mints a CA, a server leaf, and a client leaf; a second
+  `TestPki.Generate()` supplies the untrusted client identity.
+- Add a 2 s deadline to the rejection calls in the test (for example a
+  `Call(..., TimeSpan deadline)` overload) so a failed handshake cannot hang.
+
+`samples/csharp-sample/test/Server/GrpcServerTests.cs`:
+
+- Add `MutualTlsRequiresATrustedClientCertificate`:
+  - Server `Config(pki, token: null, mutualTls: true)` (client CA = the CA,
+    no bearer token).
+  - `Connect(bound, pki)` with no client certificate: the first `Call` throws
+    `RpcException`; the factory created zero sessions.
+  - `Connect(bound, pki, clientCertificate: pki.ClientCertificate)`: `Hello`
+    succeeds, `AllocEnv`/`FreeEnv` succeed, and the factory created and closed
+    one session.
+  - `Connect(bound, pki, clientCertificate: untrusted.ClientCertificate)`: the
+    first `Call` throws `RpcException`; the session counts do not change.
+
+### Java server SDK
+
+`samples/java-sample/src/test/java/dev/flexconnect/odbc/server/GrpcTestSupport.java`:
+
+- Add `config(TestPki pki, String token, byte[] clientCaPem)` and keep the
+  existing `config(pki, token)` delegating with `null`.
+- Add `channel(bound, pki, TestPki client)` that adds
+  `SslContextBuilder.forClient().keyManager(client.certFile, client.keyFile)`;
+  keep `channel(bound, pki)` delegating with `null`.
+- A second `TestPki` is the trusted client identity (the server's client CA is
+  that certificate); a third `TestPki` is the untrusted identity. If Netty
+  rejects a self-signed leaf as a client identity or trust anchor, mint a test
+  CA with the existing BouncyCastle test dependency and sign the server and
+  client leaves; the three observable cases above, not the PKI shape, are the
+  contract.
+- The channel already applies `withDeadlineAfter(2, SECONDS)`; keep it.
+
+`samples/java-sample/src/test/java/dev/flexconnect/odbc/server/GrpcServerTest.java`:
+
+- Add `mutualTlsRequiresATrustedClientCertificate` with the same three cases:
+  no client certificate and an untrusted certificate each throw
+  `StatusRuntimeException` with zero created sessions; the trusted certificate
+  completes `hello`, `alloc_env`, and `free_env` with one created session.
+
+### CI leg
+
+Add a `grpc-mtls-conformance` job to `.github/workflows/ci.yml` (independent,
+like `grpc-conformance`; the existing jobs stay unchanged):
+
+1. checkout; install the pinned Rust 1.100.1 toolchain; cache Cargo;
+2. `cargo test -p flex-odbc-test-harness --features grpc --test grpc_conformance mutual_tls -- --test-threads=1`;
+3. install .NET 10; `dotnet test samples/csharp-sample/test/Sidecar.Tests.csproj --nologo --filter "FullyQualifiedName~MutualTls"`;
+4. install JDK 21 and Maven with the Maven cache; `mvn -B -f samples/java-sample/pom.xml -Dtest=GrpcServerTest#mutualTlsRequiresATrustedClientCertificate test`.
+
+The Rust filter selects both mutual-TLS tests, the C# filter selects the new
+test method, and the Java `-Dtest` selects the new method.
+
+### Docs
+
+`docs/deferred.md` (Phase 7 gRPC bullet): after the tests land, state that the
+cross-language matrix now exercises the mTLS handshake and the two rejected
+certificate cases, and list what remains: the C#/Java runs still cover only the
+server-SDK surface (handshake/session/auth/cancel/cleanup/bounds), not the host
+query/function-replay tiers; there is no host-to-C#/Java cross-implementation
+gRPC run; there is no intermediate-chain loading in C#; deployment automation
+and the ADR 0008 §6 `ABORT_GRACE` backstop stay open.
+
+### Gate
+
+Default gate unchanged (`fmt`, `clippy --workspace --all-targets -D warnings`,
+`.\scripts\test.ps1`). Feature checks for this task:
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test -p flex-odbc-test-harness --features grpc --test grpc_conformance mutual_tls -- --test-threads=1
+dotnet test samples/csharp-sample/test/Sidecar.Tests.csproj --nologo --filter "FullyQualifiedName~MutualTls"
+mvn -B -f samples/java-sample/pom.xml -Dtest=GrpcServerTest#mutualTlsRequiresATrustedClientCertificate test
+.\scripts\test.ps1
+```
+
+The C# and Java suites require their toolchains (.NET 10, JDK 21, Maven). If a
+toolchain is unavailable, the coder reports the skipped command; the CI leg is
+the backstop. Do not weaken or skip a test to make a local run pass.

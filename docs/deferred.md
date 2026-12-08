@@ -2736,12 +2736,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `IM001`/`08001`/`08S01` mapping, and the client timeout and server
   bounded idle-close policy. Remaining work: deployment automation (remote
   endpoint provisioning, certificate and token distribution, rotation) and a
-  full cross-language conformance matrix — the C# and Java SDKs prove the
-  minimal handshake/`alloc_env`/`free_env` path and the shared token auth,
-  cancel, cleanup, and bounds behavior, not every host scenario. Mutual TLS is
-  implemented (a configured client CA requires a client certificate in both
-  languages) but the minimal run does not exercise the mTLS handshake or a
-  rejected client certificate; a full matrix should add both. The C# server loads
+  fuller cross-language conformance matrix. The matrix now exercises mutual TLS
+  in Rust, C# and Java (`7-grpc-mtls-conformance`): a configured client CA with
+  no bearer token, a rejected handshake for a missing or untrusted client
+  certificate, and a successful mTLS handshake/session in each language, with a
+  dedicated `grpc-mtls-conformance` CI job. The C# and Java runs still cover
+  only the server-SDK surface (handshake, session, token auth, cancel, cleanup,
+  and bounds), not the host query/function-replay tiers, and there is no
+  host-to-C#/Java cross-implementation gRPC run. The C# server loads
   the leaf certificate and key from the PEM; an intermediate chain must be
   reachable through the platform trust store until a deployment task adds
   explicit chain loading. The transport

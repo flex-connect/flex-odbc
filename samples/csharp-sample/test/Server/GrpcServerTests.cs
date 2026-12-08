@@ -44,6 +44,67 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         }
 
         [Fact]
+        public async Task MutualTlsRequiresATrustedClientCertificate()
+        {
+            using TestPki pki = TestPki.Generate();
+            using TestPki untrusted = TestPki.Generate();
+            var factory = new TestSessionFactory();
+            using GrpcBoundServer bound = GrpcBoundServer.Bind(
+                GrpcTestSupport.Config(pki, token: null, mutualTls: true),
+                factory);
+            TimeSpan deadline = TimeSpan.FromSeconds(2);
+
+            using (TestConnection withoutCertificate =
+                GrpcTestSupport.Connect(bound, pki))
+            {
+                await Assert.ThrowsAsync<RpcException>(
+                    () => GrpcTestSupport.Call(
+                        withoutCertificate.Client,
+                        GrpcTestSupport.Hello(1),
+                        null,
+                        deadline));
+            }
+            Assert.Equal(0, factory.Metrics.Creates);
+            Assert.Equal(0, factory.Metrics.Closes);
+
+            TestConnection trusted = GrpcTestSupport.Connect(
+                bound, pki, clientCertificate: pki.ClientCertificate);
+            try
+            {
+                Response hello = await GrpcTestSupport.Call(
+                    trusted.Client, GrpcTestSupport.Hello(2), null, deadline);
+                Assert.True(hello.Hello.SupportsCancel);
+                Assert.True((await GrpcTestSupport.Call(
+                    trusted.Client, GrpcTestSupport.AllocEnv(3), null, deadline))
+                    .Operation.Success);
+                Assert.True((await GrpcTestSupport.Call(
+                    trusted.Client, GrpcTestSupport.FreeEnv(4), null, deadline))
+                    .Operation.Success);
+                Assert.Equal(1, factory.Metrics.Creates);
+            }
+            finally
+            {
+                trusted.Dispose();
+            }
+            await GrpcTestSupport.WaitFor(
+                () => factory.Metrics.Closes == 1,
+                "the trusted session closes");
+
+            using (TestConnection untrustedConnection = GrpcTestSupport.Connect(
+                bound, pki, clientCertificate: untrusted.ClientCertificate))
+            {
+                await Assert.ThrowsAsync<RpcException>(
+                    () => GrpcTestSupport.Call(
+                        untrustedConnection.Client,
+                        GrpcTestSupport.Hello(5),
+                        null,
+                        deadline));
+            }
+            Assert.Equal(1, factory.Metrics.Creates);
+            Assert.Equal(1, factory.Metrics.Closes);
+        }
+
+        [Fact]
         public async Task SessionIsCreatedPerChannel()
         {
             using TestPki pki = TestPki.Generate();

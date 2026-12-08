@@ -59,6 +59,53 @@ final class GrpcServerTest {
     }
 
     @Test
+    void mutualTlsRequiresATrustedClientCertificate() throws Exception {
+        try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki();
+                GrpcTestSupport.TestPki trusted = new GrpcTestSupport.TestPki();
+                GrpcTestSupport.TestPki untrusted = new GrpcTestSupport.TestPki()) {
+            GrpcTestSupport.RouterSessionFactory factory =
+                new GrpcTestSupport.RouterSessionFactory();
+            try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, null, trusted.certPem), factory)) {
+                try (GrpcTestSupport.TestChannel channel =
+                        GrpcTestSupport.channel(bound, pki)) {
+                    assertThrows(StatusRuntimeException.class,
+                        () -> channel.stub(null)
+                            .call(GrpcTestSupport.hello(1)));
+                }
+                assertEquals(0, factory.metrics.creates.get());
+                assertEquals(0, factory.metrics.closes.get());
+
+                try (GrpcTestSupport.TestChannel channel =
+                        GrpcTestSupport.channel(bound, pki, trusted)) {
+                    SidecarGrpc.SidecarBlockingStub client = channel.stub(null);
+                    Response hello = client.call(GrpcTestSupport.hello(2));
+                    assertTrue(hello.getHello().getSupportsCancel());
+                    assertTrue(client.call(GrpcTestSupport.allocEnv(3))
+                        .getOperation().getSuccess());
+                    assertTrue(client.call(GrpcTestSupport.freeEnv(4))
+                        .getOperation().getSuccess());
+                    assertEquals(1, factory.metrics.creates.get());
+                    GrpcTestSupport.waitFor(
+                        () -> factory.metrics.closes.get() == 1,
+                        "the trusted session closes");
+                }
+
+                try (GrpcTestSupport.TestChannel channel =
+                        GrpcTestSupport.channel(bound, pki, untrusted)) {
+                    assertThrows(StatusRuntimeException.class,
+                        () -> channel.stub(null)
+                            .call(GrpcTestSupport.hello(5)));
+                }
+                assertEquals(1, factory.metrics.creates.get());
+                GrpcTestSupport.waitFor(
+                    () -> factory.metrics.closes.get() == 1,
+                    "the rejected sessions do not change the close count");
+            }
+        }
+    }
+
+    @Test
     void sessionIsCreatedPerChannel() throws Exception {
         try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki()) {
             GrpcTestSupport.TestSessionFactory factory =

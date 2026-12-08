@@ -45,16 +45,19 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
         public static TestConnection Connect(
             GrpcBoundServer bound,
             TestPki pki,
-            bool withClientCertificate = false)
+            bool withClientCertificate = false,
+            X509Certificate2? clientCertificate = null)
         {
             var handler = new SocketsHttpHandler();
             X509Certificate2 ca = pki.CaCertificate;
             handler.SslOptions.RemoteCertificateValidationCallback =
                 (_, certificate, _, errors) => ValidateServer(certificate, ca, errors);
-            if (withClientCertificate)
+            X509Certificate2? presented = clientCertificate
+                ?? (withClientCertificate ? pki.ClientCertificate : null);
+            if (presented is not null)
             {
                 handler.SslOptions.ClientCertificates =
-                    new X509CertificateCollection { pki.ClientCertificate };
+                    new X509CertificateCollection { presented };
             }
             GrpcChannel channel = GrpcChannel.ForAddress(
                 $"https://{bound.LocalAddress}",
@@ -71,6 +74,19 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
                 ? null
                 : new Metadata { { "authorization", $"Bearer {token}" } };
             return client.CallAsync(request, headers).ResponseAsync;
+        }
+
+        public static Task<Response> Call(
+            ProtoSidecar.SidecarClient client,
+            Request request,
+            string? token,
+            TimeSpan deadline)
+        {
+            Metadata? headers = token is null
+                ? null
+                : new Metadata { { "authorization", $"Bearer {token}" } };
+            return client.CallAsync(
+                request, headers, DateTime.UtcNow.Add(deadline)).ResponseAsync;
         }
 
         public static Request Hello(ulong requestId)
@@ -352,6 +368,12 @@ namespace FlexOdbc.Sidecar.CSharp.Tests
                 new[] { "flex-odbc-test-client" },
                 Array.Empty<string>(),
                 "1.3.6.1.5.5.7.3.2");
+            // SChannel cannot present an in-memory key for client
+            // authentication, so reimport the leaf through PKCS#12 to give it
+            // a usable key container on Windows.
+            byte[] clientPfx = client.Export(X509ContentType.Pfx);
+            client.Dispose();
+            client = X509CertificateLoader.LoadPkcs12(clientPfx, null);
 
             return new TestPki(caKey, ca, serverKey, server, clientKey, client);
         }
