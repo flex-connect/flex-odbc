@@ -902,6 +902,57 @@ pub fn keep_child_on_host_exit(_child: &std::process::Child) -> Result<(), Platf
     Ok(())
 }
 
+/// Open `url` in the user's default browser.
+///
+/// `ShellExecuteW` returns a value greater than 32 on success and an error
+/// code at or below 32 on failure. The shell is never invoked through `cmd`.
+#[cfg(windows)]
+pub fn open_browser(url: &str) -> Result<(), PlatformError> {
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let operation: Vec<u16> = std::ffi::OsStr::new("open")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let target: Vec<u16> = std::ffi::OsStr::new(url)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    // SAFETY: both strings are NUL-terminated UTF-16 buffers that outlive the
+    // call; the window handle, parameters, and directory are null, which
+    // ShellExecuteW permits. The returned handle is only compared, never
+    // dereferenced.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    let code = result as isize;
+    if code <= 32 {
+        return Err(PlatformError::OpenBrowser(format!(
+            "ShellExecuteW returned {code}"
+        )));
+    }
+    Ok(())
+}
+
+/// The host is Windows-only; other platforms have no browser launcher yet.
+#[cfg(not(windows))]
+pub fn open_browser(_url: &str) -> Result<(), PlatformError> {
+    Err(PlatformError::OpenBrowser(
+        "the system browser is only available on Windows".to_owned(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
