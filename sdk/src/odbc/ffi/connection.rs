@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{
     AllocConnectRequest, ConnectRequest, DisconnectRequest, FreeConnectRequest, FreeEnvRequest,
-    request, response,
+    OAuth2Provider, request, response,
 };
 
 use crate::odbc::attributes::AttributeValue;
@@ -104,7 +104,7 @@ pub unsafe extern "system" fn SQLConnect(
             }
         }
 
-        connect(&dbc, &connection_string).0
+        connect(&dbc, &connection_string, false).0
     })
 }
 
@@ -179,7 +179,7 @@ pub unsafe extern "system" fn SQLConnectW(
             }
         }
 
-        connect(&dbc, &connection_string).0
+        connect(&dbc, &connection_string, false).0
     })
 }
 
@@ -234,12 +234,13 @@ pub unsafe extern "system" fn SQLDriverConnect(
             Ok(plan) => plan,
             Err(return_code) => return return_code,
         };
+        let allow_interactive = crate::oauth::interactive::interactive_allowed(driver_completion);
 
         let (return_code, completed) = match plan {
             ConnectPlan::Cancel => return SQL_NO_DATA,
-            ConnectPlan::Raw => connect(&dbc, &connection_string),
+            ConnectPlan::Raw => connect(&dbc, &connection_string, allow_interactive),
             ConnectPlan::Completed(completed) => {
-                let return_code = connect_forwarded(&dbc, &completed);
+                let return_code = connect_forwarded(&dbc, &completed, allow_interactive);
                 (return_code, Some(completed))
             }
         };
@@ -322,12 +323,13 @@ pub unsafe extern "system" fn SQLDriverConnectW(
             Ok(plan) => plan,
             Err(return_code) => return return_code,
         };
+        let allow_interactive = crate::oauth::interactive::interactive_allowed(driver_completion);
 
         let (return_code, completed) = match plan {
             ConnectPlan::Cancel => return SQL_NO_DATA,
-            ConnectPlan::Raw => connect(&dbc, &connection_string),
+            ConnectPlan::Raw => connect(&dbc, &connection_string, allow_interactive),
             ConnectPlan::Completed(completed) => {
-                let return_code = connect_forwarded(&dbc, &completed);
+                let return_code = connect_forwarded(&dbc, &completed, allow_interactive);
                 (return_code, Some(completed))
             }
         };
@@ -804,7 +806,11 @@ fn report_config_failure(dbc: &Connection) -> bool {
 /// completed string is forwarded; the second return value is that completed
 /// string (`None` when the input was forwarded unchanged). A sidecar rejection
 /// is mapped through the operation reply without re-resolving.
-pub(super) fn connect(dbc: &Connection, connection_string: &str) -> (SQLRETURN, Option<String>) {
+pub(super) fn connect(
+    dbc: &Connection,
+    connection_string: &str,
+    allow_interactive: bool,
+) -> (SQLRETURN, Option<String>) {
     if let Some(return_code) = connect_precheck(dbc) {
         return (return_code, None);
     }
@@ -816,7 +822,7 @@ pub(super) fn connect(dbc: &Connection, connection_string: &str) -> (SQLRETURN, 
 
     let completed = resolved_connection_string(connection_string);
     let forwarded = completed.as_deref().unwrap_or(connection_string);
-    let return_code = connect_forwarded(dbc, forwarded);
+    let return_code = connect_forwarded(dbc, forwarded, allow_interactive);
     (return_code, completed)
 }
 
@@ -848,8 +854,10 @@ fn connect_precheck(dbc: &Connection) -> Option<SQLRETURN> {
 /// The credential family is inferred from the completed string. When the
 /// sidecar advertises both auth bits the host runs the pre-connect
 /// `auth_config` exchange first; `ConnectRequest.auth` is sent when the sidecar
-/// advertises `supports_auth_material` (ADR 0009 decisions 3-4).
-fn connect_forwarded(dbc: &Connection, forwarded: &str) -> SQLRETURN {
+/// advertises `supports_auth_material` (ADR 0009 decisions 3-4). An OAuth2
+/// family acquires one access token, using `allow_interactive` as the
+/// completion-mode consent policy (ADR 0009 decision 7).
+fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool) -> SQLRETURN {
     let Some(env) = handles::get_env(dbc.env) else {
         dbc.diags
             .set("08001", 0, "The environment is not available");
@@ -857,6 +865,7 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str) -> SQLRETURN {
     };
     let capabilities = env.auth_capabilities();
     let config_base = env.config_base();
+    dbc.clear_oauth2_cache_key();
 
     // An unparseable connection string keeps the legacy path; it carries no
     // family the host can infer.
@@ -873,6 +882,7 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str) -> SQLRETURN {
     };
 
     let mut selection = auth::Selection::Family(inferred);
+    let mut provider: Option<OAuth2Provider> = None;
     if capabilities.sends_auth_config() {
         let request =
             request::Body::AuthConfig(auth::auth_config_request(dbc.connection_id, forwarded));
@@ -891,6 +901,11 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str) -> SQLRETURN {
                     };
                     dbc.diags.set(state, 0, message);
                     return SQL_ERROR;
+                }
+                // An empty methods list means no auth configuration; the
+                // sidecar's provider metadata is not consulted then.
+                if !reply.methods.is_empty() {
+                    provider = reply.oauth2.clone();
                 }
                 match auth::merge_selection(inferred, &reply) {
                     Ok(merged) => selection = merged,
@@ -922,6 +937,7 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str) -> SQLRETURN {
         }
     }
 
+    let mut cache_key = None;
     let auth = match selection {
         auth::Selection::Family(family) => {
             if !capabilities.sends_connect_auth() {
@@ -937,6 +953,23 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str) -> SQLRETURN {
                     return SQL_ERROR;
                 }
                 None
+            } else if family == auth::Family::OAuth2 {
+                let explicit = parsed.clone().unwrap_or_else(empty_connection_string);
+                match auth::oauth2_material(
+                    &explicit,
+                    provider.as_ref(),
+                    config_base.as_deref(),
+                    allow_interactive,
+                ) {
+                    Ok((material, key)) => {
+                        cache_key = key;
+                        Some(material)
+                    }
+                    Err(error) => {
+                        dbc.diags.set(error.sql_state, 0, error.message);
+                        return SQL_ERROR;
+                    }
+                }
             } else {
                 match parsed.as_ref() {
                     Some(connection_string) => {
@@ -956,13 +989,31 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str) -> SQLRETURN {
                 }
             }
         }
-        auth::Selection::OAuth2Acquire(_) => {
-            dbc.diags.set(
-                "IM001",
-                0,
-                "OAuth2 acquisition is not available in this build",
-            );
-            return SQL_ERROR;
+        auth::Selection::OAuth2Acquire(provider) => {
+            if !capabilities.sends_connect_auth() {
+                dbc.diags.set(
+                    "IM001",
+                    0,
+                    "The sidecar does not support OAuth2 authentication",
+                );
+                return SQL_ERROR;
+            }
+            let explicit = parsed.clone().unwrap_or_else(empty_connection_string);
+            match auth::oauth2_material(
+                &explicit,
+                Some(&provider),
+                config_base.as_deref(),
+                allow_interactive,
+            ) {
+                Ok((material, key)) => {
+                    cache_key = key;
+                    Some(material)
+                }
+                Err(error) => {
+                    dbc.diags.set(error.sql_state, 0, error.message);
+                    return SQL_ERROR;
+                }
+            }
         }
     };
 
@@ -975,9 +1026,21 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str) -> SQLRETURN {
         Ok(response::Body::Operation(operation)) if operation.success => {
             dbc.connected.store(true, Ordering::Release);
             dbc.ever_connected.store(true, Ordering::Release);
+            if let Some(key) = cache_key {
+                dbc.remember_oauth2_cache_key(key);
+            }
             SQL_SUCCESS
         }
-        Ok(response::Body::Operation(operation)) => handle_operation(&dbc.diags, operation),
+        Ok(response::Body::Operation(operation)) => {
+            // A token the sidecar rejected must not be served from the cache
+            // to the next connect.
+            if operation.sql_state == auth::STATE_AUTHORIZATION {
+                if let Some(key) = cache_key {
+                    crate::oauth::cache::TokenCache::global().evict(&key);
+                }
+            }
+            handle_operation(&dbc.diags, operation)
+        }
         Ok(_) => {
             dbc.diags.set(
                 "08001",
@@ -1003,6 +1066,12 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str) -> SQLRETURN {
             SQL_ERROR
         }
     }
+}
+
+/// An empty connection string, used when the sidecar selects OAuth2 and the
+/// application supplied no parseable family keys.
+fn empty_connection_string() -> ConnectionString {
+    ConnectionString::parse("").expect("the empty connection string is valid")
 }
 
 /// Whether a `DriverCompletion` value is one of the four ODBC 3.x values.
@@ -1432,7 +1501,7 @@ fn connect_test_connection(dbc_id: usize, connection_string: &str) -> TestOutcom
         }
         Err(_) => return test_outcome_from_diagnostics(&dbc),
     };
-    let (return_code, _) = connect(&dbc, &forwarded);
+    let (return_code, _) = connect(&dbc, &forwarded, false);
     if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
         return TestOutcome::Success;
     }

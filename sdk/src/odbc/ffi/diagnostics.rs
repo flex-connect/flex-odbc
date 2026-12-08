@@ -456,7 +456,7 @@ mod tests {
         });
         let dbc_id = handles::alloc_dbc(env_id, 0).expect("dbc");
         let dbc = handles::get_dbc(dbc_id).expect("dbc");
-        let (return_code, _) = connection::connect(&dbc, "DSN=missing");
+        let (return_code, _) = connection::connect(&dbc, "DSN=missing", false);
         assert_eq!(return_code, SQL_ERROR);
         (env_id, dbc_id)
     }

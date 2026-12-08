@@ -252,7 +252,7 @@ impl TokenCache {
             .insert(key, entry);
     }
 
-    fn evict(&self, key: &CacheKey) {
+    pub(crate) fn evict(&self, key: &CacheKey) {
         self.entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
