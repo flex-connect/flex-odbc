@@ -220,14 +220,18 @@ still owns it:
    SQL_DIAG_NUMBER)` is at least 1; `SQLGetDiagField(ENV, 0,
    SQL_DIAG_RETURNCODE)` is `SQL_ERROR`. The ENV remains valid: the later
    `SQLFreeHandle(ENV)` succeeds.
-2. Allocate a statement. `SQLFreeHandle(SQL_HANDLE_DBC, dbc)` returns
+2. With no statement allocated, `SQLFreeHandle(SQL_HANDLE_DBC, dbc)` returns
+   `SQL_ERROR`; `SQLGetDiagRec(DBC, 1)` is SQLSTATE `HY010`. The DBC remains
+   valid. Print `NOTE` beside the step: the reference marks the rule `(DM)`,
+   and the direct-ABI host frees a connected DBC that has no live children.
+3. Allocate a statement. `SQLFreeHandle(SQL_HANDLE_DBC, dbc)` again returns
    `SQL_ERROR`; `SQLGetDiagRec(DBC, 1)` is SQLSTATE `HY010`. Free the
    statement. The DBC remains valid.
-3. `SQLDisconnect(dbc)` succeeds (the existing `PASS  SQLDisconnect`).
-4. `SQLDisconnect(dbc)` again returns `SQL_ERROR`; `SQLGetDiagRec(DBC, 1)` is
+4. `SQLDisconnect(dbc)` succeeds (the existing `PASS  SQLDisconnect`).
+5. `SQLDisconnect(dbc)` again returns `SQL_ERROR`; `SQLGetDiagRec(DBC, 1)` is
    SQLSTATE `08003`.
-5. `SQLFreeHandle(SQL_HANDLE_DBC, dbc)` succeeds (existing `PASS`).
-6. `SQLFreeHandle(SQL_HANDLE_ENV, env)` succeeds (existing `PASS`).
+6. `SQLFreeHandle(SQL_HANDLE_DBC, dbc)` succeeds (existing `PASS`).
+7. `SQLFreeHandle(SQL_HANDLE_ENV, env)` succeeds (existing `PASS`).
 
 Do not call any function on a statement handle after `SQLDisconnect`: a
 successful disconnect frees the connection's statements, and the DM does not
@@ -243,8 +247,11 @@ check a freed handle.
 - Known candidates to record:
   - `SQLFreeHandle(DBC)` while connected is `HY010` through the DM (the
     reference marks it `(DM)`), while the direct host frees a connected DBC
-    that has no live children. This is the DM's per-handle sequence rule; the
-    host is unchanged.
+    that has no live children. The childless step (step 2) now isolates this
+    rule: the DBC is connected with no statement allocated when the free is
+    attempted. The live-statement step (step 3) then repeats the rule with a
+    child present. Both print a `NOTE`. This is the DM's per-handle sequence
+    rule; the host is unchanged.
   - A DM-added or reordered record on the driver-error handle (if observed).
   - The config-failure diagnostic path stays open: the standard provisioned run
     points at a healthy driver config, so it cannot exercise a driver whose
@@ -267,8 +274,9 @@ check a freed handle.
 - `DEVELOPMENT.md`: the DM tier paragraph says the run also covers
   `SQLGetDiagRec`/`SQLGetDiagField` (record walking, header and record fields,
   ANSI and wide, truncation) and the disconnect/cleanup sequence (free ENV with
-  a live DBC `HY010`, free DBC while connected `HY010`, second disconnect
-  `08003`); CI still does not run the tier.
+  a live DBC `HY010`, free a childless connected DBC `HY010`, free the DBC with
+  a live statement `HY010`, second disconnect `08003`); CI still does not run
+  the tier.
 - `docs/deferred.md`: the DM-only gaps observed, and the still-open
   required-CI item.
 

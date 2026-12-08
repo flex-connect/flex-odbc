@@ -1049,20 +1049,22 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   expected to return `SQL_DIAG_SQLSTATE` with a 10-byte `StringLengthPtr` and
   truncate `SQL_DIAG_MESSAGE_TEXT` pair-safely. This is the wide-entrypoint
   coverage for diagnostics; confirm it with the provisioned run.
-- Not isolated by the tier: the connected-DBC free check allocates a live
-  statement first, so the direct host would also return `HY010` for the live
-  child. The check therefore does not isolate the DM's connected-state screen
-  from the host's live-child rule. The direct host frees a childless connected
-  DBC, while the reference marks the DM's before-disconnect `HY010` as `(DM)`.
-  Keep the host behavior as is; isolating the DM rule needs a childless
-  connected free, which the frozen tier does not run.
+- Isolation gap resolved by `6-dm-cleanup-childless-dbc`: the connected-DBC
+  free check allocated a live statement first, so the direct host would also
+  return `HY010` for the live child, and the check could not isolate the DM's
+  connected-state screen from the host's live-child rule. The tier now frees a
+  childless connected DBC first (expecting `HY010` and a still-valid DBC, with
+  a `NOTE` because the direct host frees it), then repeats the check with a
+  live statement. The direct host still frees a childless connected DBC, while
+  the reference marks the DM's before-disconnect `HY010` as `(DM)`; the host
+  behavior stays as is.
 - Open: the config-failure diagnostic path stays open. The standard provisioned
   run points at a healthy registry driver key, so it cannot exercise a driver
   whose configuration is missing; the `IM004`-through-DM item above remains
   open.
 - Expected: the reference's `(DM)` `HY010`/`08003` rules and the direct-ABI
   host rules for the wide diagnostics fields. The tier prints a `NOTE` beside
-  the connected-DBC-free check and takes the failure path if the DM stops
+  both connected-DBC-free checks and takes the failure path if the DM stops
   returning `HY010`.
 - Local validation (task `6-dm-ci`): the permission layer blocked invoking
   `test-dm.ps1` entirely, including the unprovisioned skip path, so the skip and
