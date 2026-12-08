@@ -35,7 +35,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 | Entrypoint | Status | Notes |
 |---|---|---|
 | `SQLConnect`, `SQLConnectW` | Supported | Empty DSN is `IM002`; a registered `DSN` is resolved from HKCU then HKLM ODBC.INI and explicit `UID`/`PWD` values win. |
-| `SQLDriverConnect`, `SQLDriverConnectW` | Supported | Full connection string, DSN merge, `OutConnectionString` echo, and prompting. The Driver Manager tier is opt-in (`scripts/test-dm.ps1`) and runs in the required CI `dm-tier` job. |
+| `SQLDriverConnect`, `SQLDriverConnectW` | Supported | Full connection string, DSN merge, `OutConnectionString` echo, and prompting. The Driver Manager tier is opt-in (`scripts/test-dm.ps1`) and runs at the end of the CI `build-test` job; the required `dm-tier` check name is a gate that depends on it. |
 | `SQLDisconnect` | Supported | Closes the connection and invalidates its statements and explicit descriptors; the sidecar process stays up. |
 | `SQLEndTran` | Partial | Autocommit-only no-op. `SQL_COMMIT`/`SQL_ROLLBACK` succeed but there is no transaction support; no wire message. |
 | `SQLGetDiagRec`, `SQLGetDiagRecW` | Supported | Per-handle records starting at 1; `SQL_NO_DATA` past the end; truncation is `SQL_SUCCESS_WITH_INFO`. |
