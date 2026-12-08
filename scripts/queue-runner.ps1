@@ -219,8 +219,18 @@ function Read-Queue {
     $queue
 }
 
+function Group-DoneTasksFirst($queue) {
+    $tasks = @($queue.tasks)
+    if ($tasks.Count -lt 2) { return }
+    $done = @($tasks | Where-Object { $_.status -eq 'done' })
+    if ($done.Count -eq 0) { return }
+    $open = @($tasks | Where-Object { $_.status -ne 'done' })
+    $queue.tasks = @($done + $open)
+}
+
 function Save-Queue($queue) {
     Ensure-QueueDirectory
+    Group-DoneTasksFirst $queue
     $queue.updated_at = Get-UtcNow
     $json = $queue | ConvertTo-Json -Depth 20
     $temp = "$QueuePath.tmp"
