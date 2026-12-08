@@ -30,6 +30,7 @@ Every entry is one object:
 | Event | Written by | When |
 |---|---|---|
 | `claimed` | runner | the runnable task is claimed for an attempt |
+| `rebalanced` | runner | an idle lane moved the task from the other lane and claimed it |
 | `tester-start` | architect | right after spawning `odbc-tester` |
 | `coder-start` | architect | right after spawning `odbc-coder` |
 | `sdk-implemented` | odbc-coder | host FFI, proto/dispatch, and replay wiring are done |

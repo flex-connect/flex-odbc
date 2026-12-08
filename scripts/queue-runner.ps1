@@ -12,11 +12,13 @@ the mechanical delivery (push, PR, CI, squash merge).
 
 Every task record carries an integer `queue` lane (1 or 2; an absent field is
 lane 1). A run claims only pending tasks in its own lane and still evaluates
-`depends_on` against the whole queue. Run two lanes from separate worktrees
-and pass the same absolute `-QueuePath`: each worktree has its own `target/`.
-Every queue read-modify-write the runner performs takes `Enter-QueueLock`, so
-the lanes and the architect's `-Checkpoint` calls cannot lose an update. See
-docs/queue-lanes.md.
+`depends_on` against the whole queue. An idle lane may move one runnable
+pending task from the other lane when the task's declared `touches` are
+disjoint from every other unfinished task there. Run two lanes from separate
+worktrees and pass the same absolute `-QueuePath`: each worktree has its own
+`target/`. Every queue read-modify-write the runner performs takes
+`Enter-QueueLock`, so the lanes and the architect's `-Checkpoint` calls cannot
+lose an update. See docs/queue-lanes.md.
 
 The queue lives under `target/queue/` because the harness guards `.claude/`
 against writes. A task is killed at `task_timeout_minutes`; a stage that makes
@@ -54,7 +56,8 @@ to register, then a fresh budget for it to finish. Each is
 `check_wait_minutes` (default 15) from the queue; `-CheckWaitMinutes N`
 overrides it for one run. The rollup verdict, not the watch exit code, decides
 the merge. `-SelfTestCheckWait` runs the check-wait self-tests (no queue file
-or network) and exits 0 on success, 1 on failure.
+or network) and exits 0 on success, 1 on failure. `-SelfTestRebalance` runs
+the lane-rebalance self-tests the same way.
 
 A lane runner creates its branch from `origin/main` (`git fetch origin` then
 `git checkout -b <branch> origin/main`) and never checks out local `main`.
@@ -94,6 +97,7 @@ param(
     [int]$QueueNumber = 0,
     [switch]$Plan,
     [switch]$SelfTestCheckWait,
+    [switch]$SelfTestRebalance,
     [switch]$Once,
     [switch]$Status,
     [switch]$Progress,
@@ -242,6 +246,76 @@ function Get-Tasks($queue) { @($queue.tasks) }
 
 function Find-Task($queue, [string]$Id) {
     Get-Tasks $queue | Where-Object { $_.id -eq $Id } | Select-Object -First 1
+}
+
+function Get-TaskTouches($Task) {
+    if (-not $Task.PSObject.Properties['touches'] -or $null -eq $Task.touches) { return @() }
+    @($Task.touches | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+}
+
+function Test-PathPrefixOverlap([string]$Left, [string]$Right) {
+    $leftPath = $Left.Replace('\', '/').TrimEnd('/')
+    $rightPath = $Right.Replace('\', '/').TrimEnd('/')
+    if (-not $leftPath -or -not $rightPath) { return $false }
+    if ($leftPath -eq $rightPath) { return $true }
+    ($leftPath.StartsWith($rightPath + '/', [StringComparison]::OrdinalIgnoreCase) -or
+        $rightPath.StartsWith($leftPath + '/', [StringComparison]::OrdinalIgnoreCase))
+}
+
+function Test-TouchesDisjoint($Left, $Right) {
+    foreach ($leftPath in @($Left)) {
+        foreach ($rightPath in @($Right)) {
+            if (Test-PathPrefixOverlap $leftPath $rightPath) { return $false }
+        }
+    }
+    $true
+}
+
+function Test-TaskRunnable($queue, $Task) {
+    if ($Task.status -ne 'pending') { return $false }
+    if ($Task.PSObject.Properties['depends_on'] -and $Task.depends_on) {
+        foreach ($dependency in @($Task.depends_on)) {
+            $depTask = Find-Task $queue ([string]$dependency)
+            if (-not $depTask -or $depTask.status -ne 'done') { return $false }
+        }
+    }
+    $true
+}
+
+# A lane with no runnable task of its own may move one runnable pending task
+# from the other lane. The move is allowed only when the candidate declares
+# `touches` and every other unfinished task in the source lane, and every
+# unfinished task in the target lane, declares touches disjoint from it.
+function Get-StealableTask($queue, [int]$Lane) {
+    $otherLane = if ($Lane -eq 1) { 2 } else { 1 }
+    $sourceOpen = @(Get-Tasks $queue | Where-Object { $_.status -ne 'done' -and (Get-TaskLane $_) -eq $otherLane })
+    $targetOpen = @(Get-Tasks $queue | Where-Object { $_.status -ne 'done' -and (Get-TaskLane $_) -eq $Lane })
+    foreach ($candidate in (Get-Tasks $queue)) {
+        if ((Get-TaskLane $candidate) -ne $otherLane) { continue }
+        if (-not (Test-TaskRunnable $queue $candidate)) { continue }
+        $touches = @(Get-TaskTouches $candidate)
+        if ($touches.Count -eq 0) { continue }
+        $safe = $true
+        foreach ($other in $sourceOpen) {
+            if ($other.id -eq $candidate.id) { continue }
+            $otherTouches = @(Get-TaskTouches $other)
+            if ($otherTouches.Count -eq 0 -or -not (Test-TouchesDisjoint $touches $otherTouches)) {
+                $safe = $false
+                break
+            }
+        }
+        if ($safe) {
+            foreach ($other in $targetOpen) {
+                $otherTouches = @(Get-TaskTouches $other)
+                if ($otherTouches.Count -eq 0 -or -not (Test-TouchesDisjoint $touches $otherTouches)) {
+                    $safe = $false
+                    break
+                }
+            }
+        }
+        if ($safe) { return $candidate }
+    }
+    $null
 }
 
 function Get-MaxAttempts($queue) {
@@ -976,6 +1050,107 @@ function Invoke-CheckWaitSelfTests {
     Write-Host 'PASS missing-rollup-blocks'
 }
 
+# Deterministic rebalance cases: no queue file or network.
+function Invoke-RebalanceSelfTests {
+    function Assert-RbTrue {
+        param([bool]$Condition, [string]$Case, [string]$Detail)
+        if (-not $Condition) { throw "FAIL ${Case}: $Detail" }
+    }
+
+    function Assert-RbEqual {
+        param($Actual, $Expected, [string]$Case, [string]$Detail)
+        if ($Actual -ne $Expected) {
+            throw ("FAIL {0}: {1} (expected '{2}', got '{3}')" -f $Case, $Detail, $Expected, $Actual)
+        }
+    }
+
+    function New-RbTask([string]$Id, [int]$Lane, [string]$Status, $Touches, [string[]]$DependsOn = @()) {
+        $task = [pscustomobject]@{ id = $Id; status = $Status; queue = $Lane; stage = 'fixture'; attempts = 0 }
+        if ($null -ne $Touches) { $task | Add-Member -NotePropertyName touches -NotePropertyValue @($Touches) }
+        if ($DependsOn.Count -gt 0) { $task | Add-Member -NotePropertyName depends_on -NotePropertyValue @($DependsOn) }
+        $task
+    }
+
+    function New-RbQueue([object[]]$Tasks) { [pscustomobject]@{ tasks = @($Tasks) } }
+
+    # --- disjoint-files -----------------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'cand' 2 'pending' @('sdk/a.rs')),
+        (New-RbTask 'busy' 2 'claimed' @('sdk/b.rs'))
+    )
+    $pick = Get-StealableTask $q 1
+    Assert-RbTrue ($null -ne $pick) 'disjoint-files' 'expected a stealable candidate'
+    Assert-RbEqual $pick.id 'cand' 'disjoint-files' 'candidate id'
+    Write-Host 'PASS disjoint-files'
+
+    # --- same-file ----------------------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'cand' 2 'pending' @('sdk/a.rs')),
+        (New-RbTask 'busy' 2 'claimed' @('sdk/a.rs'))
+    )
+    Assert-RbTrue ($null -eq (Get-StealableTask $q 1)) 'same-file' 'overlapping files must block'
+    Write-Host 'PASS same-file'
+
+    # --- prefix-overlap -----------------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'cand' 2 'pending' @('sdk/src/config.rs')),
+        (New-RbTask 'busy' 2 'claimed' @('sdk'))
+    )
+    Assert-RbTrue ($null -eq (Get-StealableTask $q 1)) 'prefix-overlap' 'a directory prefix must block'
+    Write-Host 'PASS prefix-overlap'
+
+    # --- separator-and-case -------------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'cand' 2 'pending' @('sdk\src\A.rs')),
+        (New-RbTask 'busy' 2 'claimed' @('sdk/src/a.rs'))
+    )
+    Assert-RbTrue ($null -eq (Get-StealableTask $q 1)) 'separator-and-case' 'separators and case must not defeat the check'
+    Write-Host 'PASS separator-and-case'
+
+    # --- missing-candidate-touches -----------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'cand' 2 'pending' $null),
+        (New-RbTask 'busy' 2 'claimed' @('sdk/b.rs'))
+    )
+    Assert-RbTrue ($null -eq (Get-StealableTask $q 1)) 'missing-candidate-touches' 'a task without touches must not move'
+    Write-Host 'PASS missing-candidate-touches'
+
+    # --- missing-sibling-touches -------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'cand' 2 'pending' @('sdk/a.rs')),
+        (New-RbTask 'busy' 2 'claimed' $null)
+    )
+    Assert-RbTrue ($null -eq (Get-StealableTask $q 1)) 'missing-sibling-touches' 'an unfinished task without touches must block'
+    Write-Host 'PASS missing-sibling-touches'
+
+    # --- dependency-blocks --------------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'cand' 2 'pending' @('sdk/a.rs') @('dep')),
+        (New-RbTask 'busy' 2 'claimed' @('sdk/c.rs')),
+        (New-RbTask 'dep' 1 'pending' @('sdk/b.rs'))
+    )
+    Assert-RbTrue ($null -eq (Get-StealableTask $q 1)) 'dependency-blocks' 'a non-runnable candidate must not move'
+    Write-Host 'PASS dependency-blocks'
+
+    # --- target-overlap-blocks ---------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'cand' 2 'pending' @('sdk/a.rs')),
+        (New-RbTask 'busy' 2 'claimed' @('sdk/b.rs')),
+        (New-RbTask 'target' 1 'pending' @('sdk/a.rs'))
+    )
+    Assert-RbTrue ($null -eq (Get-StealableTask $q 1)) 'target-overlap-blocks' 'a target-lane overlap must block'
+    Write-Host 'PASS target-overlap-blocks'
+
+    # --- done-source-ignored ------------------------------------------------
+    $q = New-RbQueue @(
+        (New-RbTask 'cand' 2 'pending' @('sdk/a.rs')),
+        (New-RbTask 'finished' 2 'done' @('sdk/a.rs'))
+    )
+    $pick = Get-StealableTask $q 1
+    Assert-RbTrue ($null -ne $pick) 'done-source-ignored' 'finished tasks do not conflict'
+    Write-Host 'PASS done-source-ignored'
+}
+
 $script:RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $script:ClaudePath = $ClaudePath
 
@@ -983,6 +1158,17 @@ if ($SelfTestCheckWait) {
     try {
         Invoke-CheckWaitSelfTests
         Write-Host 'all check-wait self-tests passed'
+        exit 0
+    } catch {
+        Write-Host $_.Exception.Message
+        exit 1
+    }
+}
+
+if ($SelfTestRebalance) {
+    try {
+        Invoke-RebalanceSelfTests
+        Write-Host 'all rebalance self-tests passed'
         exit 0
     } catch {
         Write-Host $_.Exception.Message
@@ -1016,6 +1202,7 @@ Produce exactly this file and no other: $QueuePath
 Do not write under .claude/ or target/queue-planner/; the queue path above is the only output.
 Write the tasks for the next unlanded work in docs/roadmap.md.
 Assign lanes: every Phase 5 task carries queue: 1; every Phase 6 setup or Driver Manager task carries queue: 2. A task with no queue field means lane 1; always emit the field.
+Every task must carry touches: a JSON array of repo-relative files or directory prefixes the slice will change (for example ["sdk/src/config.rs"]). An idle lane moves a task only when its touches are disjoint from every other unfinished task in its lane, so an inaccurate or missing list prevents rebalancing.
 Do not implement, commit, push, or run builds.
 "@
     Write-RunnerLog '==> planning'
@@ -1039,6 +1226,8 @@ Do not implement, commit, push, or run builds.
     foreach ($task in $tasks) { [void](Get-TaskLane $task) }
     $bad = @($tasks | Where-Object { $_.branch -and ([string]$_.branch) -notmatch '^feat/' })
     if ($bad) { Write-Warning "Planner emitted non-feat/ branches: $($bad.id -join ', ')" }
+    $untouched = @($tasks | Where-Object { @(Get-TaskTouches $_).Count -eq 0 })
+    if ($untouched) { Write-Warning "Planner emitted tasks without touches (they will not be rebalanced): $($untouched.id -join ', ')" }
     Write-Stamped "planned $($tasks.Count) tasks (log: $script:LogPath)"
     $planTimer.Stop()
     Write-Host ("plan elapsed {0}" -f $planTimer.Elapsed.ToString('hh\:mm\:ss'))
@@ -1168,6 +1357,15 @@ while ($true) {
         Block-Exhausted $queue
         $queue = Read-Queue
         $task = Get-RunnableTask $queue $QueueNumber
+        if (-not $task) {
+            $task = Get-StealableTask $queue $QueueNumber
+            if ($task) {
+                $fromLane = Get-TaskLane $task
+                $task.queue = $QueueNumber
+                Add-TaskProgressEvent $task 'rebalanced' ('moved from lane {0} to lane {1}: touches disjoint from the unfinished tasks there' -f $fromLane, $QueueNumber)
+                Write-Stamped ('rebalanced {0}: lane {1} -> {2}' -f $task.id, $fromLane, $QueueNumber)
+            }
+        }
         if ($task) {
             if ($task.branch -and ([string]$task.branch) -notmatch '^feat/') {
                 $task.status = 'blocked'
