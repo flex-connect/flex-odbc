@@ -1064,7 +1064,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   open.
 - Expected: the reference's `(DM)` `HY010`/`08003` rules and the direct-ABI
   host rules for the wide diagnostics fields. The tier prints a `NOTE` beside
-  both connected-DBC-free checks and takes the failure path if the DM stops
+  the childless connected-DBC free and takes the failure path if the DM stops
   returning `HY010`.
 - Local validation (task `6-dm-ci`): the permission layer blocked invoking
   `test-dm.ps1` entirely, including the unprovisioned skip path, so the skip and
